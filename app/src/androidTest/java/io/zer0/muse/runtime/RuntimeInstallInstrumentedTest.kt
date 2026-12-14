@@ -9,7 +9,6 @@ import io.zer0.muse.tools.PythonScriptTool
 import io.zer0.muse.tools.RuntimeSelfCheckTool
 import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.ToolRegistry
-import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -24,6 +23,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -161,13 +161,23 @@ class RuntimeInstallInstrumentedTest {
         val guestWorkspace = RuntimeBridge.toGuestPath(context, workspace.absolutePath)
         val checkData = "const fs = require('node:fs'); console.log(require('./dependency.cjs'), fs.readFileSync('/root/.npm/update-fixture','utf8'))"
         val seedCache = proot.exec(
-            id, listOf("/usr/local/bin/node", "-e", "const fs = require('node:fs'); fs.mkdirSync('/root/.npm', {recursive:true}); fs.writeFileSync('/root/.npm/update-fixture','cache')"),
+            id,
+            listOf(
+                "/usr/local/bin/node",
+                "-e",
+                "const fs = require('node:fs'); fs.mkdirSync('/root/.npm', {recursive:true}); fs.writeFileSync('/root/.npm/update-fixture','cache')",
+            ),
         )
         assertTrue(seedCache.stderr, seedCache.ok)
-        val running = checkNotNull(proot.processBuilder(
-            id, listOf("/usr/local/bin/node", "-e", "process.stdin.once('data', () => { $checkData; process.exit(0) })"),
-            binds = binds, workdirGuest = guestWorkspace, terminateChildrenOnExit = true,
-        )).start()
+        val running = checkNotNull(
+            proot.processBuilder(
+                id,
+                listOf("/usr/local/bin/node", "-e", "process.stdin.once('data', () => { $checkData; process.exit(0) })"),
+                binds = binds,
+                workdirGuest = guestWorkspace,
+                terminateChildrenOnExit = true,
+            ),
+        ).start()
         try {
             val operationId = installer.queueUpdate(id, RuntimeUpdate(installed, newManifest), "fixture-update")
             val operation = checkNotNull(RuntimeInstallOperationStore(store.operationFile(id)).load())

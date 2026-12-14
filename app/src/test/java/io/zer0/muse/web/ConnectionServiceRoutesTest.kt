@@ -13,15 +13,18 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentBotRepository
 import io.zer0.muse.data.agentbot.BotRoutineEntity
 import io.zer0.muse.data.agentbot.BotTaskStatusMachine
-import io.zer0.muse.data.agentbot.RoutineWorkflowStatus
 import io.zer0.muse.data.agentbot.RoutineWorkflowShareSource
+import io.zer0.muse.data.agentbot.RoutineWorkflowStatus
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.intent.ShareIntentHandler
 import io.zer0.muse.notification.MuseNotificationTarget
+import io.zer0.muse.web.a2a.A2aConnection
+import io.zer0.muse.web.a2a.A2aConnectionStore
 import io.zer0.muse.web.a2a.PHONE_TASK_EXTENSION
 import io.zer0.muse.web.a2a.PhoneRoutineDecision
 import io.zer0.muse.web.a2a.PhoneTaskAccess
 import io.zer0.muse.web.a2a.WorkflowShareDecision
+import io.zer0.muse.web.a2a.a2aIdentityDigest
 import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -47,6 +50,85 @@ import java.net.URL
 @Config(sdk = [33], application = Application::class)
 class ConnectionServiceRoutesTest {
     @Test
+    fun pinRotationPersistsAndReportsFailedRestartOnAnOccupiedPort() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val settings = mockk<SettingsRepository>()
+        ServerSocket(0).use { occupied ->
+            val initial = WebServerConfig(
+                enabled = true,
+                port = occupied.localPort,
+                password = "fixture",
+                jwtSecret = "restart",
+                pin = "123456",
+            )
+            val config = MutableStateFlow(initial)
+            every { settings.webServerConfigFlow } returns config
+            coEvery { settings.saveWebServerConfig(any()) } coAnswers { config.value = firstArg() }
+            val server = WebServer(
+                settings,
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                context,
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+                mockk(relaxed = true),
+            )
+            try {
+                assertTrue(!server.updateConfig { it.copy(pin = "654321") })
+                assertEquals("654321", config.value.pin)
+                assertTrue(config.value.jwtSecret != initial.jwtSecret)
+                assertTrue(!server.isRunning.value)
+            } finally {
+                server.stop()
+            }
+        }
+    }
+
+    @Test
+    fun stoppedServiceEditsPersistedGrantsAndDenialsWithoutStartingOrRotatingOnLanChange() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val settings = mockk<SettingsRepository>()
+        val original = WebServerConfig(password = "fixture", jwtSecret = "cold-start", pin = "123456")
+        val config = MutableStateFlow(original)
+        every { settings.webServerConfigFlow } returns config
+        coEvery { settings.saveWebServerConfig(any()) } coAnswers { config.value = firstArg() }
+        val server = WebServer(
+            settings,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            context,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+        )
+        val store = A2aConnectionStore.forApplication(context)
+        val scope = a2aIdentityDigest(original.jwtSecret)
+        val now = System.currentTimeMillis()
+        val id = a2aIdentityDigest("peer-1")
+        assertTrue(store.register(A2aConnection(id, scope, "Fixture", now, now + 600_000L)))
+        assertTrue(store.register(A2aConnection(a2aIdentityDigest("peer-2"), scope, "Other", now, now + 600_000L)))
+        assertTrue(server.updateConfig { it.copy(allowLan = true) })
+        assertEquals(original.copy(allowLan = true), config.value)
+        assertEquals(2, server.a2aConnections.first().size)
+        for (access in PhoneTaskAccess.entries) {
+            assertTrue(server.setA2aPhoneTaskAccess(id, true, access))
+            assertTrue(store.getActive(id, scope)?.grantFor(access) != null)
+        }
+        store.phoneTasks.submit(id, scope, "request", "org.example.app")
+        val pending = server.a2aPendingPhoneTasks.first().single()
+        assertTrue(server.denyA2aPhoneTask(pending))
+        assertTrue(!server.denyA2aPhoneTask(pending))
+        store.phoneTasks.submit(id, scope, "next", "org.example.app")
+        assertTrue(server.updateConfig { it.copy(pin = "654321") })
+        assertTrue(config.value.jwtSecret != original.jwtSecret)
+        assertTrue(store.connections.first().isEmpty())
+        assertTrue(store.phoneTasks.pending(scope).first().isEmpty())
+        assertTrue(!server.isRunning.value)
+    }
+
+    @Test
     fun notificationOpensConnectionSettings() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val intent = Intent(Intent.ACTION_VIEW, MuseNotificationTarget.ConnectionService.deepLink)
@@ -63,8 +145,14 @@ class ConnectionServiceRoutesTest {
         val channels = mockk<ChannelManager>(relaxed = true)
         every { channels.channels } returns MutableStateFlow(emptyList())
         val server = WebServer(
-            settings, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-            ApplicationProvider.getApplicationContext<Application>(), mockk(relaxed = true), mockk(relaxed = true), channels,
+            settings,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            ApplicationProvider.getApplicationContext<Application>(),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            channels,
         )
         try {
             assertTrue(server.start())
@@ -95,8 +183,11 @@ class ConnectionServiceRoutesTest {
                 a2aVersion = "9.0",
             )
             assertEquals(200, unknownVersion.first)
-            assertEquals(-32009, AppJson.parseToJsonElement(unknownVersion.second).jsonObject
-                .getValue("error").jsonObject.getValue("code").jsonPrimitive.int)
+            assertEquals(
+                -32009,
+                AppJson.parseToJsonElement(unknownVersion.second).jsonObject
+                    .getValue("error").jsonObject.getValue("code").jsonPrimitive.int,
+            )
             val unsupportedPart = request(
                 port,
                 "/a2a?A2A-Version=1.0",
@@ -104,8 +195,11 @@ class ConnectionServiceRoutesTest {
                 """{"jsonrpc":"2.0","id":3,"method":"SendMessage","params":{"message":{"messageId":"m1","role":"ROLE_USER","parts":[{"url":"https://example.invalid/image.png"}]}}}""",
                 token,
             )
-            assertEquals(-32005, AppJson.parseToJsonElement(unsupportedPart.second).jsonObject
-                .getValue("error").jsonObject.getValue("code").jsonPrimitive.int)
+            assertEquals(
+                -32005,
+                AppJson.parseToJsonElement(unsupportedPart.second).jsonObject
+                    .getValue("error").jsonObject.getValue("code").jsonPrimitive.int,
+            )
             val noId = request(port, "/a2a", "POST", """{"jsonrpc":"2.0","method":"ListTasks"}""", token, a2aVersion = "1.0")
             assertEquals(204, noId.first)
             assertTrue(request(port, "/webhook/feishu", "POST", "{}").first != 404)
@@ -124,8 +218,14 @@ class ConnectionServiceRoutesTest {
         val channels = mockk<ChannelManager>(relaxed = true)
         val context = ApplicationProvider.getApplicationContext<Application>()
         fun newServer() = WebServer(
-            settings, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-            context, mockk(relaxed = true), mockk(relaxed = true), channels,
+            settings,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            context,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            channels,
         )
         fun login(path: String, body: String): WebServer.LoginResponse {
             val response = request(port, path, "POST", body)
@@ -174,8 +274,14 @@ class ConnectionServiceRoutesTest {
         )
         val context = ApplicationProvider.getApplicationContext<Application>()
         val server = WebServer(
-            settings, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-            context, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+            settings,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            context,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            mockk(relaxed = true),
         )
         fun login(): WebServer.LoginResponse {
             val result = request(port, "/api/auth/pin-login", "POST", """{"pin":"123456"}""")
@@ -189,7 +295,11 @@ class ConnectionServiceRoutesTest {
             val stranger = login()
             val connection = server.a2aConnections.first().single { it.shortId == first.connectionId }
             fun send(messageId: String, packageName: String = "example.reader", extension: Boolean = true) = phoneRpc(
-                port, first.token, "SendMessage", phoneMessage(messageId, packageName), extension,
+                port,
+                first.token,
+                "SendMessage",
+                phoneMessage(messageId, packageName),
+                extension,
             )
             fun query(method: String, id: String, token: String = first.token) = phoneRpc(port, token, method, """{"id":"$id"}""")
 
@@ -207,17 +317,28 @@ class ConnectionServiceRoutesTest {
             val pending = server.a2aPendingPhoneTasks.first().single()
             assertEquals(taskId, pending.id)
             var launches = 0
-            assertEquals(true, server.approveA2aPhoneTask(pending) {
-                assertEquals("example.reader", it)
-                launches++
-                true
-            })
-            assertNull(server.approveA2aPhoneTask(pending) { launches++; true })
+            assertEquals(
+                true,
+                server.approveA2aPhoneTask(pending) {
+                    assertEquals("example.reader", it)
+                    launches++
+                    true
+                },
+            )
+            assertNull(
+                server.approveA2aPhoneTask(pending) {
+                    launches++
+                    true
+                },
+            )
             assertEquals(1, launches)
             val done = query("GetTask", taskId).getValue("result").jsonObject
             assertEquals("TASK_STATE_COMPLETED", done.taskState())
-            assertEquals("Launch requested from Android.", done.getValue("artifacts").jsonArray.single().jsonObject
-                .getValue("parts").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content)
+            assertEquals(
+                "Launch requested from Android.",
+                done.getValue("artifacts").jsonArray.single().jsonObject
+                    .getValue("parts").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content,
+            )
 
             val next = send("open-2").getValue("result").jsonObject.getValue("task").jsonObject.getValue("id").jsonPrimitive.content
             val nextPending = server.a2aPendingPhoneTasks.first().single()
@@ -254,8 +375,12 @@ class ConnectionServiceRoutesTest {
             db.publicationOutboxDao(), db.botBindingDao(), database = db, isRemoteRoutineAllowed = { allowed },
         )
         val routine = BotRoutineEntity(
-            routineId = "test-workflow", botId = "assistant-a", title = "Check the labels", goalPrompt = "Compare two labels",
-            stepsSummary = "Read label A\nCompare label B", runStepByStep = true,
+            routineId = "test-workflow",
+            botId = "assistant-a",
+            title = "Check the labels",
+            goalPrompt = "Compare two labels",
+            stepsSummary = "Read label A\nCompare label B",
+            runStepByStep = true,
         )
         db.botRoutineDao().upsert(routine)
         val server = WebServer(
@@ -298,8 +423,11 @@ class ConnectionServiceRoutesTest {
             assertEquals(-32001, phoneRpc(port, other.token, "GetTask", query, extension = true).errorCode())
             assertEquals(-32001, phoneRpc(port, other.token, "CancelTask", query, extension = true).errorCode())
             val running = phoneRpc(port, laptop.token, "GetTask", query, extension = true).getValue("result").jsonObject
-            assertEquals(root.runId, running.getValue("metadata").jsonObject.getValue(PHONE_TASK_EXTENSION).jsonObject
-                .getValue("runId").jsonPrimitive.content)
+            assertEquals(
+                root.runId,
+                running.getValue("metadata").jsonObject.getValue(PHONE_TASK_EXTENSION).jsonObject
+                    .getValue("runId").jsonPrimitive.content,
+            )
             phoneRpc(port, laptop.token, "CancelTask", query, extension = true).getValue("result")
             assertEquals(RoutineWorkflowStatus.STOPPING, db.routineWorkflowRunDao().get(root.runId)?.status)
             assertNull(repo.claimAndOpenRun(root.firstTaskId))
@@ -307,13 +435,17 @@ class ConnectionServiceRoutesTest {
             repo.transition(root.firstTaskId, BotTaskStatusMachine.Event.CANCEL_REQUEST)
             repo.transition(root.firstTaskId, BotTaskStatusMachine.Event.CANCEL_CONFIRM)
             assertTrue(repo.listStoppingRoutineWorkflows().isEmpty())
-            assertEquals("TASK_STATE_CANCELED",
-                phoneRpc(port, laptop.token, "GetTask", query, extension = true).getValue("result").jsonObject.taskState())
+            assertEquals(
+                "TASK_STATE_CANCELED",
+                phoneRpc(port, laptop.token, "GetTask", query, extension = true).getValue("result").jsonObject.taskState(),
+            )
 
             send("run-second").getValue("result")
             val second = server.a2aPendingPhoneTasks.first().single()
-            assertEquals(PhoneRoutineDecision.STARTED,
-                server.approveA2aWorkflowRun(second, requireNotNull(server.previewA2aWorkflowRun(second))) { true })
+            assertEquals(
+                PhoneRoutineDecision.STARTED,
+                server.approveA2aWorkflowRun(second, requireNotNull(server.previewA2aWorkflowRun(second))) { true },
+            )
             val secondRun = db.routineWorkflowRunDao().getAll().single { it.runId != root.runId }
             val step = requireNotNull(repo.getTask(secondRun.firstTaskId))
             assertTrue(repo.mayExecuteRoutineWorkflowTask(step))
@@ -382,8 +514,13 @@ class ConnectionServiceRoutesTest {
 
     private fun phoneRpc(port: Int, token: String, method: String, params: String, extension: Boolean = false): JsonObject {
         val response = request(
-            port, "/a2a", "POST", """{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}""",
-            token, a2aVersion = "1.0", extensions = PHONE_TASK_EXTENSION.takeIf { extension },
+            port,
+            "/a2a",
+            "POST",
+            """{"jsonrpc":"2.0","id":1,"method":"$method","params":$params}""",
+            token,
+            a2aVersion = "1.0",
+            extensions = PHONE_TASK_EXTENSION.takeIf { extension },
         )
         assertEquals(200, response.first)
         return AppJson.parseToJsonElement(response.second).jsonObject

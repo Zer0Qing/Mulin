@@ -4,16 +4,16 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtProvider
 import ai.onnxruntime.OrtSession
-import java.nio.FloatBuffer
-import java.util.EnumSet
-import java.util.concurrent.TimeUnit
+import ai.onnxruntime.providers.NNAPIFlags
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import ai.onnxruntime.providers.NNAPIFlags
+import java.nio.FloatBuffer
+import java.util.EnumSet
+import java.util.concurrent.TimeUnit
 
 internal enum class LocalTextBackend { CPU, NNAPI }
 
@@ -43,8 +43,7 @@ internal object LocalTextInference {
     private const val MAX_BENCHMARK_TOKENS = 32
     private val cacheSlots = (0 until 30).flatMap { layer -> listOf("$layer.key", "$layer.value") }
 
-    fun supportsNnapi(): Boolean =
-        OrtEnvironment.getAvailableProviders().contains(OrtProvider.NNAPI)
+    fun supportsNnapi(): Boolean = OrtEnvironment.getAvailableProviders().contains(OrtProvider.NNAPI)
 
     fun generate(
         files: LocalTextModelFiles,
@@ -96,16 +95,18 @@ internal object LocalTextInference {
                     }
                     if (generated.size < limit) token = cached.run(intArrayOf(token), offset++)
                 }
-                emit(LocalTextInferenceEvent.Finished(
-                    text.trim(),
-                    LocalTextTimings(
-                        modelLoadMs,
-                        firstTokenNs?.let { TimeUnit.NANOSECONDS.toMillis(it - startNs) },
-                        firstTokenNs?.let { TimeUnit.NANOSECONDS.toMillis(lastTokenNs - it) } ?: 0L,
-                        generated.size,
-                        generated.size == limit,
+                emit(
+                    LocalTextInferenceEvent.Finished(
+                        text.trim(),
+                        LocalTextTimings(
+                            modelLoadMs,
+                            firstTokenNs?.let { TimeUnit.NANOSECONDS.toMillis(it - startNs) },
+                            firstTokenNs?.let { TimeUnit.NANOSECONDS.toMillis(lastTokenNs - it) } ?: 0L,
+                            generated.size,
+                            generated.size == limit,
+                        ),
                     ),
-                ))
+                )
             }
         }
     }.flowOn(Dispatchers.Default)

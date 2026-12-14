@@ -3,6 +3,8 @@ package io.zer0.muse.tools.quicknote
 import android.content.Context
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.muse.R
+import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.quicknote.QuickNoteDao
 import io.zer0.muse.data.quicknote.QuickNoteEntity
 import kotlinx.serialization.SerialName
@@ -64,7 +66,7 @@ class QuickNoteStore(private val context: Context) {
      *
      * @return 记录 id
      */
-    fun add(title: String, content: String, tags: List<String>): String {
+    fun add(title: String, content: String, tags: List<String>): String = synchronized(fileLock) {
         val now = System.currentTimeMillis()
         val note = QuickNote(
             id = java.util.UUID.randomUUID().toString(),
@@ -75,15 +77,15 @@ class QuickNoteStore(private val context: Context) {
             createdAtMillis = now,
             updatedAtMillis = now,
         )
-        save(readAll().toMutableList().apply { add(note) })
-        return note.id
+        save(readAll(strict = true).toMutableList().apply { add(note) })
+        note.id
     }
 
     /** 更新指定记录。 */
-    fun update(id: String, title: String?, content: String?, tags: List<String>?): Boolean {
-        val all = readAll().toMutableList()
+    fun update(id: String, title: String?, content: String?, tags: List<String>?): Boolean = synchronized(fileLock) {
+        val all = readAll(strict = true).toMutableList()
         val idx = all.indexOfFirst { it.id == id }
-        if (idx < 0) return false
+        if (idx < 0) return@synchronized false
         val old = all[idx]
         all[idx] = old.copy(
             title = title ?: old.title,
@@ -92,25 +94,25 @@ class QuickNoteStore(private val context: Context) {
             updatedAtMillis = System.currentTimeMillis(),
         )
         save(all)
-        return true
+        true
     }
 
     /** 删除记录。 */
-    fun remove(id: String): Boolean {
-        val all = readAll().toMutableList()
+    fun remove(id: String): Boolean = synchronized(fileLock) {
+        val all = readAll(strict = true).toMutableList()
         val removed = all.removeIf { it.id == id }
         if (removed) save(all)
-        return removed
+        removed
     }
 
     /** 切换置顶状态。 */
-    fun setPinned(id: String, pinned: Boolean): Boolean {
-        val all = readAll().toMutableList()
+    fun setPinned(id: String, pinned: Boolean): Boolean = synchronized(fileLock) {
+        val all = readAll(strict = true).toMutableList()
         val idx = all.indexOfFirst { it.id == id }
-        if (idx < 0) return false
+        if (idx < 0) return@synchronized false
         all[idx] = all[idx].copy(pinned = pinned, updatedAtMillis = System.currentTimeMillis())
         save(all)
-        return true
+        true
     }
 
     /**
@@ -122,9 +124,7 @@ class QuickNoteStore(private val context: Context) {
      *  - 已迁移过的用户:标志为 true → 跳过
      *  - 新装用户:JSON 文件不存在,readAll() 返回 emptyList,空跑迁移后置 true
      *
-     * 幂等性:[QuickNoteDao.upsert] 用 OnConflictStrategy.REPLACE,即使重复调用
-     * 也以 id 为主键覆盖,不会产生重复记录。但为避免每次启动都遍历 JSON 文件,
-     * 仍由调用方用 SharedPreferences 标志保证只执行一次。
+     * 旧文件可能早于本机编辑、加密和删除，只补缺失的记录。
      *
      * 迁移完成后不删除 JSON 文件,作为本地备份保留(用户可手动清理)。
      *
@@ -132,41 +132,37 @@ class QuickNoteStore(private val context: Context) {
      * @return 迁移的记录数(0 表示无数据或文件不存在)
      */
     suspend fun migrateToRoom(dao: QuickNoteDao): Int {
-        val notes = readAll()
+        val notes = readAll(strict = true)
         if (notes.isEmpty()) {
             Logger.i(TAG, "migrateToRoom: JSON 文件无数据,跳过迁移")
             return 0
         }
-        var migrated = 0
-        notes.forEach { n ->
-            dao.upsert(
+        val migrated = dao.insertMissing(
+            notes.map { n ->
                 QuickNoteEntity(
                     id = n.id,
                     title = n.title,
                     content = n.content,
                     tags = n.tags,
                     pinned = n.pinned,
-                    // 旧 JSON 无回收站概念,迁移后全部为正常记录
-                    deleted = false,
-                    deletedAt = 0,
                     createdAt = n.createdAtMillis,
                     updatedAt = n.updatedAtMillis,
-                ),
-            )
-            migrated++
-        }
+                )
+            },
+        ).count { it != -1L }
         Logger.i(TAG, "migrateToRoom: 成功迁移 $migrated 条快速记录到 Room")
         return migrated
     }
 
-    private fun readAll(): List<QuickNote> {
-        return try {
-            if (!file.exists()) return emptyList()
+    private fun readAll(strict: Boolean = false): List<QuickNote> = synchronized(fileLock) {
+        try {
+            if (!file.exists()) return@synchronized emptyList()
             AppJson.decodeFromString(ListSerializer(QuickNote.serializer()), file.readText())
         } catch (e: Exception) {
-            backupCorruptFile()
-            lastError = "快速记录文件损坏，已备份原文件并重建"
-            Logger.e(TAG, "读取快速记录失败，已备份坏文件: ${e.message}", e)
+            if (lastError == null) backupCorruptFile()
+            lastError = context.getString(R.string.notes_legacy_file_error)
+            Logger.e(TAG, "读取快速记录失败，保留原文件")
+            if (strict) throw e
             emptyList()
         }
     }
@@ -175,23 +171,19 @@ class QuickNoteStore(private val context: Context) {
     private fun backupCorruptFile() {
         runCatching {
             if (file.exists()) {
-                val backup = java.io.File(file.parentFile, "${file.name}.bak-${System.currentTimeMillis()}")
-                file.copyTo(backup, overwrite = true)
-                Logger.w(TAG, "损坏文件已备份到 ${backup.absolutePath}")
+                val backup = java.io.File(file.parentFile, "${file.name}.bak-${file.lastModified()}-${file.length()}")
+                if (!backup.exists()) file.copyTo(backup)
+                Logger.w(TAG, "损坏的旧版记录已保留副本")
             }
         }.onFailure { Logger.w(TAG, "备份损坏文件失败: ${it.message}") }
     }
 
     private fun save(list: List<QuickNote>) {
-        try {
-            file.parentFile?.mkdirs()
-            file.writeText(AppJson.encodeToString(ListSerializer(QuickNote.serializer()), list))
-        } catch (e: Exception) {
-            Logger.w(TAG, "保存快速记录失败: ${e.message}")
-        }
+        AtomicFileStore.writeText(file, AppJson.encodeToString(ListSerializer(QuickNote.serializer()), list))
     }
 
     companion object {
+        private val fileLock = Any()
         private const val TAG = "QuickNoteStore"
     }
 }

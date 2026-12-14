@@ -67,18 +67,17 @@ interface AssistantDao {
         toolIds: String,
     ): Int
 
-    @Query("UPDATE assistants SET systemPrompt = :replacement WHERE id = 'default' AND systemPrompt = :expected")
-    suspend fun replaceDefaultPrompt(expected: String, replacement: String): Int
+    @Query(
+        """UPDATE assistants SET systemPrompt = :replacement WHERE id = 'default'
+           AND createdAt = :expectedCreatedAt AND systemPrompt = :expectedPrompt""",
+    )
+    suspend fun replaceDefaultPrompt(expectedCreatedAt: Long, expectedPrompt: String, replacement: String): Int
 
     @Query(
         """UPDATE assistants SET name = :replacement WHERE id = 'default'
            AND name = :expectedName AND createdAt = :expectedCreatedAt""",
     )
-    suspend fun renameUneditedDefault(
-        expectedName: String,
-        expectedCreatedAt: Long,
-        replacement: String,
-    ): Int
+    suspend fun renameUneditedDefault(expectedName: String, expectedCreatedAt: Long, replacement: String): Int
 
     @Query("SELECT COUNT(*) FROM assistants")
     suspend fun count(): Int

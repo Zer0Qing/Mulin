@@ -2,6 +2,7 @@ package io.zer0.muse.proactive
 
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.proactive.BacklogPublishResult
+import io.zer0.muse.data.proactive.ClaimedBacklog
 import io.zer0.muse.data.proactive.ProactiveBacklogPublisher
 import io.zer0.muse.data.proactive.ProactiveBacklogRepository
 import io.zer0.muse.data.proactive.ProactiveTimingEngine
@@ -79,9 +80,11 @@ class ProactiveBacklogDispatcher(
         val sessionId = claim.dispatch.sessionId.takeIf { it.isNotBlank() }
             ?: loader.resolveSession(assistant)
             ?: return fail(claim, now, "没有可用会话")
-        val memory = loader.selectMemory(assistant, sessionId)
-        if (!loader.canUseThought(thought, memory)) return fail(claim, now, "牵挂来源已失效或记忆已暂停")
         val scopedClaim = backlog.bindClaimedSession(claim, sessionId, now) ?: return BacklogDispatchOutcome.ClaimLost
+        val access = runtime.proactiveSessionAccess(sessionId)
+        if (access != ProactiveSessionAccess.ALLOWED) return blockPublication(scopedClaim, now, access)
+        val memory = loader.selectMemory(assistant, sessionId)
+        if (!loader.canUseThought(thought, memory)) return fail(scopedClaim, now, "牵挂来源已失效或记忆已暂停")
         val context = loader.loadSessionContext(sessionId, assistant.id)
         if (context.lastUserMessageAt > 0L &&
             now - context.lastUserMessageAt < ProactiveTimingEngine.USER_ACTIVE_WINDOW_MS
@@ -94,63 +97,106 @@ class ProactiveBacklogDispatcher(
             ?.let { (now - it).coerceAtLeast(0L) / 60_000L }
         val minutesSinceProactive = lastOutcome?.let { (now - it.sentAt).coerceAtLeast(0L) / 60_000L }
         val localeTag = java.util.Locale.getDefault().toLanguageTag().ifBlank { "zh-CN" }
-        val generated = withTimeoutOrNull(COMPOSE_TIMEOUT_MS) {
-            GenerationGate.withPermit {
-                composer.compose(
-                    input = ProactiveComposer.Input(
-                        assistant = assistant,
-                        sessionId = sessionId,
-                        memorySpaceId = memory.spaceId,
-                        memoryAuthorized = { loader.isMemoryCurrent(memory) },
-                        candidates = listOf(thought),
-                        recentMessages = context.recentMessages,
-                        recentProactiveMessages = context.recentProactiveTexts,
-                        now = now,
-                        minutesSinceLastChat = minutesSinceChat,
-                        minutesSinceLastProactive = minutesSinceProactive,
-                        intensity = intensity,
-                        locale = localeTag,
-                    ),
-                    model = route?.second,
-                    providerConfig = route?.first,
-                    temperature = config.temperature,
-                )
+        val delivery = io.zer0.common.resultOf {
+            composer.withDelivery(assistant.id) { defaults, rules ->
+                ProactiveDeliveryPlan.resolve(defaults, rules, listOf(thought))
             }
-        } ?: io.zer0.muse.proactive.ProactiveReplyParser.Result.Failed("生成超时")
+        }.onError { _, cause ->
+            io.zer0.common.Logger.w("ProactiveBacklog", "Could not read proactive delivery settings", cause)
+        }.getOrNull() ?: return retry(scopedClaim, now, "无法读取送达设置")
+        val generated = try {
+            withTimeoutOrNull(COMPOSE_TIMEOUT_MS) {
+                GenerationGate.withPermit {
+                    runtime.requireProactiveSession(sessionId)
+                    composer.compose(
+                        input = ProactiveComposer.Input(
+                            assistant = assistant,
+                            sessionId = sessionId,
+                            memorySpaceId = memory.spaceId,
+                            memoryAuthorized = { loader.isMemoryCurrent(memory) },
+                            candidates = listOf(thought),
+                            deliveryRule = delivery.rule,
+                            recentMessages = context.recentMessages,
+                            recentProactiveMessages = context.recentProactiveTexts,
+                            now = now,
+                            minutesSinceLastChat = minutesSinceChat,
+                            minutesSinceLastProactive = minutesSinceProactive,
+                            intensity = intensity,
+                            locale = localeTag,
+                        ),
+                        model = route?.second,
+                        providerConfig = route?.first,
+                        temperature = config.temperature,
+                    )
+                }
+            } ?: ProactiveReplyParser.Result.Failed("生成超时")
+        } catch (blocked: ProactiveSessionPublicationBlocked) {
+            return blockPublication(scopedClaim, nowProvider(), blocked.access)
+        }
 
         if (!isEnabled()) return retry(scopedClaim, now, "主动发送已关闭")
         val currentConfig = runtime.settings.proactiveMessageConfigFlow.first()
         val finishedAt = nowProvider()
-        val quietUntil = safeWindowStart(finishedAt, currentConfig.allowedHourStart, currentConfig.allowedHourEnd, currentConfig.allDayAllowed)
+        val quietUntil =
+            safeWindowStart(finishedAt, currentConfig.allowedHourStart, currentConfig.allowedHourEnd, currentConfig.allDayAllowed)
         if (quietUntil > finishedAt) return retry(scopedClaim, finishedAt, "已进入免打扰时段", quietUntil)
         if ((memory.ticket != null && !loader.isMemoryCurrent(memory)) || !loader.canUseThought(thought, memory)) {
             return fail(scopedClaim, now, "生成期间牵挂来源已失效")
         }
-        return when (generated) {
-            is ProactiveReplyParser.Result.Failed -> retry(scopedClaim, now, generated.reason)
-            is ProactiveReplyParser.Result.Skip -> retry(scopedClaim, now, "模型跳过: ${generated.reason}")
-            is ProactiveReplyParser.Result.Message -> when (publisher.publish(scopedClaim, generated.content, assistant.name, now) {
-                (memory.ticket == null || loader.isMemoryCurrent(memory)) && loader.canUseThought(thought, memory)
-            }) {
-                is BacklogPublishResult.Published -> {
-                    runCatching {
-                        onCuePublished?.invoke(
-                            assistant.id,
-                            sessionId,
-                            thought.seed.ifBlank { assistant.name }.take(40),
-                            generated.content,
-                        )
-                    }.onFailure { err ->
-                        io.zer0.common.Logger.w("ProactiveBacklog", "写入流内主动简报卡失败: ${err.message}")
-                    }
-                    BacklogDispatchOutcome.Sent
+        val message = when (generated) {
+            is ProactiveReplyParser.Result.Message -> generated
+            is ProactiveReplyParser.Result.Failed -> return retry(scopedClaim, now, generated.reason)
+            is ProactiveReplyParser.Result.Skip -> return retry(scopedClaim, now, "模型跳过: ${generated.reason}")
+        }
+        if (!delivery.accepts(message.thoughtId?.trim())) {
+            return retry(scopedClaim, now, "生成结果未使用对应牵挂")
+        }
+        val result = try {
+            runtime.requireProactiveSession(sessionId)
+            composer.withDelivery(assistant.id) { defaults, rules ->
+                if (ProactiveDeliveryPlan.resolve(defaults, rules, listOf(thought)) != delivery) {
+                    return@withDelivery null
                 }
-                BacklogPublishResult.ClaimLost -> BacklogDispatchOutcome.ClaimLost
-                BacklogPublishResult.BudgetUnavailable -> retry(scopedClaim, now, "并发额度已用完", nextLocalMidnight(now))
-                BacklogPublishResult.TargetUnavailable -> fail(scopedClaim, now, "牵挂或会话已不可用")
+                publisher.publish(
+                    scopedClaim, message.content, assistant.name, now,
+                    channel = delivery.channel,
+                    notifications = delivery.defaults.notifications,
+                ) {
+                    runtime.requireProactiveSession(sessionId)
+                    runtime.canPublish() && runtime.assistants.getById(assistant.id)?.enabled == true &&
+                        (memory.ticket == null || loader.isMemoryCurrent(memory)) &&
+                        loader.canUseThought(thought, memory)
+                }
+            } ?: return retry(scopedClaim, now, "送达设置已更改")
+        } catch (blocked: ProactiveSessionPublicationBlocked) {
+            return blockPublication(scopedClaim, nowProvider(), blocked.access)
+        }
+        return when (result) {
+            is BacklogPublishResult.Published -> {
+                runCatching {
+                    if (delivery.channel != io.zer0.muse.data.assistant.ProactiveDeliveryChannel.INBOX) onCuePublished?.invoke(
+                        assistant.id,
+                        sessionId,
+                        thought.seed.ifBlank { assistant.name }.take(40),
+                        message.content,
+                    )
+                }.onFailure { err ->
+                    io.zer0.common.Logger.w("ProactiveBacklog", "写入流内主动简报卡失败: ${err.message}")
+                }
+                BacklogDispatchOutcome.Sent
             }
+            BacklogPublishResult.ClaimLost -> BacklogDispatchOutcome.ClaimLost
+            BacklogPublishResult.BudgetUnavailable -> retry(scopedClaim, now, "并发额度已用完", nextLocalMidnight(now))
+            BacklogPublishResult.TargetUnavailable -> fail(scopedClaim, now, "牵挂或会话已不可用")
         }
     }
+
+    private suspend fun blockPublication(claim: ClaimedBacklog, now: Long, access: ProactiveSessionAccess): BacklogDispatchOutcome =
+        if (access == ProactiveSessionAccess.UNAVAILABLE) {
+            retry(claim, now, access.detail)
+        } else {
+            fail(claim, now, access.detail)
+        }
 
     suspend fun recoverExpiredClaims(now: Long = nowProvider()): Int = backlog.releaseExpiredClaims(now)
 
@@ -170,12 +216,7 @@ class ProactiveBacklogDispatcher(
         return workEnabled && runtime.settings.proactiveMessageConfigFlow.first().enabled
     }
 
-    private suspend fun retry(
-        claim: io.zer0.muse.data.proactive.ClaimedBacklog,
-        now: Long,
-        reason: String,
-        allowedAt: Long = 0L,
-    ): BacklogDispatchOutcome {
+    private suspend fun retry(claim: ClaimedBacklog, now: Long, reason: String, allowedAt: Long = 0L): BacklogDispatchOutcome {
         val nextAttempt = claim.dispatch.attemptCount + 1
         if (nextAttempt >= MAX_BACKLOG_ATTEMPTS) {
             return fail(claim, now, "$reason (已达重试图上限)")
@@ -195,7 +236,7 @@ class ProactiveBacklogDispatcher(
         const val MAX_BACKLOG_ATTEMPTS = 3
     }
 
-    private suspend fun fail(claim: io.zer0.muse.data.proactive.ClaimedBacklog, now: Long, reason: String): BacklogDispatchOutcome =
+    private suspend fun fail(claim: ClaimedBacklog, now: Long, reason: String): BacklogDispatchOutcome =
         if (backlog.fail(claim, now, reason) == 1) {
             BacklogDispatchOutcome.Failed(reason)
         } else {

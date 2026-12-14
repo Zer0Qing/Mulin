@@ -11,11 +11,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.data.session.SessionEntity
@@ -95,7 +95,10 @@ class DrawerConversationActionsTest {
                     folders = emptyList(),
                     pinnedIds = listOf("older", session.id, "newer"),
                     actions = actions(
-                        reorder = { reorders += it; true },
+                        reorder = {
+                            reorders += it
+                            true
+                        },
                         edit = { operation, id ->
                             edits += operation to id
                             edits.size > 1
@@ -123,8 +126,7 @@ class DrawerConversationActionsTest {
         }
     }
 
-    private fun openMenu(title: String) =
-        compose.onNodeWithText(title).performTouchInput { longClick() }
+    private fun openMenu(title: String) = compose.onNodeWithText(title).performTouchInput { longClick() }
 
     private fun actions(
         rename: suspend (String, String) -> Boolean = { _, _ -> true },

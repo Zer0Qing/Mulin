@@ -12,6 +12,7 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import io.zer0.common.AppJson
 import io.zer0.memory.fact.FactDb
 import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactEntity
@@ -22,13 +23,12 @@ import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.SecureKeyStore
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
-import io.zer0.common.AppJson
-import io.zer0.muse.data.knowledge.KnowledgeDocEntity
-import io.zer0.muse.data.assistant.AssistantRoleRevision
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.AssistantRoleRevision
 import io.zer0.muse.data.assistant.roleProfile
+import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.data.knowledge.KnowledgeDocEntity
 import io.zer0.muse.data.knowledge.KnowledgeStudyTopicEntity
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MessageImageStore
@@ -98,6 +98,255 @@ class BackupNdJsonRecoveryIntegrationTest {
         tempDir.deleteRecursively()
         File(context.filesDir, "restore-journal.json").delete()
         File(context.filesDir, "restore-staging").deleteRecursively()
+    }
+
+    @Test
+    fun scopedArchiveCannotOverwriteAndRestoresOnlySelectedNotes() = runBlocking {
+        val existing = SessionEntity("live-session", "Existing", 1, 1)
+        museDb.sessionDao().insert(existing)
+        val notes = listOf(
+            io.zer0.muse.data.quicknote.QuickNoteEntity("one", "One", "text", emptyList()),
+            io.zer0.muse.data.quicknote.QuickNoteEntity("two", "Two", "text", emptyList(), reminderAt = 123L),
+        )
+        val noteLines = notes.map { dataLine("quickNote", io.zer0.muse.data.quicknote.QuickNoteEntity.serializer(), it) }
+        val chat = SessionEntity("incoming-session", "Incoming", 1, 1)
+        val archive = scopedArchive(sessions = 1, notes = 2, data = noteLines + dataLine("session", SessionEntity.serializer(), chat))
+        val service = newService(mockk(), mockk(relaxed = true))
+        assertTrue(runCatching {
+            service.prepareImport(context, Uri.fromFile(archive), null).use { unsafe ->
+                service.importPrepared(context, unsafe, BackupImportMode.OVERWRITE)
+            }
+        }.isFailure)
+        service.prepareImport(context, Uri.fromFile(archive), null).use { prepared ->
+            assertTrue(prepared.preview.selectiveOnly)
+            val differences = service.inspectSelectiveRestore(prepared)
+            val selection = SelectiveRestore(differences.filterKeys { it == SelectiveBackupCategory.NOTES })
+            assertEquals(0 to 0, service.importPrepared(context, prepared, BackupRestoreChoice(BackupImportMode.MERGE, selection)))
+            assertEquals(2, service.lastImportSummary?.quickNotes)
+        }
+        assertEquals(existing, museDb.sessionDao().getById(existing.id))
+        assertEquals(null, museDb.sessionDao().getById(selectiveRestoreId("session", chat.id)))
+        assertEquals(0L, museDb.quickNoteDao().getById(selectiveRestoreId("note", "two"))?.reminderAt)
+        service.prepareImport(context, Uri.fromFile(archive), null).use { prepared ->
+            val diff = service.inspectSelectiveRestore(prepared).getValue(SelectiveBackupCategory.NOTES)
+            assertEquals(0, diff.additions)
+            assertEquals(2, diff.conflicts)
+        }
+    }
+
+    @Test
+    fun scopedRestoreRechecksConflictsAndDoesNotWriteWhenPreviewIsStale() = runBlocking {
+        val note = io.zer0.muse.data.quicknote.QuickNoteEntity("incoming", "Incoming", "text", emptyList())
+        val archive = scopedArchive(
+            sessions = 0,
+            notes = 1,
+            data = listOf(dataLine("quickNote", io.zer0.muse.data.quicknote.QuickNoteEntity.serializer(), note)),
+        )
+        val service = newService(mockk(), mockk(relaxed = true))
+        service.prepareImport(context, Uri.fromFile(archive), null).use { prepared ->
+            val selection = SelectiveRestore(service.inspectSelectiveRestore(prepared))
+            val local = note.copy(content = "edited locally")
+            museDb.quickNoteDao().upsert(local)
+            val error = runCatching {
+                service.importPrepared(context, prepared, BackupRestoreChoice(BackupImportMode.MERGE, selection))
+            }.exceptionOrNull()
+            assertTrue(error is BackupRestoreChanged)
+            assertEquals(local, museDb.quickNoteDao().getById(note.id))
+            assertEquals(null, museDb.quickNoteDao().getById(selectiveRestoreId("note", note.id)))
+        }
+    }
+
+    @Test
+    fun scopedRestoreCanKeepBothSameNameNotesWithoutRepeatingTheCopy() = runBlocking {
+        val note = io.zer0.muse.data.quicknote.QuickNoteEntity("archived", "Same name", "backup", emptyList())
+        val local = note.copy(id = "local", content = "on device")
+        museDb.quickNoteDao().upsert(local)
+        val archive = scopedArchive(
+            sessions = 0,
+            notes = 1,
+            data = listOf(dataLine("quickNote", io.zer0.muse.data.quicknote.QuickNoteEntity.serializer(), note)),
+        )
+        val service = newService(mockk(), mockk(relaxed = true))
+        service.prepareImport(context, Uri.fromFile(archive), null).use { prepared ->
+            val diff = service.inspectSelectiveRestore(prepared)
+            assertEquals(1, diff.getValue(SelectiveBackupCategory.NOTES).copyable)
+            assertEquals(0, diff.getValue(SelectiveBackupCategory.NOTES).additions)
+            service.importPrepared(context, prepared, BackupRestoreChoice(BackupImportMode.MERGE, SelectiveRestore(diff, keepBoth = true)))
+        }
+        assertEquals(local, museDb.quickNoteDao().getById(local.id))
+        assertEquals("backup", museDb.quickNoteDao().getById(selectiveRestoreId("note", note.id))?.content)
+        service.prepareImport(context, Uri.fromFile(archive), null).use { prepared ->
+            val diff = service.inspectSelectiveRestore(prepared).getValue(SelectiveBackupCategory.NOTES)
+            assertEquals(0, diff.copyable)
+            assertEquals(0, diff.additions)
+        }
+    }
+
+    @Test
+    fun scopedManifestRejectsSettingsRecordsEvenWithValidDigest() = runBlocking {
+        val archive = scopedArchive(
+            sessions = 0,
+            notes = 1,
+            data = listOf("""{"type":"settings","data":{"example":"forbidden"}}"""),
+        )
+        val service = newService(mockk(), mockk(relaxed = true))
+        assertTrue(runCatching {
+            service.prepareImport(context, Uri.fromFile(archive), null).close()
+        }.isFailure)
+    }
+
+    @Test
+    fun scopedProfileReplacementKeepsLocalPermissionsAndUnselectedNotes() = runBlocking {
+        val local = io.zer0.muse.data.assistant.AssistantEntity(
+            "local-assistant", "Assistant", providerId = "local-provider", toolIdsJson = "[\"tool\"]",
+        )
+        museDb.assistantDao().upsert(local)
+        val incoming = local.copy(
+            id = "archived-assistant", summary = "Restored description",
+            providerId = "other-provider", toolIdsJson = "[\"untrusted-tool\"]",
+        )
+        val note = io.zer0.muse.data.quicknote.QuickNoteEntity("incoming", "Incoming", "text", emptyList())
+        val archive = scopedArchive(
+            sessions = 0, notes = 1, version = SCOPED_CONTENT_BACKUP_VERSION, assistants = 1,
+            data = listOf(
+                dataLine("assistant", io.zer0.muse.data.assistant.AssistantEntity.serializer(), incoming),
+                dataLine("quickNote", io.zer0.muse.data.quicknote.QuickNoteEntity.serializer(), note),
+            ),
+        )
+        val service = newService(mockk(), mockk(relaxed = true))
+        service.prepareImport(context, Uri.fromFile(archive), null).use { prepared ->
+            val selection = service.inspectSelectiveRestore(prepared).filterKeys { it == SelectiveBackupCategory.ASSISTANTS }
+            assertEquals(1, selection.getValue(SelectiveBackupCategory.ASSISTANTS).replaceable)
+            service.importPrepared(
+                context, prepared, BackupRestoreChoice(BackupImportMode.MERGE, SelectiveRestore(selection, useBackup = true)),
+            )
+        }
+        val restored = museDb.assistantDao().getById(local.id)
+        assertEquals("Restored description", restored?.summary)
+        assertEquals(local.toolIdsJson, restored?.toolIdsJson)
+        assertEquals(local.providerId, restored?.providerId)
+        assertEquals(null, museDb.quickNoteDao().getById(selectiveRestoreId("note", note.id)))
+    }
+
+    private fun scopedArchive(
+        sessions: Int,
+        notes: Int,
+        data: List<String>,
+        version: Int = SELECTIVE_BACKUP_VERSION,
+        assistants: Int = 0,
+    ): File {
+        val header = buildJsonObject {
+            put("type", "meta")
+            put("version", version)
+            portableRequiredCounts(version).forEach { key ->
+                put(key, when (key) {
+                    "sessions" -> sessions
+                    "quickNotes" -> notes
+                    "assistants" -> assistants
+                    else -> 0
+                })
+            }
+        }.toString()
+        val lines = listOf(header) + data
+        val digest = BackupRecordDigest()
+        lines.forEach { digest.add(it) }
+        val trailer = buildJsonObject {
+            put("type", PORTABLE_TRAILER)
+            put("sha256", digest.finish())
+        }.toString()
+        return File(tempDir, "scoped.json").apply { writeText((lines + trailer).joinToString("\n")) }
+    }
+
+    @Test
+    fun localPasswordPreviewKeepsBoundarySpaces() = runBlocking {
+        val password = " padded "
+        val source = SessionEntity("incoming", "fixture", 1, 1)
+        val raw = metaLine(1, 0) + "\n" + dataLine("session", SessionEntity.serializer(), source)
+        val archive = File(tempDir, "padded.menc")
+        archive.writeBytes(BackupCrypto.encrypt(raw.encodeToByteArray(), password))
+        val service = newService(mockk(), mockk(relaxed = true))
+        service.prepareImport(context, Uri.fromFile(archive), password).use { preview ->
+            assertEquals(1, preview.preview.counts.sessions)
+        }
+    }
+
+    @Test
+    fun cloudStatusSeparatesAccessRequiredUnknownAndEmpty() = runBlocking {
+        val config = CloudBackupConfig(type = "webdav", webdavUsername = "fixture", webdavUrl = "fixture")
+        val cloud = mockk<CloudBackupService>()
+        val publication = mockk<DeviceBackupPublication>()
+        every { cloud.deviceBackupPublication(config) } returns publication
+        coEvery { cloud.hasBackup(config) } returns false
+        val service = newService(mockk(), mockk(relaxed = true), cloud)
+        coEvery { publication.readHead() } returns BackupHeadRead.Absent
+        assertEquals(BackupService.CloudStatus.EMPTY, service.cloudStatus(config))
+        coEvery { publication.readHead() } returns BackupHeadRead.Unavailable
+        assertTrue(runCatching { service.cloudStatus(config) }.isFailure)
+        coEvery { publication.readHead() } returns BackupHeadRead.Stored(byteArrayOf(1), BackupObjectRevision.Stored("\"rev\""))
+        assertEquals(BackupService.CloudStatus.DEVICE_ACCESS_REQUIRED, service.cloudStatus(config))
+    }
+
+    @Test
+    fun legacyFactsRestoreAnAccessibleSpaceWithoutReassigningTheirId() = runBlocking {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        coEvery { settings.exportSettingsSnapshot() } returns emptyMap()
+        everyCloudConfig(settings)
+        val service = newService(settings, mockk(relaxed = true))
+        val header = buildJsonObject {
+            put("type", "meta")
+            put("version", 4)
+            portableRequiredCounts(4).forEach { put(it, 0) }
+            put("facts", 1)
+        }.toString()
+        val fact = FactEntity(fact = "content", createdAt = "2026-01-01T00:00:00", spaceId = "older")
+        invokeNdJsonRecovery(service, sequenceOf(header, dataLine("fact", FactEntity.serializer(), fact)))
+        assertEquals("older", factDb.memorySpaceDao().getById("older")?.id)
+        assertEquals("older", factDb.factDao().getAll().single().spaceId)
+    }
+
+    @Test
+    fun rollbackRemovesNewPinnedFileWhenLaterStoreFails() = runBlocking {
+        val (session, _) = seedOldState()
+        val pin = File(context.filesDir, "pinned_memory/pinned.md")
+        pin.delete()
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        coEvery { settings.exportSettingsSnapshot() } returns emptyMap()
+        everyCloudConfig(settings)
+        val service = newService(settings, mockk(relaxed = true))
+        val failure = runCatching {
+            invokeNdJsonRecovery(
+                service,
+                sequenceOf(
+                    metaLine(1, 0, fileStores = 2),
+                    dataLine("session", SessionEntity.serializer(), session.copy(id = "incoming")),
+                    fileStoreLine("pinned_memory/pinned.md", "incoming pin"),
+                    fileStoreLine(io.zer0.muse.quicktask.QuickTaskStore.BACKUP_RECORD, "invalid"),
+                ),
+            )
+        }
+        assertTrue(failure.isFailure)
+        assertFalse(pin.exists())
+        assertEquals(session.title, museDb.sessionDao().getById(session.id)?.title)
+        assertFalse(File(context.filesDir, "restore-journal.json").exists())
+    }
+
+    @Test
+    fun staleCloudTargetCannotStartDownloadOrUpload() = runBlocking {
+        val settings = mockk<SettingsRepository>()
+        val target = CloudBackupConfig(type = "webdav", webdavUsername = "fixture", webdavUrl = "fixture")
+        every { settings.cloudBackupConfigFlow } returns flowOf(target.copy(webdavPath = "/new"))
+        val cloud = mockk<CloudBackupService>()
+        val service = newService(settings, mockk(relaxed = true), cloud)
+        assertEquals(BackupService.CloudBackupOutcome.WRITE_FAILED, service.exportToCloud(expected = target))
+        assertTrue(runCatching { service.prepareCloudImport("same.json", target) }.isFailure)
+        coVerify(exactly = 0) { cloud.downloadBackupTo(any(), any(), any()) }
+        val name = "muse-backup-same.json"
+        assertFalse(service.deleteCloudArchive(target, name))
+        coVerify(exactly = 0) { cloud.deleteBackup(any(), any()) }
+        every { settings.cloudBackupConfigFlow } returns flowOf(target.copy(lastSyncAt = 1))
+        coEvery { cloud.deleteBackup(target, name) } returns true
+        assertTrue(service.deleteCloudArchive(target, name))
+        coVerify(exactly = 1) { cloud.deleteBackup(target, name) }
     }
 
     @Test
@@ -340,11 +589,14 @@ class BackupNdJsonRecoveryIntegrationTest {
                 put("exportedAt", 1L)
                 put("sessions", buildJsonArray {})
                 put("messages", buildJsonArray {})
-                put("settingsSnapshot", buildJsonObject {
-                    put("providers_json", """[{"id":"fixture","displayName":"Fixture","type":"OPENAI"}]""")
-                    put("active_provider_id", "fixture")
-                    put("selected_model_id", "fixture-beta")
-                })
+                put(
+                    "settingsSnapshot",
+                    buildJsonObject {
+                        put("providers_json", """[{"id":"fixture","displayName":"Fixture","type":"OPENAI"}]""")
+                        put("active_provider_id", "fixture")
+                        put("selected_model_id", "fixture-beta")
+                    },
+                )
             }.toString(),
         )
         return Uri.fromFile(file)
@@ -641,12 +893,15 @@ class BackupNdJsonRecoveryIntegrationTest {
             put("assistants", 1)
             put("assistantRoleRevisions", 1)
         }.toString()
-        invokeNdJsonRecovery(service, sequenceOf(
-            meta,
-            dataLine("session", SessionEntity.serializer(), oldSession),
-            dataLine("assistant", AssistantEntity.serializer(), assistant),
-            dataLine("assistantRoleRevision", AssistantRoleRevision.serializer(), revision),
-        ))
+        invokeNdJsonRecovery(
+            service,
+            sequenceOf(
+                meta,
+                dataLine("session", SessionEntity.serializer(), oldSession),
+                dataLine("assistant", AssistantEntity.serializer(), assistant),
+                dataLine("assistantRoleRevision", AssistantRoleRevision.serializer(), revision),
+            ),
+        )
         assertEquals(listOf(revision), museDb.assistantRoleRevisionDao().getAll())
         assertEquals("New name", museDb.assistantDao().getById(assistant.id)?.name)
     }
@@ -670,12 +925,15 @@ class BackupNdJsonRecoveryIntegrationTest {
             put("knowledgeDocs", 1)
             put("knowledgeStudyTopics", 1)
         }.toString()
-        invokeNdJsonRecovery(service, sequenceOf(
-            meta,
-            dataLine("session", SessionEntity.serializer(), oldSession),
-            dataLine("knowledgeDoc", KnowledgeDocEntity.serializer(), KnowledgeDocEntity("imported", "Imported source")),
-            dataLine("knowledgeStudyTopic", KnowledgeStudyTopicEntity.serializer(), incoming),
-        ))
+        invokeNdJsonRecovery(
+            service,
+            sequenceOf(
+                meta,
+                dataLine("session", SessionEntity.serializer(), oldSession),
+                dataLine("knowledgeDoc", KnowledgeDocEntity.serializer(), KnowledgeDocEntity("imported", "Imported source")),
+                dataLine("knowledgeStudyTopic", KnowledgeStudyTopicEntity.serializer(), incoming),
+            ),
+        )
         assertEquals(listOf(incoming), museDb.knowledgeStudyTopicDao().getAll())
         assertEquals("Imported source", museDb.knowledgeDocDao().getById("imported")?.title)
     }

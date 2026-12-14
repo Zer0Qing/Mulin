@@ -1,5 +1,6 @@
 package io.zer0.muse.rag
 
+import io.zer0.muse.knowledge.retrieval.allowsAssistantLookup
 import androidx.room.withTransaction
 import io.zer0.ai.core.RagCitation
 import io.zer0.common.AppJson
@@ -102,8 +103,9 @@ class RagService(
     private val indexFile: File? = null,
     /** Cache directory used to stage a full source before replacing its current index. */
     private val reindexStagingDirectory: File? = null,
-    private val knowledgeDb: io.zer0.muse.data.session.MuseDb? = null,
+    internal val knowledgeDb: io.zer0.muse.data.session.MuseDb? = null,
     private val originalDocumentSource: (suspend (KnowledgeDocEntity, RagConfig) -> Flow<String>?)? = null,
+    private val importSourceDirectory: File? = null,
 ) {
     /**
      * 当前实际生效的 embedding 后端(含静默降级原因)。
@@ -114,10 +116,10 @@ class RagService(
     val activeEmbeddingBackend: StateFlow<EmbeddingService.BackendState?> = embeddingService.activeBackend
 
     private val json = AppJson
-    private val embedBatchSize = 50
     private val vectorIndexRebuildMarkerFile: File? = indexFile?.let { File(it.absolutePath + ".rebuild_required") }
     private val documentReplacementMutex = Mutex()
     private val vectorFileMutex = Mutex()
+
     @Volatile private var publishingDocumentIndex = false
 
     private fun persistVectorIndexRebuildMarker(reason: String) {
@@ -778,59 +780,6 @@ class RagService(
         invalidateTitlesCache()
     }
 
-    private fun createReindexChunker(config: RagConfig) = TextChunker(
-        targetSize = config.chunkSize,
-        overlap = config.chunkOverlap,
-        markdownAware = config.markdownAware,
-        chunkByToken = config.chunkByToken,
-    )
-
-    private suspend fun forEachStreamedChunkBatch(
-        textPieces: Flow<String>,
-        ragConfig: RagConfig,
-        chunker: TextChunker,
-        windowChars: Int,
-        consume: suspend (List<TextChunker.Chunk>) -> Unit,
-    ) {
-        val window = windowChars.coerceAtLeast(1024)
-        val buffer = StringBuilder()
-        val pending = ArrayList<TextChunker.Chunk>(embedBatchSize)
-        var nextIndex = 0
-
-        suspend fun drain(flush: Boolean) {
-            while (buffer.isNotEmpty() && (flush || buffer.length >= window)) {
-                val limit = minOf(buffer.length, window)
-                val para = buffer.lastIndexOf("\n\n", limit - 1)
-                val line = buffer.lastIndexOf("\n", limit - 1)
-                val boundary = when {
-                    para >= limit / 2 -> minOf(para + 2, buffer.length)
-                    line >= limit / 2 -> line + 1
-                    Character.isHighSurrogate(buffer[limit - 1]) && limit > 1 -> limit - 1
-                    else -> limit
-                }
-                val part = buffer.substring(0, boundary)
-                buffer.delete(0, boundary)
-                if (part.isBlank()) continue
-                for (chunk in chunker.split(part)) {
-                    for (piece in splitOversizedPlainChunk(chunk, ragConfig.chunkSize, ragConfig.chunkOverlap)) {
-                        pending.add(piece.copy(index = nextIndex++))
-                        if (pending.size == embedBatchSize) {
-                            consume(pending.toList())
-                            pending.clear()
-                        }
-                    }
-                }
-            }
-        }
-
-        textPieces.collect { piece ->
-            buffer.append(piece)
-            drain(flush = false)
-        }
-        drain(flush = true)
-        if (pending.isNotEmpty()) consume(pending.toList())
-    }
-
     /**
      * v2.x: 流式索引文档 — 分块/embedding/存储全程流式,内存占用 O(窗口) 而非 O(全文)。
      *
@@ -1062,34 +1011,6 @@ class RagService(
     }
 
     /**
-     * v2.x: 流式摄取保底切分 — 窗口内超长纯文本块二次切分。
-     *
-     * TextChunker 的 markdown-aware 模式按结构边界(标题/代码块/表格)切分,
-     * 无 Markdown 结构的纯段落长文会被合并成单一巨块(见 TextChunkerTest
-     * 「纯段落无边界时会合并到单块」)。巨块直接进入 embedding 会超模型上限、
-     * 进入检索会拖垮注入质量,因此在流式摄取侧对超过 2×targetSize 的纯文本块
-     * 做保底硬切(切成 targetSize 量级,保留 overlap)。
-     *
-     * 代码块/表格(metadata type=code/table)尊重结构语义,保持整体不切。
-     */
-    private fun splitOversizedPlainChunk(chunk: TextChunker.Chunk, targetSize: Int, overlap: Int): List<TextChunker.Chunk> {
-        val type = chunk.metadata["type"]
-        if (type == "code" || type == "table") return listOf(chunk)
-        val limit = targetSize * 2
-        val text = chunk.content
-        if (text.length <= limit) return listOf(chunk)
-        val pieces = mutableListOf<TextChunker.Chunk>()
-        var start = 0
-        while (start < text.length) {
-            val end = minOf(start + targetSize, text.length)
-            pieces.add(chunk.copy(content = text.substring(start, end)))
-            if (end >= text.length) break
-            start = (end - overlap).coerceAtLeast(start + 1)
-        }
-        return pieces
-    }
-
-    /**
      * v1.133: 检索 — 支持混合检索 / MMR / scopeDocIds。
      *
      * v1.55: 大规模库(>=5000 chunk)优先走 HNSW 近似最近邻;
@@ -1287,7 +1208,7 @@ class RagService(
         allowedSessionAttachmentDocIds: Set<String>,
     ): List<VectorSearchService.SearchResult> {
         val docIds = results.map { it.docId }.filter { it.isNotEmpty() }.distinct()
-        if (docIds.isEmpty()) return results
+        if (docIds.isEmpty()) return emptyList()
         val docs = resultOf { docDao.getByIds(docIds) }
             .onError { msg, e -> Logger.w("RagService", "文档元数据批量查询失败: $msg", e) }
             .getOrNull()
@@ -1298,7 +1219,7 @@ class RagService(
             // chunk/HNSW/FTS 中残留但文档实体已删除的记录不得继续进入上下文;
             // 未在允许集里的会话附件同样在这里被剔除。
             docById[r.docId]
-                ?.takeIf { doc -> !isSessionAttachment(doc.id, doc.fileType) || doc.id in allowedSessionAttachmentDocIds }
+                ?.takeIf { doc -> doc.allowsAssistantLookup() && (!isSessionAttachment(doc.id, doc.fileType) || doc.id in allowedSessionAttachmentDocIds) }
                 ?.let { doc -> r.copy(isInternal = doc.isInternal) }
         }
     }
@@ -1631,13 +1552,7 @@ class RagService(
      * 兜底 provider 不受本次检索约束,因此它返回的每一条都要重新过边界:
      * 内部文档、越界文档、未允许的会话附件都不得借兜底进入上下文。
      */
-    suspend fun toolCitation(
-        docId: String,
-        title: String,
-        chunkId: String,
-        snippet: String,
-        score: Float,
-    ): RagCitation? {
+    suspend fun toolCitation(docId: String, title: String, chunkId: String, snippet: String, score: Float): RagCitation? {
         if (chunkId.isBlank() || snippet.isBlank()) return null
         val source = citationChunks(listOf(chunkId))[chunkId]?.takeIf {
             it.docId == docId && it.text.startsWith(snippet)
@@ -1657,12 +1572,17 @@ class RagService(
         return access.narrowTo(allowed.map { it.id })
     }
 
+    internal suspend fun assistantLookupIds(ids: Collection<String>): Set<String> =
+        ids.distinct().chunked(800).flatMap { docDao.getByIds(it) }
+            .filter(KnowledgeDocEntity::allowsAssistantLookup).mapTo(mutableSetOf()) { it.id }
+
     suspend fun searchIndexedKnowledge(
         query: String,
         topK: Int,
         scopeDocIds: List<String>?,
         allowedSessionAttachmentDocIds: Set<String> = emptySet(),
         metadataFilter: VectorSearchService.MetadataFilter? = null,
+        assistantUse: Boolean = true,
     ): List<KeywordFallbackResult> = KnowledgeKeywordFallback.search(
         query = query,
         topK = topK,
@@ -1670,6 +1590,7 @@ class RagService(
         metadataFilter = metadataFilter,
         daos = KnowledgeKeywordFallback.SearchDaos(docDao, chunkDao, ftsDao),
         allowedAttachmentIds = allowedSessionAttachmentDocIds,
+        assistantUse = assistantUse,
     )
 
     private suspend fun keywordFallbackResults(
@@ -1685,13 +1606,15 @@ class RagService(
             { text: String, limit: Int, ids: List<String>?, filter: VectorSearchService.MetadataFilter? ->
                 searchIndexedKnowledge(text, limit, ids, allowedSessionAttachmentDocIds, filter)
             }
-        } else scopedKeywordSearchFallback ?: if (scopeDocIds == null) {
-            keywordSearchFallback?.let { legacy ->
-                { text: String, limit: Int, _: List<String>?, _: VectorSearchService.MetadataFilter? -> legacy(text, limit) }
-            }
         } else {
-            null
-        } ?: return emptyList()
+            scopedKeywordSearchFallback ?: if (scopeDocIds == null) {
+                keywordSearchFallback?.let { legacy ->
+                    { text: String, limit: Int, _: List<String>?, _: VectorSearchService.MetadataFilter? -> legacy(text, limit) }
+                }
+            } else {
+                null
+            } ?: return emptyList()
+        }
         val allowedDocIds = scopeDocIds?.toSet()
         return resultOf { fallback(query, ragConfig.topK, scopeDocIds, metadataFilter) }
             .onError { msg, e -> Logger.w("RagService", "关键词兜底失败: $msg", e) }
@@ -1796,14 +1719,58 @@ class RagService(
     }
 
     /** 删除文档实体及其全部派生索引；UI/导入取消统一走此入口。 */
-    suspend fun deleteDocument(docId: String) {
-        deleteDocIndex(docId)
+    suspend fun deleteDocument(docId: String) = withContext(Dispatchers.IO) {
+        deleteDocumentIfAllowed(docId) { true }
+    }
+
+    internal suspend fun deleteDocumentIfAllowed(docId: String, allowed: suspend (KnowledgeDocEntity) -> Boolean) {
+        require(docId.isNotBlank())
+        val generation = ProcessWriteGate.generation
         val database = knowledgeDb
-        if (database == null) docDao.delete(docId) else database.withTransaction {
-            purgePublishedKnowledge(database, docId)
+        if (database == null) {
+            docDao.getById(docId)?.let { check(allowed(it)) }
+            deleteDocIndex(docId)
             docDao.delete(docId)
+            return
         }
-        invalidateTitlesCache()
+        ensureVectorIndexLoaded()
+        documentReplacementMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                try {
+                    vectorFileMutex.withLock {
+                        publishingDocumentIndex = true
+                        persistVectorIndexRebuildMarker("knowledge deletion in progress")
+                        check(indexFile?.exists() != true || vectorIndexRebuildMarkerFile?.exists() == true)
+                    }
+                    val previousIds = withFtsSelfHeal {
+                        database.withTransaction {
+                            checkRestoreGeneration(generation)
+                            val doc = docDao.getById(docId) ?: throw KnowledgeDocumentChanged()
+                            check(allowed(doc)) { "Document access changed" }
+                            val ids = chunkDao.getIdsByDoc(docId)
+                            ftsDao.deleteByDocRaw(docId)
+                            chunkDao.deleteByDoc(docId)
+                            purgePublishedKnowledge(database, docId)
+                            docDao.delete(docId)
+                            checkRestoreGeneration(generation)
+                            ids
+                        }
+                    }
+                    // A rolled-back transaction must leave the still-current vectors untouched.
+                    resultOf { vectorIndex?.let { removeVectorChunks(it, docId, previousIds) } }
+                        .onError { _, error ->
+                            Logger.w("RagService", "Could not remove cached document vectors", error)
+                            markVectorIndexNeedsFullRebuild("document deletion cache update failed")
+                        }
+                } finally {
+                    vectorSearch.invalidateCache()
+                    invalidateTitlesCache()
+                    vectorFileMutex.withLock { publishingDocumentIndex = false }
+                    saveVectorIndex()
+                }
+            }
+        }
     }
 
     /**
@@ -1823,10 +1790,14 @@ class RagService(
             chunkDao.deleteByDocIds(batch)
         }
         val database = knowledgeDb
-        if (database == null) ids.forEach { docDao.delete(it) } else database.withTransaction {
-            ids.forEach { docId ->
-                purgePublishedKnowledge(database, docId)
-                docDao.delete(docId)
+        if (database == null) {
+            ids.forEach { docDao.delete(it) }
+        } else {
+            database.withTransaction {
+                ids.forEach { docId ->
+                    purgePublishedKnowledge(database, docId)
+                    docDao.delete(docId)
+                }
             }
         }
         saveVectorIndex()
@@ -1898,21 +1869,21 @@ class RagService(
         }
     }.flowOn(Dispatchers.IO)
 
-    internal suspend fun saveDocumentBody(
-        original: KnowledgeDocEntity,
-        content: String,
-        config: RagConfig,
-        restoreGeneration: Long,
-    ): Int = withContext(Dispatchers.IO) {
-        require(content.isNotBlank() && content.length <= KNOWLEDGE_DOCUMENT_PREVIEW_CHARS)
-        require(original.hasCompleteStoredBody())
-        replaceDocumentIndex(
-            original, content, computeContentHash(content), config, restoreGeneration,
-            editBody = true,
-        ) { chunker, consume ->
-            forEachStreamedChunkBatch(flowOf(content), config, chunker, STREAM_WINDOW_CHARS, consume)
+    internal suspend fun saveDocumentBody(original: KnowledgeDocEntity, content: String, config: RagConfig, restoreGeneration: Long): Int =
+        withContext(Dispatchers.IO) {
+            require(content.isNotBlank() && content.length <= KNOWLEDGE_DOCUMENT_PREVIEW_CHARS)
+            require(original.hasCompleteStoredBody())
+            replaceDocumentIndex(
+                original,
+                content,
+                computeContentHash(content),
+                config,
+                restoreGeneration,
+                editBody = true,
+            ) { chunker, consume ->
+                forEachStreamedChunkBatch(flowOf(content), config, chunker, STREAM_WINDOW_CHARS, consume)
+            }
         }
-    }
 
     private suspend fun replaceDocumentIndex(
         original: KnowledgeDocEntity,
@@ -1927,6 +1898,9 @@ class RagService(
         val database = checkNotNull(knowledgeDb)
         checkRestoreGeneration(restoreGeneration)
         val provider = embeddingService.getProvider(config)
+        check(config.embeddingSource == RagConfig.EmbeddingSource.LOCAL_KEYWORD || provider !is LocalKeywordEmbeddingProvider) {
+            "The configured embedding model is unavailable"
+        }
         loadVectorIndexIfNeeded(provider)
         val chunker = createReindexChunker(config)
         val directory = reindexStagingDirectory ?: indexFile?.parentFile
@@ -1983,16 +1957,25 @@ class RagService(
                                 ftsDao.deleteByDocRaw(original.id)
                                 readPreparedIndex(prepared) { rows ->
                                     chunkDao.insertAll(rows)
-                                    ftsDao.insertAll(rows.map { row ->
-                                        KnowledgeChunkFtsRow(row.id, row.docId, MessageFtsManager.toNgram(row.content))
-                                    })
+                                    ftsDao.insertAll(
+                                        rows.map { row ->
+                                            KnowledgeChunkFtsRow(row.id, row.docId, MessageFtsManager.toNgram(row.content))
+                                        },
+                                    )
                                 }
+                                check(chunkDao.countByDoc(original.id) == chunkCount) { "Incomplete index publication" }
                                 if (editBody) purgePublishedKnowledge(database, original.id)
                                 docDao.upsert(
                                     current.copy(
                                         content = content,
                                         contentHash = contentHash,
-                                        metadataJson = if (editBody) KnowledgeParsedArtifact.markStale(current.metadataJson) else current.metadataJson,
+                                        metadataJson = if (editBody) {
+                                            KnowledgeParsedArtifact.markStale(
+                                                current.metadataJson,
+                                            )
+                                        } else {
+                                            current.metadataJson
+                                        },
                                         chunkCount = chunkCount,
                                         embeddingModel = RagConfig.embeddingModelKey(config),
                                         updatedAt = System.currentTimeMillis(),
@@ -2056,6 +2039,31 @@ class RagService(
         contentHash == original.contentHash && content == original.content && filePath == original.filePath &&
             kbId == original.kbId && isInternal == original.isInternal && fileType == original.fileType
 
+    private suspend fun publishedImportText(db: MuseDb, doc: KnowledgeDocEntity): Flow<String>? {
+        if (doc.contentHash.isBlank()) return null
+        val mirror = db.knowledgeV2Dao().getDoc(doc.id) ?: return null
+        val revision = db.knowledgeV2Dao().getRevision(mirror.currentRevisionId) ?: return null
+        if (revision.docId != doc.id || revision.contentHash != doc.contentHash || revision.origin != "import") return null
+        if (revision.blobRef.matches(Regex("[a-f0-9]{64}")) && revision.blobRef == doc.contentHash) {
+            val source = importSourceDirectory?.let { File(it, revision.blobRef) } ?: return null
+            if (!source.isFile) return null
+            return stagedReindexFlow(source)
+        }
+        if (doc.filePath.substringBefore(':') !in setOf("zip", "7z", "rar")) return null
+        // Older archive imports retained lossless text blocks with a fixed grapheme overlap.
+        val jobs = db.knowledgeJobDao()
+        val id = jobs.getActiveGeneration(doc.id) ?: return null
+        if (jobs.getGeneration(id)?.revisionId != revision.revisionId) return null
+        val chunks = jobs.getGenChunks(id)
+        if (chunks.isEmpty() || chunks.any { it.kind != "text" }) return null
+        return flow {
+            val legacy = io.zer0.muse.knowledge.ingest.StructuredChunker(500, 60)
+            chunks.groupBy { it.locator }.values.forEach { block ->
+                emit(legacy.reconstruct(block.map { it.content }))
+            }
+        }
+    }
+
     private suspend fun reindexCurrentRevision(
         doc: KnowledgeDocEntity,
         config: RagConfig,
@@ -2097,7 +2105,8 @@ class RagService(
             return@withContext
         }
 
-        val source = sourceContentProvider?.invoke(doc) ?: originalDocumentSource?.invoke(doc, config)
+        val source = sourceContentProvider?.invoke(doc) ?: knowledgeDb?.let { publishedImportText(it, doc) }
+            ?: originalDocumentSource?.invoke(doc, config)
             ?: throw KnowledgeSourceUnavailable()
         val staged = stageReindexSource(source)
         try {
@@ -2106,7 +2115,14 @@ class RagService(
                 if (staged.charCount > KnowledgeParsedArtifact.MAX_PDF_LAYOUT_CHARS) throw KnowledgeSourceChanged()
                 replace(staged.preview, staged.contentHash, restorePdfBlocks(staged.file.readText()))
             } else {
-                replaceDocumentIndex(doc, staged.preview, staged.contentHash, config, restoreGeneration, allowDimensionChange) { chunker, consume ->
+                replaceDocumentIndex(
+                    doc,
+                    staged.preview,
+                    staged.contentHash,
+                    config,
+                    restoreGeneration,
+                    allowDimensionChange,
+                ) { chunker, consume ->
                     forEachStreamedChunkBatch(stagedReindexFlow(staged.file), config, chunker, STREAM_WINDOW_CHARS, consume)
                 }
             }
@@ -2359,12 +2375,12 @@ class RagService(
         createdAt: Long,
     ): List<KnowledgeChunkEntity> = chunks.mapIndexed { index, chunk ->
         KnowledgeChunkEntity(
-            id = "chunk-$docId-$index",
+            id = "chunk-$docId-${chunk.index}",
             docId = docId,
             content = chunk.content,
             embedding = "",
             embeddingBlob = VectorSearchService.floatArrayToBlob(embeddings[index]),
-            chunkIndex = index,
+            chunkIndex = chunk.index,
             tokenCount = chunker.estimateTokens(chunk.content),
             metadataJson = encodeMetadata(chunk.metadata),
             createdAt = createdAt,
@@ -2468,7 +2484,8 @@ class RagService(
      * 会让指纹在「猜测→真实」之间跳变，每次冷启动都判定指纹变化并重建 HNSW 索引。
      */
     private fun embeddingFingerprint(provider: EmbeddingProvider): String =
-        "${provider.id}\u0000${provider.modelName}\u0000${provider.fingerprintDimension}"
+        "${provider.id}\u0000${provider.modelName}\u0000${provider.fingerprintDimension}" +
+            if (provider is OnnxEmbeddingProvider) provider.modelDigest.trim() else ""
 
     /**
      * v1.133: 解析 @mention 文本为 docId 列表(@mention 定向检索用)。
@@ -2607,6 +2624,90 @@ class RagService(
 
     /** v1.133: @mention 提取正则(与 ChatViewModel.KNOWLEDGE_MENTION_REGEX 同义,RagService 自用)。 */
     companion object {
+        private const val embedBatchSize = 50
+
+        internal fun createReindexChunker(config: RagConfig) = TextChunker(
+            targetSize = config.chunkSize,
+            overlap = config.chunkOverlap,
+            markdownAware = config.markdownAware,
+            chunkByToken = config.chunkByToken,
+        )
+
+        internal suspend fun forEachStreamedChunkBatch(
+            textPieces: Flow<String>,
+            ragConfig: RagConfig,
+            chunker: TextChunker,
+            windowChars: Int,
+            consume: suspend (List<TextChunker.Chunk>) -> Unit,
+        ) {
+            val window = windowChars.coerceAtLeast(1024)
+            val buffer = StringBuilder()
+            val pending = ArrayList<TextChunker.Chunk>(embedBatchSize)
+            var nextIndex = 0
+
+            suspend fun drain(flush: Boolean) {
+                while (buffer.isNotEmpty() && (flush || buffer.length >= window)) {
+                    val limit = minOf(buffer.length, window)
+                    val para = buffer.lastIndexOf("\n\n", limit - 1)
+                    val line = buffer.lastIndexOf("\n", limit - 1)
+                    val boundary = when {
+                        para >= limit / 2 -> minOf(para + 2, buffer.length)
+                        line >= limit / 2 -> line + 1
+                        Character.isHighSurrogate(buffer[limit - 1]) && limit > 1 -> limit - 1
+                        else -> limit
+                    }
+                    val part = buffer.substring(0, boundary)
+                    buffer.delete(0, boundary)
+                    if (part.isBlank()) continue
+                    for (chunk in chunker.split(part)) {
+                        for (piece in splitOversizedPlainChunk(chunk, ragConfig.chunkSize, ragConfig.chunkOverlap)) {
+                            pending.add(piece.copy(index = nextIndex++))
+                            if (pending.size == embedBatchSize) {
+                                consume(pending.toList())
+                                pending.clear()
+                            }
+                        }
+                    }
+                }
+            }
+
+            textPieces.collect { piece ->
+                buffer.append(piece)
+                drain(flush = false)
+            }
+            drain(flush = true)
+            if (pending.isNotEmpty()) consume(pending.toList())
+        }
+
+        /**
+         * v2.x: 流式摄取保底切分 — 窗口内超长纯文本块二次切分。
+         *
+         * TextChunker 的 markdown-aware 模式按结构边界(标题/代码块/表格)切分,
+         * 无 Markdown 结构的纯段落长文会被合并成单一巨块(见 TextChunkerTest
+         * 「纯段落无边界时会合并到单块」)。巨块直接进入 embedding 会超模型上限、
+         * 进入检索会拖垮注入质量,因此在流式摄取侧对超过 2×targetSize 的纯文本块
+         * 做保底硬切(切成 targetSize 量级,保留 overlap)。
+         *
+         * 代码块/表格(metadata type=code/table)尊重结构语义,保持整体不切。
+         */
+        internal fun splitOversizedPlainChunk(chunk: TextChunker.Chunk, targetSize: Int, overlap: Int): List<TextChunker.Chunk> {
+            val type = chunk.metadata["type"]
+            if (type == "code" || type == "table") return listOf(chunk)
+            val limit = targetSize * 2
+            val text = chunk.content
+            if (text.length <= limit) return listOf(chunk)
+            val pieces = mutableListOf<TextChunker.Chunk>()
+            var start = 0
+            while (start < text.length) {
+                val end = TextChunker.safeEnd(text, start, minOf(start + targetSize, text.length))
+                pieces.add(chunk.copy(content = text.substring(start, end)))
+                if (end >= text.length) break
+                start = (end - overlap).coerceAtLeast(start + 1)
+                if (text[start].isLowSurrogate()) start++
+            }
+            return pieces
+        }
+
         val MENTION_REGEX = Regex("@[^\\s@]+")
         private val KNOWLEDGE_CONTEXT_CLOSING_TAG = Regex("</knowledge_context>", RegexOption.IGNORE_CASE)
 
@@ -2625,7 +2726,6 @@ class RagService(
 
         /** v2.x: 流式索引滑窗大小(字符)。窗口越大内存峰值越高、窗口间切分越少。 */
         const val STREAM_WINDOW_CHARS = 200_000
-
 
         /** B-35: chunkMetaCache LRU 上限条数(约 20MB 量级,防止全量 content 常驻内存)。 */
         const val MAX_CHUNK_META = 2000

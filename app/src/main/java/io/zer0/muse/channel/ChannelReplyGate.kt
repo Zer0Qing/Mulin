@@ -6,7 +6,7 @@ import java.util.Calendar
 /**
  * 一条入站消息是否值得让自动回复继续的判定结果。
  *
- * 取值顺序就是判定优先级：策略 → 路由 → 命令 → 人工接管 → 静默 → 群聊触发 → 自动回复。
+ * 取值顺序就是判定优先级：策略 → 路由 → 人工接管 → 静默 → 群聊触发 → 命令 → 自动回复。
  * 调用方只负责按结果执行，不要把顺序拆回散落的 if。
  */
 internal enum class ChannelReplyDecision {
@@ -19,7 +19,7 @@ internal enum class ChannelReplyDecision {
     /** 事件来自旧的渠道路由（凭据已更换或配置重建）。 */
     ROUTE_CHANGED,
 
-    /** 远程斜杠指令。命令必须绕过人工接管与静默时段，否则 /resume 永远解不开暂停。 */
+    /** 远程斜杠指令。仅远程暂停可由同一私聊恢复。 */
     COMMAND,
 
     /** 渠道工作流指令（/workflow、/task、/cancel-task、/task-file）。 */
@@ -83,11 +83,8 @@ internal object ChannelReplyGate {
         !aiPaused && !isQuietHours(config, currentHour)
 
     /** 静默时段是否应拦住这条自动回复（可穿透的直接点名除外）。 */
-    fun quietHoursBlocked(
-        config: ChannelConfig,
-        inbound: ChannelInbox.Inbound,
-        currentHour: Int,
-    ): Boolean = isQuietHours(config, currentHour) && !(config.quietHoursAllowMention && isBotMentioned(config, inbound))
+    fun quietHoursBlocked(config: ChannelConfig, inbound: ChannelInbox.Inbound, currentHour: Int): Boolean =
+        isQuietHours(config, currentHour) && !(config.quietHoursAllowMention && isBotMentioned(config, inbound))
 
     /**
      * 当前小时是否处于渠道静默时段。
@@ -138,5 +135,4 @@ internal object ChannelReplyGate {
         } else {
             inbound.isMentioned
         }
-
 }

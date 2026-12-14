@@ -17,13 +17,15 @@ class IrreversibleSideEffectTest {
 
     @Test
     fun `side effects are reported even when everything else looks fine`() {
-        val decision = worker.review(BotReviewWorker.ReviewInput(
-            criteria = "只改错字",
-            claimedSummary = "改完了，还顺手发了一条消息",
-            producedArtifacts = listOf("notes.md"),
-            verifiedChecks = listOf("diff 核对通过"),
-            irreversibleSideEffects = listOf("已向外部接口发送请求"),
-        ))
+        val decision = worker.review(
+            BotReviewWorker.ReviewInput(
+                criteria = "只改错字",
+                claimedSummary = "改完了，还顺手发了一条消息",
+                producedArtifacts = listOf("notes.md"),
+                verifiedChecks = listOf("diff 核对通过"),
+                irreversibleSideEffects = listOf("已向外部接口发送请求"),
+            ),
+        )
 
         assertEquals(
             "做了但没全做完，判 PARTIAL 而不是 ACCEPT",
@@ -40,15 +42,17 @@ class IrreversibleSideEffectTest {
     fun `side effects are reported before hash checks`() {
         // 顺序刻意的：一件事已经做了一半时，用户最需要知道"哪些已经做了"，
         // 而不是"目标哈希对不对"。
-        val decision = worker.review(BotReviewWorker.ReviewInput(
-            criteria = "x",
-            claimedSummary = "x",
-            producedArtifacts = listOf("notes.md"),
-            verifiedChecks = emptyList(),
-            expectedBaseHash = "hash-v1",
-            actualBaseHash = "hash-v2",
-            irreversibleSideEffects = listOf("已发送通知"),
-        ))
+        val decision = worker.review(
+            BotReviewWorker.ReviewInput(
+                criteria = "x",
+                claimedSummary = "x",
+                producedArtifacts = listOf("notes.md"),
+                verifiedChecks = emptyList(),
+                expectedBaseHash = "hash-v1",
+                actualBaseHash = "hash-v2",
+                irreversibleSideEffects = listOf("已发送通知"),
+            ),
+        )
 
         assertTrue(
             "副作用优先于基线漂移汇报",
@@ -62,13 +66,15 @@ class IrreversibleSideEffectTest {
 
     @Test
     fun `side effect without artifacts needs the user`() {
-        val decision = worker.review(BotReviewWorker.ReviewInput(
-            criteria = "x",
-            claimedSummary = "发了消息但没产出文件",
-            producedArtifacts = emptyList(),
-            verifiedChecks = emptyList(),
-            irreversibleSideEffects = listOf("已发送通知"),
-        ))
+        val decision = worker.review(
+            BotReviewWorker.ReviewInput(
+                criteria = "x",
+                claimedSummary = "发了消息但没产出文件",
+                producedArtifacts = emptyList(),
+                verifiedChecks = emptyList(),
+                irreversibleSideEffects = listOf("已发送通知"),
+            ),
+        )
 
         assertEquals(
             "既没产物又有副作用，必须让用户决定怎么处理",
@@ -79,25 +85,29 @@ class IrreversibleSideEffectTest {
 
     @Test
     fun `no side effects keeps the normal path`() {
-        val decision = worker.review(BotReviewWorker.ReviewInput(
-            criteria = "只改错字",
-            claimedSummary = "改完了",
-            producedArtifacts = listOf("notes.md"),
-            verifiedChecks = listOf("diff 通过"),
-        ))
+        val decision = worker.review(
+            BotReviewWorker.ReviewInput(
+                criteria = "只改错字",
+                claimedSummary = "改完了",
+                producedArtifacts = listOf("notes.md"),
+                verifiedChecks = listOf("diff 通过"),
+            ),
+        )
 
         assertEquals(ReviewDisposition.ACCEPT, decision.disposition)
     }
 
     @Test
     fun `partial maps to the partial transition`() {
-        val decision = worker.review(BotReviewWorker.ReviewInput(
-            criteria = "x",
-            claimedSummary = "x",
-            producedArtifacts = listOf("a.md"),
-            verifiedChecks = listOf("check"),
-            irreversibleSideEffects = listOf("已发送"),
-        ))
+        val decision = worker.review(
+            BotReviewWorker.ReviewInput(
+                criteria = "x",
+                claimedSummary = "x",
+                producedArtifacts = listOf("a.md"),
+                verifiedChecks = listOf("check"),
+                irreversibleSideEffects = listOf("已发送"),
+            ),
+        )
         assertEquals(
             BotTaskStatusMachine.Event.REVIEW_PARTIAL,
             worker.transitionFor(decision),

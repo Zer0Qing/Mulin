@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,8 +54,8 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.ShareIntentHelper
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -73,8 +74,11 @@ fun DocPreviewDialog(
     initialPage: Int? = null,
     pageCount: Int? = null,
     onExportPages: ((Int) -> Unit)? = null,
+    onOpenFileActions: (() -> Unit)? = null,
+    canSendCopy: suspend () -> Boolean = { true },
 ) {
     val context = LocalContext.current
+    val exportFailed by rememberUpdatedState(stringResource(R.string.workspace_export_failed))
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var rawBytes by remember(fileName) { mutableStateOf<ByteArray?>(null) }
@@ -142,6 +146,13 @@ fun DocPreviewDialog(
                         modifier = Modifier.weight(1f),
                     )
                     val availableBytes = rawBytes
+                    if (onOpenFileActions != null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.link,
+                            onClick = onOpenFileActions,
+                            contentDescription = stringResource(R.string.ui107_workspace_source),
+                        )
+                    }
                     if (onSaveCopy != null) {
                         MuseTactileButton(
                             icon = MuseIcons.download,
@@ -154,7 +165,11 @@ fun DocPreviewDialog(
                             icon = MuseIcons.share,
                             onClick = {
                                 scope.launch {
-                                    sharePdfBytes(context, fileName, availableBytes)
+                                    if (canSendCopy()) {
+                                        sharePdfBytes(context, fileName, availableBytes)
+                                    } else {
+                                        MuseToast.show(exportFailed)
+                                    }
                                 }
                             },
                             contentDescription = stringResource(R.string.common_share),
@@ -164,7 +179,11 @@ fun DocPreviewDialog(
                             icon = MuseIcons.externalLink,
                             onClick = {
                                 scope.launch {
-                                    openPdfExternal(context, fileName, availableBytes)
+                                    if (canSendCopy()) {
+                                        openPdfExternal(context, fileName, availableBytes)
+                                    } else {
+                                        MuseToast.show(exportFailed)
+                                    }
                                 }
                             },
                             contentDescription = stringResource(R.string.artifact_open_external),

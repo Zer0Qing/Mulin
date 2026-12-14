@@ -9,27 +9,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.text.TextStyle
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.common.ProcessWriteGate
@@ -38,6 +39,7 @@ import io.zer0.muse.data.ChatBackgroundSelection
 import io.zer0.muse.data.ChatBackgroundTarget
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.ui.theme.ChatBodyTypography
 import io.zer0.muse.ui.theme.MuseTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -69,19 +71,20 @@ class ChatAppearanceDeviceTest {
                 }
             }
             val font = compose.onNodeWithContentDescription(label(R.string.settings_chat_message_font_size))
-            val initialSize = previewFontSize()
+            val initialSize = previewTypography().fontSize.value
             font.performTouchInput {
                 down(center)
                 moveTo(Offset(width * 0.95f, center.y))
             }
-            assertTrue(previewFontSize() > initialSize)
+            assertTrue(previewTypography().fontSize.value > initialSize)
             assertEquals(1f, readPreferences().messageFontScale)
             font.performTouchInput { up() }
             compose.waitUntil(10_000) { readPreferences().messageFontScale > 1f }
 
             val spacing = compose.onNodeWithContentDescription(label(R.string.settings_chat_letter_spacing))
             spacing.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(0.10f)) }
-            compose.waitUntil(10_000) { readPreferences().messageLetterSpacingEm == 0.10f }
+            compose.waitUntil(10_000) { readPreferences().messageLetterSpacingEm == ChatBodyTypography.spacingRange.endInclusive }
+            assertEquals(0.06f, previewTypography().letterSpacing.value, 0f)
             compose.onNodeWithText(label(R.string.settings_chat_reset_typography)).performClick()
             compose.waitUntil(10_000) {
                 val prefs = readPreferences()
@@ -116,7 +119,8 @@ class ChatAppearanceDeviceTest {
             }
             compose.setContent {
                 MuseTheme {
-                    Column(Modifier.verticalScroll(rememberScrollState())) { BubbleStyleSection() }
+                    val savedPrefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+                    Column(Modifier.verticalScroll(rememberScrollState())) { BubbleStyleSection(settings, savedPrefs) }
                 }
             }
             val own = R.string.settings_bubble_color_own
@@ -197,12 +201,12 @@ class ChatAppearanceDeviceTest {
         compose.onNodeWithText(label(resource)).assertIsSelected()
     }
 
-    private fun previewFontSize(): Float {
+    private fun previewTypography(): TextStyle {
         val layout = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(label(R.string.settings_preview_user_bubble)).performSemanticsAction(
             SemanticsActions.GetTextLayoutResult,
         ) { assertTrue(it(layout)) }
-        return layout.single().layoutInput.style.fontSize.value
+        return layout.single().layoutInput.style
     }
 
     private fun readPreferences() = runBlocking { settings.chatPreferencesFlow.first() }

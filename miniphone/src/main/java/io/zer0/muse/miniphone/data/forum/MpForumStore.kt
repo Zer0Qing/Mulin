@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.data.forum
 
+import androidx.room.withTransaction
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpForumCommentEntity
@@ -72,10 +73,10 @@ internal class MpForumStore(
      * 正文空白不落库；帖子已经不存在也不落库 —— 表之间没有外键约束，
      * 少这一道判断就会留下读不到的孤儿评论行。
      */
-    suspend fun comment(postId: String, authorId: String, authorName: String, content: String): MpForumCommentEntity? {
+    suspend fun comment(postId: String, authorId: String, authorName: String, content: String): MpForumCommentEntity? = db.withTransaction {
         val text = content.trim()
-        if (text.isEmpty()) return null
-        if (db.forumPostDao().get(postId) == null) return null
+        if (text.isEmpty()) return@withTransaction null
+        if (db.forumPostDao().get(postId) == null) return@withTransaction null
         val row = MpForumCommentEntity(
             id = newId(),
             postId = postId,
@@ -85,7 +86,7 @@ internal class MpForumStore(
             createdAt = now(),
         )
         db.forumCommentDao().insert(row)
-        return row
+        return@withTransaction row
     }
 
     /**
@@ -94,10 +95,10 @@ internal class MpForumStore(
      * 同一个人对同一条帖子只可能出现在名单里一次，所以状态只看存在与否：
      * 在就摘掉、不在就加上，连点两次必然回到未赞。帖子已经没了就返回 false。
      */
-    suspend fun toggleLike(postId: String, userId: String): Boolean {
-        val post = db.forumPostDao().get(postId) ?: return false
+    suspend fun toggleLike(postId: String, userId: String): Boolean = db.withTransaction {
+        val post = db.forumPostDao().get(postId) ?: return@withTransaction false
         val id = userId.trim()
-        if (id.isEmpty()) return false
+        if (id.isEmpty()) return@withTransaction false
         val current = decodeLikeIds(post.likeIdsJson).toMutableList()
         val liked: Boolean
         if (current.contains(id)) {
@@ -108,11 +109,11 @@ internal class MpForumStore(
             liked = true
         }
         db.forumPostDao().setLikes(postId, encodeLikeIds(current))
-        return liked
+        return@withTransaction liked
     }
 
     /** 删帖：评论跟着一起清掉，不留孤儿行。 */
-    suspend fun deletePost(postId: String) {
+    suspend fun deletePost(postId: String) = db.withTransaction {
         db.forumCommentDao().deleteByPost(postId)
         db.forumPostDao().delete(postId)
     }

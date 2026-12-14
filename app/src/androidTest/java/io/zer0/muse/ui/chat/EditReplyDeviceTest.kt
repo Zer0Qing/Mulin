@@ -8,12 +8,10 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.ai.core.MessageRole
@@ -24,7 +22,6 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.schedule.ChatGenerationManager
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +31,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class EditReplyDeviceTest {
@@ -52,12 +50,14 @@ class EditReplyDeviceTest {
         val otherId = UUID.randomUUID().toString()
         val trigger = "reject_edited_reply_${sessionId.replace('-', '_')}"
         val oldQuestion = UIMessage(role = MessageRole.USER, content = "What should I bring?", createdAt = 1)
-        val oldReply = UIMessage(role = MessageRole.ASSISTANT, content = "Pack a water bottle.", reasoning = "Original reasoning", createdAt = 2)
+        val oldReply =
+            UIMessage(role = MessageRole.ASSISTANT, content = "Pack a water bottle.", reasoning = "Original reasoning", createdAt = 2)
         val laterQuestion = UIMessage(role = MessageRole.USER, content = "Where are we meeting?", createdAt = 3)
         val laterReply = UIMessage(role = MessageRole.ASSISTANT, content = "Meet at the main gate.", createdAt = 4)
         val otherQuestion = UIMessage(role = MessageRole.USER, content = "Another conversation")
         val edited = "Pack a waterproof jacket."
-        val contents = listOf(oldQuestion.content, edited, laterQuestion.content, laterReply.content)
+        val contents = listOf(oldQuestion.content, edited)
+        val originalThread = listOf(oldQuestion.content, oldReply.content, laterQuestion.content, laterReply.content)
 
         try {
             runBlocking {
@@ -76,9 +76,9 @@ class EditReplyDeviceTest {
             compose.waitUntil(15_000) { viewModel.messages.value.lastOrNull()?.id == laterReply.id }
             val previewBefore = runBlocking { database.sessionDao().getById(sessionId)?.lastMessagePreview }
             compose.runOnIdle { viewModel.setTargetMessage(oldReply.id.toString(), query = null) }
-            compose.onNodeWithText(oldReply.content, useUnmergedTree = true).performTouchInput { longClick() }
+            compose.doubleTapMessageBody(oldReply.content)
             val editLabel = context.getString(R.string.common_edit)
-            compose.onNodeWithText(editLabel).assertIsDisplayed().performClick()
+            compose.tapChatSheetAction(editLabel)
             val editor = hasSetTextAction() and hasAnyAncestor(isDialog())
             val save = compose.onNode(hasText(context.getString(R.string.common_save)) and hasAnyAncestor(isDialog()))
             save.assertIsNotEnabled()
@@ -111,12 +111,14 @@ class EditReplyDeviceTest {
             }
 
             compose.onNodeWithContentDescription(context.getString(R.string.branch_previous)).performClick()
-            assertEquals(listOf(oldQuestion.content, oldReply.content, laterQuestion.content, laterReply.content), viewModel.messages.value.map { it.content })
+            compose.waitUntil(8_000) { viewModel.messages.value.map { it.content } == originalThread }
+            assertEquals(laterReply.id, viewModel.messages.value.last().id)
             compose.onNodeWithContentDescription(context.getString(R.string.branch_next)).performClick()
-            assertEquals(contents, viewModel.messages.value.map { it.content })
+            compose.waitUntil(8_000) { viewModel.messages.value.map { it.content } == contents }
+            compose.onNodeWithText(laterReply.content).assertDoesNotExist()
 
-            compose.onNodeWithText(edited, useUnmergedTree = true).performTouchInput { longClick() }
-            compose.onNodeWithText(editLabel).performClick()
+            compose.doubleTapMessageBody(edited)
+            compose.tapChatSheetAction(editLabel)
             compose.onNode(editor).performTextReplacement("This must remain unsaved")
             compose.runOnIdle { viewModel.switchSession(otherId) }
             compose.waitUntil(8_000) { viewModel.messages.value.singleOrNull()?.id == otherQuestion.id }

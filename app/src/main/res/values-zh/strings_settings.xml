@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_chat_assistant_reply_bubbles">助手回复逐句分泡</string>
+    <string name="groupchat_reply_missing">%1$s 未能回复</string>
+    <string name="groupchat_reply_retry">重试回复</string>
+    <string name="groupchat_reply_retry_running">正在重试回复</string>
+    <string name="groupchat_reply_retry_failed">仍未生成回复，可以稍后重试。</string>
+    <string name="groupchat_reply_retry_unavailable">原消息或成员已不可用。</string>
+</resources>

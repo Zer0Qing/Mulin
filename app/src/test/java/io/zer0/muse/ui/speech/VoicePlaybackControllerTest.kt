@@ -89,6 +89,36 @@ class VoicePlaybackControllerTest {
         controller.stop()
     }
 
+    @Test
+    fun rejectedEarpieceDoesNotRestartOnSpeakerOrTrapSubsequentPlayback() {
+        for (paused in listOf(true, false)) {
+            var loads = 0
+            val controller = VoicePlaybackController(
+                requestEarpiece = { false },
+                playerFactory = {
+                    loads++
+                    FakePlayer().apply { position = 273L }
+                },
+            )
+            val file = File("voice-a.mp3")
+            controller.toggle("a", file)
+            if (paused) controller.toggle("a", file)
+            controller.toggleEarpiece(file)
+            if (paused) controller.toggle("a", file)
+            assertFalse(controller.state.isPlaying)
+            assertFalse(controller.state.earpieceMode)
+            assertEquals("a", controller.state.uri)
+            assertEquals(273L, controller.state.positionMs)
+            assertEquals(1, loads)
+            controller.toggle("a", file)
+            assertTrue(controller.state.isPlaying)
+            controller.toggle("b", file)
+            assertEquals("b", controller.state.uri)
+            assertTrue(controller.state.isPlaying)
+            controller.stop()
+        }
+    }
+
     private class FakePlayer : VoiceAudioPlayer {
         var position = 0L
         var earpiece = false
@@ -111,8 +141,12 @@ class VoicePlaybackControllerTest {
 
         override fun pause() = Unit
         override fun positionMs(): Long = position
-        override fun seekTo(positionMs: Long) { position = positionMs }
-        override fun setEarpieceMode(earpiece: Boolean) { this.earpiece = earpiece }
+        override fun seekTo(positionMs: Long) {
+            position = positionMs
+        }
+        override fun setEarpieceMode(earpiece: Boolean) {
+            this.earpiece = earpiece
+        }
         override fun release() = Unit
     }
 }

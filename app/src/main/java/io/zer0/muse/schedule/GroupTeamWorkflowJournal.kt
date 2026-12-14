@@ -27,7 +27,12 @@ internal const val GROUP_TEAM_OUTCOME_SUFFIX = "-team-outcome"
 internal class GroupTeamWorkflowJournal(private val journal: WorkflowJournal) {
     suspend fun markCancelled(runId: String) {
         journal.recordRequired(
-            receiptLog(runId), 2, "cancelled", "", "done", WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
+            receiptLog(runId),
+            2,
+            "cancelled",
+            "",
+            "done",
+            WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
         )
     }
 
@@ -36,15 +41,23 @@ internal class GroupTeamWorkflowJournal(private val journal: WorkflowJournal) {
 
     suspend fun saveRequest(runId: String, request: GroupTeamWorkflowRequest) {
         journal.recordRequired(
-            receiptLog(runId), 0, "request", AppJson.encodeToString(GroupTeamWorkflowRequest.serializer(), request),
-            "done", WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
+            receiptLog(runId),
+            0,
+            "request",
+            AppJson.encodeToString(GroupTeamWorkflowRequest.serializer(), request),
+            "done",
+            WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
         )
     }
 
     suspend fun saveReceipt(runId: String, receipt: GroupTeamWorkflowReceipt) {
         journal.recordRequired(
-            receiptLog(runId), 1, "receipt", AppJson.encodeToString(GroupTeamWorkflowReceipt.serializer(), receipt),
-            "done", WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
+            receiptLog(runId),
+            1,
+            "receipt",
+            AppJson.encodeToString(GroupTeamWorkflowReceipt.serializer(), receipt),
+            "done",
+            WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
         )
     }
 

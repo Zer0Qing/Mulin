@@ -1,5 +1,6 @@
 package io.zer0.muse.tools.system
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -37,14 +38,33 @@ class AccessibilityProviderInstaller(private val context: Context) {
     /** v2.2.1: 独立 Provider APK 是否已安装。 */
     fun isProviderInstalled(): Boolean = client.isProviderInstalled()
 
+    internal fun providerNeedsAbortUpdate(): Boolean = client.providerNeedsAbortUpdate()
+
+    internal fun installedProviderServiceLabel(): String? = try {
+        val manager = context.packageManager
+        val component = ComponentName(AccessibilityClient.PROVIDER_PACKAGE, AccessibilityClient.PROVIDER_SERVICE_CLASS)
+        manager.getServiceInfo(component, 0).loadLabel(manager).toString().takeIf { it.isNotBlank() }
+    } catch (error: PackageManager.NameNotFoundException) {
+        Logger.w(TAG, "Provider service unavailable while reading the system label", error)
+        null
+    } catch (error: SecurityException) {
+        Logger.w(TAG, "Provider service label is not visible to the app", error)
+        null
+    }
+
     /** The separately installed package keeps its previous label until Android updates it. */
     @Suppress("DEPRECATION")
     fun hasLegacyProviderLabel(): Boolean = try {
         val manager = context.packageManager
         val provider = manager.getApplicationInfo(AccessibilityClient.PROVIDER_PACKAGE, 0)
-        val label = manager.getApplicationLabel(provider)
+        val label = manager.getApplicationLabel(provider).toString()
         Regex("""\bMuse\b""").containsMatchIn(label) ||
-            (context.resources.configuration.locales[0].language == "zh" && label.startsWith("Mulin "))
+            label in setOf(
+                "Mulin Accessibility Provider",
+                "Mulin 无障碍 Provider",
+                "沐聆 无障碍 Provider",
+                "Mulin: proveedor de accesibilidad",
+            )
     } catch (error: PackageManager.NameNotFoundException) {
         Logger.w(TAG, "Provider unavailable while checking its label", error)
         false

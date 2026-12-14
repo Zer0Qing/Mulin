@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="accessibility_service_description">Servicio de automatización de la interfaz de Mulin. Permite a Mulin leer el contenido de la pantalla de cualquier aplicación y realizar acciones como tocar, deslizar e introducir texto para que el asistente de IA controle el teléfono. Actívalo solo si confías en él; no supervisa en segundo plano.</string>
+    <string name="device_automation_cloud_vision_disclosure">Al usar un modelo de visión en la nube, las imágenes de pantalla y los resúmenes de la interfaz pueden enviarse al proveedor del modelo.</string>
+    <string name="standalone_accessibility_service_name">Servicio de accesibilidad de Mulin (independiente)</string>
 </resources>

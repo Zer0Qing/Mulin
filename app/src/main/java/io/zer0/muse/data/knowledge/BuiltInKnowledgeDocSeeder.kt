@@ -27,9 +27,11 @@ class BuiltInKnowledgeDocSeeder(
     private val ragConfigProvider: (suspend () -> RagConfig?)? = null,
 ) {
     private val mutex = Mutex()
+
     @Volatile
     private var seeded = false
     private var indexedModel: String? = null
+
     @Volatile
     private var currentContentHashes: Map<String, String> = emptyMap()
 
@@ -207,10 +209,9 @@ class BuiltInKnowledgeDocSeeder(
         return doc.chunkCount <= 0 || !contentMatches || !fingerprintMatches
     }
 
-    private suspend fun readInternalDocs(): List<KnowledgeDocEntity>? =
-        resultOf { dao.getInternalDocs() }
-            .onError { _, error -> Logger.w(TAG, "暂时无法读取内置文档，稍后重试", error) }
-            .getOrNull()
+    private suspend fun readInternalDocs(): List<KnowledgeDocEntity>? = resultOf { dao.getInternalDocs() }
+        .onError { _, error -> Logger.w(TAG, "暂时无法读取内置文档，稍后重试", error) }
+        .getOrNull()
 
     private companion object {
         const val ASSET_DIR = "devdocs"

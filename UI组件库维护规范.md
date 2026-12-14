@@ -9,6 +9,7 @@
 | 删除、清除、简单确认 | `MuseDialog` |
 | 1-4 个字段的短表单 | `MuseFormDialog` |
 | 长表单、选择列表、工具参数 | `MuseBottomSheet` |
+| 表单下拉框、紧凑筛选 | `MuseDropdown`。自定义触发器与小手机共用 `MuseDropdownMenu` 和 `MuseDropdownOption`，菜单与按钮间留白，浅底圆角选中行，右侧预留勾选位。当前项按稳定值匹配，空列表禁用。 |
 | 供应商、模型、语言等浏览型选择 | `MuseSelectionSheet` |
 | 多步骤编辑、复杂预览、浏览器/媒体 | 独立页面或专用全屏 `Dialog` |
 | 页面顶部返回与标题 | `MuseTopBar` |
@@ -23,7 +24,7 @@
 
 - 不新增 Material3 原生 `AlertDialog`、`Checkbox`、`HorizontalDivider`；确认与短表单走 `MuseDialog` / `MuseFormDialog`，勾选与分隔走 `MuseCheckbox` / `MuseDivider`。
 - 不在普通业务页面直接使用 `ModalBottomSheet`；底部面板走 `MuseBottomSheet`。其受控 Dialog 外壳统一测量 Insets，单独绘制避开导航栏的遮罩，业务页面不要再次计算窗口位置。
-- `DropdownMenu` / `MuseFloatingActionMenu` 仅用于紧凑、锚定在触发控件旁边的少量选项；超过 6 项或混合高频操作与开关的溢出菜单（如对话页更多动作）应改为结构化 `MuseBottomSheet` 动作面板（顶部快选格 + 分组卡片 + 真实开关）；跨供应商/模型/语言的浏览列表必须使用 `MuseSelectionSheet`。
+- 业务页面使用统一下拉组件，原生菜单调用集中在 `:material3`。`MuseAnchoredMenu` / `MuseFloatingActionMenu` 仅用于紧凑、锚定在触发控件旁边的少量选项；超过 6 项或混合高频操作与开关的溢出菜单（如对话页更多动作）应改为结构化 `MuseBottomSheet` 动作面板（顶部快选格 + 分组卡片 + 真实开关）；跨供应商/模型/语言的浏览列表必须使用 `MuseSelectionSheet`。
 - 多字段表单不得用一串独立弹窗层层套娃；优先改成一个有标题、说明、字段分组和固定底部操作的表单面板。
 - 保存按钮必须有明确的禁用态、进行中态和失败反馈；不要点击后直接关闭再静默写入。
 - 需要打开页面后自动聚焦的输入框，使用 `MuseTextField(focusRequester = ...)`，不要把 `FocusRequester` 只挂在外层布局。

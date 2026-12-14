@@ -63,6 +63,7 @@ class PdfSourcePagesTest {
         assertEquals(3, parser.parsePdfExcerpt(original, context, 1000) {}.getOrThrow().pageCount)
         assertThrows(IllegalArgumentException::class.java) { parser.writePdfPages(original, exported, 2, 4, context) {} }
     }
+
     @Test
     fun knowledgeImportKeepsOriginalPageNumbers() {
         PDFBoxResourceLoader.init(context)
@@ -104,5 +105,4 @@ class PdfSourcePagesTest {
         assertEquals(listOf(3), outcome.blocks.map { it.page })
         assertTrue(outcome.coverageNote.contains("2"))
     }
-
 }

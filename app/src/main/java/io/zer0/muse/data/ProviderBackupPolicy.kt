@@ -21,6 +21,7 @@ internal object ProviderBackupPolicy {
         baseUrl = endpointWithoutCredentials(config.baseUrl),
         balanceApiPath = endpointWithoutCredentials(config.balanceApiPath),
         apiKey = "",
+        toolPkg = config.toolPkg?.copy(consentId = ""),
         oauthBinding = null,
         oauthConfig = config.oauthConfig?.let { oauth ->
             oauth.copy(
@@ -35,7 +36,7 @@ internal object ProviderBackupPolicy {
     )
 
     fun mergeLocalCredentials(imported: ProviderConfig, local: ProviderConfig): ProviderConfig {
-        if (!sameEndpointIdentity(imported, local)) return imported
+        if (imported.toolPkg != null || local.toolPkg != null || !sameEndpointIdentity(imported, local)) return imported
         return imported.copy(
             apiKey = local.apiKey,
             oauthBinding = local.oauthBinding,

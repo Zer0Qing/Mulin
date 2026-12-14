@@ -5,12 +5,21 @@ internal object MiniPhoneRoleplayTags {
     const val PAGE = "mp-roleplay-page"
     const val BACK = "mp-roleplay-back"
     const val EMPTY = "mp-roleplay-empty"
+    const val NEW_SCRIPT = "mp-roleplay-new"
+    const val SCRIPTS_TAB = "mp-roleplay-scripts-tab"
+    const val SAVES_TAB = "mp-roleplay-saves-tab"
+    const val DELETE_DIALOG = "mp-roleplay-delete-dialog"
+    const val DELETE_CONFIRM = "mp-roleplay-delete-confirm"
+    const val DELETE_CANCEL = "mp-roleplay-delete-cancel"
+    const val DELETE_ERROR = "mp-roleplay-delete-error"
     const val TITLE_INPUT = "mp-roleplay-title-input"
     const val BODY_INPUT = "mp-roleplay-body-input"
     const val COMMIT_SCRIPT = "mp-roleplay-commit-script"
     const val CANCEL_EDIT = "mp-roleplay-cancel-edit"
 
     fun scriptRow(id: String): String = "mp-roleplay-script-$id"
+
+    fun scriptMenu(id: String): String = "mp-roleplay-script-menu-$id"
 
     fun editScript(id: String): String = "mp-roleplay-edit-$id"
 
@@ -25,6 +34,8 @@ internal object MiniPhoneRoleplayTags {
     fun savesEmpty(id: String): String = "mp-roleplay-saves-empty-$id"
 
     fun saveRow(id: String): String = "mp-roleplay-save-$id"
+
+    fun continueSave(id: String): String = "mp-roleplay-continue-$id"
 
     fun actionInput(id: String): String = "mp-roleplay-action-$id"
 

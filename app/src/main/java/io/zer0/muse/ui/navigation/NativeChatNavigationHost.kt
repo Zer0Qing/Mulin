@@ -37,6 +37,22 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
+internal data class Ui107Navigation(
+    val openLocalModels: () -> Unit,
+    val openModelProviders: () -> Unit,
+    val openGroup: (String) -> Unit,
+    val openGroupMessage: (String, String, String?) -> Unit,
+    val openScheduledTask: (String, String?) -> Unit,
+    val openKnowledge: () -> Unit,
+    val openKnowledgeDocument: (String) -> Unit,
+    val openProfile: () -> Unit,
+    val openQuickNotes: () -> Unit,
+    val openTranslation: () -> Unit,
+    val openArtifacts: () -> Unit,
+)
+
+internal val LocalUi107Navigation = staticCompositionLocalOf<Ui107Navigation?> { null }
+
 internal val LocalOpenKnowledgeLibrary = staticCompositionLocalOf<(() -> Unit)?> { null }
 internal val LocalOpenKnowledgeCitation = staticCompositionLocalOf<((io.zer0.ai.core.RagCitation) -> Unit)?> { null }
 internal val LocalOpenCitationDocument = staticCompositionLocalOf<((String) -> Unit)?> { null }
@@ -68,11 +84,7 @@ internal fun isNativeChatLinkSource(
     message.content.contains("](${destination.url})")
 
 @Composable
-internal fun NativeChatNavigationHost(
-    navController: NavHostController,
-    viewModel: ChatViewModel,
-    content: @Composable () -> Unit,
-) {
+internal fun NativeChatNavigationHost(navController: NavHostController, viewModel: ChatViewModel, content: @Composable () -> Unit) {
     val localizedResources = LocalResources.current
     val sessionRepository: SessionRepository = koinInject()
     val artifactRepository: ArtifactRepository = koinInject()
@@ -99,7 +111,9 @@ internal fun NativeChatNavigationHost(
         opening = scope.launch {
             if (originalDestination?.hasRoute<HomeRoute>() != true &&
                 originalDestination?.hasRoute<ChatDetailRoute>() != true
-            ) return@launch
+            ) {
+                return@launch
+            }
             if (ProcessWriteGate.restoring) {
                 unavailable()
                 return@launch
@@ -113,7 +127,9 @@ internal fun NativeChatNavigationHost(
                 if (navController.currentBackStackEntry !== originalEntry || ProcessWriteGate.restoring ||
                     ProcessWriteGate.generation != generation ||
                     !isNativeChatLinkSource(message, session, visibleSessionId(session.isAgentSession), destination)
-                ) return@resultOf false
+                ) {
+                    return@resultOf false
+                }
                 when (destination) {
                     NativeChatDestination.Page.DIAGNOSTICS -> navController.navigateSingleTop(SettingsDiagnosticsRoute)
                     NativeChatDestination.Page.MODEL_SETTINGS -> navController.navigateSingleTop(SettingsModelRoute)
@@ -143,12 +159,33 @@ internal fun NativeChatNavigationHost(
         scope.launch {
             val opened = viewModel.openSearchResult(sessionId, messageId)
             if (navController.currentBackStackEntry === entry) {
-                if (opened) navController.navigateSingleTop(ChatDetailRoute)
-                else MuseToast.show(localizedResources.getString(R.string.milestone_source_deleted))
+                if (opened) {
+                    navController.navigateSingleTop(ChatDetailRoute)
+                } else {
+                    MuseToast.show(localizedResources.getString(R.string.milestone_source_deleted))
+                }
             }
         }
     }
+    val navigation = remember(navController) {
+        Ui107Navigation(
+            openLocalModels = { navController.navigateSingleTop(SettingsLocalModelsRoute) },
+            openModelProviders = { navController.navigateSingleTop(SettingsModelRoute) },
+            openGroup = { navController.navigateSingleTop(GroupChatDetailRoute(it)) },
+            openGroupMessage = { id, message, query ->
+                navController.navigateSingleTop(GroupChatDetailRoute(id, message, query))
+            },
+            openScheduledTask = { id, execution -> navController.navigateSingleTop(ScheduledTaskRoute(id, execution)) },
+            openKnowledge = { navController.navigateSingleTop(KnowledgeRoute) },
+            openKnowledgeDocument = { navController.navigateSingleTop(KnowledgeDocumentRoute(it)) },
+            openProfile = { navController.navigateSingleTop(UserProfileEditRoute) },
+            openQuickNotes = { navController.navigateSingleTop(QuickNotesRoute) },
+            openTranslation = { navController.navigateSingleTop(TranslateRoute) },
+            openArtifacts = { navController.navigateSingleTop(ArtifactCenterRoute) },
+        )
+    }
     CompositionLocalProvider(
+        LocalUi107Navigation provides navigation,
         io.zer0.muse.ui.agentbot.LocalOpenMilestoneSource provides openMilestoneSource,
         LocalNativeChatLinkOpener provides open,
         io.zer0.muse.ui.common.chat.LocalOpenThinkingSettings provides {

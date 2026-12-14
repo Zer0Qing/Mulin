@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.LayoutDirection
 
 internal fun Context.withAppLanguage(language: String): Context {
@@ -42,6 +43,9 @@ internal fun RuntimeLocaleProvider(lang: String, content: @Composable () -> Unit
         LocalActivityResultRegistryOwner provides registryOwner,
         LocalConfiguration provides localized,
         LocalContext provides context,
+        // Dialogs and popups supply their own Android view context. Pass the
+        // selected resources explicitly so nested strings keep the app language.
+        LocalResources provides context.resources,
         LocalLayoutDirection provides direction,
         content = content,
     )

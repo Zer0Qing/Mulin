@@ -41,9 +41,10 @@ class RuntimeManager(
     /** 当前 ABI 的清单（远程优先、内置兜底）；没有对应包时返回 null。 */
     suspend fun manifest(id: RuntimeId = RuntimeId.UBUNTU_NODE): RuntimeManifest? = selectedManifest(manifestSource.loadCandidates(id))
 
-    suspend fun versions(id: RuntimeId = RuntimeId.UBUNTU_NODE): List<RuntimeVersion> = manifestSource.loadCandidates(id)
-        .flatMap { it.document.versionsOrLegacy() }
-        .distinctBy(RuntimeVersion::revision)
+    suspend fun versions(id: RuntimeId = RuntimeId.UBUNTU_NODE, offline: Boolean = false): List<RuntimeVersion> =
+        manifestSource.loadCandidates(id, forCatalog = true, offline = offline)
+            .flatMap { it.document.versionsOrLegacy() }
+            .distinctBy(RuntimeVersion::revision)
 
     /**
      * 安装（幂等）。返回 Result 里的错误消息可直接展示给用户。
@@ -67,7 +68,11 @@ class RuntimeManager(
     }
 
     suspend fun installCustomUrl(
-        id: RuntimeId, revision: String, url: String, sha256: String?, serviceRequestId: String? = null,
+        id: RuntimeId,
+        revision: String,
+        url: String,
+        sha256: String?,
+        serviceRequestId: String? = null,
     ): Result<Unit> = lockFor(id).withLock {
         val candidates = manifestSource.loadCandidates(id)
         val manifest = selectedManifest(candidates, revision)
@@ -84,15 +89,37 @@ class RuntimeManager(
             sourceTrust = if (normalizedSha == null) RuntimeSourceTrust.UNVERIFIED else RuntimeSourceTrust.CHECKSUM_PINNED,
         )
         installResolved(
-            id, custom, emptyList(), replaceExisting = true, serviceRequestId = serviceRequestId, origin = RuntimeInstallOrigin.CUSTOM,
+            id,
+            custom,
+            emptyList(),
+            replaceExisting = true,
+            serviceRequestId = serviceRequestId,
+            origin = RuntimeInstallOrigin.CUSTOM,
         )
     }
 
+    internal suspend fun localVersion(revision: String, sha256: String): RuntimeManifest? =
+        manifestSource.localManifest(RuntimeId.UBUNTU_NODE, revision, sha256)
+
+    internal suspend fun permittedUpdates(versions: List<RuntimeVersion>, id: RuntimeId = RuntimeId.UBUNTU_NODE): Set<String> =
+        withContext(Dispatchers.IO) {
+            val installed = updateBaseline(id) ?: return@withContext emptySet()
+            val abi = manifestSource.primaryAbi()
+            if (!hasMatchingAbi(id, installed, abi)) return@withContext emptySet()
+            val python = hasPython(id, installed)
+            val document = RuntimeManifestDocument(id.manifestKey, abi, versions)
+            versions.filter { RuntimeUpdatePolicy.permits(installed, python, document.toManifest(it), id, abi) }
+                .mapTo(mutableSetOf(), RuntimeVersion::revision)
+        }
+
     suspend fun installFromArchive(
-        id: RuntimeId, revision: String, archiveFile: File, serviceRequestId: String? = null,
+        id: RuntimeId,
+        revision: String,
+        archiveFile: File,
+        serviceRequestId: String? = null,
+        expectedSha256: String? = null,
     ): Result<Unit> = lockFor(id).withLock {
-        val candidates = manifestSource.loadCandidates(id)
-        val manifest = selectedManifest(candidates, revision)
+        val manifest = manifestSource.localManifest(id, revision, expectedSha256)
             ?: return@withLock Result.failure(IllegalArgumentException("清单中没有版本 $revision"))
         installArchiveResolved(id, manifest, archiveFile, serviceRequestId)
     }
@@ -113,9 +140,13 @@ class RuntimeManager(
             if (installed.origin != null && installed.origin != RuntimeInstallOrigin.OFFICIAL) return@withContext null
             val abi = manifestSource.primaryAbi()
             if (!hasMatchingAbi(id, installed, abi)) return@withContext null
-            val candidates = if (selected == null) manifestSource.loadCandidates(id) else listOf(
-                ManifestCandidate(RuntimeManifestDocument(id.manifestKey, abi, listOf(selected)), "settings"),
-            )
+            val candidates = if (selected == null) {
+                manifestSource.loadCandidates(id)
+            } else {
+                val document = RuntimeManifestDocument(id.manifestKey, abi, listOf(selected))
+                if (document.validateFor(abi) != ManifestValidation.Valid) return@withContext null
+                listOf(ManifestCandidate(document, "settings"))
+            }
             if (RuntimeInstallStatus.serviceActive.value || installed != updateBaseline(id)) return@withContext null
             val offer = RuntimeUpdatePolicy.select(installed, hasPython(id, installed), candidates, id, abi) {
                 installer.canFitUpdate(it) && manifestSource.hasDownloadableArchive(it)
@@ -200,7 +231,11 @@ class RuntimeManager(
     }
 
     suspend fun rollback(id: RuntimeId = RuntimeId.UBUNTU_NODE): Result<Unit> = lockFor(id).withLock {
-        store.rollback(id)
+        withContext(Dispatchers.IO) {
+            store.rollback(id) { rootfs, revision ->
+                ProotProbe(context).healthCheck(rootfs, revision, PythonRuntime.hasPythonEntrypoint(rootfs)).healthy
+            }.also { RuntimeInstallStatus.refresh(context) }
+        }
     }
 
     suspend fun repair(id: RuntimeId = RuntimeId.UBUNTU_NODE, serviceRequestId: String? = null): Result<Unit> = lockFor(id).withLock {
@@ -209,13 +244,19 @@ class RuntimeManager(
         val manifest = (if (revision == null) selectedManifest(candidates) else selectedManifest(candidates, revision))
             ?: return@withLock Result.failure(IllegalStateException("没有可用于修复的运行环境版本"))
         installResolved(
-            id, manifest, candidates, forceRepair = true, serviceRequestId = serviceRequestId,
+            id,
+            manifest,
+            candidates,
+            forceRepair = true,
+            serviceRequestId = serviceRequestId,
             origin = updateBaseline(id)?.origin ?: RuntimeInstallOrigin.OFFICIAL,
         )
     }
 
     suspend fun resume(
-        id: RuntimeId = RuntimeId.UBUNTU_NODE, automatic: Boolean = false, serviceRequestId: String? = null,
+        id: RuntimeId = RuntimeId.UBUNTU_NODE,
+        automatic: Boolean = false,
+        serviceRequestId: String? = null,
         expectedUpdateId: String? = null,
     ): Result<Unit> {
         return lockFor(id).withLock {
@@ -245,20 +286,35 @@ class RuntimeManager(
                 val manifest = operation.manifest
                 val baseline = operation.updateFrom
                 if (manifest == null || baseline == null || !isStillEligible(id, RuntimeUpdate(baseline, manifest))) {
-                    operationStore.saveAtomic(operation.copy(
-                        phase = RuntimeInstallPhase.FAILED_PERMANENT, updatedAt = System.currentTimeMillis(),
-                    ))
+                    operationStore.saveAtomic(
+                        operation.copy(
+                            phase = RuntimeInstallPhase.FAILED_PERMANENT,
+                            updatedAt = System.currentTimeMillis(),
+                        ),
+                    )
                     return@withLock Result.failure(IllegalStateException("已安装的运行环境已更改，请重新检查更新"))
                 }
                 return@withLock installResolved(
-                    id, manifest, emptyList(), replaceExisting = true, serviceRequestId = resumedRequestId,
+                    id,
+                    manifest,
+                    emptyList(),
+                    replaceExisting = true,
+                    serviceRequestId = resumedRequestId,
                     confirmedUpdate = operation.copy(serviceRequestId = resumedRequestId),
                 )
             }
-            val manifest = operation.manifest ?: selectedManifest(manifestSource.loadCandidates(id), operation.revision)
+            val manifest = operation.manifest ?: (
+                if (operation.isLocalArchive) {
+                    manifestSource.localManifest(id, operation.revision, operation.expectedSha256)
+                } else {
+                    selectedManifest(manifestSource.loadCandidates(id), operation.revision)
+                }
+                )
                 ?: return@withLock Result.failure(IllegalArgumentException("清单中没有版本 ${operation.revision}"))
-            if (operation.kind == RuntimeInstallKind.LOCAL_ARCHIVE || operation.sourceUrl == "local-file") {
-                if (!operation.expectedSha256.equals(manifest.archive.sha256, ignoreCase = true) ||
+            if (operation.isLocalArchive) {
+                if (manifest.abi != manifestSource.primaryAbi() || manifest.runtimeId != id.manifestKey ||
+                    manifest.revision != operation.revision || !RuntimeManifestDocument.isValidSha256(manifest.archive.sha256) ||
+                    !operation.expectedSha256.equals(manifest.archive.sha256, ignoreCase = true) ||
                     operation.totalBytes != manifest.archive.sizeBytes
                 ) {
                     return@withLock Result.failure(IllegalStateException("原本地归档的信息已变化，请重新选择文件"))
@@ -287,7 +343,9 @@ class RuntimeManager(
                 manifest
             }
             installResolved(
-                id, resumedManifest, operation.manifestCandidates,
+                id,
+                resumedManifest,
+                operation.manifestCandidates,
                 forceRepair = operation.kind == RuntimeInstallKind.REPAIR,
                 replaceExisting = true,
                 serviceRequestId = resumedRequestId,
@@ -325,7 +383,16 @@ class RuntimeManager(
         RuntimeInstallStatus.begin()
         RuntimeInstallStatus.setRevision(manifest.revision)
         val result = try {
-            installer.install(id, manifest, candidates, forceRepair, replaceExisting, serviceRequestId, origin, confirmedUpdate) { progress ->
+            installer.install(
+                id,
+                manifest,
+                candidates,
+                forceRepair,
+                replaceExisting,
+                serviceRequestId,
+                origin,
+                confirmedUpdate,
+            ) { progress ->
                 _progress.value = progress
                 RuntimeInstallStatus.updateProgress(progress)
             }
@@ -339,7 +406,10 @@ class RuntimeManager(
     }
 
     private suspend fun installArchiveResolved(
-        id: RuntimeId, manifest: RuntimeManifest, archiveFile: File, serviceRequestId: String?,
+        id: RuntimeId,
+        manifest: RuntimeManifest,
+        archiveFile: File,
+        serviceRequestId: String?,
     ): Result<Unit> {
         RuntimeInstallStatus.begin()
         RuntimeInstallStatus.setRevision(manifest.revision)

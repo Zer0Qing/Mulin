@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.ui.theme.labelMediumStrong
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -65,6 +64,7 @@ import io.zer0.muse.ui.common.surface.museModalScrim
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import kotlinx.coroutines.delay
@@ -96,8 +96,6 @@ internal fun CommandPalette(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var selectedIndex by remember { mutableStateOf(0) }
-    // CHAT-15: 搜索失败后手动重试触发器
-    var searchRetryKey by remember { mutableStateOf(0) }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var opening by remember { mutableStateOf(false) }
@@ -105,8 +103,7 @@ internal fun CommandPalette(
     val isCommandMode = query.isBlank() || query.startsWith("/")
 
     // 防抖搜索(复用 ChatViewModel 的 search/searchMessageContent,与 SearchScreen 同链路)
-    // CHAT-15: 加入 searchRetryKey,失败后「重试」可重新触发本链路。
-    LaunchedEffect(query, searchRetryKey) {
+    LaunchedEffect(query) {
         if (!isCommandMode) {
             delay(300)
             viewModel.updateSearchQuery(query)
@@ -127,7 +124,8 @@ internal fun CommandPalette(
     // 搜索结果可能按消息命中返回同一会话多次,命令面板只展示一次会话入口。
     val matchesQuery = !isCommandMode && query == state.searchQuery
     val searchError = state.searchError.takeIf { matchesQuery }
-    val showSearchResults = matchesQuery && searchError == null
+    val messageError = state.messageSearchError.takeIf { matchesQuery }
+    val showSearchResults = matchesQuery
     val sessionResults = remember(showSearchResults, state.searchResults) {
         if (showSearchResults) state.searchResults.distinctBy { it.sessionId } else emptyList()
     }
@@ -258,7 +256,9 @@ internal fun CommandPalette(
                         selectedIndex = selectedIndex,
                         isSearching = !isCommandMode && (!matchesQuery || state.isSearching || state.isSearchingMessages),
                         searchError = searchError,
-                        onRetrySearch = { searchRetryKey++ },
+                        messageError = messageError,
+                        onRetrySearch = viewModel::search,
+                        onRetryMessages = viewModel::searchMessageContent,
                         onSelect = { index ->
                             selectedIndex = index
                             execute()
@@ -346,7 +346,9 @@ private fun PaletteResultList(
     // CHAT-15: 搜索中 / 失败态
     isSearching: Boolean,
     searchError: String?,
+    messageError: String?,
     onRetrySearch: () -> Unit,
+    onRetryMessages: () -> Unit,
     onSelect: (Int) -> Unit,
 ) {
     // 空标题的历史数据不该露出一串 UUID —— 与任务列表同一兜底口径。
@@ -355,6 +357,8 @@ private fun PaletteResultList(
     // CHAT-15: 键盘上下选中时滚动跟随 — 按 LazyColumn 实际条目顺序(含 section 标题)换算索引。
     LaunchedEffect(
         selectedIndex,
+        searchError,
+        messageError,
         isCommandMode,
         query,
         visibleCommands.size,
@@ -369,7 +373,7 @@ private fun PaletteResultList(
             else -> null
         }
         if (target != null) {
-            listState.animateScrollToItem(target)
+            listState.animateScrollToItem(target + listOfNotNull(searchError, messageError).size)
         }
     }
     LazyColumn(
@@ -404,12 +408,21 @@ private fun PaletteResultList(
                 }
             }
         } else {
-            // CHAT-15: 失败态优先;搜索中且无结果时显示加载,不再提前显示「无匹配结果」
+            // 一路失败时保留另一路命中，重试也只重启失败的查询。
             if (searchError != null) {
                 item(key = "search_error") {
-                    PaletteError(message = searchError, onRetry = onRetrySearch)
+                    PaletteError(message = stringResource(R.string.command_palette_sessions) + " · " + searchError, onRetry = onRetrySearch)
                 }
-            } else if (isSearching && sessionResults.isEmpty() && messageResults.isEmpty()) {
+            }
+            if (messageError != null) {
+                item(key = "message_error") {
+                    PaletteError(
+                        message = stringResource(R.string.command_palette_messages) + " · " + messageError,
+                        onRetry = onRetryMessages,
+                    )
+                }
+            }
+            if (isSearching && sessionResults.isEmpty() && messageResults.isEmpty()) {
                 item(key = "search_loading") {
                     PaletteLoading()
                 }
@@ -454,7 +467,7 @@ private fun PaletteResultList(
                         }
                     }
                 }
-                if (sessionResults.isEmpty() && messageResults.isEmpty()) {
+                if (searchError == null && messageError == null && sessionResults.isEmpty() && messageResults.isEmpty()) {
                     item(key = "search_empty") {
                         PaletteEmpty(stringResource(R.string.command_palette_no_results))
                     }
@@ -506,11 +519,7 @@ private fun PaletteError(message: String, onRetry: () -> Unit) {
 }
 
 /** 命令面板条目(斜杠命令)。 */
-internal fun homeShortcutCommands(
-    onNewChat: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenSearch: () -> Unit,
-): List<CommandEntry> = listOf(
+internal fun homeShortcutCommands(onNewChat: () -> Unit, onOpenSettings: () -> Unit, onOpenSearch: () -> Unit): List<CommandEntry> = listOf(
     CommandEntry("/new", R.string.command_palette_new_chat, MuseIcons.plus, onNewChat),
     CommandEntry("/settings", R.string.command_palette_settings, MuseIcons.sliders, onOpenSettings),
     CommandEntry("/search", R.string.home_drawer_global_search, MuseIcons.search, onOpenSearch),

@@ -16,7 +16,7 @@ interface FactProjectionDao {
 
     @Query(
         "SELECT * FROM fact_projections WHERE session_id = :sessionId AND scope = :scope AND space_id = " +
-        ":spaceId AND state = 'ACTIVE' ORDER BY source_revision DESC LIMIT 1",
+            ":spaceId AND state = 'ACTIVE' ORDER BY source_revision DESC LIMIT 1",
     )
     suspend fun activeForSession(sessionId: String, scope: String, spaceId: String): FactProjectionEntity?
 

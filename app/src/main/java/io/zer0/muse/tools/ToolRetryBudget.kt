@@ -13,7 +13,7 @@ internal class ToolRetryBudget {
 
     fun recordResult(toolName: String, arguments: String, success: Boolean): Boolean {
         if (success && failedCalls.isEmpty()) return false
-        val canonicalArguments = runCatching { canonicalize(Json.parseToJsonElement(arguments)).toString() }
+        val canonicalArguments = runCatching { canonicalToolJson(Json.parseToJsonElement(arguments)).toString() }
             .getOrDefault(arguments)
         val argumentDigest = MessageDigest.getInstance("SHA-256").digest(canonicalArguments.toByteArray())
         val key = toolName to argumentDigest.toHexString()
@@ -23,10 +23,10 @@ internal class ToolRetryBudget {
         }
         return !failedCalls.add(key)
     }
+}
 
-    private fun canonicalize(element: JsonElement): JsonElement = when (element) {
-        is JsonObject -> JsonObject(element.toSortedMap().mapValues { (_, value) -> canonicalize(value) })
-        is JsonArray -> JsonArray(element.map(::canonicalize))
-        is JsonPrimitive -> element
-    }
+internal fun canonicalToolJson(element: JsonElement): JsonElement = when (element) {
+    is JsonObject -> JsonObject(element.toSortedMap().mapValues { (_, value) -> canonicalToolJson(value) })
+    is JsonArray -> JsonArray(element.map(::canonicalToolJson))
+    is JsonPrimitive -> element
 }

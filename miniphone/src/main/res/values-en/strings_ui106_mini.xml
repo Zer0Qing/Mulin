@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui106_mini_title">Mini Phone</string>
+    <string name="ui106_mini_recent">Recent</string>
+    <string name="ui106_mini_search_messages">Search chats</string>
+    <string name="ui106_mini_search_contacts">Search contacts</string>
+    <string name="ui106_mini_clear_search">Clear search</string>
+    <string name="ui106_mini_no_message_matches">No matching chats</string>
+    <string name="ui106_mini_no_contact_matches">No matching contacts</string>
+    <string name="ui106_mini_other_features">More features</string>
+    <string name="ui106_mini_moments_hint">Read, like, or comment on posts</string>
+    <string name="ui106_mini_messages_and_moments">Messages and posts</string>
+    <string name="ui106_mini_management">Management</string>
+    <string name="ui106_mini_proactive_hint">Characters can message you outside quiet hours</string>
+    <string name="ui106_mini_decrease_hour">Move %1$s one hour earlier</string>
+    <string name="ui106_mini_increase_hour">Move %1$s one hour later</string>
+    <string name="ui106_mini_pinned">Pinned</string>
+</resources>

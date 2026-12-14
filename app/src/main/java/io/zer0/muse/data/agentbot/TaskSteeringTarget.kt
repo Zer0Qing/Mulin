@@ -12,7 +12,8 @@ internal data class TaskSteeringTarget(val taskId: String, val botId: String, va
 
 internal fun acceptsTaskSteering(status: String): Boolean = when (status) {
     BotTaskStatus.QUEUED, BotTaskStatus.RUNNING, BotTaskStatus.WAITING_RESOURCE,
-    BotTaskStatus.WAITING_APPROVAL, BotTaskStatus.NEEDS_USER -> true
+    BotTaskStatus.WAITING_APPROVAL, BotTaskStatus.NEEDS_USER,
+    -> true
     else -> false
 }
 

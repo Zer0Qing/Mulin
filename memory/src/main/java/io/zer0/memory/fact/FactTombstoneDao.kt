@@ -15,13 +15,13 @@ interface FactTombstoneDao {
 
     @Query(
         "SELECT deleted_at FROM fact_deletion_tombstones WHERE scope = :scope AND space_id = :spaceId " +
-        "ORDER BY julianday(deleted_at) DESC, id DESC LIMIT 1",
+            "ORDER BY julianday(deleted_at) DESC, id DESC LIMIT 1",
     )
     suspend fun latestDeletion(scope: String, spaceId: String): String?
 
     @Query(
         "UPDATE fact_deletion_tombstones SET deleted_at = :now WHERE scope = :scope AND space_id = " +
-        ":spaceId AND normalized_fact = :content",
+            ":spaceId AND normalized_fact = :content",
     )
     suspend fun refreshDeletion(scope: String, spaceId: String, content: String, now: String): Int
 

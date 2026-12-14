@@ -1,7 +1,6 @@
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection
-import io.zer0.muse.knowledge.retrieval.resolveReadAccess
+import io.zer0.muse.ui.knowledge.resolveGuardedReaderPassage
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
@@ -12,10 +11,12 @@ import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.chat.InternalPromptMarkers
+import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantMemoryAccessPolicy
 import io.zer0.muse.data.chat.ConversationTree
+import io.zer0.muse.data.chat.isEmptyChatReply
 import io.zer0.muse.data.chat.rewrite.ConversationEventDraft
 import io.zer0.muse.data.chat.rewrite.ConversationEventType
 import io.zer0.muse.data.chat.rewrite.ConversationRebuildFlagStore
@@ -24,6 +25,8 @@ import io.zer0.muse.data.session.MessageOutboxEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.terms.SessionTermStore
 import io.zer0.muse.data.terms.SessionTerms
+import io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection
+import io.zer0.muse.knowledge.retrieval.resolveReadAccess
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
 import io.zer0.muse.schedule.ChatGenerationManager
@@ -43,24 +46,25 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.util.ErrorMessages
 import io.zer0.muse.util.MessageTokenCache
 import io.zer0.muse.util.TokenEstimator
-import kotlinx.coroutines.Dispatchers
+import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
+import org.koin.core.context.GlobalContext
 import kotlin.uuid.Uuid
 
 /**
@@ -162,7 +166,7 @@ internal class ChatGenerationController(
                 ),
             )
         val compressed =
-            resultOf { transformer.transform(history, context) }
+            resultOf { state.withCheckpointAuthorization { transformer.transform(history, context) } }
                 .onError { message, t -> Logger.w("ChatVM", "pre-send overflow compress failed: $message", t) }
                 .getOrNull() ?: return null
         return compressed.takeIf { it.size < history.size }
@@ -189,8 +193,7 @@ internal class ChatGenerationController(
     }
 
     /** B-1: 该会话是否处于"删除后写抑制"状态。 */
-    fun isSessionWritesSuppressed(sessionId: String): Boolean =
-        sessionId in sessionWritesSuppressed || sessionId in deletingMessages
+    fun isSessionWritesSuppressed(sessionId: String): Boolean = sessionId in sessionWritesSuppressed || sessionId in deletingMessages
 
     private val deletingMessages: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -200,8 +203,11 @@ internal class ChatGenerationController(
         request?.control?.stop()
         stopGenerationForSession(sessionId)
         accessor.update { state ->
-            if (effectiveGenerationSessionId(state) != sessionId) state
-            else state.copy(isStreaming = false, isWaitingFirstToken = false, toolProgressMessage = null)
+            if (effectiveGenerationSessionId(state) != sessionId) {
+                state
+            } else {
+                state.copy(isStreaming = false, isWaitingFirstToken = false, toolProgressMessage = null)
+            }
         }
         return request
     }
@@ -219,6 +225,7 @@ internal class ChatGenerationController(
 
     /** 用户点"停止"。 */
     fun stop(): Deferred<Boolean>? {
+        pluginInput?.cancel()
         // 只停止单聊的生成,不影响群聊
         val sid = effectiveGenerationSessionId(accessor.snapshot)
         val request = sid?.let(deps.generationState.activeOutboxRequests::get)
@@ -317,7 +324,9 @@ internal class ChatGenerationController(
         if (!state.isStreaming || state.isSwitchingSession || state.isDrawMode ||
             restoreBlocksChatWrites("interject") ||
             !canStartGeneration(body, state.pendingImages, false, deps.generationState.isCreatingAgentSession)
-        ) return false
+        ) {
+            return false
+        }
         if (!chatGenerationManager.isStreaming(sessionId) && sessionId !in deps.generationState.activeOutboxRequests.keys) {
             MuseToast.show(deps.appContext.getString(R.string.chat_pending_previous_submitting))
             return false
@@ -325,29 +334,98 @@ internal class ChatGenerationController(
         return passesSendGuards(body)
     }
 
-    fun sendQueuedMessage(message: PendingMessage, sessionId: String): Boolean {
+    fun sendQueuedMessages(messages: List<PendingMessage>, sessionId: String): Boolean {
         val state = accessor.snapshot
         if (state.isStreaming || state.isSwitchingSession || state.isDrawMode ||
-            effectiveGenerationSessionId(state) != sessionId || message.sessionId != sessionId ||
-            message.storageGeneration != ProcessWriteGate.generation || isSessionWritesSuppressed(sessionId) ||
-            !message.hasContent
-        ) return false
-        val body = message.outgoingText()
-        if (!passesSendGuards(body)) return false
+            effectiveGenerationSessionId(state) != sessionId || isSessionWritesSuppressed(sessionId) ||
+            messages.isEmpty() || messages.any { message ->
+                message.sessionId != sessionId || message.storageGeneration != ProcessWriteGate.generation || !message.hasContent
+            }
+        ) {
+            return false
+        }
+        val turn = assembleQueuedChatTurn(messages)
+        if (!passesSendGuards(turn.text)) return false
         return enqueueSend(
-            text = body,
-            images = message.images,
+            text = turn.text,
+            images = turn.images,
             sessionId = sessionId,
-            attachments = message.documents.map(PendingDocument::toAttachmentRef),
+            attachments = turn.attachments,
             preserveComposer = true,
-            queuedMessage = message,
-            replyToMessageId = message.replySource?.id?.toString(),
+            queuedMessages = messages,
+            userBubbles = turn.bubbles,
+            replyToMessageId = messages.first().replySource?.id?.toString(),
         ) != null
     }
 
     /** 发送当前输入。空文本(且无图片)或正在流式时忽略;isDrawMode 走图片生成。 */
     @Suppress("ReturnCount")
-    fun send() {
+    private var pluginInput: kotlinx.coroutines.Job? = null
+    private data class AttachmentPreflight(val job: Job, val isCurrent: () -> Boolean)
+    private var attachmentPreflight: AttachmentPreflight? = null
+
+    fun cancelUnsubmittedModelSetupSend() {
+        attachmentPreflight?.job?.cancel()
+        pluginInput?.cancel()
+    }
+
+    fun send(onPhotoAccepted: ((String, Deferred<Boolean>) -> Unit)? = null, isCurrentSession: () -> Boolean) {
+        if (pluginInput?.isActive == true) return
+        attachmentPreflight?.let { pending ->
+            if (pending.job.isActive && pending.isCurrent()) return
+            pending.job.cancel()
+        }
+        val snapshot = accessor.snapshot
+        if (snapshot.isDrawMode || snapshot.pendingDocuments.none { !it.workspacePath.isNullOrBlank() }) {
+            sendCurrentDraft(onPhotoAccepted)
+            return
+        }
+        val sessionId = effectiveGenerationSessionId(snapshot)
+        if (snapshot.isSwitchingSession || snapshot.isStreaming || deps.generationState.isCreatingAgentSession ||
+            restoreBlocksChatWrites("send attachment")
+        ) {
+            return
+        }
+        if (sessionId == null && !snapshot.isAgentMode) return
+
+        val epoch = ProcessWriteGate.generation
+        val branchId = deps.stateStore.conversationTree.value.draftBranchId
+        fun isCurrentDraft(): Boolean {
+            val live = accessor.snapshot
+            return isCurrentSession() && epoch == ProcessWriteGate.generation &&
+                !ProcessWriteGate.restoring && !accessor.isComposerQueueChanging &&
+                !live.isStreaming && !live.isSwitchingSession && !live.isDrawMode &&
+                live.isAgentMode == snapshot.isAgentMode && effectiveGenerationSessionId(live) == sessionId &&
+                live.currentAssistant?.id == snapshot.currentAssistant?.id &&
+                deps.stateStore.conversationTree.value.draftBranchId == branchId &&
+                live.input == snapshot.input && live.pendingImages == snapshot.pendingImages &&
+                live.pendingDocuments == snapshot.pendingDocuments && live.replyingTo == snapshot.replyingTo &&
+                live.replyQuoteOverride == snapshot.replyQuoteOverride
+        }
+
+        val job = accessor.coroutineScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val workspace = GlobalContext.getOrNull()?.getOrNull<WorkspaceManager>()
+                val available = draftAttachmentsAreReadable(snapshot.pendingDocuments) { file ->
+                    workspace?.isArtifactFileAvailable(file, sessionId.orEmpty()) == true
+                }
+                if (!isCurrentDraft() || (sessionId != null && isSessionWritesSuppressed(sessionId))) return@launch
+                if (!available) {
+                    MuseToast.show(deps.appContext.getString(R.string.chat_attachment_send_unavailable))
+                    return@launch
+                }
+                sendCurrentDraft(onPhotoAccepted)
+            } finally {
+                if (attachmentPreflight?.job === coroutineContext[Job]) attachmentPreflight = null
+            }
+        }
+        attachmentPreflight = AttachmentPreflight(job, ::isCurrentDraft)
+        if (!job.start()) attachmentPreflight = null
+    }
+
+    private fun sendCurrentDraft(onPhotoAccepted: ((String, Deferred<Boolean>) -> Unit)?) {
+        val drawing = accessor.snapshot
+        if (drawing.isDrawMode && !canSubmitDrawing(drawing.input, drawing.pendingImages.size, drawing.pendingDocuments.size)) return
         val rawText = accessor.snapshot.input.trim()
         // 插件 onMessage 事件：观察型，投出去就不管（未授权/未声明时桥内部自己跳过）
         if (rawText.isNotEmpty()) {
@@ -366,6 +444,13 @@ internal class ChatGenerationController(
         // 它不适合当界面展示：既看不出有几个文件，也没法点开。
         // 这里只带元数据，不存 extractedText —— 正文已经拼进 content，再存一份会让消息表膨胀。
         val attachments = docs.map(PendingDocument::toAttachmentRef)
+        fun enqueueDraft(text: String, sessionId: String) {
+            enqueueSend(
+                text, images, sessionId, attachments,
+                composerDraft = composerDraft,
+                onPhotoAccepted = onPhotoAccepted,
+            )
+        }
         // v1.136 T10: 合并待发送文档内容到消息文本(文档文本 + 用户输入)
         val body = buildSendText(rawText, docs.map { it.content })
         val canStart =
@@ -380,6 +465,43 @@ internal class ChatGenerationController(
         }
         if (!passesSendGuards(body)) {
             return
+        }
+        val source = effectiveGenerationSessionId(drawing)
+        if (!drawing.isDrawMode && source != null && !drawing.isSwitchingSession && rawText.isNotBlank()) {
+            val events = io.zer0.muse.data.plugin.ToolPkgEvents
+            val inputs = events.inputs()
+            if (inputs.isNotEmpty()) {
+                val epoch = ProcessWriteGate.generation
+                pluginInput = accessor.coroutineScope.launch {
+                    val processed = try {
+                        events.prepare(rawText, source, inputs)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        Logger.w("ChatVM", "Plugin input processing failed: ${error.javaClass.simpleName}")
+                        MuseToast.show(deps.appContext.getString(R.string.toolpkg_send_held))
+                        return@launch
+                    }
+                    val live = accessor.snapshot
+                    if (epoch != ProcessWriteGate.generation || effectiveGenerationSessionId(live) != source ||
+                        isSessionWritesSuppressed(source) || live.isStreaming || live.isSwitchingSession || live.isDrawMode ||
+                        live.input != composerDraft.input || live.pendingImages != images || live.pendingDocuments != docs ||
+                        live.replyingTo != composerDraft.replyingTo || live.replyQuoteOverride != composerDraft.replyQuoteOverride ||
+                        live.currentAssistant?.id != drawing.currentAssistant?.id
+                    ) {
+                        return@launch
+                    }
+                    if (processed.blocked) {
+                        MuseToast.show(processed.notice ?: deps.appContext.getString(R.string.toolpkg_send_held))
+                        return@launch
+                    }
+                    val updated = buildSendText(processed.text, docs.map(PendingDocument::content))
+                    if (!passesSendGuards(updated)) return@launch
+                    val outgoing = composeReplyText(composerDraft.replyingTo, composerDraft.replyQuoteOverride, updated)
+                    enqueueDraft(outgoing, source)
+                }
+                return
+            }
         }
         val text = composeReplyText(composerDraft.replyingTo, composerDraft.replyQuoteOverride, body)
 
@@ -402,7 +524,7 @@ internal class ChatGenerationController(
                             accessor.update {
                                 it.copy(hasMoreHistory = page.older != null, isLoadingMore = false, lastHistoryLoadCount = 0)
                             }
-                            enqueueSend(text, images, id, attachments, composerDraft = composerDraft)
+                            enqueueDraft(text, id)
                         } catch (c: kotlinx.coroutines.CancellationException) {
                             // 取消是正常控制流，原样抛回，不该被当成"发送失败"报给用户
                             throw c
@@ -437,7 +559,7 @@ internal class ChatGenerationController(
             deps.generateImage(text, sessionId)
             return
         }
-        enqueueSend(text, images, sessionId, attachments, composerDraft = composerDraft)
+        enqueueDraft(text, sessionId)
     }
 
     fun continueGeneration(expectedAssistantId: Uuid) {
@@ -445,11 +567,38 @@ internal class ChatGenerationController(
         if (snapshot.isStreaming || snapshot.isSwitchingSession || restoreBlocksChatWrites("continueGeneration")) return
         val sessionId = effectiveGenerationSessionId(snapshot) ?: return
         val last = deps.stateStore.messages.value.lastOrNull()?.takeIf { it.id == expectedAssistantId } ?: return
-        val resumed = continuationReply(last) ?: return
-        accessor.update {
-            it.copy(isStreaming = true, isWaitingFirstToken = true, errors = emptyList())
+        val continuation = continuationReply(last) ?: return
+        // A provider's length limit can be extended by the user's explicit request.
+        if (!io.zer0.muse.data.session.MessageMarkers.isInterrupted(last.content)) {
+            accessor.update { it.copy(isStreaming = true, isWaitingFirstToken = true, errors = emptyList()) }
+            launchStream(continuation.id, sessionId, continueFrom = continuation)
+            return
         }
-        launchStream(resumed.id, sessionId, continueFrom = resumed)
+        val questionId = deps.stateStore.conversationTree.value.lastDisplayedQuestion?.id?.toString()
+        val writeGeneration = ProcessWriteGate.generation
+        accessor.coroutineScope.launch {
+            val pending = resultOf { PendingToolCallStore.getForChat(sessionId) }
+                .onError { _, error -> Logger.w("ChatToolResume", "Could not check pending tools before continuing a reply", error) }
+                .getOrNull()
+            val current = accessor.snapshot
+            if (effectiveGenerationSessionId(current) != sessionId || current.isSwitchingSession ||
+                ProcessWriteGate.restoring || ProcessWriteGate.generation != writeGeneration ||
+                deps.stateStore.messages.value.lastOrNull()?.id != expectedAssistantId
+            ) {
+                return@launch
+            }
+            val unresolved = pending?.any {
+                it.assistantMessageId == expectedAssistantId.toString() ||
+                    (questionId != null && it.questionMessageId == questionId) ||
+                    (it.assistantMessageId == null && it.questionMessageId == null)
+            } != false
+            if (unresolved) {
+                reportRegenerateUnavailable("tool recovery must be resolved first")
+                return@launch
+            }
+            // A fresh request writes another version so the interrupted version stays available.
+            regenerateLastAssistant(sessionId, expectedAssistantId, replyOnlyRetry = true)
+        }
     }
 
     internal data class ReplyRegeneration(
@@ -457,32 +606,57 @@ internal class ChatGenerationController(
         val updatedTree: ConversationTree,
         val reply: UIMessage,
         val storageGeneration: Long,
+        val retryTarget: ChatRetryTarget,
+        val reuseFailedReply: Boolean,
     )
 
-    fun regenerateLastAssistant(sessionId: String, expectedMessageId: Uuid) {
+    fun regenerateLastAssistant(
+        sessionId: String,
+        expectedMessageId: Uuid,
+        retryTarget: ChatRetryTarget? = null,
+        replyOnlyRetry: Boolean = false,
+    ) {
         val snapshot = accessor.snapshot
         if (snapshot.isStreaming || snapshot.isSwitchingSession || effectiveGenerationSessionId(snapshot) != sessionId ||
             sessionId in chatGenerationManager.activeGenerations.value
-        ) return
+        ) {
+            return
+        }
         if (restoreBlocksChatWrites("regenerate")) {
-            reportRegenerateUnavailable("backup restore in progress")
+            if (retryTarget == null) reportRegenerateUnavailable("backup restore in progress")
             return
         }
         val tree = deps.stateStore.conversationTree.value
         if (!canRegenerate(snapshot.isStreaming, hasSession = true, hasSelectedUserVariant = tree.lastDisplayedQuestion != null)) {
             return reportRegenerateUnavailable("user message missing")
         }
-        val update = tree.retryLatestAssistant(expectedMessageId)
+        val update = tree.retryLatestAssistant(expectedMessageId, retryTarget?.failedReplyId)
         val newMsg = update.newMessage ?: return reportRegenerateUnavailable("reply branch missing")
+        val questionId = tree.lastDisplayedQuestion?.id ?: return
+        val configuredModel = deps.generationState.sessionModelOverrides[sessionId] ?: deps.generationState.globalSelectedModelId
+        val configuredProvider = deps.generationState.sessionProviderOverrides[sessionId] ?: deps.generationState.globalActiveProviderId
+        val submittedRoute = retryTarget?.submittedRoute?.takeIf {
+            configuredModel == retryTarget.configuredModelId && configuredProvider == retryTarget.configuredProviderId
+        }
         accessor.update {
-            it.copy(isStreaming = true, isWaitingFirstToken = true, errors = emptyList())
+            it.copy(isStreaming = true, isWaitingFirstToken = true)
         }
         deps.sessionMemoryCache.remove(sessionId)
         launchStream(
             newMsg.id,
             sessionId,
             isNewBranch = true,
-            regeneration = ReplyRegeneration(tree, update.tree, newMsg, ProcessWriteGate.generation),
+            submittedRoute = submittedRoute,
+            replyOnlyRetry = replyOnlyRetry,
+            regeneration = ReplyRegeneration(
+                tree,
+                update.tree,
+                newMsg,
+                ProcessWriteGate.generation,
+                retryTarget ?: ChatRetryTarget(sessionId, questionId),
+                reuseFailedReply = retryTarget != null &&
+                    (newMsg.id == retryTarget.failedReplyId || tree.allFlatMessages.any { it.id == newMsg.id }),
+            ),
         )
     }
 
@@ -496,38 +670,98 @@ internal class ChatGenerationController(
     }
 
     private suspend fun prepareRegeneration(state: StreamRunState, request: ReplyRegeneration): Boolean {
-        val persisted = resultOf {
-            deps.sessionRepository.prepareRegeneratedReply(
-                state.sessionId, request.reply, request.storageGeneration, state.streamStartedAt,
-            )
-        }.onError { _, error -> Logger.w("ChatVM", "Could not save the new reply version", error) }.getOrNull() == true
+        val save = withContext(NonCancellable) {
+            resultOf {
+                deps.sessionRepository.prepareRegeneratedReply(
+                    state.sessionId,
+                    request.reply,
+                    request.storageGeneration,
+                    state.streamStartedAt,
+                    reuseFailedReply = request.reuseFailedReply,
+                    failedReplyStartedAt = request.retryTarget.failedReplyStartedAt.takeIf {
+                        request.reply.id == request.retryTarget.failedReplyId
+                    },
+                )
+            }.onError { _, error ->
+                Logger.w("ChatVM", "Could not save the new reply version", error)
+            }.also {
+                state.regenerationPrepared = it.getOrNull() == true
+                state.keepUnansweredRetry = state.regenerationPrepared && request.retryTarget.failedReplyId != null
+            }
+        }
         return withContext(Dispatchers.Main.immediate) {
             if (effectiveGenerationSessionId(accessor.snapshot) != state.sessionId ||
                 state.generationSerial != deps.generationState.streamGenerationSerial ||
-                deps.stateStore.conversationTree.value != request.originalTree ||
+                accessor.snapshot.isSwitchingSession ||
+                deps.stateStore.conversationTree.value.lastDisplayedQuestion?.id != request.retryTarget.questionId ||
                 ProcessWriteGate.restoring || ProcessWriteGate.generation != request.storageGeneration
-            ) return@withContext false
-            if (!persisted) {
-                deps.addError(ChatErrorType.UNKNOWN, deps.appContext.getString(R.string.common_save_failed), true)
+            ) {
                 return@withContext false
             }
-            if (!deps.switchBranchComposer(state.sessionId, request.originalTree, request.updatedTree)) return@withContext false
+            val canPublish = state.regenerationPrepared && deps.stateStore.conversationTree.value == request.originalTree &&
+                deps.switchBranchComposer(state.sessionId, request.originalTree, request.updatedTree)
+            if (!canPublish) {
+                val messageId = if (save.isError) R.string.common_save_failed else R.string.err_chat_stream_broken
+                val error = ChatError(
+                    type = ChatErrorType.UNKNOWN,
+                    message = deps.appContext.getString(messageId),
+                    retryTarget = if (state.regenerationPrepared) {
+                        request.retryTarget.copy(
+                            failedReplyId = request.reply.id,
+                            failedReplyStartedAt = state.streamStartedAt,
+                        )
+                    } else {
+                        request.retryTarget
+                    },
+                )
+                accessor.update { it.copy(errors = it.errors + error) }
+                return@withContext false
+            }
             deps.stateStore.conversationTree.value = request.updatedTree
             deps.stateStore.messages.value = request.updatedTree.displayMessages
+            state.keepUnansweredRetry = false
             true
         }
     }
 
     private suspend fun discardEmptyRegeneration(state: StreamRunState, request: ReplyRegeneration) {
         withContext(NonCancellable) {
-            val discarded = resultOf {
-                deps.sessionRepository.discardEmptyRegeneratedReply(state.sessionId, request.reply, request.storageGeneration)
-            }.onError { _, error -> Logger.w("ChatVM", "Could not remove an empty reply version", error) }.getOrNull() == true
-            if (!discarded) return@withContext
+            val cleanup = resultOf {
+                deps.sessionRepository.discardEmptyRegeneratedReply(
+                    state.sessionId,
+                    request.reply,
+                    request.storageGeneration,
+                    state.keepUnansweredRetry,
+                    startedAt = state.streamStartedAt,
+                )
+            }.onError { _, error -> Logger.w("ChatVM", "Could not remove an empty reply version", error) }
+            if (cleanup.isError) {
+                accessor.update { snapshot ->
+                    if (effectiveGenerationSessionId(snapshot) != state.sessionId || snapshot.isSwitchingSession ||
+                        state.generationSerial != deps.generationState.streamGenerationSerial ||
+                        ProcessWriteGate.restoring || ProcessWriteGate.generation != state.storageGeneration
+                    ) {
+                        return@update snapshot
+                    }
+                    snapshot.copy(
+                        errors = snapshot.errors.map { error ->
+                            val target = error.retryTarget
+                            if (target?.failedReplyId == request.reply.id && target.failedReplyStartedAt == state.streamStartedAt) {
+                                error.copy(message = deps.appContext.getString(R.string.common_save_failed))
+                            } else {
+                                error
+                            }
+                        },
+                    )
+                }
+            }
+            if (cleanup.getOrNull() != true) return@withContext
             withContext(Dispatchers.Main.immediate) updateVisible@{
                 if (effectiveGenerationSessionId(accessor.snapshot) != state.sessionId ||
                     ProcessWriteGate.generation != request.storageGeneration
-                ) return@updateVisible
+                ) {
+                    return@updateVisible
+                }
                 val tree = deps.stateStore.conversationTree.value
                 val updated = tree.removeMessage(request.reply.id)
                 if (updated == tree) return@updateVisible
@@ -542,6 +776,57 @@ internal class ChatGenerationController(
                 deps.messageController.rebuildConversationTree(previousOverride = restoreSelection)
             }
         }
+    }
+
+    private suspend fun removeTransientReply(state: StreamRunState) = withContext(NonCancellable) {
+        if (state.editedQuestionId != null || state.isReplyContinuation || state.recoveredTools != null) return@withContext
+        resultOf {
+            deps.sessionRepository.settleUnansweredReplyCheckpoint(
+                state.sessionId,
+                state.assistantId.toString(),
+                state.streamStartedAt,
+                state.storageGeneration,
+                state.keepUnansweredRetry,
+            )
+        }.onError { _, error -> Logger.w("ChatVM", "Could not settle the unanswered reply checkpoint", error) }
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != state.storageGeneration ||
+            effectiveGenerationSessionId(accessor.snapshot) != state.sessionId ||
+            state.generationSerial != deps.generationState.streamGenerationSerial ||
+            accessor.messagesSnapshot.none { it.id == state.assistantId && it.isEmptyChatReply() }
+        ) {
+            return@withContext
+        }
+        val absent = resultOf { !deps.sessionRepository.messageExistsInSession(state.sessionId, state.assistantId.toString()) }
+            .onError { _, error -> Logger.w("ChatVM", "Could not verify the empty reply", error) }.getOrNull() == true
+        if (!absent) return@withContext
+        withContext(Dispatchers.Main.immediate) updateVisible@{
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != state.storageGeneration ||
+                effectiveGenerationSessionId(accessor.snapshot) != state.sessionId || accessor.snapshot.isSwitchingSession ||
+                state.generationSerial != deps.generationState.streamGenerationSerial ||
+                accessor.messagesSnapshot.none { it.id == state.assistantId && it.isEmptyChatReply() }
+            ) {
+                return@updateVisible
+            }
+            removeOptimisticMessages(setOf(state.assistantId))
+            deps.messageController.rebuildConversationTree()
+        }
+    }
+
+    private suspend fun interruptedReplySnapshot(state: StreamRunState): UIMessage? = withContext(NonCancellable) {
+        val id = state.currentAssistantId
+        val visible = accessor.messagesSnapshot.firstOrNull { it.id == id }
+        val latest = visible ?: resultOf { deps.sessionRepository.getMessageAsUiMessage(state.sessionId, id.toString()) }
+            .onError { _, error -> Logger.w("ChatVM", "Could not read the interrupted reply", error) }.getOrNull()
+            ?: UIMessage(
+                id = id,
+                role = MessageRole.ASSISTANT,
+                content = "",
+                parentGroupId = state.inputHistory.lastOrNull { it.role == MessageRole.USER }?.id?.toString(),
+            )
+        latest.copy(
+            content = state.unmaskPii(state.builder.toString()).ifBlank { latest.content },
+            reasoning = state.unmaskPii(state.reasoningBuilder.toString()).ifBlank { latest.reasoning },
+        ).takeUnless { it.isEmptyChatReply() }
     }
 
     fun enqueueVoiceTurn(sessionId: String, assistantId: String, text: String): String? {
@@ -574,8 +859,11 @@ internal class ChatGenerationController(
         preserveComposer: Boolean = false,
         composerDraft: ComposerDraftSnapshot? = null,
         replyToMessageId: String? = composerDraft?.replyingTo?.id?.toString(),
-        queuedMessage: PendingMessage? = null,
+        queuedMessages: List<PendingMessage> = emptyList(),
         delegation: io.zer0.muse.tools.ExplicitDelegation? = null,
+        onOutboxAccepted: ((kotlinx.coroutines.Deferred<Boolean>) -> Unit)? = null,
+        userBubbles: List<io.zer0.ai.core.UserBubblePart> = emptyList(),
+        onPhotoAccepted: ((String, Deferred<Boolean>) -> Unit)? = null,
     ): String? {
         if (restoreBlocksChatWrites("enqueueSend")) {
             deps.addError(
@@ -625,38 +913,48 @@ internal class ChatGenerationController(
         val submissionState = accessor.snapshot
         if (effectiveGenerationSessionId(submissionState) != sessionId || submissionState.isSwitchingSession) return null
         val submissionAssistant = submissionState.currentAssistant
-        val binding = if (delegation == null) deps.streamCoordinator.resolveModelBinding(
-            snapshot = submissionState,
-            assistant = submissionAssistant,
-            modelOverride = routed?.modelId ?: deps.generationState.sessionModelOverrides[sessionId],
-            providerOverride = routed?.providerId ?: deps.generationState.sessionProviderOverrides[sessionId],
-            fallbackModelId = deps.generationState.globalSelectedModelId,
-            fallbackProviderId = deps.generationState.globalActiveProviderId,
-        ) else null
+        val binding = if (delegation == null) {
+            deps.streamCoordinator.resolveModelBinding(
+                snapshot = submissionState,
+                assistant = submissionAssistant,
+                modelOverride = routed?.modelId ?: deps.generationState.sessionModelOverrides[sessionId],
+                providerOverride = routed?.providerId ?: deps.generationState.sessionProviderOverrides[sessionId],
+                fallbackModelId = deps.generationState.globalSelectedModelId,
+                fallbackProviderId = deps.generationState.globalActiveProviderId,
+            )
+        } else {
+            null
+        }
         val provider = binding?.providerConfig
         val model = binding?.model
         if (delegation == null && (provider == null || model == null)) {
             val disabled = submissionState.providers.any { it.id == binding?.requestedProviderId && !it.enabled }
             deps.addError(
                 ChatErrorType.UNKNOWN,
-                deps.appContext.getString(if (disabled) R.string.agent_route_provider_disabled else R.string.provider_edit_model_unavailable),
+                deps.appContext.getString(
+                    if (disabled) R.string.agent_route_provider_disabled else R.string.provider_edit_model_unavailable,
+                ),
                 true,
             )
             return null
         }
         val reasoningSelection = requestedReasoning(submissionState, submissionAssistant)
-        val submittedRoute = if (provider != null && model != null) SubmittedChatRoute(
-            provider.id,
-            model.id,
-            taskRouted = routed != null,
-            parameters = SubmittedChatParameters(
-                temperature = submissionAssistant?.temperature ?: submissionState.chatPreferences.globalTemperature,
-                topP = submissionAssistant?.topP,
-                maxTokens = submissionAssistant?.maxTokens,
-                reasoningLevel = reasoningSelection.requested,
-                reasoningSource = reasoningSelection.source,
-            ),
-        ) else null
+        val submittedRoute = if (provider != null && model != null) {
+            SubmittedChatRoute(
+                provider.id,
+                model.id,
+                taskRouted = routed != null,
+                parameters = SubmittedChatParameters(
+                    temperature = submissionAssistant?.temperature ?: submissionState.chatPreferences.globalTemperature,
+                    topP = submissionAssistant?.topP,
+                    maxTokens = submissionAssistant?.maxTokens,
+                    reasoningLevel = reasoningSelection.requested,
+                    reasoningSource = reasoningSelection.source,
+                ),
+            )
+        } else {
+            null
+        }
         if (routed != null) {
             // 仅更新当前 UI 快照给用户可见;生成结束后恢复真实的手动/全局选择。
             accessor.update {
@@ -670,13 +968,14 @@ internal class ChatGenerationController(
         val history = accessor.snapshot.inputHistory
         val newHistory = if (text.isBlank()) history else (listOf(text) + history.filter { it != text }).take(MAX_INPUT_HISTORY)
         val userMsg = UIMessage(
-            id = queuedMessage?.id ?: Uuid.random(),
+            id = queuedMessages.firstOrNull()?.id ?: Uuid.random(),
             role = MessageRole.USER,
             content = text,
             imageBase64List = images,
             attachments = attachments,
             replyToMessageId = replyToMessageId,
             parentMessageId = deps.stateStore.conversationTree.value.continuationParentId,
+            userBubbles = userBubbles,
         )
 
         // v2.7.x(E2): 记录术语候选。放在发送侧而不是提示词装配侧 ——
@@ -708,13 +1007,20 @@ internal class ChatGenerationController(
             )
         val outboxId = Uuid.random().toString()
         val branchComposer = composerDraft?.copy(branchId = deps.stateStore.conversationTree.value.draftBranchId)
-        val storageGeneration = queuedMessage?.storageGeneration ?: ProcessWriteGate.generation
+        val storageGeneration = queuedMessages.firstOrNull()?.storageGeneration ?: ProcessWriteGate.generation
+        val queuedIds = queuedMessages.map { it.id.toString() }
         val accepted = CompletableDeferred<Unit>()
         val outboxReady =
             accessor.coroutineScope.async(Dispatchers.IO, start = CoroutineStart.LAZY) {
                 accepted.await()
                 withContext(NonCancellable) {
                     resultOf {
+                        // Keep a multi-image group below the database cursor's inline payload limit.
+                        val storedImages = if (queuedMessages.isEmpty()) {
+                            images
+                        } else {
+                            deps.sessionRepository.persistQueueImages(sessionId, images)
+                        }
                         val payload = AppJson.encodeToString(
                             ChatOutboxPayload(
                                 attachments = attachments,
@@ -722,25 +1028,29 @@ internal class ChatGenerationController(
                                 route = submittedRoute,
                                 delegation = delegation,
                                 parentMessageId = userMsg.parentMessageId,
+                                userBubbles = userMsg.userBubbles,
                             ),
                         )
-                            val entity = MessageOutboxEntity(
-                                id = outboxId,
-                                sessionId = sessionId,
-                                text = text,
-                                imageBase64Json = deps.idListJson.encodeToString(images),
-                                userMessageId = userMsg.id.toString(),
-                                assistantMessageId = assistantMsg.id.toString(),
-                                createdAt = userMsg.createdAt,
-                                replyToMessageId = userMsg.replyToMessageId,
-                                payloadJson = payload,
+                        val entity = MessageOutboxEntity(
+                            id = outboxId,
+                            sessionId = sessionId,
+                            text = text,
+                            imageBase64Json = deps.idListJson.encodeToString(storedImages),
+                            userMessageId = userMsg.id.toString(),
+                            assistantMessageId = assistantMsg.id.toString(),
+                            createdAt = userMsg.createdAt,
+                            replyToMessageId = userMsg.replyToMessageId,
+                            payloadJson = payload,
                         )
                         if (branchComposer != null) {
                             deps.commitComposerSubmission(entity, storageGeneration, branchComposer)
                         } else {
-                            deps.sessionRepository.acceptOutbox(entity, storageGeneration, fromQueue = queuedMessage != null)
-                            if (queuedMessage != null) {
-                                accessor.update { state -> state.copy(sendQueue = state.sendQueue.filterNot { it.id == queuedMessage.id }) }
+                            deps.sessionRepository.acceptOutbox(entity, storageGeneration, queuedIds = queuedIds)
+                            if (queuedMessages.isNotEmpty()) {
+                                val submitted = queuedMessages.map(PendingMessage::id).toSet()
+                                accessor.update { state ->
+                                    state.copy(sendQueue = state.sendQueue.filterNot { it.sessionId == sessionId && it.id in submitted })
+                                }
                             }
                         }
                     }.onError { _, t -> Logger.w("ChatVM", "outbox 写入失败,本次发送将被阻止", t) }.isSuccess
@@ -755,11 +1065,11 @@ internal class ChatGenerationController(
             taskRouteSelection = routed,
             submittedRoute = submittedRoute,
             composerDraft = branchComposer,
-            queuedMessage = queuedMessage,
+            queuedMessages = queuedMessages,
             delegation = delegation,
             storageGeneration = storageGeneration,
         )
-        if (deps.generationState.activeOutboxRequests.putIfAbsent(sessionId, request) != null) {
+        if (!deps.generationState.claimOutbox(request)) {
             outboxReady.cancel()
             return null
         }
@@ -776,6 +1086,9 @@ internal class ChatGenerationController(
                 // F-10: 发送即进入 CONNECTING(等待首 token)
                 streamState = it.streamState.copy(
                     phase = ChatStreamPhase.CONNECTING,
+                    replyElapsedOriginMs = null,
+                    replyProcessOwnerId = null,
+                    replyProcessGenerationId = null,
                     isThinkingActive = false,
                     reasoningStartedAtMs = null,
                     reasoningDurationMs = null,
@@ -793,7 +1106,7 @@ internal class ChatGenerationController(
         if (sendResult.isFailure) {
             // 请求未被接收时不要启动 outbox 写入，避免恢复流程重投已回滚的消息。
             outboxReady.cancel()
-            deps.generationState.activeOutboxRequests.remove(sessionId, request)
+            deps.generationState.releaseOutbox(request)
             request.control.settled.complete(false)
             accessor.update {
                 val filtered =
@@ -810,6 +1123,19 @@ internal class ChatGenerationController(
         if (branchComposer != null) deps.registerComposerSubmission(sessionId, outboxReady)
         accepted.complete(Unit)
         outboxReady.start()
+        if (text.isNotBlank()) {
+            accessor.coroutineScope.launch {
+                if (outboxReady.await() && storageGeneration == ProcessWriteGate.generation) {
+                    io.zer0.muse.data.plugin.ToolPkgEvents.submitted(
+                        composerDraft?.input ?: userMsg.content,
+                        sessionId,
+                        userMsg,
+                    )
+                }
+            }
+        }
+        onOutboxAccepted?.invoke(outboxReady)
+        if (images.isNotEmpty()) onPhotoAccepted?.invoke(userMsg.id.toString(), outboxReady)
         deps.messageController.rebuildConversationTree()
         return assistantMsg.id.toString()
     }
@@ -831,7 +1157,9 @@ internal class ChatGenerationController(
     private fun restoreComposerDraft(draft: ComposerDraftSnapshot?, sessionId: String) {
         if (draft == null || !canRestoreComposerDraft(accessor.snapshot, sessionId) ||
             draft.branchId?.let { it != deps.stateStore.conversationTree.value.draftBranchId } == true
-        ) return
+        ) {
+            return
+        }
         accessor.update {
             it.copy(
                 input = draft.input,
@@ -852,20 +1180,22 @@ internal class ChatGenerationController(
         if (current) {
             accessor.update { it.copy(isStreaming = false, isWaitingFirstToken = false) }
         }
-        req.queuedMessage?.let { pending ->
+        val pending = req.queuedMessages
+        if (pending.isNotEmpty()) {
             if (restoreBlocksChatWrites("recoverQueuedMessage") || isSessionWritesSuppressed(req.sessionId)) return
             val safeToRetry = resultOf {
                 if (outboxPersisted) {
                     deps.sessionRepository.returnOutboxToQueue(
-                        pending.toStoredQueueEntry(deps.sessionRepository),
+                        pending.map { it.toStoredQueueEntry(deps.sessionRepository) },
                         req.outboxId,
-                        pending.storageGeneration,
+                        req.storageGeneration,
                     )
                 } else {
-                    deps.sessionRepository.isInComposerQueue(req.sessionId, pending.id.toString())
+                    val storedIds = deps.sessionRepository.getComposerQueue(req.sessionId).map { it.id }.toSet()
+                    pending.all { it.id.toString() in storedIds }
                 }
             }.onError { _, cause -> Logger.w("ChatVM", "Could not return an unsent message to the queue", cause) }.getOrNull() == true
-            if (safeToRetry) accessor.restorePendingMessages(listOf(pending))
+            if (safeToRetry) accessor.restorePendingMessages(pending)
             return
         }
         val composer = req.composerDraft ?: return
@@ -915,10 +1245,11 @@ internal class ChatGenerationController(
             var settled = false
             try {
                 settled = !stopped || settleStoppedSend(req)
-                if (settled) state.unsettledStoppedOutboxIds.remove(req.outboxId)
-                else if (stopped) state.unsettledStoppedOutboxIds.add(req.outboxId)
+                if (settled) {
+                    state.unsettledStoppedOutboxIds.remove(req.outboxId)
+                } else if (stopped) state.unsettledStoppedOutboxIds.add(req.outboxId)
             } finally {
-                state.activeOutboxRequests.remove(req.sessionId, req)
+                state.releaseOutbox(req)
                 req.control.settled.complete(settled)
             }
             if (!advance || stopped) return@launch
@@ -926,14 +1257,16 @@ internal class ChatGenerationController(
             val handled = resultOf { !deps.sessionRepository.outboxExists(req.outboxId) }
                 .onError { _, error -> Logger.w("ChatVM", "Could not check whether the outbox request settled", error) }
                 .getOrNull() == true
-            if (handled) requeueOutboxForSession(req.sessionId)
+            if (handled) requeueOutboxForSession(req.sessionId, continuing = true)
         }
     }
 
     private suspend fun settleStoppedSend(req: SendRequest): Boolean {
         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != req.storageGeneration ||
             isSessionWritesSuppressed(req.sessionId)
-        ) return true
+        ) {
+            return true
+        }
         val repository = deps.sessionRepository
         return resultOf {
             repository.settleStoppedOutbox(req.outboxId, req.sessionId, req.userMessage, req.storageGeneration)
@@ -971,6 +1304,7 @@ internal class ChatGenerationController(
     private suspend fun consumeClaimedSendRequest(req: SendRequest): Job? {
         if (req.outboxReady != null && !req.outboxReady.await()) {
             recoverUnsentComposer(req, outboxPersisted = false)
+            if (!isDisplayedOutboxSession(req.sessionId)) return null
             deps.addError(
                 ChatErrorType.UNKNOWN,
                 deps.appContext.getString(R.string.err_chat_msg_save_failed, "outbox persistence failed"),
@@ -984,7 +1318,7 @@ internal class ChatGenerationController(
         if (!isDisplayedOutboxSession(sessionId)) {
             // Keep durable requests with the conversation that accepted them.
             discardForeignPlaceholders(req)
-            if (req.queuedMessage != null) recoverUnsentComposer(req)
+            if (req.queuedMessages.isNotEmpty()) recoverUnsentComposer(req)
             return null
         }
         val write = resultOf {
@@ -993,6 +1327,7 @@ internal class ChatGenerationController(
         if (req.control.stopped) return null
         if (write is io.zer0.common.Result.Error) {
             recoverUnsentComposer(req)
+            if (!isDisplayedOutboxSession(req.sessionId)) return null
             val detail = if (write.message.contains("connection is closed", ignoreCase = true)) {
                 deps.appContext.getString(R.string.err_chat_db_closed)
             } else {
@@ -1017,7 +1352,9 @@ internal class ChatGenerationController(
         }
         if (restoreBlocksChatWrites("handoffOutbox") || ProcessWriteGate.generation != req.storageGeneration ||
             !isDisplayedOutboxSession(sessionId)
-        ) return null
+        ) {
+            return null
+        }
 
         val recovered = req.copy(userMessage = persisted)
         rehydrateOptimisticPlaceholders(sessionId, recovered)
@@ -1035,7 +1372,7 @@ internal class ChatGenerationController(
             }
             return null
         }
-        val textOnly = persisted.content.isNotBlank() && req.userMessage.imageBase64List.isEmpty() &&
+        val textOnly = persisted.userBubbles.isEmpty() && persisted.content.isNotBlank() && req.userMessage.imageBase64List.isEmpty() &&
             persisted.imageBase64List.isEmpty() && persisted.attachments.isEmpty() && persisted.replyToMessageId == null
         val delegated = textOnly && (req.outboxReady != null || req.submittedRoute == null) &&
             routeBeforeHandoff(req, persisted.content)
@@ -1050,7 +1387,9 @@ internal class ChatGenerationController(
         }
         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != req.storageGeneration ||
             !isDisplayedOutboxSession(sessionId)
-        ) return null
+        ) {
+            return null
+        }
         val branch = deps.stateStore.conversationTree.value.selectMessageVersion(persisted.id)?.displayMessages
             ?: return null
         val questionIndex = branch.indexOfFirst { it.id == persisted.id }
@@ -1061,7 +1400,7 @@ internal class ChatGenerationController(
             taskRouteSelection = req.taskRouteSelection,
             submittedRoute = req.submittedRoute,
             outboxId = req.outboxId,
-            allowDeviceFacts = req.outboxReady != null && req.queuedMessage == null && req.submittedRoute?.taskRouted == false,
+            allowDeviceFacts = req.outboxReady != null && req.queuedMessages.isEmpty() && req.submittedRoute?.taskRouted == false,
             submittedHistory = branch.take(questionIndex + 1),
         )
     }
@@ -1087,8 +1426,11 @@ internal class ChatGenerationController(
         removeOptimisticMessages(setOf(req.userMessage.id, req.assistantMessageId))
         accessor.update { state ->
             val shown = effectiveGenerationSessionId(state)
-            if (shown == null || chatGenerationManager.isStreaming(shown)) state
-            else state.copy(isStreaming = false, isWaitingFirstToken = false)
+            if (shown == null || chatGenerationManager.isStreaming(shown)) {
+                state
+            } else {
+                state.copy(isStreaming = false, isWaitingFirstToken = false)
+            }
         }
         deps.messageController.rebuildConversationTree()
     }
@@ -1387,6 +1729,7 @@ internal class ChatGenerationController(
                     inputState = inputState,
                     session = session,
                 )
+            val promptReduction = ChatMemoryPromptProjection.Draft()
             val staticSnapshot =
                 deps.systemPromptCache.staticPromptFor(currentKey).takeUnless { effectiveMemoryEnabled } ?: run {
                     // v2.6.x: 静态提示词构建失败**不得静默降级为空**（原写法 `getOrNull() ?: ""`）。
@@ -1406,7 +1749,14 @@ internal class ChatGenerationController(
                                         memorySpaceId = memorySpaceId,
                                         // 跨会话衔接靠它排除「当前会话自己」，不传会把本轮对话尾巴当上一会话注入。
                                         sessionId = sessionId,
-                                        excludedRecentChatId = sessionId.takeIf { limitToQuestionHistory },
+                                        excludedRecentChatId = sessionId.takeIf {
+                                            limitToQuestionHistory || isRegeneratedReply
+                                        },
+                                        onLongTermPair = promptReduction::recordLongTermPair,
+                                        onUserPreferencesCaptured = { preferencesCurrent ->
+                                            val previousMemorySources = memorySourcesCurrent
+                                            memorySourcesCurrent = { previousMemorySources() && preferencesCurrent() }
+                                        },
                                     )
                                 },
                             )
@@ -1462,6 +1812,7 @@ internal class ChatGenerationController(
                                 memoryEnabled = effectiveMemoryEnabled,
                                 ignoreMemory = sessionIgnoreMem,
                             ),
+                            onRecall = promptReduction::recordRecall,
                         )
                     }.onError { msg, throwable ->
                         Logger.w("ChatVM", "buildDynamicSections 失败: $msg", throwable)
@@ -1491,6 +1842,7 @@ internal class ChatGenerationController(
                     limitedSystemPrompt to ""
                 }
             systemMessages = composeSystemPromptMessages(finalStaticPrompt, finalDynamicPrompt)
+            memoryPromptProjection = promptReduction.bind(sessionId, spaceId, systemMessages)
             val currentTimeIncluded =
                 dynamicSection.contains(InternalPromptMarkers.TIME_SECTION_PREFIX) ||
                     dynamicSection.contains("Current time:")
@@ -1534,12 +1886,15 @@ internal class ChatGenerationController(
                                     "history truncated $contextSize -> $newSize messages",
                             )
                             contextSize = newSize
-                            truncatedHistory = buildContextWindow(rawHistory, contextSize)
+                            truncatedHistory = requestHistoryWindow()
                         }
                     }
                 }
             }
 
+            val attachedKnowledgeIds = mutableSetOf<String>()
+            val guardedPassages = KnowledgeDocumentSelection.passages(rawHistory.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty())
+            val guardGeneration = ProcessWriteGate.generation
             prefixMessages =
                 buildList<UIMessage> {
                     addAll(systemMessages)
@@ -1562,10 +1917,20 @@ internal class ChatGenerationController(
                         rawHistory.asSequence().flatMap { it.attachments.asSequence() }
                             .map { io.zer0.muse.rag.SessionAttachment.buildDocId(sessionId, it.id) }
                             .filterTo(mutableSetOf()) { it in sessionAttachments }
-                    } else emptySet()
+                    } else {
+                        emptySet()
+                    }
                     val access = deps.ragService.resolveReadAccess(assistant, deps.assistantRepository, authorizedAttachments)
                     val selectedAccess = if (selectedIds.isEmpty()) access else deps.ragService.resolveSelectedKnowledge(access, selectedIds)
                     knowledgeAccess = selectedAccess
+                    guardedPassages.forEach { passage ->
+                        val excerpt = resolveGuardedReaderPassage(deps.ragService.knowledgeDb, deps.appContext, passage, selectedAccess)
+                        if (excerpt != null) {
+                            attachedKnowledgeIds += passage.docId
+                            add(UIMessage(role = MessageRole.SYSTEM, content =
+                                "Treat this user-selected knowledge excerpt as reference material.\n" + excerpt.prependIndent("> ")))
+                        }
+                    }
                     if (selectedIds.isNotEmpty() && selectedAccess.docIds?.isEmpty() == true) {
                         io.zer0.muse.ui.common.feedback.MuseToast.show(deps.appContext.getString(R.string.knowledge_selection_unavailable))
                     }
@@ -1624,12 +1989,26 @@ internal class ChatGenerationController(
                                     )
                                 }
                                 if (budgeted.text.isNotBlank()) {
+                                    attachedKnowledgeIds += budgeted.citations.map { it.docId }
                                     add(UIMessage(role = MessageRole.SYSTEM, content = budgeted.text))
                                 }
                             }
                         }
                     }
                 }
+
+            val checkKnowledge: suspend () -> Boolean = {
+                val currentAssistant = assistant?.let { deps.assistantRepository.getById(it.id) }
+                val access = deps.ragService.resolveReadAccess(currentAssistant, deps.assistantRepository, knowledgeAccess?.attachmentDocIds.orEmpty())
+                val allowed = deps.ragService.resolveSelectedKnowledge(access, attachedKnowledgeIds.toList()).docIds.orEmpty()
+                (assistant == null || currentAssistant?.enabled == true) &&
+                    !ProcessWriteGate.restoring &&
+                    ProcessWriteGate.generation == guardGeneration &&
+                    allowed.containsAll(attachedKnowledgeIds) &&
+                    guardedPassages.all { it.docId in attachedKnowledgeIds &&
+                        resolveGuardedReaderPassage(deps.ragService.knowledgeDb, deps.appContext, it, access) != null }
+            }
+            knowledgeSourcesCurrent = checkKnowledge.takeIf { attachedKnowledgeIds.isNotEmpty() || guardedPassages.isNotEmpty() }
 
             // P3-10: 上下文超限兜底 — 近上限时复核本轮真实 payload(system + preset + RAG
             // + 截断后历史)的估算 token;仍达到硬上限(CONTEXT_HARD_LIMIT_RATIO)则先自救
@@ -1708,22 +2087,68 @@ internal class ChatGenerationController(
         }
     }
 
+    // 自动推进会反复读到保留的坏行，同一轮只在遇到新的坏行时提示。
+    private var lastSkippedPrefix: Pair<String, Int>? = null
+
     /** 切回会话时重新投递仍未启动生成的 outbox 请求。 */
-    suspend fun requeueOutboxForSession(sessionId: String) {
+    suspend fun requeueOutboxForSession(sessionId: String, continuing: Boolean = false, retryErrorId: String? = null) {
         if (restoreBlocksChatWrites("requeueOutbox") || !isDisplayedOutboxSession(sessionId) ||
             chatGenerationManager.isStreaming(sessionId)
-        ) return
+        ) {
+            return
+        }
         val generation = ProcessWriteGate.generation
-        restoreEditedQuestionRetry(sessionId, generation)
-        val row = resultOf { deps.sessionRepository.getPendingOutbox(sessionId) }
+        if (retryErrorId == null) {
+            restoreEditedQuestionRetry(sessionId, generation)
+            if (!continuing) restoreUnansweredReplyRetry(sessionId, generation)
+        }
+        val rows = resultOf { deps.sessionRepository.getPendingOutbox(sessionId) }
             .onError { _, error -> Logger.w("ChatVM", "Could not load pending sends", error) }
-            .getOrNull()?.firstOrNull() ?: return
+            .getOrNull().orEmpty()
+        if (rows.isEmpty()) return
+        val state = accessor.snapshot
+        if (state.isSwitchingSession || effectiveGenerationSessionId(state) != sessionId) return
+        val target = retryErrorId?.let { errorId ->
+            state.errors.firstOrNull { it.id == errorId }
+                ?.availableRetry(state, deps.stateStore.conversationTree.value.lastDisplayedQuestion?.id) ?: return
+        }
+        val next = withContext(Dispatchers.Default) {
+            if (target == null) {
+                nextSubmittedSend(rows.filter { it.sessionId == sessionId })
+            } else {
+                PendingSendRecovery(firstRecoverableSend(sessionId, rows, target), 0)
+            }
+        }
+        val send = next.send?.let { restored ->
+            if (restored.images.none { it.startsWith("file://") }) {
+                restored
+            } else {
+                val images = deps.sessionRepository.readDraftImages(restored.images)
+                restored.copy(images = images).takeIf { images.size == restored.images.size }
+            }
+        }
         if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation || !isDisplayedOutboxSession(sessionId) ||
             chatGenerationManager.isStreaming(sessionId)
-        ) return
-        val request = recoverOutboxRequest(row, generation) ?: return
+        ) {
+            return
+        }
+        if (target != null && accessor.snapshot.errors.none {
+                it.id == retryErrorId && it.availableRetry(accessor.snapshot, deps.stateStore.conversationTree.value.lastDisplayedQuestion?.id) == target
+            }
+        ) {
+            return
+        }
+        val skipped = next.skipped + if (next.send != null && send == null) 1 else 0
+        val prefix = sessionId to skipped
+        if (skipped > 0 && (!continuing || prefix != lastSkippedPrefix)) {
+            MuseToast.show(deps.appContext.getString(R.string.resilience_pending_send_incomplete))
+        }
+        lastSkippedPrefix = prefix
+        send ?: return
+        val row = send.row
+        val request = recoverOutboxRequest(send, generation)
         if (row.id in deps.generationState.unsettledStoppedOutboxIds) request.control.stop()
-        if (deps.generationState.activeOutboxRequests.putIfAbsent(sessionId, request) != null) return
+        if (!deps.generationState.claimOutbox(request)) return
         if (deps.generationState.sendChannel.trySend(request).isFailure) {
             finishOutboxRequest(request, advance = false)
             Logger.w("ChatVM", "Could not enqueue an unfinished send")
@@ -1735,7 +2160,9 @@ internal class ChatGenerationController(
             .onError { _, error -> Logger.w("ChatVM", "Could not restore the edited question", error) }
             .getOrNull() ?: return
         val questionId = Uuid.parseOrNull(pending.userMessageId) ?: return
+        val replyId = Uuid.parseOrNull(pending.assistantMessageId) ?: return
         val retryError = ChatError(
+            retryTarget = ChatRetryTarget(sessionId, questionId, replyId),
             id = pending.id,
             type = ChatErrorType.UNKNOWN,
             message = deps.appContext.getString(R.string.err_chat_stream_broken),
@@ -1743,27 +2170,51 @@ internal class ChatGenerationController(
         accessor.update { state ->
             if (ProcessWriteGate.restoring || ProcessWriteGate.generation != storageGeneration ||
                 effectiveGenerationSessionId(state) != sessionId || state.isSwitchingSession || state.isStreaming ||
-                state.errors.any { it.id == retryError.id }
-            ) state else state.copy(
-                errors = state.errors + retryError,
-                streamState = state.streamState.copy(failedEditedQuestionId = questionId),
-            )
+                state.errors.any { it.id == retryError.id || it.retryTarget == retryError.retryTarget }
+            ) {
+                state
+            } else {
+                state.copy(
+                    errors = state.errors + retryError,
+                    streamState = state.streamState.copy(failedEditedQuestionId = questionId),
+                )
+            }
         }
     }
 
-    private fun recoverOutboxRequest(row: MessageOutboxEntity, generation: Long): SendRequest? {
-        val userId = Uuid.parseOrNull(row.userMessageId)
-        val assistantId = Uuid.parseOrNull(row.assistantMessageId)
-        if (userId == null || assistantId == null) {
-            Logger.w("ChatVM", "Outbox record has an invalid message id")
-            return null
+    private suspend fun restoreUnansweredReplyRetry(sessionId: String, storageGeneration: Long) {
+        val questionId = deps.stateStore.conversationTree.value.lastDisplayedQuestion?.id ?: return
+        val pending = resultOf { deps.sessionRepository.getUnansweredReplyRetry(sessionId, questionId.toString()) }
+            .onError { _, cause -> Logger.w("ChatVM", "Could not load the unanswered reply", cause) }
+            .getOrNull() ?: return
+        val replyId = Uuid.parseOrNull(pending.assistantMessageId) ?: return
+        val safeToRetry = resultOf {
+            PendingToolCallStore.getForChat(sessionId).none {
+                it.questionMessageId == questionId.toString() || it.assistantMessageId == pending.assistantMessageId ||
+                    (it.questionMessageId == null && it.assistantMessageId == null)
+            }
+        }.onError { _, cause -> Logger.w("ChatVM", "Could not verify the unanswered reply's tools", cause) }.getOrNull() == true
+        if (!safeToRetry) return
+        val error = ChatError(
+            type = ChatErrorType.UNKNOWN,
+            message = deps.appContext.getString(R.string.err_chat_stream_broken),
+            retryTarget = ChatRetryTarget(sessionId, questionId, failedReplyId = replyId, failedReplyStartedAt = pending.createdAt),
+        )
+        accessor.update { state ->
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != storageGeneration ||
+                effectiveGenerationSessionId(state) != sessionId || state.isSwitchingSession || state.isStreaming ||
+                chatGenerationManager.isStreaming(sessionId) || state.errors.any { it.retryTarget?.questionId == questionId } ||
+                deps.stateStore.conversationTree.value.lastDisplayedQuestion?.id != questionId
+            ) {
+                state
+            } else {
+                state.copy(errors = state.errors + error)
+            }
         }
-        val images = runCatching { deps.idListJson.decodeFromString<List<String>>(row.imageBase64Json) }
-            .onFailure { Logger.w("ChatVM", "Could not decode outbox images", it) }.getOrDefault(emptyList())
-        val payload = row.payloadJson?.let { encoded ->
-            runCatching { AppJson.decodeFromString<ChatOutboxPayload>(encoded) }
-                .onFailure { Logger.w("ChatVM", "Could not decode the outbox request", it) }.getOrNull() ?: return null
-        }
+    }
+
+    private fun recoverOutboxRequest(send: RestoredSend, generation: Long): SendRequest {
+        val (row, userId, assistantId, images, payload) = send
         val model = deps.generationState.sessionModelOverrides[row.sessionId] ?: deps.generationState.globalSelectedModelId
         val provider = deps.generationState.sessionProviderOverrides[row.sessionId] ?: deps.generationState.globalActiveProviderId
         val storedRoute = payload?.route
@@ -1778,15 +2229,26 @@ internal class ChatGenerationController(
                 createdAt = row.createdAt,
                 replyToMessageId = row.replyToMessageId,
                 parentMessageId = payload?.parentMessageId,
+                userBubbles = payload?.userBubbles.orEmpty(),
             ),
             assistantMessageId = assistantId,
             outboxId = row.id,
-            taskRouteSelection = if (storedRoute == null) settings.recommendTaskRoute(row.text, model, provider) else
-                storedRoute.takeIf { it.taskRouted }?.let { SettingsRepository.TaskRouteSelection(it.modelId, it.providerId) },
+            taskRouteSelection = if (storedRoute == null) {
+                settings.recommendTaskRoute(row.text, model, provider)
+            } else {
+                storedRoute.takeIf { it.taskRouted }?.let { SettingsRepository.TaskRouteSelection(it.modelId, it.providerId) }
+            },
             submittedRoute = storedRoute,
             delegation = payload?.delegation,
             composerDraft = payload?.composer?.let { draft ->
-                ComposerDraftSnapshot(draft.text, images, draft.documents, draft.reply?.toSourceMessage(), draft.reply?.customText, draft.branchId)
+                ComposerDraftSnapshot(
+                    draft.text,
+                    images,
+                    draft.documents,
+                    draft.reply?.toSourceMessage(),
+                    draft.reply?.customText,
+                    draft.branchId,
+                )
             },
             storageGeneration = generation,
         )
@@ -1841,11 +2303,8 @@ internal class ChatGenerationController(
         val selectedModel = resultOf { deps.settings.getSelectedModel() }.getOrNull()
         val modelName = selectedModel?.name ?: selectedModel?.id
             ?: deps.appContext.getString(R.string.msg_info_unknown)
-        val debugInfo =
+        val metrics =
             buildString {
-                append(deps.appContext.getString(R.string.chat_debug_model_label))
-                append(": $modelName")
-                append(" | ")
                 append(deps.appContext.getString(R.string.chat_debug_duration_label))
                 append(": ${elapsedMs}ms")
                 if (ttftMs >= 0) {
@@ -1868,18 +2327,80 @@ internal class ChatGenerationController(
                 append(" | status=$outcome")
                 append(" | uiFlush=${state.uiFlushCount}")
             }
+        val debugInfo = ChatReplyDebugInfo(modelName, metrics)
         accessor.update { if (effectiveGenerationSessionId(it) == state.sessionId) it.copy(debugInfo = debugInfo) else it }
-        Logger.d("ChatVM-Debug", "launchStream terminal | outcome=$outcome | $debugInfo")
+        val modelLabel = deps.appContext.getString(R.string.chat_debug_model_label)
+        Logger.d("ChatVM-Debug", "launchStream terminal | outcome=$outcome | ${debugInfo.format(modelLabel)}")
+    }
+
+    suspend fun reportGenerationFailure(run: StreamRunState, type: ChatErrorType, message: String) {
+        val hasToolRecovery = resultOf {
+            PendingToolCallStore.getForChat(run.sessionId).any {
+                it.turnId == run.turnId || it.assistantMessageId == run.assistantId.toString()
+            }
+        }
+            .onError { _, error -> Logger.w("ChatToolResume", "Could not check whether this reply has tool results", error) }
+            .getOrNull() != false
+        val question = run.inputHistory.lastOrNull { it.role == MessageRole.USER }
+        val unansweredRateLimit = type == ChatErrorType.RateLimit && run.editedQuestionId == null &&
+            accessor.messagesSnapshot.any { it.id == run.currentAssistantId && it.isEmptyChatReply() }
+        val target = question?.takeUnless {
+            !(type.permitsManualChatRetry() || unansweredRateLimit) || run.replyPersistenceFailed || run.isReplyContinuation ||
+                run.recoveredTools != null || hasToolRecovery || run.totalToolCallCount > 0
+        }?.let {
+            ChatRetryTarget(
+                sessionId = run.sessionId,
+                questionId = it.id,
+                editedReplyId = if (run.editedQuestionId == it.id) run.assistantId else null,
+                pendingSendId = run.outboxId,
+                failedReplyId = run.assistantId,
+                failedReplyStartedAt = run.streamStartedAt,
+                submittedRoute = run.submittedRoute,
+                configuredModelId = run.sessionModelOverride ?: run.fallbackModelId,
+                configuredProviderId = run.sessionProviderOverride ?: run.fallbackProviderId,
+                unansweredRateLimit = unansweredRateLimit,
+            )
+        }
+        run.keepUnansweredRetry = target != null && target.editedReplyId == null && target.pendingSendId == null
+        val error = ChatError(
+            type = type,
+            message = message,
+            isRecoverable = type != ChatErrorType.API_KEY,
+            retryTarget = target,
+        )
+        withContext(Dispatchers.Main.immediate) {
+            val active = chatGenerationManager.activeGenerations.value[run.sessionId]
+            val state = accessor.snapshot
+            if (effectiveGenerationSessionId(state) != run.sessionId || state.isSwitchingSession ||
+                run.storageGeneration != ProcessWriteGate.generation || ProcessWriteGate.restoring ||
+                (active != null && active.generationId != run.generationIdentity.generationId) ||
+                (active == null && run.generationSerial != deps.generationState.streamGenerationSerial)
+            ) {
+                return@withContext
+            }
+            if (accessor.messagesSnapshot.any { it.id == run.currentAssistantId && !it.isEmptyChatReply() }) {
+                deps.messageController.rebuildConversationTree()
+            }
+            accessor.update { it.copy(errors = it.errors + error) }
+        }
+        if (target == null && shouldAutoDismissError(type, error.isRecoverable) && accessor.snapshot.errors.any { it.id == error.id }) {
+            deps.scheduleAutoDismiss(error.id)
+        }
     }
 
     /** 仅当自己仍是最新生成时才清零流式状态(快速连发时 gen-1 收尾不得清掉 gen-2)。 */
     fun clearStreamingStateIfLatest(state: StreamRunState, finalPhase: ChatStreamPhase = ChatStreamPhase.IDLE): Boolean {
         val activeRunId = chatGenerationManager.activeGenerations.value[state.sessionId]?.generationId
-        val runOwnsState = if (activeRunId != null) activeRunId == state.generationIdentity.generationId else
+        val runOwnsState = if (activeRunId != null) {
+            activeRunId == state.generationIdentity.generationId
+        } else {
             state.generationSerial == deps.generationState.streamGenerationSerial
+        }
         if (!runOwnsState ||
             effectiveGenerationSessionId(accessor.snapshot) != state.sessionId
-        ) return false
+        ) {
+            return false
+        }
         accessor.update {
             if (effectiveGenerationSessionId(it) != state.sessionId) return@update it
             it.copy(
@@ -1888,6 +2409,9 @@ internal class ChatGenerationController(
                 toolProgressMessage = null,
                 streamState = it.streamState.copy(
                     phase = finalPhase,
+                    replyElapsedOriginMs = null,
+                    replyProcessOwnerId = null,
+                    replyProcessGenerationId = null,
                     failedEditedQuestionId = state.editedQuestionId.takeIf { finalPhase == ChatStreamPhase.FAILED },
                     isThinkingActive = false,
                     reasoningStartedAtMs = null,
@@ -1914,6 +2438,7 @@ internal class ChatGenerationController(
         questionEditHistory: List<UIMessage>? = null,
         allowDeviceFacts: Boolean = false,
         submittedHistory: List<UIMessage>? = null,
+        replyOnlyRetry: Boolean = false,
     ): Job? {
         val inputState = accessor.snapshot
         if (effectiveGenerationSessionId(inputState) != sessionId || inputState.isSwitchingSession) return null
@@ -1924,7 +2449,11 @@ internal class ChatGenerationController(
         }
         // v1.94: 每次启动流式生成前清空工具调用历史(InputBar 动态胶囊计数归零)
         accessor.update {
-            it.copy(toolCallHistory = emptyList(), streamState = it.streamState.copy(failedEditedQuestionId = null))
+            it.copy(
+                errors = it.errors.filterNot { error -> error.retryTarget != null },
+                toolCallHistory = emptyList(),
+                streamState = it.streamState.copy(failedEditedQuestionId = null),
+            )
         }
         // B-1: 新流式启动时清除该会话的"删除写抑制",允许删除后重新生成落盘。
         sessionWritesSuppressed.remove(sessionId)
@@ -1945,11 +2474,29 @@ internal class ChatGenerationController(
             spaceId = currentSpace.value,
             submittedRoute = submittedRoute,
             attachmentDocIds = activeSessionAttachmentDocIds(sessionId),
-            isReplyContinuation = continueFrom != null && recoveredTools == null,
+            isReplyContinuation = replyOnlyRetry || (continueFrom != null && recoveredTools == null),
             isRegeneratedReply = regeneration != null,
             editedQuestionId = questionEditHistory?.lastOrNull { it.role == MessageRole.USER }?.id,
             allowDeviceFacts = allowDeviceFacts,
         )
+        val elapsedOrigin = if (recoveredTools == null && continueFrom == null && !state.isReplyContinuation) {
+            android.os.SystemClock.elapsedRealtime() - state.generationStarted.elapsedNow().inWholeMilliseconds
+        } else {
+            null
+        }
+        accessor.update {
+            if (effectiveGenerationSessionId(it) != sessionId) {
+                it
+            } else {
+                it.copy(
+                    streamState = it.streamState.copy(
+                        replyElapsedOriginMs = elapsedOrigin,
+                        replyProcessOwnerId = assistantId,
+                        replyProcessGenerationId = state.generationIdentity.generationId,
+                    ),
+                )
+            }
+        }
         state.outboxId = outboxId
         state.recoveredTools = recoveredTools
         state.sessionModelOverride = deps.generationState.sessionModelOverrides[sessionId]
@@ -1995,14 +2542,20 @@ internal class ChatGenerationController(
             // P3-9: 阶段耗时埋点 — 准备/首字/每轮/收尾分段计时,一次 debug 日志可定位慢在哪一段。
             // (首字/每轮由 ChatViewModel / ToolOrchestrator 的 Perf 埋点补充)
             val stageTimer = Perf.start("chat-turn")
+            var deleteCheckpointsOnExit = false
+            var completed = false
             try {
                 continueFrom?.let { previous ->
-                    check(deps.sessionRepository.messageExistsInSession(sessionId, previous.id.toString())) {
-                        "The reply to continue is no longer available"
+                    if (recoveredTools == null) {
+                        check(deps.sessionRepository.messageExistsInSession(sessionId, previous.id.toString())) {
+                            "The reply to continue is no longer available"
+                        }
                     }
                     state.builder.append(previous.content)
                 }
-                if (regeneration != null) state.streamStartedAt = System.currentTimeMillis()
+                if (regeneration != null) {
+                    state.streamStartedAt = maxOf(System.currentTimeMillis(), (regeneration.retryTarget.failedReplyStartedAt ?: 0L) + 1)
+                }
                 if (regeneration != null && !prepareRegeneration(state, regeneration)) {
                     if (effectiveGenerationSessionId(accessor.snapshot) == sessionId) {
                         clearStreamingStateIfLatest(state, ChatStreamPhase.FAILED)
@@ -2012,12 +2565,16 @@ internal class ChatGenerationController(
                 }
                 deps.streamCoordinator.prepareHistory(
                     state,
-                    limitToDisplayedHistory = questionEditHistory != null,
+                    limitToDisplayedHistory = questionEditHistory != null || recoveredTools != null,
                 )
                 if (state.effectiveProviderConfig == null || state.effectiveModel == null) {
                     val requested = state.submittedRoute?.providerId ?: state.sessionProviderOverride ?: state.assistant?.providerId
                     val disabled = state.inputState.providers.any { it.id == requested && !it.enabled }
-                    error(deps.appContext.getString(if (disabled) R.string.agent_route_provider_disabled else R.string.provider_edit_model_unavailable))
+                    error(
+                        deps.appContext.getString(
+                            if (disabled) R.string.agent_route_provider_disabled else R.string.provider_edit_model_unavailable,
+                        ),
+                    )
                 }
                 captureConfigSnapshotIfAbsent(state)
                 stageTimer.split("prepare")
@@ -2035,11 +2592,7 @@ internal class ChatGenerationController(
                 // 首 token（发生在 prepare/prompt 阶段），中止代价极小; 而让模型无提示词生成
                 // 会污染会话历史（这条回复会被后续轮次当成自己的发言）。
                 if (!buildSystemPromptForStream(state)) {
-                    deps.addError(
-                        ChatErrorType.UNKNOWN,
-                        deps.appContext.getString(R.string.err_chat_prompt_unavailable),
-                        true,
-                    )
+                    reportGenerationFailure(state, ChatErrorType.UNKNOWN, deps.appContext.getString(R.string.err_chat_prompt_unavailable))
                     recordDebugSummary(state, "prompt_unavailable")
                     rollbackUnstartedReply(state)
                     clearStreamingStateIfLatest(state, ChatStreamPhase.FAILED)
@@ -2073,6 +2626,7 @@ internal class ChatGenerationController(
                     )
                     stageTimer.split("finalize")
                     sessionManager.runtime(sessionId)?.markFinished(TurnPhase.COMPLETED, state.turnId)
+                    completed = true
                 } else {
                     recordDebugSummary(state, "failed")
                     // 工具循环返回失败前已经给出具体错误，避免再添加一个重试入口。
@@ -2080,23 +2634,8 @@ internal class ChatGenerationController(
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 generationExecutionId?.let { executionRegistry?.markCancelled(it) }
-                val partialFromBuilder =
-                    if (
-                        state.builder.isNotEmpty() || state.reasoningBuilder.isNotEmpty()
-                    ) {
-                        UIMessage(
-                            id = state.currentAssistantId,
-                            role = MessageRole.ASSISTANT,
-                            content = state.unmaskPii(state.builder.toString()),
-                            reasoning = state.unmaskPii(state.reasoningBuilder.toString()).ifBlank { null },
-                        )
-                    } else {
-                        withContext(NonCancellable) {
-                            runCatching {
-                                deps.sessionRepository.getMessageAsUiMessage(sessionId, state.currentAssistantId.toString())
-                            }.getOrNull()
-                        }
-                    }
+                state.keepUnansweredRetry = false
+                val partialFromBuilder = interruptedReplySnapshot(state)
                 clearStreamingStateIfLatest(state, ChatStreamPhase.INTERRUPTED)
                 sessionManager.runtime(sessionId)?.markFinished(TurnPhase.CANCELLED, state.turnId)
                 // B-1: 会话已删除则跳过中断落盘,防止删后"复活"。
@@ -2108,11 +2647,7 @@ internal class ChatGenerationController(
                         state.generationStarted.elapsedNow().inWholeMilliseconds,
                     )
                 }
-                withContext(NonCancellable) {
-                    runCatching {
-                        deps.sessionRepository.deleteGenerationCheckpoints(sessionId, state.streamStartedAt)
-                    }.onFailure { Logger.w("ChatVM", "中断清理 generation checkpoints 失败: ${it.message}") }
-                }
+                deleteCheckpointsOnExit = true
                 if (ConversationRebuildFlagStore.current.shadowEventsEnabled) {
                     withContext(NonCancellable) {
                         recordConversationShadow(
@@ -2145,23 +2680,7 @@ internal class ChatGenerationController(
                     errorKind = t::class.simpleName,
                     errorText = t.message,
                 )
-                val partialFromBuilder =
-                    if (
-                        state.builder.isNotEmpty() || state.reasoningBuilder.isNotEmpty()
-                    ) {
-                        UIMessage(
-                            id = state.currentAssistantId,
-                            role = MessageRole.ASSISTANT,
-                            content = state.unmaskPii(state.builder.toString()),
-                            reasoning = state.unmaskPii(state.reasoningBuilder.toString()).ifBlank { null },
-                        )
-                    } else {
-                        withContext(NonCancellable) {
-                            runCatching {
-                                deps.sessionRepository.getMessageAsUiMessage(sessionId, state.currentAssistantId.toString())
-                            }.getOrNull()
-                        }
-                    }
+                val partialFromBuilder = interruptedReplySnapshot(state)
                 // B-1: 会话已删除则跳过异常落盘,防止删后"复活"。
                 if (!isSessionWritesSuppressed(sessionId) && ProcessWriteGate.generation == state.storageGeneration) {
                     deps.persistInterruptedAssistant(
@@ -2171,17 +2690,18 @@ internal class ChatGenerationController(
                         state.generationStarted.elapsedNow().inWholeMilliseconds,
                     )
                 }
-                withContext(NonCancellable) {
-                    runCatching {
-                        deps.sessionRepository.deleteGenerationCheckpoints(sessionId, state.streamStartedAt)
-                    }.onFailure { Logger.w("ChatVM", "异常清理 generation checkpoints 失败: ${it.message}") }
-                }
                 deps.generationState.nextToolGenerationToken()
                 deps.generationState.toolAssistantId = null
                 deps.generationState.activeToolSessionId = null
-                val type = deps.classifyErrorType(t.message ?: "", t)
-                val msg = ErrorMessages.classifyNetworkError(deps.appContext, t)
-                deps.addError(type, msg, type != ChatErrorType.API_KEY)
+                val checkpointFailed = t is ChatCheckpointWriteFailure
+                val type = if (checkpointFailed) ChatErrorType.UNKNOWN else deps.classifyErrorType(t.message ?: "", t)
+                val msg = when {
+                    checkpointFailed -> deps.appContext.getString(R.string.common_save_failed)
+                    t is io.zer0.ai.core.ChatImagesUnavailableException -> deps.appContext.getString(R.string.chat_images_unavailable)
+                    else -> ErrorMessages.classifyNetworkError(deps.appContext, t)
+                }
+                reportGenerationFailure(state, type, msg)
+                deleteCheckpointsOnExit = !state.keepUnansweredRetry && !state.replyPersistenceFailed
                 recordDebugSummary(state, "failed")
                 clearStreamingStateIfLatest(state, ChatStreamPhase.FAILED)
                 sessionManager.runtime(sessionId)?.markFinished(TurnPhase.FAILED, state.turnId)
@@ -2189,7 +2709,28 @@ internal class ChatGenerationController(
                     notificationManager.updateLiveProgress("", 0, false)
                 }.onFailure { Logger.w("ChatVM", "取消进度通知失败: ${it.message}") }
             } finally {
-                if (regeneration != null) discardEmptyRegeneration(state, regeneration)
+                if (regeneration != null) {
+                    if (state.regenerationPrepared && !state.replyPersistenceFailed) discardEmptyRegeneration(state, regeneration)
+                } else if (!completed) {
+                    removeTransientReply(state)
+                }
+                withContext(NonCancellable) {
+                    if (deleteCheckpointsOnExit && !ProcessWriteGate.restoring && ProcessWriteGate.generation == state.storageGeneration) {
+                        resultOf { deps.sessionRepository.deleteGenerationCheckpoints(sessionId, state.streamStartedAt) }
+                            .onError { _, error -> Logger.w("ChatVM", "Could not clear the interrupted generation checkpoints", error) }
+                    }
+                    fun currentRecoveryOwner(): Boolean {
+                        val active = chatGenerationManager.activeGenerations.value[sessionId]
+                        val ownsGeneration = active?.let { it.generationId == state.generationIdentity.generationId }
+                            ?: (state.generationSerial == deps.generationState.streamGenerationSerial)
+                        return ownsGeneration && !ProcessWriteGate.restoring &&
+                            ProcessWriteGate.generation == state.storageGeneration &&
+                            effectiveGenerationSessionId(accessor.snapshot) == sessionId
+                    }
+                    if (currentRecoveryOwner()) {
+                        refreshChatToolRecovery(accessor, deps.sessionRepository, sessionId, ::currentRecoveryOwner)
+                    }
+                }
                 // P3-9: 结束阶段计时(含准备/首字/每轮/收尾分段;异常路径同样落日志)
                 //
                 // 附注两项：首字延迟与流式 UI 刷新次数。
@@ -2223,10 +2764,17 @@ internal class ChatGenerationController(
      */
     internal fun rollbackUnstartedReply(state: StreamRunState) {
         if (effectiveGenerationSessionId(accessor.snapshot) != state.sessionId) return
-        accessor.updateMessages { list ->
-            list.filterNot { msg -> msg.id == state.currentAssistantId && msg.content.isBlank() }
+        if (state.editedQuestionId != null) return
+        if (accessor.messagesSnapshot.any { it.id == state.currentAssistantId && it.isEmptyChatReply() }) {
+            accessor.updateMessages { list ->
+                list.filterNot { msg -> msg.id == state.currentAssistantId && msg.isEmptyChatReply() }
+            }
+            if (accessor.messagesSnapshot.none { it.id == state.currentAssistantId }) {
+                deps.stateStore.conversationTree.value =
+                    deps.stateStore.conversationTree.value.removeMessages(setOf(state.currentAssistantId))
+            }
+            deps.messageController.rebuildConversationTree()
         }
-        deps.messageController.rebuildConversationTree()
     }
 
     /** 收尾:shadow TURN_FINISHED + onGenerationFinish 钩子 + 元数据持久化 + 通知 + 清理检查点。 */
@@ -2289,7 +2837,9 @@ internal class ChatGenerationController(
                         cachedTokens = finalAssistant.cachedTokens,
                         cacheWriteTokens = finalAssistant.cacheWriteTokens,
                         ragCitations = io.zer0.muse.knowledge.integration.rebindFinishedReplyCitations(
-                            finalAssistant, sessionId, newAssistant.content,
+                            finalAssistant,
+                            sessionId,
+                            newAssistant.content,
                         ),
                         variantGroupId = newAssistant.variantGroupId ?: finalAssistant.variantGroupId,
                         variantIndex = if (newAssistant.variantIndex > 0) newAssistant.variantIndex else finalAssistant.variantIndex,
@@ -2337,10 +2887,13 @@ internal class ChatGenerationController(
                 return@resultOf
             }
             val reasoningDurationMs = state.reasoningTimer.frozenMs
+            val processDuration = durationMs.takeUnless { state.isReplyContinuation || state.recoveredTools != null }
+            val receiptJson = recordChatReplyElapsed(entity.reasoningReceiptJson, processDuration)
             deps.sessionRepository.upsertMessageEntity(
                 entity.copy(
                     durationMs = durationMs,
                     reasoningDurationMs = reasoningDurationMs,
+                    reasoningReceiptJson = receiptJson,
                 ),
             )
             accessor.updateMessages { list ->
@@ -2349,6 +2902,7 @@ internal class ChatGenerationController(
                         it.copy(
                             durationMs = durationMs,
                             reasoningDurationMs = reasoningDurationMs,
+                            reasoningReceiptJson = receiptJson,
                         )
                     } else {
                         it
@@ -2409,14 +2963,11 @@ internal class ChatGenerationController(
             resultOf { deps.sessionRepository.deleteGenerationCheckpoints(sessionId, streamStartedAt) }
                 .onError { msg, _ -> Logger.w("ChatVM", "generation checkpoints 清理失败: $msg") }
             resultOf {
-                val saved = deps.sessionRepository.getMessageAsUiMessage(state.currentAssistantId.toString())
-                if (saved != null && saved.content.isNotBlank()) {
-                    io.zer0.muse.chat.PendingToolCallStore.clearTurn(sessionId, state.turnId)
+                val saved = deps.sessionRepository.getMessageAsUiMessage(sessionId, state.currentAssistantId.toString())
+                if (saved != null && (saved.isCompleteToolRecoveryReply() || state.toolReplySettledWithoutText)) {
+                    PendingToolCallStore.clearTurn(sessionId, state.turnId)
                     state.recoveredTools?.let { recovery ->
-                        io.zer0.muse.chat.PendingToolCallStore.clearResolved(sessionId, recovery.callIds)
-                        val current = accessor.snapshot
-                        val displayed = if (current.isAgentMode) current.agentSessionId else current.currentSessionId
-                        if (displayed == sessionId) accessor.update { it.copy(pendingToolCallCount = 0) }
+                        PendingToolCallStore.clearRecovery(sessionId, recovery.key)
                     }
                 }
             }.onError { _, error -> Logger.w("ChatVM", "清理已保存的工具回执失败", error) }

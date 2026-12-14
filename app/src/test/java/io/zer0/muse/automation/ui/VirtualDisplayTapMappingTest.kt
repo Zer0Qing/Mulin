@@ -11,10 +11,15 @@ import org.junit.Test
 class VirtualDisplayTapMappingTest {
     @Test
     fun downsampledImageMapsToLogicalDisplayCoordinates() {
-        assertEquals(1_500 to 250, mapTapToDisplay(
-            Offset(750f, 375f), Size(1_000f, 1_000f),
-            displaySize = Size(2_000f, 1_000f), encodedSize = Size(400f, 200f),
-        ))
+        assertEquals(
+            1_500 to 250,
+            mapTapToDisplay(
+                Offset(750f, 375f),
+                Size(1_000f, 1_000f),
+                displaySize = Size(2_000f, 1_000f),
+                encodedSize = Size(400f, 200f),
+            ),
+        )
     }
 
     @Test

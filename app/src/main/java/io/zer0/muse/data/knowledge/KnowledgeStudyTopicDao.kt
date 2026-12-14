@@ -38,10 +38,14 @@ interface KnowledgeStudyTopicDao {
     @Query("SELECT * FROM knowledge_study_topics WHERE id = :id")
     suspend fun get(id: String): KnowledgeStudyTopicEntity?
 
-    @Query("UPDATE knowledge_study_topics SET title = :title, sourceIdsJson = :sourceIdsJson, revision = revision + 1, updatedAt = :now WHERE id = :id AND revision = :expectedRevision")
+    @Query(
+        "UPDATE knowledge_study_topics SET title = :title, sourceIdsJson = :sourceIdsJson, revision = revision + 1, updatedAt = :now WHERE id = :id AND revision = :expectedRevision",
+    )
     suspend fun updateDefinition(id: String, expectedRevision: Long, title: String, sourceIdsJson: String, now: Long): Int
 
-    @Query("UPDATE knowledge_study_topics SET materialJson = :material, revision = revision + 1, updatedAt = :now WHERE id = :id AND revision = :expectedRevision")
+    @Query(
+        "UPDATE knowledge_study_topics SET materialJson = :material, revision = revision + 1, updatedAt = :now WHERE id = :id AND revision = :expectedRevision",
+    )
     suspend fun updateMaterial(id: String, expectedRevision: Long, material: String, now: Long): Int
 
     @Query("DELETE FROM knowledge_study_topics WHERE id = :id AND revision = :expectedRevision")

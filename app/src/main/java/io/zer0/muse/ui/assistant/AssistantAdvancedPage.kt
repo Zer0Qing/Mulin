@@ -5,17 +5,22 @@ package io.zer0.muse.ui.assistant
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantTextField
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.museAnimateItem
+import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.CardGroupScope
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
 
 // ──────────────────────────────────────────────────────────────────────────────
 // 子页 5: 高级
@@ -28,24 +33,52 @@ import io.zer0.muse.ui.common.surface.CardGroup
  */
 @Composable
 fun AssistantAdvancedPage(assistantId: String, onOpenCollaboration: (() -> Unit)? = null, onBack: () -> Unit) {
-    val assistant = rememberAssistant(assistantId)
+    AssistantAdvancedPage(assistantId, onOpenCollaboration, onOpenChannels = null, onBack = onBack)
+}
+
+@Composable
+fun AssistantAdvancedPage(
+    assistantId: String,
+    onOpenCollaboration: (() -> Unit)? = null,
+    onOpenChannels: ((String) -> Unit)?,
+    onOpenModelManagement: (() -> Unit)? = null,
+    onBack: () -> Unit,
+) {
+    val assistantResult = rememberUi106AssistantResult(assistantId)
+    val assistant = assistantResult?.getOrNull()
     val scope = rememberCoroutineScope()
+    val update = rememberAssistantUpdater(assistantId)
 
     AssistantTextEditorScaffold(
         assistant = assistant,
         section = AssistantTextSection.ADVANCED,
-        title = stringResource(R.string.assistant_detail_advanced),
+        title = stringResource(R.string.ui106_assistant_model_advanced),
         onBack = onBack,
     ) { editor ->
         val a = assistant
         if (a == null || editor == null) {
-            // v2.x: 动效补齐 — 加载态入场(令牌 animateItem)
-            item {
-                Box(
-                    museAnimateItem(),
-                ) { Text(stringResource(R.string.assistant_detail_loading), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
+            item { Ui106AssistantUnavailable(assistantResult) }
             return@AssistantTextEditorScaffold
+        }
+        item(key = "assistant_model_settings") {
+            Ui106AssistantModelSection(a, editor, update, onOpenModelManagement)
+        }
+        if (onOpenModelManagement != null || onOpenChannels != null) {
+            item(key = "assistant_connections") {
+                CardGroup {
+                    if (onOpenModelManagement != null) {
+                        item(
+                            onClick = onOpenModelManagement,
+                            leadingContent = { Icon(MuseIcons.sparkle, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                            headlineContent = { Text(stringResource(R.string.ui107_assistant_manage_models)) },
+                            trailingContent = { ChevronRight() },
+                        )
+                    }
+                    if (onOpenChannels != null) {
+                        assistantChannelsRow { onOpenChannels(a.id) }
+                    }
+                }
+            }
         }
         // 卡片组 1: 自定义请求
         // v2.x: 动效补齐 — 卡片组入场(令牌 animateItem)
@@ -58,7 +91,7 @@ fun AssistantAdvancedPage(assistantId: String, onOpenCollaboration: (() -> Unit)
                                 editor,
                                 AssistantTextField.HEADERS,
                                 label = R.string.assistant_detail_custom_headers_label,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MuseSpacing.xxxl * 2),
                             )
                         },
                     )
@@ -68,7 +101,7 @@ fun AssistantAdvancedPage(assistantId: String, onOpenCollaboration: (() -> Unit)
                                 editor,
                                 AssistantTextField.BODY,
                                 label = R.string.assistant_detail_custom_bodies_label,
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = MuseSpacing.xxxl * 2),
                             )
                         },
                     )
@@ -109,4 +142,13 @@ fun AssistantAdvancedPage(assistantId: String, onOpenCollaboration: (() -> Unit)
             }
         }
     }
+}
+
+internal fun CardGroupScope.assistantChannelsRow(onClick: () -> Unit) {
+    item(
+        onClick = onClick,
+        leadingContent = { Icon(MuseIcons.link, null, Modifier.size(MuseIconSizes.iconMedium)) },
+        headlineContent = { Text(stringResource(R.string.ui107_assistant_channels)) },
+        trailingContent = { ChevronRight() },
+    )
 }

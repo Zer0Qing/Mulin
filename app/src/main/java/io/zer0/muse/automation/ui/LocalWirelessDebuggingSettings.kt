@@ -119,7 +119,12 @@ internal fun LocalWirelessDebuggingSettings() {
                 text = stringResource(R.string.local_adb_disconnect),
                 enabled = !busy,
                 variant = IosCapsuleButtonVariant.Text,
-                onClick = { submit { debugging.disconnect(); null } },
+                onClick = {
+                    submit {
+                        debugging.disconnect()
+                        null
+                    }
+                },
             )
         } else {
             val settingLabel = when (wirelessSetting) {
@@ -206,16 +211,18 @@ internal fun LocalWirelessDebuggingSettings() {
                     MuseCapsuleButton(
                         text = stringResource(R.string.local_adb_find_port),
                         enabled = !busy && wirelessSetting != WirelessSetting.OFF,
-                        onClick = { submit {
-                            when (val result = io.zer0.muse.automation.localadb.LocalAdbDiscovery.find(context)) {
-                                is io.zer0.muse.automation.localadb.LocalAdbDiscovery.Result.Found -> {
-                                    port = result.port.toString()
-                                    R.string.local_adb_port_found
+                        onClick = {
+                            submit {
+                                when (val result = io.zer0.muse.automation.localadb.LocalAdbDiscovery.find(context)) {
+                                    is io.zer0.muse.automation.localadb.LocalAdbDiscovery.Result.Found -> {
+                                        port = result.port.toString()
+                                        R.string.local_adb_port_found
+                                    }
+                                    io.zer0.muse.automation.localadb.LocalAdbDiscovery.Result.NotFound -> R.string.local_adb_port_not_found
+                                    io.zer0.muse.automation.localadb.LocalAdbDiscovery.Result.Failed -> R.string.local_adb_discovery_failed
                                 }
-                                io.zer0.muse.automation.localadb.LocalAdbDiscovery.Result.NotFound -> R.string.local_adb_port_not_found
-                                io.zer0.muse.automation.localadb.LocalAdbDiscovery.Result.Failed -> R.string.local_adb_discovery_failed
                             }
-                        } },
+                        },
                     )
                     MuseCapsuleButton(
                         text = stringResource(R.string.local_adb_connect),

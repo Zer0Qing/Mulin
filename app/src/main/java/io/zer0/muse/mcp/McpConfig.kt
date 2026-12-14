@@ -103,8 +103,8 @@ data class McpFeishuAuthConfig(
 
     /** 返回解密凭证副本,供 MCP 请求前使用。 */
     suspend fun decrypted(): McpFeishuAuthConfig = copy(
-        appId = SecureKeyStore.decrypt(appId),
-        appSecret = SecureKeyStore.decrypt(appSecret),
+        appId = checkNotNull(SecureKeyStore.decryptOrNull(appId)),
+        appSecret = checkNotNull(SecureKeyStore.decryptOrNull(appSecret)),
     )
 }
 
@@ -207,6 +207,10 @@ data class McpServerConfig(
      */
     fun isConnectable(): Boolean = enabled && if (transportType == McpTransportType.STDIO) command.isNotBlank() else url.isNotBlank()
 
+    internal fun sameTokenTarget(other: McpServerConfig): Boolean =
+        id == other.id && url == other.url && transportType == other.transportType &&
+            oauthConfig == other.oauthConfig && feishuAuth == other.feishuAuth
+
     /**
      * 合并 headers 和 authToken,Authorization 优先用 headers 里的。
      *
@@ -233,12 +237,12 @@ data class McpServerConfig(
     )
 
     /**
-     * [SecureKeyStore.decrypt] 沿用旧请求头保存的明文值，读取旧配置时无需重新填写。
+     * 旧版明文仍可读取，解密失败时阻止用空值覆盖旧配置。
      */
     suspend fun decrypted(): McpServerConfig = copy(
-        headers = headers.mapValues { (_, value) -> SecureKeyStore.decrypt(value) },
-        authToken = SecureKeyStore.decrypt(authToken),
-        environment = environment.mapValues { (_, value) -> SecureKeyStore.decrypt(value) },
+        headers = headers.mapValues { (_, value) -> checkNotNull(SecureKeyStore.decryptOrNull(value)) },
+        authToken = checkNotNull(SecureKeyStore.decryptOrNull(authToken)),
+        environment = environment.mapValues { (_, value) -> checkNotNull(SecureKeyStore.decryptOrNull(value)) },
         feishuAuth = feishuAuth.decrypted(),
     )
 

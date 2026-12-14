@@ -58,7 +58,7 @@ class SecureCredentialStore(context: Context) {
                 val encrypted = encrypt(json)
                 // 维护 providerId 索引(便于 listProviderIds 不遍历所有 SP key)
                 val saved = synchronized(prefs) {
-                    val ids = readIndex() + providerId
+                    val ids = readIndex().toSet() + providerId
                     prefs.edit().putString(providerId, encrypted).putString(KEY_INDEX, ids.joinToString(",")).commit()
                 }
                 check(saved) { "OAuth 凭据持久化失败" }
@@ -82,19 +82,19 @@ class SecureCredentialStore(context: Context) {
             val json = if (stored.startsWith(PREFIX)) {
                 decrypt(stored)
             } else {
-                // Legacy values were written as plaintext. Migrate synchronously before
-                // returning anything; never expose a legacy value if re-encryption fails.
-                runCatching {
-                    val migrated = encrypt(stored)
-                    check(prefs.edit().putString(providerId, migrated).commit())
-                    stored
-                }.onFailure {
-                    prefs.edit().remove(providerId).commit()
-                    val ids = readIndex().toMutableSet()
-                    ids.remove(providerId)
-                    writeIndex(ids)
-                    Logger.w(TAG, "legacy OAuth token 迁移失败，已删除: ${truncateForLog(it.message)}")
-                }.getOrNull()
+                // 迁移不能让已撤销的授权重新出现。
+                synchronized(prefs) {
+                    if (prefs.getString(providerId, null) != stored) return@synchronized null
+                    runCatching {
+                        val migrated = encrypt(stored)
+                        check(prefs.edit().putString(providerId, migrated).commit())
+                        stored
+                    }.onFailure {
+                        val ids = readIndex().toSet() - providerId
+                        prefs.edit().remove(providerId).putString(KEY_INDEX, ids.joinToString(",")).commit()
+                        Logger.w(TAG, "旧版 OAuth 凭据迁移失败，已删除")
+                    }.getOrNull()
+                }
             } ?: return@withContext null
             runCatching {
                 AppJson.decodeFromString(TokenBundle.serializer(), json)
@@ -108,10 +108,10 @@ class SecureCredentialStore(context: Context) {
     suspend fun deleteOAuthToken(providerId: String) {
         if (providerId.isBlank()) return
         withContext(Dispatchers.IO) {
-            prefs.edit().remove(providerId).apply()
-            val ids = readIndex().toMutableSet()
-            ids.remove(providerId)
-            writeIndex(ids)
+            synchronized(prefs) {
+                val ids = readIndex().toSet() - providerId
+                check(prefs.edit().remove(providerId).putString(KEY_INDEX, ids.joinToString(",")).commit())
+            }
             Logger.i(TAG, "OAuth token 已删除: provider=${maskId(providerId)}")
         }
     }
@@ -177,10 +177,6 @@ class SecureCredentialStore(context: Context) {
     private fun readIndex(): List<String> {
         val raw = prefs.getString(KEY_INDEX, "") ?: ""
         return raw.split(',').map { it.trim() }.filter { it.isNotBlank() }
-    }
-
-    private fun writeIndex(ids: Set<String>) {
-        prefs.edit().putString(KEY_INDEX, ids.joinToString(",")).apply()
     }
 
     /** 截断日志消息,避免泄露 token 内容或撑爆日志文件。 */

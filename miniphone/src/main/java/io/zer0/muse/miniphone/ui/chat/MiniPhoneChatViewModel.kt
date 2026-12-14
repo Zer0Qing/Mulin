@@ -95,6 +95,7 @@ class MiniPhoneChatViewModel(
     private var markReadJob: Job? = null
 
     private val writer = ChatMessageWriter(
+        db = db,
         threadId = threadId,
         messageDao = messageDao,
         threadDao = threadDao,
@@ -179,12 +180,15 @@ class MiniPhoneChatViewModel(
     init {
         // 进程被回收后残留的「发送中」：那次应答再也不会回来。
         // 把它们标成发送失败，用户就能用气泡上的重发按钮重新问一次，而不是永远卡在转圈。
-        // 清队列放在同一协程里，避免重发时又看到一条陈旧的待应答记录。
+        // 逐条结算，避免清掉恢复期间刚入队的新消息。
         viewModelScope.launchGuarded(TAG_CHAT_VM, "恢复上次未完成的应答") {
-            offlineQueue.pendingInThread(threadId).forEach { pending ->
-                writer.updateStatus(pending.id, MpMessageStatus.FAILED)
+            try {
+                offlineQueue.pendingInThread(threadId).forEach { pending ->
+                    writer.updateStatus(pending.id, MpMessageStatus.FAILED)
+                }
+            } finally {
+                paging.open()
             }
-            offlineQueue.clearThread(threadId)
         }
         // 心声：观察本会话条目，按 messageId 建映射进状态，供气泡折叠区取用。
         viewModelScope.launchGuarded(TAG_CHAT_VM, "接心声") {
@@ -236,7 +240,6 @@ class MiniPhoneChatViewModel(
         viewModelScope.launchGuarded(TAG_CHAT_VM, "读表情包库") {
             mutableState.update { it.copy(stickers = host.listStickers()) }
         }
-        paging.open()
         sender.start()
     }
 
@@ -274,8 +277,8 @@ class MiniPhoneChatViewModel(
     }
 
     /** 发送一条文本。 */
-    fun send(text: String) {
-        sender.send(text)
+    fun send(text: String, onStored: (Boolean) -> Unit = {}) {
+        sender.send(text, onStored)
     }
 
     /** 发送若干张图,按选择顺序各落一条。 */

@@ -11,6 +11,53 @@ import kotlin.uuid.Uuid
 
 class ConversationTreeTest {
 
+    @Test
+    fun retryAfterFirstFrameFailureUsesTheUnansweredSlotOnTheSelectedBranch() {
+        val first = user("first question", at = 10)
+        val old = assistant("first answer", group = "answers", index = 0, count = 2, parentGroup = first.id.toString(), at = 11)
+        val selected = assistant("selected answer", group = "answers", index = 1, count = 2, parentGroup = first.id.toString(), at = 12)
+        val question = user("follow up", at = 20).copy(parentMessageId = selected.id.toString())
+        val optimistic = assistant("", parentGroup = question.id.toString(), at = 21)
+        val tree = ConversationTree.build(listOf(first, old, selected, question, optimistic))
+
+        val update = tree.retryLatestAssistant(question.id)
+        val retry = requireNotNull(update.newMessage)
+
+        assertEquals(0, retry.variantIndex)
+        assertEquals(1, retry.variantCount)
+        assertEquals(optimistic.id, retry.id)
+        assertEquals(listOf(first.id, selected.id, question.id, retry.id), update.tree.displayMessages.map { it.id })
+        val previousVersions = update.tree.allFlatMessages.filter { it.variantGroupId == "answers" }
+        assertEquals(listOf(old.id, selected.id), previousVersions.map { it.id })
+    }
+
+    @Test
+    fun retryAfterCleanupStillUsesTheFailedReplyIdentity() {
+        val question = user("follow up", at = 20)
+        val transient = assistant("", parentGroup = question.id.toString(), at = 21)
+        val cleaned = ConversationTree.build(listOf(question, transient)).removeMessage(transient.id)
+
+        val retry = requireNotNull(cleaned.retryLatestAssistant(question.id, transient.id).newMessage)
+
+        assertEquals(transient.id, retry.id)
+        assertEquals(question.id.toString(), retry.parentGroupId)
+        assertEquals(0, retry.variantIndex)
+        assertEquals(1, retry.variantCount)
+    }
+
+    @Test
+    fun retryNeverReplacesAReasoningOnlyReply() {
+        val question = user("question", at = 20)
+        val partial = assistant("", parentGroup = question.id.toString(), at = 21).copy(reasoning = "Working it out")
+        val tree = ConversationTree.build(listOf(question, partial))
+
+        val retry = tree.retryLatestAssistant(question.id, partial.id)
+
+        assertEquals(1, retry.newMessage?.variantIndex)
+        assertEquals(partial.reasoning, retry.tree.allFlatMessages.first { it.id == partial.id }.reasoning)
+        assertEquals(partial.id, tree.displayMessages.last().id)
+    }
+
     private fun user(content: String, group: String? = null, index: Int = 0, count: Int = 1, at: Long = System.currentTimeMillis()) =
         UIMessage(
             id = Uuid.random(),

@@ -150,7 +150,17 @@ class NodePluginEngineTest {
     fun `empty args become an empty array`() {
         val wrapper = engine().buildWrapper("function f(){}", "f", "", "p1", null, 3_000L)
 
-        assertTrue(wrapper.contains("f.apply(undefined, [])"))
+        assertTrue(wrapper.contains("""JSON.stringify("[]")"""))
+        assertTrue(wrapper.contains("f.apply(undefined, JSON.parse("))
+    }
+
+    @Test
+    fun quotedAndMarkerTextRemainInsideTheInvocationArgument() {
+        val raw = """[{"state":{"label":"don't replace __CONFIG_JSON__ or \\"json\\""}}]"""
+        val wrapper = engine().buildWrapper("function f(x){return x}", "f", raw, "id", "{}", 3000L)
+        val encoded = kotlinx.serialization.json.JsonPrimitive(raw).toString()
+        assertTrue(wrapper.contains("JSON.stringify($encoded)"))
+        assertFalse(wrapper.contains("JSON.parse('$raw')"))
     }
 
     @Test

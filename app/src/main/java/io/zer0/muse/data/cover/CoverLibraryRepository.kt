@@ -6,10 +6,14 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,9 +25,8 @@ import java.util.UUID
 
 private val imageExtensions = setOf("jpg", "jpeg", "png", "webp")
 
-internal fun isCoverImageName(name: String): Boolean =
-    name.isNotBlank() && name.none { it == '/' || it == '\\' || it.isISOControl() } &&
-        name.substringAfterLast('.', "").lowercase() in imageExtensions
+internal fun isCoverImageName(name: String): Boolean = name.isNotBlank() && name.none { it == '/' || it == '\\' || it.isISOControl() } &&
+    name.substringAfterLast('.', "").lowercase() in imageExtensions
 
 /**
  * 封面条目数据模型。
@@ -43,6 +46,7 @@ data class CoverItem(
     val width: Int = 0,
     val height: Int = 0,
     val addedAt: Long,
+    val favorite: Boolean = false,
 )
 
 /**
@@ -70,6 +74,8 @@ class CoverLibraryRepository(private val appContext: Context) {
 
     /** 清单读写互斥锁(保证并发导入/删除/生成的原子性)。 */
     private val manifestMutex = Mutex()
+    private val changes = MutableStateFlow(0L)
+    internal val changeVersion = changes.asStateFlow()
 
     companion object {
         private const val TAG = "CoverLibraryRepository"
@@ -122,6 +128,7 @@ class CoverLibraryRepository(private val appContext: Context) {
             manifestMutex.withLock {
                 writeManifest(readManifest() + item)
                 published = true
+                changes.update { it + 1 }
             }
             return item
         } finally {
@@ -129,6 +136,19 @@ class CoverLibraryRepository(private val appContext: Context) {
             if (!published && target.exists() && !target.delete()) {
                 Logger.w(TAG, "Could not remove an unpublished cover image")
             }
+        }
+    }
+
+    internal suspend fun setFavorite(id: String, favorite: Boolean, restoreGeneration: Long): Boolean = withContext(Dispatchers.IO) {
+        manifestMutex.withLock {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != restoreGeneration) return@withLock false
+            val items = readManifest()
+            val target = items.firstOrNull { it.id == id && getCoverFile(it) != null } ?: return@withLock false
+            if (target.favorite != favorite) {
+                writeManifest(items.map { if (it.id == id) it.copy(favorite = favorite) else it })
+                changes.update { it + 1 }
+            }
+            true
         }
     }
 
@@ -143,6 +163,7 @@ class CoverLibraryRepository(private val appContext: Context) {
                 Logger.w(TAG, "Could not remove a cover image")
                 false
             } else {
+                changes.update { it + 1 }
                 true
             }
         }

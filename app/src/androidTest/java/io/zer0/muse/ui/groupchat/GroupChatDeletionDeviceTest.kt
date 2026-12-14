@@ -6,15 +6,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
@@ -29,7 +30,6 @@ import io.zer0.muse.data.subagent.SubagentSessionStore
 import io.zer0.muse.data.subagent.SubagentThreadEntity
 import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatDeletionDeviceTest {
@@ -59,8 +60,8 @@ class GroupChatDeletionDeviceTest {
             val last = send(chatId, "Last selected message")
             compose.setContent { MuseTheme { GroupChatDetailScreen(chatId, onBack = {}) } }
             waitForText("Last selected message")
-            compose.onNodeWithText("First selected message", useUnmergedTree = true).performTouchInput { longClick() }
-            compose.onNodeWithText(label(R.string.groupchat_select)).performClick()
+            compose.onNodeWithText("First selected message", useUnmergedTree = true).performScrollTo().performTouchInput { doubleClick() }
+            compose.onNodeWithText(label(R.string.groupchat_select)).performScrollTo().performClick()
             compose.onNodeWithText("Last selected message").performClick()
             waitForText(context.getString(R.string.groupchat_selected_count, 2))
             compose.onNodeWithText(label(R.string.settings_mcp_more)).performClick()

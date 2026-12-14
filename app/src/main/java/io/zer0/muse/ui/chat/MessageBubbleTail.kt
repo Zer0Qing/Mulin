@@ -72,10 +72,11 @@ import coil.compose.AsyncImage
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.perf.DataUriImageCache
-import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.form.MuseSlider
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.embeddedChatImageModel
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.speech.PlaybackStatus
 import io.zer0.muse.ui.speech.ReadAloudSpeedButton
 import io.zer0.muse.ui.speech.ReadAloudToggle
@@ -92,8 +93,8 @@ import io.zer0.muse.ui.theme.tiny
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import org.koin.compose.koinInject
+import java.io.File
 
 /** data-URI 图片前缀:只有这种图必须先解码才知道比例。 */
 private const val DATA_URI_IMAGE_PREFIX = "data:image/"
@@ -342,16 +343,17 @@ fun SmartImage(
     onImageReady: ((IntSize) -> Unit)? = null,
     onImageError: (() -> Unit)? = null,
 ) {
-    if (model is String && model.startsWith(DATA_URI_IMAGE_PREFIX)) {
+    val inlineModel = remember(model) { (model as? String)?.let(::embeddedChatImageModel) }
+    if (inlineModel != null) {
         // data URI:提取 base64 部分,IO 线程解码
-        val base64Part = remember(model) {
-            val commaIndex = model.indexOf(',')
-            if (commaIndex > 0) model.substring(commaIndex + 1) else null
+        val base64Part = remember(inlineModel) {
+            val commaIndex = inlineModel.indexOf(',')
+            if (commaIndex > 0) inlineModel.substring(commaIndex + 1) else null
         }
         if (base64Part != null) {
             // 进程级缓存:命中时首帧就是位图(不再出现一帧灰块),也未必要再解一次。
             // 缓存跨 composition 存活 —— 滑出屏幕再滑回来不会重解。
-            val cacheKey = remember(model) { DataUriImageCache.keyOf(model) }
+            val cacheKey = remember(inlineModel) { DataUriImageCache.keyOf(inlineModel) }
             val cachedBitmap = remember(cacheKey) { DataUriImageCache.get(cacheKey) }
             val bitmapState by key(cacheKey) {
                 produceState<DecodedChatImage?>(cachedBitmap?.let(::DecodedChatImage)) {
@@ -368,8 +370,11 @@ fun SmartImage(
             val current = decoded?.bitmap
             if (decoded != null && (onImageReady != null || onImageError != null)) {
                 LaunchedEffect(decoded) {
-                    if (current == null) onImageError?.invoke()
-                    else onImageReady?.invoke(IntSize(current.width, current.height))
+                    if (current == null) {
+                        onImageError?.invoke()
+                    } else {
+                        onImageReady?.invoke(IntSize(current.width, current.height))
+                    }
                 }
             }
             if (current != null) {
@@ -468,6 +473,7 @@ internal fun AssistantVideoCard(videoUri: String, modifier: Modifier = Modifier,
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val storage: io.zer0.muse.data.media.MediaAssetStorage = org.koin.compose.koinInject()
     var showPlayer by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val publicWrite = io.zer0.muse.ui.media.rememberPublicMediaWrite()
     var exporting by remember(videoUri) { androidx.compose.runtime.mutableStateOf(false) }
     val source = remember(videoUri) { io.zer0.muse.ui.media.videoSourceUri(videoUri) }
 
@@ -541,12 +547,14 @@ internal fun AssistantVideoCard(videoUri: String, modifier: Modifier = Modifier,
                 icon = MuseIcons.download,
                 onClick = {
                     if (exporting) return@MuseTactileButton
-                    exporting = true
-                    scope.launch {
-                        try {
-                            io.zer0.muse.ui.media.saveVideoToGallery(context, storage, source)
-                        } finally {
-                            exporting = false
+                    publicWrite {
+                        exporting = true
+                        scope.launch {
+                            try {
+                                io.zer0.muse.ui.media.saveVideoToGallery(context, storage, source)
+                            } finally {
+                                exporting = false
+                            }
                         }
                     }
                 },

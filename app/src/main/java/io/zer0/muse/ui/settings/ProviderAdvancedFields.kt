@@ -39,7 +39,9 @@ internal fun parseProviderAdvancedFields(
         }
         parsedHeaders[name] = value
     }
-    val parsedBody = if (body.isBlank()) JsonObject(emptyMap()) else {
+    val parsedBody = if (body.isBlank()) {
+        JsonObject(emptyMap())
+    } else {
         try {
             Json.parseToJsonElement(body) as? JsonObject
         } catch (_: SerializationException) {

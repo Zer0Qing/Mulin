@@ -1,8 +1,5 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.chat.ChatMoreActionSheet
-import io.zer0.muse.ui.chat.ChatMoreRow
-import io.zer0.muse.ui.chat.ChatQuickAction
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.StringRes
@@ -25,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,33 +44,49 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.ai.core.UIMessage
-import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
-import io.zer0.muse.ui.common.chat.AssistantMessageSurface
-import io.zer0.muse.ui.common.chat.SelectableMessageBody
-import io.zer0.muse.ui.common.chat.messageMenuAccess
 import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.agentbot.BotAnnotationEntity
+import io.zer0.muse.data.agentbot.BotGoalPlanDraft
 import io.zer0.muse.data.agentbot.toAgentTranscriptMessage
-import io.zer0.muse.transformer.MoodSkinParser
+import io.zer0.muse.data.agentbot.BotReasoningSummary
+import io.zer0.muse.transformer.InternalMarkupSanitizer
+import io.zer0.muse.ui.chat.AssistantReplyBubbles
+import io.zer0.muse.ui.chat.AssistantReplyReveal
+import io.zer0.muse.ui.chat.ChatMoreActionSheet
+import io.zer0.muse.ui.chat.ChatMoreRow
+import io.zer0.muse.ui.chat.ChatQuickAction
 import io.zer0.muse.ui.chat.SmartImage
 import io.zer0.muse.ui.chat.TextSelectionPanel
 import io.zer0.muse.ui.chat.chatShareBody
 import io.zer0.muse.ui.chat.copyChatText
-import io.zer0.muse.ui.chat.shareChatMessageText
+import io.zer0.muse.ui.chat.rememberAssistantReplyParts
+import io.zer0.muse.ui.chat.rememberSingleMessageShare
+import io.zer0.muse.ui.common.chat.AssistantMessageSurface
+import io.zer0.muse.ui.common.chat.ChatMessageBodyColors
+import io.zer0.muse.ui.common.chat.SelectableMessageBody
+import io.zer0.muse.ui.common.chat.chatMessageBodyColors
+import io.zer0.muse.ui.common.chat.messageMenuAccess
+import io.zer0.muse.ui.common.chat.replyReasoningMetadata
+import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.MessageImageGallery
+import io.zer0.muse.ui.common.media.photoSendArrival
+import io.zer0.muse.ui.common.media.chatImageModels
 import io.zer0.muse.ui.markdown.MarkdownText
+import io.zer0.muse.ui.theme.BubbleColors
+import io.zer0.muse.ui.theme.BubbleRole
 import io.zer0.muse.ui.theme.ChatBodyTypography
+import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseBubbleStyles
-import io.zer0.muse.ui.theme.BubbleRole
-import io.zer0.muse.ui.theme.BubbleColors
-import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
-import io.zer0.muse.ui.theme.rememberBubbleColors
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
@@ -82,6 +94,7 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.rememberBubbleColors
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -122,6 +135,7 @@ internal fun ReadOnlyHistoryMessageBubble(
         message = message.toAgentTranscriptMessage(),
         reactions = emptyList(),
         chatPreferences = chatPreferences,
+        showReplyModelName = chatPreferences.showModelName,
         onDelete = {},
         onReact = {},
         onRemoveReaction = {},
@@ -136,12 +150,14 @@ private fun rememberAgentMessageBubbleAppearance(
     isUser: Boolean,
     chatPreferences: ChatPreferences,
     showPublishedSources: Boolean,
+    goalPlanDraft: BotGoalPlanDraft?,
 ): AgentMessageBubbleAppearance {
-    val displayText = remember(message.text, isUser) {
+    val displayText = remember(message.text, isUser, goalPlanDraft) {
         if (isUser) {
             io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.displayText(message.text)
         } else {
-            io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(message.text)
+            val source = goalPlanDraft?.withoutPlanBlock(message.text) ?: message.text
+            io.zer0.muse.transformer.InternalMarkupSanitizer.displayContent(source)
         }
     }
     val inlineLinks = remember(displayText, message.citationUrls, showPublishedSources) {
@@ -181,7 +197,7 @@ private fun rememberAgentMessageBubbleAppearance(
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-fun AgentMessageBubble(
+internal fun AgentMessageBubble(
     message: AgentBotUiState.PublishedMessage,
     reactions: List<AgentBotUiState.MessageReactionUi>,
     onRetry: (() -> Unit)? = null,
@@ -198,18 +214,38 @@ fun AgentMessageBubble(
     onSaveSkill: (() -> Unit)? = null,
     readOnly: Boolean = false,
     showPublishedSources: Boolean = false,
+    assistantReplyReveal: AssistantReplyReveal? = null,
+    onAssistantBubbleRevealed: () -> Unit = {},
+    showReplyModelName: Boolean = chatPreferences.agentShowModelName,
+    onOpenGoalPlan: ((BotGoalPlanDraft) -> Unit)? = null,
 ) {
     val isUser = message.role == AgentBotUiState.Role.USER
+    val replyMetadata = if (isUser) {
+        null
+    } else {
+        replyReasoningMetadata(
+            raw = remember(message.reasoningReceiptJson, showReplyModelName, chatPreferences.showReasoningReceipt) {
+                if (showReplyModelName || chatPreferences.showReasoningReceipt) {
+                    message.reasoningReceiptJson?.let(BotReasoningSummary::requestReceipt)
+                } else {
+                    null
+                }
+            },
+            showModel = showReplyModelName,
+            modelLabel = message.modelId,
+            showReceipt = chatPreferences.showReasoningReceipt,
+        )
+    }
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menuExpanded by remember(message.messageId) { mutableStateOf(false) }
     var textSelection by remember(message.messageId) { mutableStateOf<String?>(null) }
     val copyBody = remember(message.text, isUser) { chatShareBody(message.text, isUser).takeIf(String::isNotBlank) }
-    val copyReasoning = remember(message.reasoning, isUser, chatPreferences.agentShowThinking) {
-        if (isUser || !chatPreferences.agentShowThinking) "" else MoodSkinParser.cleanForExport(message.reasoning)
+    val visibleReasoning = remember(message.reasoningReceiptJson, isUser, chatPreferences.agentShowThinking) {
+        if (isUser || !chatPreferences.agentShowThinking) "" else BotReasoningSummary.read(message.reasoningReceiptJson)
     }
-    val shareLabel = stringResource(R.string.chat_share_message_text)
+    val shareMessage = rememberSingleMessageShare(message.messageId, if (readOnly) "" else copyBody.orEmpty())
     fun copyText(text: String) {
         scope.launch { copyChatText(context, text) }
     }
@@ -224,12 +260,22 @@ fun AgentMessageBubble(
             null
         } else {
             message.mood.takeIf { it.isNotBlank() }
-                ?: io.zer0.muse.transformer.InternalMarkupSanitizer.extractMood(message.text)
-                ?: io.zer0.muse.transformer.InternalMarkupSanitizer.extractMood(message.reasoning)
+                ?: InternalMarkupSanitizer.extractMood(message.text)
+                ?: InternalMarkupSanitizer.extractMood(message.reasoning)
         }
     }
     val bubbleless = !isUser && chatPreferences.assistantBubbleless
-    val appearance = rememberAgentMessageBubbleAppearance(message, isUser, chatPreferences, showPublishedSources)
+    val parsePlanDraft = !readOnly && (onOpenGoalPlan != null || !chatPreferences.botPlanVisible)
+    val goalPlanDraft = remember(message.messageId, message.goalPlanDraftSource, message.role, message.text, parsePlanDraft) {
+        if (parsePlanDraft) message.goalPlanDraft() else null
+    }
+    val appearance = rememberAgentMessageBubbleAppearance(message, isUser, chatPreferences, showPublishedSources, goalPlanDraft)
+    val splitParts = rememberAssistantReplyParts(
+        enabled = goalPlanDraft == null && !isUser && chatPreferences.showAssistantReplyBubbles &&
+            message.imageUrls.isEmpty() && message.imageBase64List.isEmpty() &&
+            message.ragCitations.isEmpty() && appearance.inlineLinks.isEmpty(),
+        text = appearance.displayText,
+    )
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -249,14 +295,16 @@ fun AgentMessageBubble(
                 mood = visibleMood,
                 expanded = moodExpanded,
                 onToggle = { moodExpanded = !moodExpanded },
+                translucentBackground = chatPreferences.translucentMoodBackground,
                 modifier = auxWidthModifier,
             )
         }
-        if (!isUser && chatPreferences.agentShowThinking && message.reasoning.isNotBlank()) {
+        if (visibleReasoning.isNotBlank()) {
             io.zer0.muse.ui.common.chat.MuseThinkingPanel(
-                reasoning = message.reasoning,
+                reasoning = visibleReasoning,
                 expanded = reasoningExpanded,
                 onToggle = { reasoningExpanded = !reasoningExpanded },
+                translucentBackground = chatPreferences.translucentMoodBackground,
                 isThinkingActive = false,
                 reasoningDurationMs = message.reasoningDurationMs,
                 cacheKey = message.messageId,
@@ -266,21 +314,28 @@ fun AgentMessageBubble(
         AgentMessageBubbleContent(
             layout = AgentMessageBubbleLayout(
                 message = message,
+                readOnly = readOnly,
                 reactions = reactions,
                 isUser = isUser,
                 reasoningExpanded = reasoningExpanded,
                 onToggleReasoning = { reasoningExpanded = !reasoningExpanded },
-                onOpenMenu = if (!readOnly || copyBody != null) ({
-                    if (chatPreferences.hapticFeedback) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    menuExpanded = true
-                }) else null,
+                onOpenMenu = if (!readOnly || copyBody != null) {
+                    (
+                        {
+                            if (chatPreferences.hapticFeedback) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menuExpanded = true
+                        }
+                        )
+                } else {
+                    null
+                },
                 bubbleShape = appearance.bubbleShape,
                 colors = appearance.colors,
+                chatPreferences = chatPreferences,
                 bodyStyle = appearance.bodyStyle,
                 displayText = appearance.displayText,
                 inlineLinks = appearance.inlineLinks,
-                modelLabel = message.modelId.takeIf { chatPreferences.agentShowModelName }.orEmpty(),
-                showReasoningReceipt = chatPreferences.showReasoningReceipt,
+                replyMetadata = replyMetadata,
                 bubbleFullWidth = chatPreferences.bubbleFullWidth,
                 bubbleless = bubbleless,
                 showThinking = chatPreferences.agentShowThinking,
@@ -288,12 +343,19 @@ fun AgentMessageBubble(
                 use24Hour = chatPreferences.use24Hour,
                 onOpenMediaViewer = onOpenMediaViewer,
                 context = context,
+                splitParts = splitParts,
+                assistantReplyReveal = assistantReplyReveal,
+                onAssistantBubbleRevealed = onAssistantBubbleRevealed,
+                goalPlanCard = if (chatPreferences.botPlanVisible && goalPlanDraft != null && onOpenGoalPlan != null) {
+                    { AgentBotGoalPlanCard(goalPlanDraft) { onOpenGoalPlan(goalPlanDraft) } }
+                } else {
+                    null
+                },
             ),
             actions = AgentMessageBubbleActions(
                 onCopy = copyBody?.let { text -> { copyText(text) } },
-                onCopyReasoning = copyReasoning.takeIf { it.isNotBlank() }?.let { text -> { copyText(text) } },
                 onSelectText = copyBody?.let { text -> { textSelection = text } },
-                onShare = copyBody?.takeUnless { readOnly }?.let { text -> { scope.launch { shareChatMessageText(context, text, shareLabel) } } },
+                onShare = shareMessage.takeUnless { readOnly || copyBody == null },
                 onRetry = onRetry.takeUnless { readOnly },
                 onDelete = onDelete.takeUnless { readOnly },
                 onReact = onReact.takeUnless { readOnly },
@@ -322,6 +384,7 @@ fun AgentMessageBubble(
 }
 
 private data class AgentMessageBubbleLayout(
+    val readOnly: Boolean,
     val message: AgentBotUiState.PublishedMessage,
     val reactions: List<AgentBotUiState.MessageReactionUi>,
     val isUser: Boolean,
@@ -330,11 +393,11 @@ private data class AgentMessageBubbleLayout(
     val onOpenMenu: (() -> Unit)?,
     val bubbleShape: androidx.compose.ui.graphics.Shape,
     val colors: BubbleColors,
+    val chatPreferences: ChatPreferences,
     val bodyStyle: androidx.compose.ui.text.TextStyle,
     val displayText: String,
     val inlineLinks: List<SourceLinkItem>,
-    val modelLabel: String,
-    val showReasoningReceipt: Boolean,
+    val replyMetadata: String?,
     val bubbleFullWidth: Boolean,
     val bubbleless: Boolean,
     val showThinking: Boolean,
@@ -342,11 +405,14 @@ private data class AgentMessageBubbleLayout(
     val use24Hour: Boolean,
     val onOpenMediaViewer: ((List<String>, Int) -> Unit)?,
     val context: android.content.Context,
+    val splitParts: List<String>,
+    val assistantReplyReveal: AssistantReplyReveal?,
+    val onAssistantBubbleRevealed: () -> Unit,
+    val goalPlanCard: (@Composable () -> Unit)?,
 )
 
 private data class AgentMessageBubbleActions(
     val onCopy: (() -> Unit)?,
-    val onCopyReasoning: (() -> Unit)?,
     val onSelectText: (() -> Unit)?,
     val onShare: (() -> Unit)?,
     val onRetry: (() -> Unit)?,
@@ -380,27 +446,33 @@ private fun AgentMessageBubbleContent(
                     Modifier.widthIn(max = MuseBubbleStyles.maxBubbleWidth())
                 },
             ) {
-                AgentMessageBubbleSurface(
-                    message = layout.message,
-                    isUser = layout.isUser,
-                    bubbleless = layout.bubbleless,
-                    reasoningExpanded = layout.reasoningExpanded,
-                    onToggleReasoning = layout.onToggleReasoning,
-                    bubbleShape = layout.bubbleShape,
-                    colors = layout.colors,
-                    bodyStyle = layout.bodyStyle,
-                    displayText = layout.displayText,
-                    inlineLinks = layout.inlineLinks,
-                    modelLabel = layout.modelLabel,
-                    showReasoningReceipt = layout.showReasoningReceipt,
-                    showThinking = layout.showThinking,
-                    showTimestamp = layout.showTimestamp,
-                    use24Hour = layout.use24Hour,
-                    onOpenMenu = layout.onOpenMenu,
-                    onOpenMediaViewer = layout.onOpenMediaViewer,
-                    context = layout.context,
-                    reactions = layout.reactions,
-                )
+                if (layout.splitParts.isEmpty()) {
+                    AgentMessageBubbleSurface(
+                        readOnly = layout.readOnly,
+                        message = layout.message,
+                        isUser = layout.isUser,
+                        bubbleless = layout.bubbleless,
+                        reasoningExpanded = layout.reasoningExpanded,
+                        onToggleReasoning = layout.onToggleReasoning,
+                        bubbleShape = layout.bubbleShape,
+                        colors = layout.colors,
+                        chatPreferences = layout.chatPreferences,
+                        bodyStyle = layout.bodyStyle,
+                        displayText = layout.displayText,
+                        inlineLinks = layout.inlineLinks,
+                        replyMetadata = layout.replyMetadata,
+                        showThinking = layout.showThinking,
+                        showTimestamp = layout.showTimestamp,
+                        use24Hour = layout.use24Hour,
+                        onOpenMenu = layout.onOpenMenu,
+                        onOpenMediaViewer = layout.onOpenMediaViewer,
+                        context = layout.context,
+                        reactions = layout.reactions,
+                        goalPlanCard = layout.goalPlanCard,
+                    )
+                } else {
+                    SegmentedAgentMessageBody(layout)
+                }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = layout.reactions.isNotEmpty(),
                     enter = fadeIn() + scaleIn(
@@ -414,6 +486,7 @@ private fun AgentMessageBubbleContent(
                 ) {
                     ReactionCornerBadge(
                         reactions = layout.reactions,
+                        isUserMessage = layout.isUser,
                         onTapReaction = { reaction ->
                             if (reaction.actorType == BotAnnotationEntity.ACTOR_USER) {
                                 actions.onRemoveReaction(reaction.id)
@@ -432,7 +505,6 @@ private fun AgentMessageBubbleContent(
                 onReact = actions.onReact,
                 onQuote = actions.onQuote,
                 onCopy = actions.onCopy,
-                onCopyReasoning = actions.onCopyReasoning,
                 onSelectText = actions.onSelectText,
                 onEdit = actions.onEdit,
                 onRetry = actions.onRetry,
@@ -447,7 +519,46 @@ private fun AgentMessageBubbleContent(
 }
 
 @Composable
+private fun SegmentedAgentMessageBody(layout: AgentMessageBubbleLayout) {
+    val colors = layout.colors
+    val contentColor = if (layout.bubbleless) MaterialTheme.colorScheme.onSurface else colors.content
+    val interaction = layout.onOpenMenu?.let { messageMenuAccess(it, onSecondaryClick = it) } ?: Modifier
+    Column(
+        modifier = interaction.padding(bottom = if (layout.reactions.isNotEmpty()) MusePaddings.contentGap else MusePaddings.tinyGap),
+    ) {
+        AssistantReplyBubbles(
+            parts = layout.splitParts,
+            reveal = layout.assistantReplyReveal,
+            bubbleless = layout.bubbleless,
+            fullWidth = layout.bubbleFullWidth,
+            shape = layout.bubbleShape,
+            surface = colors.surface,
+            color = contentColor,
+            chatPreferences = layout.chatPreferences,
+            role = BubbleRole.ASSISTANT,
+            customSurface = colors.customSurface.takeUnless { layout.bubbleless },
+            border = BorderStroke(MuseBorderWidth.hairline, colors.customOutline ?: MuseBubbleStyles.assistantBorderColor()),
+            padding = MusePaddings.bubbleInner,
+            style = layout.bodyStyle,
+            citationUrls = layout.message.citationUrls,
+            onOpenMenu = layout.onOpenMenu,
+            onReveal = layout.onAssistantBubbleRevealed,
+            trailing = {
+                MessageBubbleFooter(
+                    message = layout.message,
+                    replyMetadata = layout.replyMetadata,
+                    showTimestamp = layout.showTimestamp,
+                    use24Hour = layout.use24Hour,
+                    contentColor = contentColor,
+                )
+            },
+        )
+    }
+}
+
+@Composable
 private fun AgentMessageBubbleSurface(
+    readOnly: Boolean,
     message: AgentBotUiState.PublishedMessage,
     isUser: Boolean,
     bubbleless: Boolean,
@@ -455,11 +566,11 @@ private fun AgentMessageBubbleSurface(
     onToggleReasoning: () -> Unit,
     bubbleShape: androidx.compose.ui.graphics.Shape,
     colors: BubbleColors,
+    chatPreferences: ChatPreferences,
     bodyStyle: androidx.compose.ui.text.TextStyle,
     displayText: String,
     inlineLinks: List<SourceLinkItem>,
-    modelLabel: String,
-    showReasoningReceipt: Boolean,
+    replyMetadata: String?,
     showThinking: Boolean,
     showTimestamp: Boolean,
     use24Hour: Boolean,
@@ -467,54 +578,99 @@ private fun AgentMessageBubbleSurface(
     onOpenMediaViewer: ((List<String>, Int) -> Unit)?,
     context: android.content.Context,
     reactions: List<AgentBotUiState.MessageReactionUi>,
+    goalPlanCard: (@Composable () -> Unit)?,
 ) {
     val contentColor = if (bubbleless) MaterialTheme.colorScheme.onSurface else colors.content
-    AssistantMessageSurface(
-        bubbleless = bubbleless,
-        color = colors.surface,
-        contentColor = contentColor,
-        shape = bubbleShape,
-        border = BorderStroke(
-            width = MuseBorderWidth.hairline,
-            color = colors.customOutline ?: if (isUser) MuseBubbleStyles.userBorderColor() else MuseBubbleStyles.assistantBorderColor(),
-        ),
-        modifier = Modifier
-            .padding(bottom = if (reactions.isNotEmpty()) MusePaddings.contentGap else MusePaddings.tinyGap)
-            .then(if (bubbleless) Modifier.fillMaxWidth() else Modifier.clip(bubbleShape))
-            .then(if (onOpenMenu != null) {
-                messageMenuAccess(
-                    onOpenMenu,
-                    onSecondaryClick = onOpenMenu,
-                    allowLongPress = displayText.isBlank() && message.reasoning.isBlank(),
-                )
-            } else Modifier),
-    ) {
-        AgentMessageBubbleBody(
-            message = message,
-            isUser = isUser,
-            bubbleless = bubbleless,
-            reasoningExpanded = reasoningExpanded,
-            onToggleReasoning = onToggleReasoning,
+    val drawBubble: @Composable (
+        AgentBotUiState.PublishedMessage,
+        String,
+        List<SourceLinkItem>,
+        Boolean,
+        List<AgentBotUiState.MessageReactionUi>,
+    ) -> Unit = { piece, pieceText, pieceLinks, pieceTimestamp, pieceReactions ->
+        val bareGallery = pieceText.isBlank() && piece.reasoning.isBlank() && pieceLinks.isEmpty() &&
+            piece.imageUrls.size + piece.imageBase64List.size > 1
+        AssistantMessageSurface(
+            bubbleless = bubbleless || bareGallery,
+            color = colors.surface,
             contentColor = contentColor,
-            customSurface = colors.customSurface.takeUnless { bubbleless },
-            bodyStyle = bodyStyle,
-            displayText = displayText,
-            inlineLinks = inlineLinks,
-            modelLabel = modelLabel,
-            showReasoningReceipt = showReasoningReceipt,
-            showThinking = showThinking,
-            showTimestamp = showTimestamp,
-            use24Hour = use24Hour,
-            onOpenMenu = onOpenMenu,
-            onOpenMediaViewer = onOpenMediaViewer,
-            context = context,
-        )
+            shape = bubbleShape,
+            border = BorderStroke(
+                width = MuseBorderWidth.hairline,
+                color = colors.customOutline ?: if (isUser) MuseBubbleStyles.userBorderColor() else MuseBubbleStyles.assistantBorderColor(),
+            ),
+            modifier = Modifier
+                .padding(bottom = if (pieceReactions.isNotEmpty()) MusePaddings.contentGap else MusePaddings.tinyGap)
+                .then(if (bubbleless) Modifier.fillMaxWidth() else if (bareGallery) Modifier else Modifier.clip(bubbleShape))
+                .then(
+                    if (onOpenMenu != null) {
+                        messageMenuAccess(
+                            onOpenMenu,
+                            onSecondaryClick = onOpenMenu,
+                            allowLongPress = pieceText.isBlank() && piece.reasoning.isBlank(),
+                        )
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            AgentMessageBubbleBody(
+                readOnly = readOnly,
+                message = piece,
+                isUser = isUser,
+                bubbleless = bubbleless || bareGallery,
+                reasoningExpanded = reasoningExpanded,
+                onToggleReasoning = onToggleReasoning,
+                contentColor = contentColor,
+                customSurface = colors.customSurface.takeUnless { bubbleless },
+                messageColors = chatMessageBodyColors(
+                    preferences = chatPreferences,
+                    role = if (isUser) BubbleRole.USER else BubbleRole.ASSISTANT,
+                    bubbleSurface = colors.surface.takeUnless { bubbleless || bareGallery },
+                ),
+                bodyStyle = bodyStyle,
+                displayText = pieceText,
+                inlineLinks = pieceLinks,
+                replyMetadata = replyMetadata,
+                showThinking = showThinking,
+                showTimestamp = pieceTimestamp,
+                use24Hour = use24Hour,
+                onOpenMenu = onOpenMenu,
+                onOpenMediaViewer = onOpenMediaViewer,
+                context = context,
+                goalPlanCard = goalPlanCard,
+            )
+        }
+    }
+    val parts = remember(isUser, message.text, message.userBubbles) {
+        message.userBubbles.takeIf { bubbles ->
+            isUser && bubbles.size > 1 && bubbles.all { it.imageCount == 0 && it.attachmentCount == 0 } &&
+                bubbles.joinToString("\n\n") { it.content } == message.text
+        }.orEmpty()
+    }
+    if (parts.isEmpty()) {
+        drawBubble(message, displayText, inlineLinks, showTimestamp, reactions)
+    } else {
+        Column(horizontalAlignment = Alignment.End) {
+            parts.forEachIndexed { index, part ->
+                val last = index == parts.lastIndex
+                val text = chatShareBody(part.content, isUser = true)
+                drawBubble(
+                    message.copy(text = part.content, userBubbles = emptyList()),
+                    text,
+                    extractInlineSourceLinks(text).distinctBy { it.url }.take(3),
+                    last && showTimestamp,
+                    if (last) reactions else emptyList(),
+                )
+            }
+        }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AgentMessageBubbleBody(
+    readOnly: Boolean,
     message: AgentBotUiState.PublishedMessage,
     isUser: Boolean,
     bubbleless: Boolean,
@@ -522,35 +678,51 @@ private fun AgentMessageBubbleBody(
     onToggleReasoning: () -> Unit,
     contentColor: Color,
     customSurface: Color?,
+    messageColors: ChatMessageBodyColors?,
     bodyStyle: androidx.compose.ui.text.TextStyle,
     displayText: String,
     inlineLinks: List<SourceLinkItem>,
-    modelLabel: String,
-    showReasoningReceipt: Boolean,
+    replyMetadata: String?,
     showThinking: Boolean,
     showTimestamp: Boolean,
     use24Hour: Boolean,
     onOpenMenu: (() -> Unit)?,
     onOpenMediaViewer: ((List<String>, Int) -> Unit)?,
     context: android.content.Context,
+    goalPlanCard: (@Composable () -> Unit)?,
 ) {
     Column(
         modifier = if (bubbleless) Modifier.fillMaxWidth() else Modifier.padding(MusePaddings.bubbleInner),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
     ) {
-        val imageModels = message.imageUrls + message.imageBase64List.map { "data:image/jpeg;base64,$it" }
-        if (imageModels.isNotEmpty()) {
+        val imageModels = remember(message.imageUrls, message.imageBase64List) {
+            chatImageModels(message.imageBase64List, message.imageUrls)
+        }
+        val sendingMessageId = message.messageId.takeIf { isUser }
+        if (imageModels.size > 1) {
+            MessageImageGallery(
+                images = imageModels,
+                outgoing = isUser,
+                onOpenImage = { onOpenMediaViewer?.invoke(imageModels, it) },
+                sendingMessageId = sendingMessageId,
+                modifier = Modifier.align(if (isUser) Alignment.End else Alignment.Start),
+                enabled = onOpenMediaViewer != null,
+            )
+        } else if (imageModels.size == 1) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-                itemsIndexed(items = imageModels, key = { index, img -> "$index:${img.hashCode()}" }) { index, image ->
+                item {
+                    val arrival = photoSendArrival(sendingMessageId, 0, 1)
                     SmartImage(
-                        model = image,
-                        contentDescription = null,
+                        model = imageModels.first(),
+                        onImageReady = arrival.onImageReady,
+                        contentDescription = stringResource(R.string.chat_image_page_cd, 1, 1),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .size(MusePaddings.previewThumb)
+                            .then(arrival.modifier)
                             .clip(MuseShapes.medium)
                             .clickable(enabled = onOpenMediaViewer != null) {
-                                onOpenMediaViewer?.invoke(imageModels, index)
+                                onOpenMediaViewer?.invoke(imageModels, 0)
                             },
                     )
                 }
@@ -558,7 +730,10 @@ private fun AgentMessageBubbleBody(
         }
         if (displayText.isNotBlank()) {
             SelectableMessageBody(onOpenMenu = onOpenMenu) {
-                CompositionLocalProvider(LocalBubbleSurfaceColor provides customSurface) {
+                CompositionLocalProvider(
+                    LocalBubbleSurfaceColor provides customSurface,
+                    io.zer0.muse.ui.markdown.LocalSilentCardActions provides !readOnly,
+                ) {
                     MarkdownText(
                         text = displayText,
                         style = bodyStyle,
@@ -566,10 +741,12 @@ private fun AgentMessageBubbleBody(
                         citationUrls = message.citationUrls,
                         cardId = message.messageId,
                         hideHeadingRule = !isUser,
+                        messageColors = messageColors,
                     )
                 }
             }
         }
+        goalPlanCard?.invoke()
         if (!isUser && message.ragCitations.isNotEmpty()) {
             io.zer0.muse.ui.chat.KnowledgeCitationsWithPreview(message.ragCitations, message.text, message.messageId)
         }
@@ -579,21 +756,15 @@ private fun AgentMessageBubbleBody(
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
                 inlineLinks.forEach { link ->
-                    InlineSourceChip(
-                        label = link.label,
-                        onClick = {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.url))) }
-                                .onFailure { Logger.w("AgentBubble", "打开来源链接失败: ${it.message}") }
-                        },
-                    )
+                    ConfirmedSourceChip(link.label, link.url) { url ->
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
                 }
             }
         }
         MessageBubbleFooter(
             message = message,
-            isUser = isUser,
-            modelLabel = modelLabel,
-            showReasoningReceipt = showReasoningReceipt,
+            replyMetadata = replyMetadata,
             showTimestamp = showTimestamp,
             use24Hour = use24Hour,
             contentColor = contentColor,
@@ -604,24 +775,16 @@ private fun AgentMessageBubbleBody(
 @Composable
 private fun MessageBubbleFooter(
     message: AgentBotUiState.PublishedMessage,
-    isUser: Boolean,
-    modelLabel: String,
-    showReasoningReceipt: Boolean,
+    replyMetadata: String?,
     showTimestamp: Boolean,
     use24Hour: Boolean,
     contentColor: Color,
 ) {
     val showTime = showTimestamp && message.createdAt > 0L
-    val modelMetadata = if (isUser) null else io.zer0.muse.ui.common.chat.replyReasoningMetadata(
-        message.reasoningReceiptJson,
-        modelLabel.isNotBlank(),
-        modelLabel,
-        showReceipt = showReasoningReceipt,
-    )
-    if (!showTime && modelMetadata == null) return
-    val footerText = remember(message.createdAt, modelMetadata, showTime, use24Hour) {
+    if (!showTime && replyMetadata == null) return
+    val footerText = remember(message.createdAt, replyMetadata, showTime, use24Hour) {
         buildList {
-            modelMetadata?.let(::add)
+            replyMetadata?.let(::add)
             if (showTime) {
                 val pattern = if (use24Hour) MuseDateFormats.TIME_SHORT else MuseDateFormats.TIME_12H
                 add(SimpleDateFormat(pattern, Locale.getDefault()).format(Date(message.createdAt)))
@@ -645,7 +808,6 @@ private fun AgentMessageActionMenu(
     onReact: ((String) -> Unit)?,
     onQuote: (() -> Unit)?,
     onCopy: (() -> Unit)?,
-    onCopyReasoning: (() -> Unit)?,
     onSelectText: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onRetry: (() -> Unit)?,
@@ -663,23 +825,29 @@ private fun AgentMessageActionMenu(
                 onReact(reaction.value)
             }
         }
-    } else emptyList()
+    } else {
+        emptyList()
+    }
     val common = listOfNotNull(
         messageAction("quote", MuseIcons.reply, R.string.message_action_quote, onDismiss, onQuote),
         messageAction("copy", MuseIcons.copy, R.string.common_copy, onDismiss, onCopy),
         messageAction("select", MuseIcons.square, R.string.action_select_text, onDismiss, onSelectText),
         messageAction("edit", MuseIcons.edit, R.string.common_edit, onDismiss, onEdit.takeIf { isUser }),
         messageAction(
-            "retry", MuseIcons.refresh,
+            "retry",
+            MuseIcons.refresh,
             if (isUser) R.string.agent_message_resend else R.string.agent_screen_retry_message,
-            onDismiss, onRetry,
+            onDismiss,
+            onRetry,
         ),
     )
     val content = listOfNotNull(
-        messageAction("reasoning", MuseIcons.atom, R.string.message_quick_copy_reasoning, onDismiss, onCopyReasoning),
         messageAction(
-            "preference", MuseIcons.brain, R.string.agent_about_you_preference_from_message,
-            onDismiss, onSavePreference.takeIf { isUser && hasText },
+            "preference",
+            MuseIcons.brain,
+            R.string.agent_about_you_preference_from_message,
+            onDismiss,
+            onSavePreference.takeIf { isUser && hasText },
         ),
         messageAction("skill", MuseIcons.bookOpen, R.string.agent_chat_skill_create, onDismiss, onSaveSkill.takeIf { hasText }),
         messageAction("routine", MuseIcons.bolt, R.string.agent_hub_mission_save_routine, onDismiss, onSaveAsRoutine.takeIf { hasText }),
@@ -703,22 +871,18 @@ private fun AgentMessageActionMenu(
 }
 
 @Composable
-private fun messageAction(
-    key: String,
-    icon: ImageVector,
-    label: Int,
-    onDismiss: () -> Unit,
-    action: (() -> Unit)?,
-): ChatMoreRow.Action? = action?.let {
-    ChatMoreRow.Action(key, icon, stringResource(label)) {
-        onDismiss()
-        it()
+private fun messageAction(key: String, icon: ImageVector, label: Int, onDismiss: () -> Unit, action: (() -> Unit)?): ChatMoreRow.Action? =
+    action?.let {
+        ChatMoreRow.Action(key, icon, stringResource(label)) {
+            onDismiss()
+            it()
+        }
     }
-}
 
 @Composable
 private fun ReactionCornerBadge(
     reactions: List<AgentBotUiState.MessageReactionUi>,
+    isUserMessage: Boolean,
     onTapReaction: (AgentBotUiState.MessageReactionUi) -> Unit,
 ) {
     io.zer0.muse.ui.common.chat.ReactionCornerSurface {
@@ -731,6 +895,17 @@ private fun ReactionCornerBadge(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             reactions.take(3).forEach { item ->
+                if (isUserMessage && item.actorType == BotAnnotationEntity.ACTOR_BOT &&
+                    item.kind == io.zer0.muse.data.agentbot.AnnotationKind.REACTION && item.emoji.removeSuffix("\uFE0F") == "👌"
+                ) {
+                    val label = stringResource(R.string.bot98_ack_reaction_description)
+                    Text(
+                        text = item.emoji,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = label },
+                    )
+                    return@forEach
+                }
                 val reaction = quickReactions.firstOrNull {
                     it.value.removeSuffix("\uFE0F") == item.emoji.removeSuffix("\uFE0F")
                 }
@@ -749,6 +924,27 @@ private fun ReactionCornerBadge(
             }
         }
     }
+}
+
+@Composable
+internal fun ConfirmedSourceChip(label: String, url: String, open: (String) -> Unit) {
+    var confirming by remember(url) { mutableStateOf(false) }
+    val failure = stringResource(R.string.persona_source_open_failed)
+    if (confirming) {
+        MuseDialog(
+            title = stringResource(R.string.markdown_open_link_confirm_title),
+            content = { Text(url) },
+            confirmText = stringResource(R.string.markdown_open_link_confirm_open),
+            onConfirm = {
+                confirming = false
+                runCatching { open(url) }.onFailure { MuseToast.show(failure) }
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { confirming = false },
+            onDismissRequest = { confirming = false },
+        )
+    }
+    InlineSourceChip(label) { confirming = true }
 }
 
 @Composable
@@ -788,6 +984,13 @@ private fun InlineSourceChip(label: String, onClick: () -> Unit) {
     }
 }
 
+internal fun AgentBotUiState.StreamingBubble.hasVisibleAgentContent(preferences: ChatPreferences): Boolean =
+    active && (
+        (text.isNotBlank() && !preferences.showAssistantReplyBubbles) ||
+            (preferences.agentShowThinking && InternalMarkupSanitizer.displayContent(reasoning).isNotBlank()) ||
+            (preferences.agentShowMood && mood.isNotBlank())
+        )
+
 /** 正在流式输出的回复气泡（含可折叠思考过程）。 */
 @Composable
 fun AgentStreamingBubble(
@@ -797,7 +1000,7 @@ fun AgentStreamingBubble(
     awaitingApproval: Boolean = false,
     replyKey: String? = null,
 ) {
-    if (!streaming.active) return
+    if (!streaming.hasVisibleAgentContent(chatPreferences)) return
     var reasoningExpanded by rememberSaveable(replyKey) {
         mutableStateOf(chatPreferences.reasoningExpandedByDefault)
     }
@@ -806,7 +1009,10 @@ fun AgentStreamingBubble(
     val bubbleRadius = chatPreferences.bubbleRadius.coerceIn(0, 28).toFloat()
     val bubbleShape = MuseBubbleStyles.assistantBubbleShape(bubbleRadius)
     val colors = rememberBubbleColors(chatPreferences, BubbleRole.ASSISTANT)
-    val hasReply = streaming.text.isNotBlank()
+    val hasReply = streaming.text.isNotBlank() && !chatPreferences.showAssistantReplyBubbles
+    val visibleReasoning = remember(streaming.reasoning, chatPreferences.agentShowThinking) {
+        if (chatPreferences.agentShowThinking) InternalMarkupSanitizer.displayContent(streaming.reasoning) else ""
+    }
     val baseBodyStyle = MaterialTheme.typography.bodyMedium
     val bodyStyle = remember(baseBodyStyle, chatPreferences.messageFontScale, chatPreferences.messageLetterSpacingEm) {
         ChatBodyTypography.style(baseBodyStyle, chatPreferences)
@@ -827,19 +1033,21 @@ fun AgentStreamingBubble(
                 mood = streaming.mood,
                 expanded = moodExpanded,
                 onToggle = { moodExpanded = !moodExpanded },
+                translucentBackground = chatPreferences.translucentMoodBackground,
                 isStreaming = streaming.text.isBlank(),
                 modifier = streamWidthModifier,
             )
         }
-        if (chatPreferences.agentShowThinking && streaming.reasoning.isNotBlank()) {
+        if (visibleReasoning.isNotBlank()) {
             io.zer0.muse.ui.common.chat.MuseThinkingPanel(
-                reasoning = streaming.reasoning,
+                reasoning = visibleReasoning,
                 expanded = reasoningExpanded,
                 onToggle = { reasoningExpanded = !reasoningExpanded },
-                isThinkingActive = !awaitingApproval && streaming.isThinkingActive && streaming.text.isBlank(),
+                translucentBackground = chatPreferences.translucentMoodBackground,
+                isThinkingActive = !awaitingApproval && streaming.isThinkingActive,
                 reasoningStartedAtMs = streaming.reasoningStartedAtMs,
                 reasoningDurationMs = streaming.reasoningDurationMs,
-                cacheKey = "agent-stream-${streaming.reasoningStartedAtMs ?: 0L}",
+                cacheKey = replyKey,
                 modifier = streamWidthModifier,
             )
         }
@@ -858,12 +1066,13 @@ fun AgentStreamingBubble(
                 AgentStreamingBubbleContent(
                     streaming = streaming,
                     bubbleless = bubbleless,
-                    reasoningExpanded = reasoningExpanded,
-                    onToggleReasoning = { reasoningExpanded = !reasoningExpanded },
-                    showThinking = chatPreferences.agentShowThinking,
-                    awaitingApproval = awaitingApproval,
                     bodyStyle = bodyStyle,
                     customSurface = colors.customSurface.takeUnless { bubbleless },
+                    messageColors = chatMessageBodyColors(
+                        chatPreferences,
+                        BubbleRole.ASSISTANT,
+                        colors.surface.takeUnless { bubbleless },
+                    ),
                 )
             }
         }
@@ -874,30 +1083,24 @@ fun AgentStreamingBubble(
 private fun AgentStreamingBubbleContent(
     streaming: AgentBotUiState.StreamingBubble,
     bubbleless: Boolean,
-    reasoningExpanded: Boolean,
-    onToggleReasoning: () -> Unit,
-    showThinking: Boolean,
-    awaitingApproval: Boolean,
     bodyStyle: androidx.compose.ui.text.TextStyle,
     customSurface: Color?,
+    messageColors: ChatMessageBodyColors?,
 ) {
     Column(
         modifier = if (bubbleless) Modifier.fillMaxWidth() else Modifier.padding(MusePaddings.bubbleInner),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
     ) {
-        if (streaming.text.isNotBlank()) {
-            CompositionLocalProvider(LocalBubbleSurfaceColor provides customSurface) {
-                MarkdownText(
-                    text = streaming.text,
-                    style = bodyStyle,
-                    color = androidx.compose.material3.LocalContentColor.current,
-                    isStreaming = true,
-                    citationUrls = streaming.citationUrls,
-                    hideHeadingRule = true,
-                )
-            }
-        } else if (!awaitingApproval && (!showThinking || streaming.reasoning.isBlank())) {
-            io.zer0.muse.ui.common.chat.MuseReplyWaiting(R.string.reply_waiting_response)
+        CompositionLocalProvider(LocalBubbleSurfaceColor provides customSurface) {
+            MarkdownText(
+                text = streaming.text,
+                style = bodyStyle,
+                color = androidx.compose.material3.LocalContentColor.current,
+                isStreaming = true,
+                citationUrls = streaming.citationUrls,
+                hideHeadingRule = true,
+                messageColors = messageColors,
+            )
         }
     }
 }

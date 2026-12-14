@@ -82,8 +82,11 @@ class SkillRoutineDecouplingTest {
     @Test
     fun savingATaskTwiceReusesThePersistedAutomationAndKeepsLaterEdits() = runTest {
         val source = BotTaskEntity(
-            taskId = "completed-source", botId = "bot-a", originSessionId = "session-a",
-            goal = "Collect the agenda", status = BotTaskStatus.SUCCEEDED,
+            taskId = "completed-source",
+            botId = "bot-a",
+            originSessionId = "session-a",
+            goal = "Collect the agenda",
+            status = BotTaskStatus.SUCCEEDED,
         )
         db.botTaskDao().upsert(source)
         val first = async { engine.saveFromTask(source) }
@@ -97,10 +100,32 @@ class SkillRoutineDecouplingTest {
     }
 
     @Test
+    fun deleteReportsOwnershipMismatchAndOnlySucceedsForAnExistingRoutine() = runTest {
+        val active = engine.createOrUpdate(
+            botId = "bot-a",
+            title = "Morning",
+            goalPrompt = "Read the agenda",
+            triggerType = RoutineTriggerType.CRON,
+            triggerExpr = "0 8 * * *",
+            originSessionId = "session-a",
+        )
+        assertFalse(engine.delete(active.copy(botId = "bot-b")))
+        assertEquals(active, repository.getRoutine(active.routineId))
+        assertTrue(engine.delete(active))
+        assertNull(repository.getRoutine(active.routineId))
+        assertNull(db.scheduledTaskDao().getById(active.scheduledTaskId))
+        assertFalse(engine.delete(active))
+    }
+
+    @Test
     fun routineTriggerEditReplacesTheScheduledTimeAndRemovesTheScheduleWhenManual() = runTest {
         val original = engine.createOrUpdate(
-            botId = "bot-a", title = "Morning", goalPrompt = "Read the agenda",
-            triggerType = RoutineTriggerType.CRON, triggerExpr = "0 8 * * *", originSessionId = "session-a",
+            botId = "bot-a",
+            title = "Morning",
+            goalPrompt = "Read the agenda",
+            triggerType = RoutineTriggerType.CRON,
+            triggerExpr = "0 8 * * *",
+            originSessionId = "session-a",
         )
         val schedules = db.scheduledTaskDao()
         val oldSchedule = checkNotNull(schedules.getById(original.scheduledTaskId))
@@ -123,8 +148,13 @@ class SkillRoutineDecouplingTest {
     @Test
     fun claimedScheduleStaysConsistentAcrossEditsAndDryRunsHaveNoWrites() = runTest {
         val original = engine.createOrUpdate(
-            botId = "bot-a", title = "Morning", goalPrompt = "Read", stepsSummary = "Open agenda\nRead dates",
-            triggerType = RoutineTriggerType.CRON, triggerExpr = "0 8 * * *", originSessionId = "session-a",
+            botId = "bot-a",
+            title = "Morning",
+            goalPrompt = "Read",
+            stepsSummary = "Open agenda\nRead dates",
+            triggerType = RoutineTriggerType.CRON,
+            triggerExpr = "0 8 * * *",
+            originSessionId = "session-a",
         )
         val schedules = db.scheduledTaskDao()
         val linked = checkNotNull(schedules.getById(original.scheduledTaskId))
@@ -145,8 +175,11 @@ class SkillRoutineDecouplingTest {
     @Test
     fun eventSamplesAndRealManualInputsUseTheReviewedConfiguration() = runTest {
         val routine = engine.createOrUpdate(
-            botId = "bot-a", title = "Events", goalPrompt = "Summarize the note",
-            triggerType = RoutineTriggerType.CHANNEL, triggerExpr = "meeting, date",
+            botId = "bot-a",
+            title = "Events",
+            goalPrompt = "Summarize the note",
+            triggerType = RoutineTriggerType.CHANNEL,
+            triggerExpr = "meeting, date",
         )
         val matched = RoutineDryRun.inspect(routine, "hi", "Team MEETING", clock)
         assertEquals(RoutineTriggerPreview.Matched("meeting"), matched.trigger)
@@ -169,20 +202,33 @@ class SkillRoutineDecouplingTest {
     @Test
     fun channelSuggestionsRespectAssistantBindingAndRunOnlyAfterConfirmation() = runTest {
         val routine = engine.createOrUpdate(
-            botId = "bot-a", title = "Events", goalPrompt = "Summarize the note",
-            triggerType = RoutineTriggerType.CHANNEL, triggerExpr = "meeting",
+            botId = "bot-a",
+            title = "Events",
+            goalPrompt = "Summarize the note",
+            triggerType = RoutineTriggerType.CHANNEL,
+            triggerExpr = "meeting",
         )
         clock += 10
         val channel = ChannelConfig("feed", ChannelPlatform.FEISHU, name = "Calendar", assistantId = "bot-a")
         val note = ChannelInbox.Inbound(
-            "FEISHU", from = "room", summary = "Team meeting",
-            sourceChannelId = "feed", sourceEventId = "one", timestamp = clock,
+            "FEISHU",
+            from = "room",
+            summary = "Team meeting",
+            sourceChannelId = "feed",
+            sourceEventId = "one",
+            timestamp = clock,
         )
         assertNull(latestRoutineEvent(routine, emptyList(), listOf(note), listOf(channel.copy(assistantId = "bot-b")), clock))
         assertNull(latestRoutineEvent(routine, emptyList(), listOf(note), listOf(channel.copy(enabled = false)), clock))
-        assertNull(latestRoutineEvent(
-            routine, emptyList(), listOf(note), listOf(channel.copy(policyMode = "denylist", policyTargets = listOf("room"))), clock,
-        ))
+        assertNull(
+            latestRoutineEvent(
+                routine,
+                emptyList(),
+                listOf(note),
+                listOf(channel.copy(policyMode = "denylist", policyTargets = listOf("room"))),
+                clock,
+            ),
+        )
         assertNull(latestRoutineEvent(routine, emptyList(), listOf(note.copy(timestamp = routine.createdAt)), listOf(channel), clock))
         val hit = checkNotNull(latestRoutineEvent(routine, emptyList(), listOf(note), listOf(channel), clock))
         assertEquals("meeting", hit.keyword)
@@ -509,8 +555,11 @@ class SkillRoutineDecouplingTest {
     fun stepByStepRunUsesItsSavedPlanAndPassesOnlyReviewedResults() = runTest {
         insertWorkflowSession()
         val routine = engine.createOrUpdate(
-            botId = "bot-a", title = "Read two fields", goalPrompt = "Capture the facts",
-            stepsSummary = "Read the count\nCompare with the label", runStepByStep = true,
+            botId = "bot-a",
+            title = "Read two fields",
+            goalPrompt = "Capture the facts",
+            stepsSummary = "Read the count\nCompare with the label",
+            runStepByStep = true,
         )
         val first = requireNotNull(engine.runNow(routine, "session-a", input = "Today's sample"))
         val running = repository.observeRoutineWorkflows("bot-a", "session-a", routine.routineId).first().single()
@@ -544,7 +593,10 @@ class SkillRoutineDecouplingTest {
         assertFalse(second.goal.contains("Compare new facts"))
 
         approveWorkflowStep(
-            second, requireNotNull(repository.claimAndOpenRun(second.taskId)).second, "The label agrees", listOf("later/sample.txt"),
+            second,
+            requireNotNull(repository.claimAndOpenRun(second.taskId)).second,
+            "The label agrees",
+            listOf("later/sample.txt"),
         )
         repository.advanceRoutineWorkflows()
         repository.advanceRoutineWorkflows()
@@ -569,8 +621,11 @@ class SkillRoutineDecouplingTest {
     fun unknownStepWaitsForAnExactDecisionAndKeepsAllAttempts() = runTest {
         insertWorkflowSession()
         val routine = engine.createOrUpdate(
-            botId = "bot-a", title = "Two steps", goalPrompt = "Record the facts",
-            stepsSummary = "Read the count\nRead the label", runStepByStep = true,
+            botId = "bot-a",
+            title = "Two steps",
+            goalPrompt = "Record the facts",
+            stepsSummary = "Read the count\nRead the label",
+            runStepByStep = true,
         )
         val first = requireNotNull(engine.runNow(routine, "session-a"))
         val running = repository.observeRoutineWorkflows("bot-a", "session-a", routine.routineId).first().single()
@@ -610,9 +665,14 @@ class SkillRoutineDecouplingTest {
     fun duplicateScheduledStepByStepRunReusesItsFirstTask() = runTest {
         insertWorkflowSession()
         val routine = engine.createOrUpdate(
-            botId = "bot-a", title = "Scheduled steps", goalPrompt = "Capture daily labels",
-            stepsSummary = "Read the count\nRead the label", runStepByStep = true,
-            triggerType = RoutineTriggerType.CRON, triggerExpr = "0 8 * * *", originSessionId = "session-a",
+            botId = "bot-a",
+            title = "Scheduled steps",
+            goalPrompt = "Capture daily labels",
+            stepsSummary = "Read the count\nRead the label",
+            runStepByStep = true,
+            triggerType = RoutineTriggerType.CRON,
+            triggerExpr = "0 8 * * *",
+            originSessionId = "session-a",
         )
         val first = engine.runScheduled(routine.routineId, "session-a", 10_000L)
         assertEquals(first.taskId, engine.runScheduled(routine.routineId, "session-a", 10_000L).taskId)
@@ -626,12 +686,17 @@ class SkillRoutineDecouplingTest {
     }
 
     private suspend fun approveWorkflowStep(
-        task: BotTaskEntity, run: TaskRunEntity, summary: String, candidateRefs: List<String> = emptyList(),
+        task: BotTaskEntity,
+        run: TaskRunEntity,
+        summary: String,
+        candidateRefs: List<String> = emptyList(),
     ) {
         assertTrue(repository.finishExecution(task.taskId, run.runId, run.taskRevision, "review payload"))
         val fact = ReviewDecision(
-            disposition = ReviewDisposition.ACCEPT, publicationAllowed = true,
-            finalState = BotTaskStatus.SUCCEEDED, userVisibleSummary = summary,
+            disposition = ReviewDisposition.ACCEPT,
+            publicationAllowed = true,
+            finalState = BotTaskStatus.SUCCEEDED,
+            userVisibleSummary = summary,
             candidateRefs = candidateRefs,
             publicationKey = PublicationService.publicationKeyFor(task.taskId, run.runId, run.taskRevision),
             taskRevision = run.taskRevision,

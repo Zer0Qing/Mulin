@@ -42,7 +42,12 @@ internal class DeviceAutomationDispatch(
         if (authorized?.invoke() == false) throw DeviceDispatchDenied(DeviceDispatchBlock.AUTHORIZATION_WITHDRAWN, actionsStarted)
         val current = authorization()
         if (!current.enabled) throw DeviceDispatchDenied(DeviceDispatchBlock.SWITCH_OFF, actionsStarted)
-        if (current.revocation != admittedRevocation) throw DeviceDispatchDenied(DeviceDispatchBlock.AUTHORIZATION_WITHDRAWN, actionsStarted)
+        if (current.revocation != admittedRevocation) {
+            throw DeviceDispatchDenied(
+                DeviceDispatchBlock.AUTHORIZATION_WITHDRAWN,
+                actionsStarted,
+            )
+        }
         currentCoroutineContext().ensureActive()
     }
 

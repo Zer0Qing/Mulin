@@ -125,16 +125,21 @@ internal class PetShortcutMenu(
             Rect().apply {
                 slots.forEach { union(it) }
                 buttons.zip(slots).forEach { (button, slot) ->
-                    root.addView(button, FrameLayout.LayoutParams(slot.width(), slot.height(), Gravity.TOP or Gravity.LEFT).apply {
-                        leftMargin = slot.left - left
-                        topMargin = slot.top - top
-                    })
+                    root.addView(
+                        button,
+                        FrameLayout.LayoutParams(slot.width(), slot.height(), Gravity.TOP or Gravity.LEFT).apply {
+                            leftMargin = slot.left - left
+                            topMargin = slot.top - top
+                        },
+                    )
                 }
             }
         }
 
         val params = WindowManager.LayoutParams(
-            bounds.width(), bounds.height(), WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            bounds.width(),
+            bounds.height(),
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT,

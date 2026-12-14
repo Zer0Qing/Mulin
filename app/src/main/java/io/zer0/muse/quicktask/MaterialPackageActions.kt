@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -26,6 +27,7 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.copyZipEntryWithLimit
+import io.zer0.muse.util.writeCreatedDocument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -41,23 +43,26 @@ internal fun MaterialPackageExportAction(
 ) {
     if (receipt?.sample == true) return
     val context = LocalContext.current
+    val localizedResources by rememberUpdatedState(LocalResources.current)
     val exportFailedNotice = stringResource(R.string.material_package_export_failed)
     val scope = rememberCoroutineScope()
     var preparing by remember { mutableStateOf(false) }
     var stagedName by rememberSaveable { mutableStateOf<String?>(null) }
     var exportedFingerprint by rememberSaveable { mutableStateOf<String?>(null) }
     val chooseDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(MaterialResultPackage.MIME)) { uri ->
-        val staged = stagedName?.let { File(context.cacheDir, it) } ?: return@rememberLauncherForActivityResult
+        val staged = stagedName?.let { File(context.cacheDir, it) }
         stagedName = null
         preparing = true
         scope.launch {
             try {
                 if (uri != null) {
-                    exportedFingerprint = withContext(Dispatchers.IO) {
-                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
-                            staged.inputStream().use { it.copyTo(output) }
-                        }
-                        Hashing.sha256Hex(DeviceMaterialPackageSigner.publicKey.encoded)
+                    val error = writeCreatedDocument(context, uri, R.string.material_package_export_failed) { output ->
+                        requireNotNull(staged).inputStream().use { it.copyTo(output) }
+                    }
+                    if (error == null) {
+                        exportedFingerprint = Hashing.sha256Hex(DeviceMaterialPackageSigner.publicKey.encoded)
+                    } else {
+                        MuseToast.show(localizedResources.getString(error))
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -66,7 +71,7 @@ internal fun MaterialPackageExportAction(
                 Logger.w("MaterialPackage", "Could not save material package: ${failure.javaClass.simpleName}")
                 MuseToast.show(exportFailedNotice)
             } finally {
-                staged.delete()
+                staged?.delete()
                 preparing = false
             }
         }

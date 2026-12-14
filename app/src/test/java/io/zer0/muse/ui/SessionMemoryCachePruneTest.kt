@@ -60,4 +60,26 @@ class SessionMemoryCachePruneTest {
         assertEquals("第二次不该把 a 也清掉", true, cache.contains("a"))
         assertEquals(1, cache.size())
     }
+
+    @Test
+    fun shrinkingEvictsInAccessOrderWithoutWaitingForNewKeys() {
+        var limit = 12
+        val cache = SessionMemoryCache { limit }
+        val evicted = mutableListOf<String>()
+        cache.evictListener = { id, _ -> evicted.add(id) }
+        val page = MessageHistoryPage(emptyList(), null)
+        repeat(12) { cache.put("$it", page) }
+        cache.get("0")
+        limit = 3
+        cache.trimToSize()
+        assertEquals((1..9).map { "$it" }, evicted)
+        assertEquals(3, cache.size())
+        cache.put("10", page)
+        cache.put("12", page)
+        assertEquals("11", evicted.last())
+        limit = 1
+        cache.put("10", page)
+        assertEquals(1, cache.size())
+        assertEquals(true, cache.contains("10"))
+    }
 }

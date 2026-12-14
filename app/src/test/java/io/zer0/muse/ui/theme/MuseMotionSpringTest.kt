@@ -1,9 +1,14 @@
 package io.zer0.muse.ui.theme
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.SnapSpec
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.ui.MotionDurationScale
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,12 +47,34 @@ class MuseMotionSpringTest {
         ) as? TweenSpec<Float> ?: error("Expected a tween compatible with seekable navigation")
         assertEquals(1, reduced.durationMillis)
         assertEquals(0, reduced.delay)
+    }
 
-        val slowed = MuseMotion.tweenForScale<Float>(
-            MuseAnimation.CONTENT_ENTER_MS, MuseAnimation.EaseOutCubic, MuseAnimation.STAGGER_STEP_MS, 2f,
-        ) as? TweenSpec<Float> ?: error("Expected a tween compatible with seekable navigation")
-        assertEquals(MuseAnimation.CONTENT_ENTER_MS * 2, slowed.durationMillis)
-        assertEquals(MuseAnimation.STAGGER_STEP_MS * 2, slowed.delay)
+    @Test
+    fun composeClockAppliesDurationAndDelayScaleExactlyOnce() {
+        for (factor in listOf(0.5f, 1f, 2f)) {
+            val scale = object : MotionDurationScale {
+                override val scaleFactor = factor
+            }
+            var timeMs = 0L
+            val clock = object : MonotonicFrameClock {
+                override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                    timeMs += 10
+                    return onFrame(timeMs * 1_000_000L)
+                }
+            }
+            val spec = MuseMotion.tweenForScale<Float>(200, LinearEasing, 40, factor)
+            val value = Animatable(0f)
+            var firstChange = 0L
+            runBlocking(clock + scale) {
+                value.animateTo(1f, spec) {
+                    if (this.value > 0f && firstChange == 0L) firstChange = timeMs
+                }
+            }
+            // First sample at t=10. Change starts on the first tick after the delay.
+            assertEquals(20L + (40 * factor).toLong(), firstChange)
+            assertEquals(10L + (240 * factor).toLong(), timeMs)
+            assertEquals(1f, value.value, 0f)
+        }
     }
 
     @Test

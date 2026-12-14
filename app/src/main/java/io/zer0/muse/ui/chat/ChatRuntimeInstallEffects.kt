@@ -9,6 +9,8 @@ import io.zer0.muse.runtime.RuntimeId
 import io.zer0.muse.runtime.RuntimeInstallCardStore
 import io.zer0.muse.runtime.RuntimeInstaller
 import io.zer0.muse.runtime.RuntimeState
+import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.runtime.installedRuntimeCapabilityLabel
 
 internal data class ChatRuntimeInstallSnapshot(
     val messageId: String?,
@@ -16,26 +18,19 @@ internal data class ChatRuntimeInstallSnapshot(
     val progress: RuntimeInstaller.Progress?,
     val error: String?,
     val revision: String,
-    val missing: Boolean,
-)
-
-internal class ChatRuntimeInstallFlags(
-    private val seen: () -> Boolean,
-    private val markSeenAction: () -> Unit,
-    private val autoContinued: () -> Boolean,
-    private val markAutoContinuedAction: () -> Unit,
+    val sessionId: String?,
+    val requestId: String?,
+    val completedRequest: String?,
+    val requiresPython: Boolean = false,
 ) {
-    fun markSeen() {
-        markSeenAction()
-    }
+    fun completedInstallation(displayedSession: String?): RuntimeState.Ready? =
+        (state as? RuntimeState.Ready)?.takeIf {
+            messageId != null && sessionId != null && sessionId == displayedSession &&
+                requestId != null && requestId == completedRequest && error == null
+        }
 
-    fun wasSeen(): Boolean = seen()
-
-    fun markAutoContinued() {
-        markAutoContinuedAction()
-    }
-
-    fun wasAutoContinued(): Boolean = autoContinued()
+    fun canContinue(displayedSession: String?): Boolean =
+        completedInstallation(displayedSession)?.let { !requiresPython || it.hasPython } == true
 }
 
 @Composable
@@ -43,12 +38,9 @@ internal fun ChatRuntimeInstallEffects(
     context: Context,
     viewModel: ChatViewModel,
     snapshot: ChatRuntimeInstallSnapshot,
-    flags: ChatRuntimeInstallFlags,
+    consumeRequest: () -> Unit,
 ) {
     val resources = LocalResources.current
-    LaunchedEffect(snapshot.progress) {
-        if (snapshot.progress != null) flags.markSeen()
-    }
     LaunchedEffect(snapshot.messageId, snapshot.progress, snapshot.state, snapshot.error) {
         val messageId = snapshot.messageId ?: return@LaunchedEffect
         if (snapshot.state is RuntimeState.Ready) {
@@ -65,13 +57,12 @@ internal fun ChatRuntimeInstallEffects(
             )
         }
     }
-    LaunchedEffect(snapshot.state, snapshot.missing) {
-        if (flags.wasSeen() &&
-            snapshot.state is RuntimeState.Ready &&
-            !flags.wasAutoContinued() &&
-            snapshot.missing
-        ) {
-            flags.markAutoContinued()
+    LaunchedEffect(snapshot) {
+        val displayedSession = effectiveChatSessionId(viewModel.state.value)
+        val installed = snapshot.completedInstallation(displayedSession) ?: return@LaunchedEffect
+        consumeRequest()
+        MuseToast.show(resources.getString(installedRuntimeCapabilityLabel(installed)))
+        if (snapshot.canContinue(displayedSession)) {
             viewModel.sendFromCard(resources.getString(R.string.runtime_ready_continue_prompt))
         }
     }

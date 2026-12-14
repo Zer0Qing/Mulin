@@ -10,15 +10,15 @@ import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.SettingsRepository
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.io.ByteArrayOutputStream
 
 /**
  * Phase 8.9: 第三方客户端配置导入器。
@@ -111,24 +111,20 @@ class ConfigImporter(
         // 问题7.5: 记录因 id 冲突被跳过的 Provider 名称,供 UI 提示
         val skippedNames = mutableListOf<String>()
         // 取一次已存在的 provider id 集合,用于去重(id 冲突时跳过,不覆盖)
-        val existingIds = settings.providersFlow.first().map { it.id }.toSet()
+        val existingIds = settings.providersFlow.first().mapTo(mutableSetOf()) { it.id }
         for (raw in rawProviders) {
             val cfg = parseProvider(raw) ?: run {
                 skipped++
                 continue
             }
-            if (cfg.id in existingIds) {
+            if (cfg.id in existingIds || !settings.importProviderIfAbsent(cfg)) {
                 // id 冲突 → 跳过(不覆盖)
                 skipped++
                 skippedNames += cfg.displayName
                 Logger.i("ConfigImporter", "Skip duplicate provider: ${cfg.id} (${cfg.displayName})")
                 continue
             }
-            // 问题7.4: apiKey 明文风险已由 SettingsRepository 内部消除 —
-            // addProvider → encodeProviders 已对每个 ProviderConfig.apiKey 调用
-            // SecureKeyStore.encrypt(Android Keystore AES-256-GCM),持久化层为密文。
-            // 此处无需额外加密,直接传入明文 apiKey 即可。
-            settings.addProvider(cfg)
+            existingIds.add(cfg.id)
             imported++
             names += cfg.displayName
         }
@@ -238,6 +234,7 @@ class ConfigImporter(
 
     companion object {
         private const val MAX_CONFIG_BYTES = 4 * 1024 * 1024
+
         // L6: 把 Regex 提到 companion object 复用,避免每次调用 sanitizeId 都新建实例
         private val INVALID_ID_CHAR_REGEX = Regex("[^a-z0-9._-]")
     }

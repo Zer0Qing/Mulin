@@ -19,16 +19,16 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.runBlocking
-import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.uuid.Uuid
 
 @RunWith(AndroidJUnit4::class)
 class ChatQuoteDeviceTest {
@@ -115,7 +115,10 @@ class ChatQuoteDeviceTest {
                 database.sessionDao().deleteById(original.id)
                 database.sessionDao().deleteById(other.id)
                 settings.updateChatPreferences {
-                    it.copy(quickActionOrderCustomized = preferences.quickActionOrderCustomized, quickActionOrder = preferences.quickActionOrder)
+                    it.copy(
+                        quickActionOrderCustomized = preferences.quickActionOrderCustomized,
+                        quickActionOrder = preferences.quickActionOrder,
+                    )
                 }
             }
         }

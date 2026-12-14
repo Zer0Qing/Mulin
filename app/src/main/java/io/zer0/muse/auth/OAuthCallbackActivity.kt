@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.mcp.McpRegistry
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
@@ -33,17 +34,21 @@ class OAuthCallbackActivity : ComponentActivity(), KoinComponent {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        lifecycleScope.launch {
-            handleIntent(intent)
-            finish()
-        }
+        dispatchCallback(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        dispatchCallback(intent)
+    }
+
+    private fun dispatchCallback(intent: Intent?) {
         lifecycleScope.launch {
-            handleIntent(intent)
-            finish()
+            try {
+                resultOf { handleIntent(intent) }.onError { _, _ -> Logger.w(TAG, "OAuth 回调未能完成") }
+            } finally {
+                finish()
+            }
         }
     }
 
@@ -53,6 +58,7 @@ class OAuthCallbackActivity : ComponentActivity(), KoinComponent {
             Logger.w(TAG, "OAuthCallbackActivity 收到空 data,忽略")
             return
         }
+        if (!data.isHierarchical || data.scheme != "io.zer0.muse" || data.authority != "oauth" || data.path != "/callback") return
         val code = data.getQueryParameter("code").orEmpty()
         val state = data.getQueryParameter("state").orEmpty()
         if (state.isNotBlank() && mcpRegistry.completeOAuthCallback(data.toString())) {
@@ -62,8 +68,8 @@ class OAuthCallbackActivity : ComponentActivity(), KoinComponent {
         val error = data.getQueryParameter("error")
         if (!error.isNullOrBlank()) {
             Logger.w(TAG, "OAuth 回调报错")
-            // 直接置 OAuthManager 为 ERROR 态,让挂起的 launchAuthorizationCodeFlow 返回失败
-            OAuthManager.cancel()
+            // 其他服务或旧会话的拒绝回调不能中断当前授权。
+            OAuthManager.denyAuthorizationCodeFlow(state)
             return
         }
         if (code.isBlank() || state.isBlank()) {

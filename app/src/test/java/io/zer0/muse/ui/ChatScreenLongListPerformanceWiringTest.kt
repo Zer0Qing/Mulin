@@ -53,7 +53,9 @@ class ChatScreenLongListPerformanceWiringTest {
 
         assertTrue(
             "position writes during a fling force the whole ChatScreen state to recompose",
-            scrollPersistence.contains(".filter { !listState.isScrollInProgress }"),
+            scrollPersistence.contains("settledChatPositions(") &&
+                scrollPersistence.contains("scrolling = { listState.isScrollInProgress }") &&
+                scrollPersistence.contains("position = { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }"),
         )
         assertFalse(
             "sampling every 100ms while scrolling is not a frame-safe persistence strategy",

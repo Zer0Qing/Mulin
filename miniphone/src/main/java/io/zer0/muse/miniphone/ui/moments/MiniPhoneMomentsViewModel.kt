@@ -1,14 +1,14 @@
 package io.zer0.muse.miniphone.ui.moments
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MiniPhoneModelBindingException
-import io.zer0.muse.miniphone.R
-import android.widget.Toast
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.api.MpProfile
 import io.zer0.muse.miniphone.data.db.MpActorType
@@ -132,25 +132,26 @@ class MiniPhoneMomentsViewModel(
 
     /** 发一条自己的动态,并带上用户选择的可见范围。 */
     fun publish(content: String, imageUris: List<Uri>, audience: MpMomentAudience) {
-        viewModelScope.launchGuarded(LOG_TAG, "发一条动态") {
-            val moment = repository.publish(
-                content = content,
-                imageUris = imageUris,
-                authorName = selfName,
-                audience = audience,
-            ) ?: return@launchGuarded
+        viewModelScope.launchGuarded(LOG_TAG, "发一条动态") { publishAndWait(content, imageUris, audience) }
+    }
+
+    internal suspend fun publishAndWait(content: String, imageUris: List<Uri>, audience: MpMomentAudience) {
+        val moment = checkNotNull(repository.publish(content, imageUris, selfName, audience))
+        timelineLock.withLock {
             val row = buildRow(moment)
-            mutableState.update { it.copy(moments = listOf(row) + it.moments) }
+            mutableState.update { state -> state.copy(moments = listOf(row) + state.moments.filterNot { it.id == row.id }) }
         }
     }
 
     /** 点赞或取消点赞,顺手把这一行的点赞人列表与计数换成库里的最新结果。 */
     fun toggleLike(momentId: String) {
         viewModelScope.launchGuarded(LOG_TAG, "点赞/取消点赞") {
-            val liked = repository.toggleLike(momentId, MpActorType.USER, MP_LOCAL_ACTOR_ID, selfName)
-            val likes = repository.likesOf(momentId)
-            updateRow(momentId) { row ->
-                row.copy(likes = likes.map { like -> like.likerName }, likedByMe = liked)
+            timelineLock.withLock {
+                val liked = repository.toggleLike(momentId, MpActorType.USER, MP_LOCAL_ACTOR_ID, selfName)
+                val likes = repository.likesOf(momentId)
+                updateRow(momentId) { row ->
+                    row.copy(likes = likes.map { like -> like.likerName }, likedByMe = liked)
+                }
             }
         }
     }
@@ -163,18 +164,13 @@ class MiniPhoneMomentsViewModel(
      */
     fun comment(momentId: String, parentId: String?, content: String) {
         if (content.isBlank()) return
-        viewModelScope.launchGuarded(LOG_TAG, "写评论") {
-            repository.addComment(
-                momentId = momentId,
-                parentId = parentId,
-                senderType = MpActorType.USER,
-                senderId = MP_LOCAL_ACTOR_ID,
-                senderName = selfName,
-                content = content,
-            ) ?: return@launchGuarded
-            val comments = repository.commentsOf(momentId)
-            updateRow(momentId) { row -> row.copy(comments = buildCommentTree(comments)) }
-        }
+        viewModelScope.launchGuarded(LOG_TAG, "写评论") { commentAndWait(momentId, parentId, content) }
+    }
+
+    internal suspend fun commentAndWait(momentId: String, parentId: String?, content: String) {
+        checkNotNull(repository.addComment(momentId, parentId, MpActorType.USER, MP_LOCAL_ACTOR_ID, selfName, content))
+        val comments = repository.commentsOf(momentId)
+        updateRow(momentId) { row -> row.copy(comments = buildCommentTree(comments)) }
     }
 
     /** 删掉自己发的动态;别人的动态不在这里处理。 */
@@ -316,8 +312,11 @@ class MiniPhoneMomentsViewModel(
     }
 
     /** 一页时间线:两种模式只是查询条件不同,分页与游标完全一样。 */
-    private suspend fun pageOf(limit: Int, offset: Int): List<MpMomentEntity> =
-        if (onlyMine) repository.pageMine(limit, offset) else repository.page(limit, offset)
+    private suspend fun pageOf(limit: Int, offset: Int): List<MpMomentEntity> = when {
+        viewerId != MP_LOCAL_ACTOR_ID -> repository.pageFor(viewerId, limit, offset)
+        onlyMine -> repository.pageMine(limit, offset)
+        else -> repository.page(limit, offset)
+    }
 
     /**
      * 一页动态补上点赞人与评论。

@@ -88,6 +88,9 @@ class MemorySpaceDeleteContractTest {
             assertTrue("$dir 缺 audit_memory_space_deleted", xml.contains("<string name=\"audit_memory_space_deleted\">"))
         }
 
+        assertTrue(zh.contains("两个空间中所有助手的整理回滚点"))
+        assertTrue(en.contains("rollback points in both spaces"))
+        assertTrue(es.contains("en ambos espacios"))
         assertTrue("中文后果说明要讲清合并到默认空间", zh.contains("合并到默认空间"))
         assertTrue("中文后果说明要提到整理回滚点会清除", zh.contains("整理回滚点"))
         assertTrue("中文后果说明要说明事实和摘要保留", zh.contains("保留"))

@@ -10,12 +10,13 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.ai.image.ImageService
-import io.zer0.ai.video.VideoGenerationService
 import io.zer0.ai.video.VideoGenRequest
+import io.zer0.ai.video.VideoGenerationService
 import io.zer0.ai.video.VideoTaskReference
 import io.zer0.common.AppJson
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.ui.common.SsrfGuard
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -27,6 +28,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -38,6 +42,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.net.InetAddress
 
 /** Unit tests for [MediaGenerationManager] lifecycle: submission, local persistence, cancellation, and startup recovery. */
 @RunWith(RobolectricTestRunner::class)
@@ -66,6 +71,165 @@ class MediaGenerationManagerTest {
     }
 
     @Test
+    fun studioHistoryFiltersNonStudioHiddenAndFailedTasksBeforePagination() = runBlocking {
+        val original = MediaGenTaskEntity(
+            id = "studio",
+            kind = MediaGenTaskEntity.KIND_IMAGE,
+            status = MediaGenTaskEntity.STATUS_SUCCEEDED,
+            prompt = "fixture",
+            providerId = "provider",
+            modelId = "model",
+            createdAt = 1,
+            updatedAt = 1,
+        )
+        listOf(
+            original,
+            original.copy(id = "studio-video", kind = MediaGenTaskEntity.KIND_VIDEO, updatedAt = 2),
+            original.copy(id = "workflow", source = MediaGenTaskEntity.SOURCE_WORKFLOW, updatedAt = 3),
+            original.copy(id = "hidden", hiddenFromRecent = true, updatedAt = 4),
+            original.copy(id = "failed", status = MediaGenTaskEntity.STATUS_FAILED, updatedAt = 5),
+        ).forEach { dao.upsertTask(it) }
+
+        assertEquals(listOf("studio-video"), dao.observeStudioHistory("", limit = 1).first().map { it.id })
+        assertEquals(listOf("studio"), dao.observeStudioHistory(MediaGenTaskEntity.KIND_IMAGE, limit = 10).first().map { it.id })
+    }
+
+    @Test
+    fun studioDoesNotSubmitAfterReviewedVideoModelIsRemoved() = runBlocking {
+        val settings: SettingsRepository = mockk(relaxed = true)
+        coEvery { settings.getProviderById("p_vid") } returns ProviderConfig(
+            id = "p_vid", displayName = "Video", type = ProviderType.OPENAI, apiKey = "fixture",
+        )
+        val videoService = mockk<VideoGenerationService>()
+        val manager = MediaGenerationManager(context, dao, storage, settings, mockk(relaxed = true), videoService)
+        val taskId = manager.submitVideoTask(
+            StudioVideoRequest("fixture", "p_vid", "removed-video", requireAvailableModel = true),
+        )
+        val failed = withTimeout(5_000) {
+            dao.observeAllTasks().first { rows -> rows.any { it.id == taskId && it.status == MediaGenTaskEntity.STATUS_FAILED } }
+                .single { it.id == taskId }
+        }
+        assertEquals(context.getString(io.zer0.muse.R.string.settings_video_gen_no_model), failed.errorMessage)
+        coVerify(exactly = 0) { videoService.generateVideo(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun mixedImageResultsKeepSuccessAndRecordActualParametersWithoutInlineData() = runBlocking {
+        val files = mockk<MediaAssetStorage>()
+        val original = File(context.cacheDir, "studio-original.jpg").apply { writeBytes(byteArrayOf(1)) }
+        val inline = "data:image/jpeg;base64,AQ=="
+        coEvery { files.persistReferenceImage(inline, any()) } returns original.absolutePath
+        coEvery { files.persistImage("one", any()) } returns StoredMediaFile("saved.jpg", mimeType = "image/jpeg")
+        coEvery { files.persistImage("two", any()) } returns null
+        val manager = MediaGenerationManager(context, dao, files, mockk(), mockk(), mockk())
+        val params = io.zer0.ai.image.ImageGenParams(
+            model = "image",
+            size = "16:9",
+            quality = "hd",
+            style = "natural",
+            n = 2,
+            responseFormat = "b64_json",
+            referenceImageUri = inline,
+        )
+        val urls = manager.recordExternalImageResult(
+            "draw",
+            "provider",
+            params.model,
+            listOf("one", "two"),
+            source = MediaGenTaskEntity.SOURCE_TOOL,
+            params = params,
+        )
+        assertEquals(listOf("file://saved.jpg", "two"), urls)
+        val task = dao.getAllTasks().single()
+        assertEquals(MediaGenTaskEntity.STATUS_FAILED, task.status)
+        assertEquals(context.getString(io.zer0.muse.R.string.media_images_partial_save, 2, 1), task.errorMessage)
+        assertEquals(task.paramsJson, dao.getAllAssets().single().paramsJson)
+        assertTrue(!task.paramsJson.contains(inline))
+        val request = AppJson.decodeFromString(StudioImageRequest.serializer(), task.paramsJson)
+        assertEquals("16:9", request.size)
+        assertEquals("hd", request.quality)
+        assertEquals(2, request.n)
+        assertEquals("natural", request.style)
+        assertEquals("b64_json", request.responseFormat)
+        assertTrue(request.requiresOriginalReference)
+        assertEquals(original.absolutePath, task.referenceImagePath)
+        original.delete()
+        assertEquals(MediaTaskRecovery.REFERENCES_REQUIRED, mediaTaskRecovery(task))
+        assertNull(manager.retryTask(task.id))
+        manager.recordExternalImageResult("draw", "provider", params.model, listOf("two"), params = params.copy(referenceImageUri = null))
+        val failed = dao.getAllTasks().single { it.source == MediaGenTaskEntity.SOURCE_CHAT }
+        assertEquals(MediaGenTaskEntity.STATUS_FAILED, failed.status)
+        assertEquals(context.getString(io.zer0.muse.R.string.media_images_partial_save, 1, 0), failed.errorMessage)
+        assertEquals(1, dao.getAllAssets().size)
+    }
+
+    @Test
+    fun externalChatImageRetryUsesTheOriginalParametersAndPrivateReference() = runBlocking {
+        val provider = ProviderConfig("fixture", "fixture", type = ProviderType.OPENAI, apiKey = "fixture")
+        val settings = mockk<SettingsRepository>()
+        val service = mockk<ImageService>()
+        coEvery { settings.getProviderById(provider.id) } returns provider
+        coEvery { service.generate(any(), any(), provider) } returns emptyList()
+        val manager = MediaGenerationManager(context, dao, storage, settings, service, mockk(relaxed = true))
+        val png = android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+        val bytes = java.io.ByteArrayOutputStream().use { output ->
+            check(png.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        }
+        png.recycle()
+        val reference = "data:image/png;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        val params = io.zer0.ai.image.ImageGenParams(
+            model = "gpt-image-1",
+            size = "1536x1024",
+            n = 2,
+            quality = "high",
+            referenceImageUri = reference,
+        )
+        manager.recordExternalImageResult("draw", provider.id, params.model, listOf("invalid"), params = params)
+        val task = dao.getAllTasks().single()
+        assertNotNull(task.referenceImagePath)
+        val cached = checkNotNull(task.referenceImagePath)
+        assertEquals(android.net.Uri.fromFile(File(cached)).toString(), manager.reuseReference(task.id, required = true))
+        assertEquals(task.id, manager.retryTask(task.id))
+        withTimeout(5_000) {
+            dao.observeAllTasks().first { tasks ->
+                tasks.any { it.id == task.id && it.updatedAt > task.updatedAt && it.status == MediaGenTaskEntity.STATUS_FAILED }
+            }
+        }
+        val expected = params.copy(referenceImageUri = storage.readFileAsDataUri(cached))
+        coVerify(exactly = 1) { service.generate("draw", expected, provider) }
+        Unit
+    }
+
+    @Test
+    fun galleryFiltersBeforeLimitsAndFavoriteTogglesAreAtomic() = runBlocking {
+        val asset = MediaGenAssetEntity(
+            id = "old", taskId = "old", kind = MediaGenTaskEntity.KIND_IMAGE, localPath = "old",
+            mimeType = "image/png", prompt = "fixture", modelId = "model", providerId = "provider",
+            createdAt = 0L, favorite = true,
+        )
+        dao.insertAssets(
+            listOf(asset) + (1..200).map {
+                asset.copy(id = "video-$it", kind = MediaGenTaskEntity.KIND_VIDEO, createdAt = it.toLong(), favorite = false)
+            },
+        )
+        assertEquals(listOf(asset), dao.observeGallery("", true, 200).first())
+        assertEquals(listOf(asset), dao.observeGallery(MediaGenTaskEntity.KIND_IMAGE, false, 200).first())
+        assertEquals(201, dao.observeGallery("", false, 201).first().size)
+        List(2) { async { dao.toggleAssetFavorite(asset.id) } }.awaitAll()
+        assertEquals(true, dao.getAssetById(asset.id)?.favorite)
+        val running = failedRetryFixture("old", MediaGenTaskEntity.KIND_IMAGE, "provider", "model")
+            .copy(status = MediaGenTaskEntity.STATUS_RUNNING, createdAt = 0)
+        dao.upsertTask(running)
+        (1..100).forEach {
+            dao.upsertTask(running.copy(id = "new-$it", status = MediaGenTaskEntity.STATUS_FAILED, createdAt = it.toLong()))
+        }
+        assertEquals(listOf(running), dao.observeActiveTasks().first())
+        assertEquals(100, dao.observeRecoverableTasks(MediaGenTaskEntity.KIND_IMAGE, 101).first().size)
+        assertTrue(dao.observeRecoverableTasks(MediaGenTaskEntity.KIND_VIDEO, 5).first().isEmpty())
+    }
+
+    @Test
     fun referenceVideoRecoveryRequiresTheOriginalUntilItsCacheIsReadable() {
         val reference = File(context.cacheDir, "video-recovery-reference.png")
         reference.delete()
@@ -78,13 +242,20 @@ class MediaGenerationManagerTest {
         )
         assertEquals(MediaTaskRecovery.REFERENCES_REQUIRED, mediaTaskRecovery(task))
         val legacyRequest = request.copy(requiresOriginalReferences = false)
-        assertEquals(MediaTaskRecovery.REFERENCES_REQUIRED, mediaTaskRecovery(task.copy(
-            paramsJson = AppJson.encodeToString(StudioVideoRequest.serializer(), legacyRequest),
-        )))
+        assertEquals(
+            MediaTaskRecovery.REFERENCES_REQUIRED,
+            mediaTaskRecovery(
+                task.copy(
+                    paramsJson = AppJson.encodeToString(StudioVideoRequest.serializer(), legacyRequest),
+                ),
+            ),
+        )
         reference.writeBytes(byteArrayOf(1))
         try {
             assertEquals(MediaTaskRecovery.RETRY, mediaTaskRecovery(task))
-        } finally { reference.delete() }
+        } finally {
+            reference.delete()
+        }
     }
 
     @Test
@@ -169,7 +340,8 @@ class MediaGenerationManagerTest {
             createdAt = 2L,
         )
         val unrelated = first.copy(
-            id = "different-number", prompt = remoteNumber,
+            id = "different-number",
+            prompt = remoteNumber,
             paramsJson = AppJson.encodeToString(
                 StudioVideoRequest.serializer(),
                 request.copy(prompt = remoteNumber, remoteTask = reference.copy(taskId = "different-$remoteNumber")),
@@ -223,9 +395,11 @@ class MediaGenerationManagerTest {
             finish.send(Unit)
 
             val failedAgain = withTimeout(5_000) {
-                requireNotNull(manager.observeTaskWithAssets(original.id).first {
-                    it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > original.updatedAt
-                }).task
+                requireNotNull(
+                    manager.observeTaskWithAssets(original.id).first {
+                        it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > original.updatedAt
+                    },
+                ).task
             }
             assertNull(manager.retryTask(original.id, expectedUpdatedAt = original.updatedAt))
             withTimeout(5_000) {
@@ -276,9 +450,11 @@ class MediaGenerationManagerTest {
             withTimeout(5_000) { entered.await() }
             finish.complete(Unit)
             val saved = withTimeout(5_000) {
-                requireNotNull(manager.observeTaskWithAssets(original.id).first {
-                    it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > original.updatedAt
-                }).task
+                requireNotNull(
+                    manager.observeTaskWithAssets(original.id).first {
+                        it?.task?.status == MediaGenTaskEntity.STATUS_FAILED && it.task.updatedAt > original.updatedAt
+                    },
+                ).task
             }
             assertEquals(reference.taskId, mediaRemoteVideoId(saved))
             assertEquals(MediaTaskRecovery.QUERY_VIDEO, mediaTaskRecovery(saved))
@@ -331,8 +507,14 @@ class MediaGenerationManagerTest {
     }
 
     private fun failedRetryFixture(id: String, kind: String, provider: String, model: String) = MediaGenTaskEntity(
-        id = id, kind = kind, status = MediaGenTaskEntity.STATUS_FAILED, prompt = "fixture",
-        providerId = provider, modelId = model, createdAt = 1L, updatedAt = 2L,
+        id = id,
+        kind = kind,
+        status = MediaGenTaskEntity.STATUS_FAILED,
+        prompt = "fixture",
+        providerId = provider,
+        modelId = model,
+        createdAt = 1L,
+        updatedAt = 2L,
     )
 
     @Test
@@ -437,8 +619,14 @@ class MediaGenerationManagerTest {
     fun `video completion stores asset only while task is running`() = runBlocking {
         val now = System.currentTimeMillis()
         val task = MediaGenTaskEntity(
-            id = "atomic-video", kind = MediaGenTaskEntity.KIND_VIDEO, status = MediaGenTaskEntity.STATUS_RUNNING,
-            prompt = "prompt", providerId = "provider", modelId = "model", createdAt = now, updatedAt = now,
+            id = "atomic-video",
+            kind = MediaGenTaskEntity.KIND_VIDEO,
+            status = MediaGenTaskEntity.STATUS_RUNNING,
+            prompt = "prompt",
+            providerId = "provider",
+            modelId = "model",
+            createdAt = now,
+            updatedAt = now,
         )
         val asset = MediaGenAssetEntity(
             id = "asset", taskId = task.id, kind = task.kind, localPath = "video.mp4",
@@ -564,7 +752,11 @@ class MediaGenerationManagerTest {
         val provider = ProviderConfig(id = "chat-provider", displayName = "Video", type = ProviderType.OPENAI, apiKey = "key")
         val reference = VideoTaskReference("remote", "adapter", "fingerprint", "https://example.com", null)
         val sourceRequest = VideoGenRequest(
-            "chat request", "model", duration = 10, resolution = "1080p", aspectRatio = "9:16",
+            "chat request",
+            "model",
+            duration = 10,
+            resolution = "1080p",
+            aspectRatio = "9:16",
             referenceImages = listOf("https://example.com/reference-1.png", "https://example.com/reference-2.png"),
         )
         val settings: SettingsRepository = mockk()
@@ -775,10 +967,106 @@ class MediaGenerationManagerTest {
     }
 
     @Test
+    fun studioRetriesOnlyMissingDownloadsAndKeepsThePublishedFavorite() = runBlocking {
+        val provider = ProviderConfig(
+            id = "studio-download",
+            displayName = "Studio",
+            type = ProviderType.OPENAI,
+            apiKey = "fixture",
+            models = listOf(
+                Model(
+                    id = "gpt-image-1",
+                    name = "Image",
+                    providerId = "studio-download",
+                    outputModalities = setOf("image"),
+                ),
+            ),
+        )
+        val settings = mockk<SettingsRepository>()
+        val service = mockk<ImageService>()
+        val files = mockk<MediaAssetStorage>()
+        val first = "https://first.invalid/image"
+        val second = "https://second.invalid/image"
+        coEvery { settings.getProviderById(provider.id) } returns provider
+        coEvery { service.generate(any(), any(), provider) } returns listOf(first, second)
+        coEvery { files.persistStudioImage(first, any()) } returns
+            StudioImageWrite.Saved(StoredMediaFile("first.png", mimeType = "image/png"))
+        coEvery { files.persistStudioImage(second, any()) } returnsMany listOf(
+            StudioImageWrite.RetryDownload, StudioImageWrite.Saved(StoredMediaFile("second.png", mimeType = "image/png")),
+        )
+        val manager = MediaGenerationManager(context, dao, files, settings, service, mockk())
+        val taskId = manager.submitImageTask(StudioImageRequest("fixture", provider.id, "gpt-image-1", n = 2))
+        val partial = withTimeout(5_000) {
+            requireNotNull(manager.observeTaskWithAssets(taskId).first { it?.task?.status == MediaGenTaskEntity.STATUS_FAILED })
+        }
+        val asset = partial.assets.single()
+        manager.toggleFavorite(asset.id)
+        assertEquals(MediaTaskRecovery.IMAGE_LINK_UNAVAILABLE, mediaTaskRecovery(partial.task))
+        assertTrue(!partial.task.paramsJson.contains(second))
+        withTimeout(5_000) {
+            while (manager.retryTask(taskId, expectedUpdatedAt = partial.task.updatedAt) == null) delay(10)
+        }
+        val finished = withTimeout(5_000) {
+            requireNotNull(manager.observeTaskWithAssets(taskId).first { it?.task?.status == MediaGenTaskEntity.STATUS_SUCCEEDED })
+        }
+        assertEquals(2, finished.assets.size)
+        assertTrue(finished.assets.single { it.id == asset.id }.favorite)
+        coVerify(exactly = 1) { files.persistStudioImage(first, any()) }
+        coVerify(exactly = 2) { files.persistStudioImage(second, any()) }
+        coVerify(exactly = 1) { service.generate(any(), any(), provider) }
+    }
+
+    @Test
+    fun studioSeparatesTransientDownloadsFromExpiredLinksAndInvalidImages() = runBlocking {
+        SsrfGuard.setResolverForTest { arrayOf(InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))) }
+        try {
+            var requests = 0
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val builder = Response.Builder().request(chain.request())
+                    .protocol(Protocol.HTTP_1_1).message("Fixture")
+                when (++requests) {
+                    1 -> builder.code(503).body(ByteArray(0).toResponseBody())
+                    2 -> builder.code(403).body(ByteArray(0).toResponseBody())
+                    else -> builder.code(200).body("<html>Not an image</html>".toResponseBody())
+                }.build()
+            }.build()
+            val store = MediaAssetStorage(context, client)
+            val source = "https://result.invalid/image"
+            assertEquals(StudioImageWrite.RetryDownload, store.persistStudioImage(source, "transient"))
+            assertEquals(StudioImageWrite.Unavailable, store.persistStudioImage(source, "expired"))
+            assertEquals(StudioImageWrite.Unavailable, store.persistStudioImage(source, "invalid"))
+            assertTrue(File(context.filesDir, "media_studio/images").listFiles().orEmpty().isEmpty())
+            assertEquals(3, requests)
+        } finally {
+            SsrfGuard.resetForTest()
+        }
+    }
+
+    @Test
+    fun studioResultReceiptWithoutDownloadLinksCannotRegenerate() = runBlocking {
+        val service = mockk<ImageService>()
+        val manager = MediaGenerationManager(context, dao, storage, mockk(), service, mockk())
+        val task = failedRetryFixture("expired-images", MediaGenTaskEntity.KIND_IMAGE, "fixture", "gpt-image-1")
+            .copy(
+                source = MediaGenTaskEntity.SOURCE_STUDIO,
+                paramsJson = AppJson.encodeToString(
+                    StudioImageRequest.serializer(),
+                    StudioImageRequest("fixture", "fixture", "gpt-image-1", receivedImageCount = 2),
+                ),
+            )
+        dao.upsertTask(task)
+        assertNull(manager.retryTask(task.id, expectedUpdatedAt = task.updatedAt))
+        coVerify(exactly = 0) { service.generate(any(), any(), any()) }
+    }
+
+    @Test
     fun `workflow image reuses one generation and reads only the published asset bytes`() = runBlocking {
         val owner = WorkflowMediaOwner("conversation", "step")
         val provider = ProviderConfig(
-            id = "workflow-image", displayName = "Image", type = ProviderType.OPENAI, apiKey = "test-key",
+            id = "workflow-image",
+            displayName = "Image",
+            type = ProviderType.OPENAI,
+            apiKey = "test-key",
             models = listOf(
                 Model(
                     id = "gpt-image-1",

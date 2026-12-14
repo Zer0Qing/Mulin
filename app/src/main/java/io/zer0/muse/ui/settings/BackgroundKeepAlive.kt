@@ -10,30 +10,20 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.icons.MuseIcons
-
-/**
- * 后台保持运行引导 — 检测当前 ROM 厂商,给出专属的设置路径。
- *
- * 设计原则:
- *  - 被动入口:只在主动消息设置页提供,不主动弹窗打扰用户。
- *  - 主动消息/定时提醒依赖后台进程(进程被杀后由系统拉起),国内 ROM 默认
- *    禁止第三方应用自启动/后台活动,需要用户到系统设置里放行。
- *  - 部分厂商没有标准跳转 intent(如华为),引导用户手动操作 + 打开应用详情兜底。
- */
+import io.zer0.muse.ui.theme.MuseSpacing
 
 /** 厂商识别结果与引导内容。 */
 data class KeepAliveGuide(
@@ -184,57 +174,44 @@ fun detectKeepAliveGuide(): KeepAliveGuide {
     }
 }
 
-/** 引导弹窗:品牌 + 步骤 + 跳转按钮。 */
 @Composable
 fun KeepAliveGuideDialog(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val guide = rememberKeepAliveGuide()
+    var launchFailed by rememberSaveable { mutableStateOf(false) }
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = context.getString(R.string.keep_alive_dialog_title, stringResource(guide.brandNameResId)),
+        title = stringResource(R.string.keep_alive_dialog_title, stringResource(guide.brandNameResId)),
         content = {
             Column(
-                modifier = modifier,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = MuseIcons.lifebuoy,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Text(
-                        text = context.getString(R.string.keep_alive_dialog_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    guide.stepResIds.forEachIndexed { index, stepResId ->
-                        Text(
-                            text = "${index + 1}. ${stringResource(stepResId)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
+                Text(
+                    text = stringResource(R.string.ui106_permissions_background_guide),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                guide.stepResIds.forEachIndexed { index, stepResId ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                        Text(stringResource(R.string.ui106_permissions_step, index + 1), style = MaterialTheme.typography.labelLarge)
+                        Text(stringResource(stepResId), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     }
                 }
+                if (launchFailed) {
+                    Text(
+                        text = stringResource(R.string.keep_alive_manual_hint),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         },
-        confirmText = context.getString(R.string.keep_alive_dialog_open),
+        confirmText = stringResource(R.string.keep_alive_dialog_open),
         onConfirm = {
-            val jumped = guide.openSystemSettings(context)
-            onDismiss()
-            if (!jumped) {
-                io.zer0.muse.ui.common.feedback.MuseToast.show(
-                    context.getString(R.string.keep_alive_manual_hint),
-                    3500L,
-                )
-            }
+            if (guide.openSystemSettings(context)) onDismiss() else launchFailed = true
         },
-        dismissText = context.getString(R.string.common_got_it),
-        onDismiss = onDismiss,
+        dismissText = stringResource(R.string.common_close),
     )
 }
 

@@ -1,10 +1,9 @@
 package io.zer0.muse.tools
 
-import io.zer0.common.Logger
-
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import io.zer0.common.Logger
 import io.zer0.muse.automation.core.AutomationManager
 
 internal fun formatSettingsPutResult(tier: String, namespace: String, name: String): String = "[$tier] Setting '$namespace:$name' updated"

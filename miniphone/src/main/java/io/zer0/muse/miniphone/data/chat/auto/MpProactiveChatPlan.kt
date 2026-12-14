@@ -90,8 +90,7 @@ object MpProactiveChatPlan {
     fun isQuietHour(hourOfDay: Int): Boolean = MpMomentAutoPlan.isQuietHour(hourOfDay)
 
     /** 是否落在用户配置的安静时段;与朋友圈共用同一套边界算法。 */
-    fun isQuietHour(hourOfDay: Int, startHour: Int, endHour: Int): Boolean =
-        MpMomentAutoPlan.isQuietHour(hourOfDay, startHour, endHour)
+    fun isQuietHour(hourOfDay: Int, startHour: Int, endHour: Int): Boolean = MpMomentAutoPlan.isQuietHour(hourOfDay, startHour, endHour)
 
     /**
      * 这一轮发不发。

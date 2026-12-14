@@ -208,6 +208,11 @@ class JobRunner(
         if (committed == 0) {
             // CAS 失败:已终态/被抢占/fence 已变 -> 以库中现状为准,拒绝本次写入。
             val current = jobDao.getJobItem(item.jobItemId)
+            if (current != null && current.cancelRequested == 1 && current.leaseHolder == holder &&
+                current.generationFence == item.generationFence && current.state !in terminalStates
+            ) {
+                return finalizeCancelled(current, holder)
+            }
             return if (current != null) {
                 terminalFromRecord(current)
             } else {
@@ -277,6 +282,11 @@ class JobRunner(
                 checkpoint = checkpoint,
                 updatedAt = clock(),
             )
+        }
+
+        suspend fun requireLease(fence: Long) {
+            val current = checkNotNull(jobDao.getJobItem(jobItemId))
+            check(current.leaseHolder == holder && current.generationFence == fence)
         }
 
         /** 查询是否已被请求取消(执行器应在阶段边界检查)。 */

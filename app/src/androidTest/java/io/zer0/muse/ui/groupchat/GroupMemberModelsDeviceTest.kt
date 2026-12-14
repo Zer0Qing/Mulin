@@ -26,7 +26,6 @@ import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -36,6 +35,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class GroupMemberModelsDeviceTest {
@@ -74,7 +74,7 @@ class GroupMemberModelsDeviceTest {
             compose.onNodeWithText(disabled.name).assertDoesNotExist()
             waitForText(label(R.string.live_model_label, first.displayName, first.models.single().name))
             compose.onNodeWithText(member.name).performClick()
-            val secondLabel = label(R.string.model_switch_default, second.models.single().name)
+            val secondLabel = second.models.single().name
             chooseProvider(second)
             assertEquals(first.id, runBlocking { assistants.getById(member.id)?.providerId })
             compose.onNodeWithText(label(R.string.model_switch_refresh)).assertDoesNotExist()
@@ -134,7 +134,7 @@ class GroupMemberModelsDeviceTest {
 
     private fun chooseProvider(provider: ProviderConfig) {
         compose.onNodeWithText(provider.displayName).performScrollTo().performClick()
-        val modelLabel = label(R.string.model_switch_default, provider.models.single().name)
+        val modelLabel = provider.models.single().name
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(modelLabel)).fetchSemanticsNodes().isNotEmpty() }
     }
 

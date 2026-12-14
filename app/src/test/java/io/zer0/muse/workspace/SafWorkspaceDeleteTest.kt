@@ -11,8 +11,6 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
 import androidx.test.core.app.ApplicationProvider
-import java.io.FileNotFoundException
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -21,6 +19,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
+import java.io.FileNotFoundException
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE, application = Application::class)
@@ -48,15 +48,17 @@ class SafWorkspaceDeleteTest {
                 val ids = if (uri.lastPathSegment == "children") listOf("first", "second") else listOf(DocumentsContract.getDocumentId(uri))
                 return MatrixCursor(columns).apply {
                     for (id in ids) {
-                        addRow(columns.map { column ->
-                            when (column) {
-                                DocumentsContract.Document.COLUMN_DOCUMENT_ID -> id
-                                DocumentsContract.Document.COLUMN_DISPLAY_NAME -> "note.txt"
-                                DocumentsContract.Document.COLUMN_MIME_TYPE ->
-                                    if (id == "root") DocumentsContract.Document.MIME_TYPE_DIR else "text/plain"
-                                else -> 0
-                            }
-                        })
+                        addRow(
+                            columns.map { column ->
+                                when (column) {
+                                    DocumentsContract.Document.COLUMN_DOCUMENT_ID -> id
+                                    DocumentsContract.Document.COLUMN_DISPLAY_NAME -> "note.txt"
+                                    DocumentsContract.Document.COLUMN_MIME_TYPE ->
+                                        if (id == "root") DocumentsContract.Document.MIME_TYPE_DIR else "text/plain"
+                                    else -> 0
+                                }
+                            },
+                        )
                     }
                 }
             }
@@ -100,13 +102,15 @@ class SafWorkspaceDeleteTest {
             ): Cursor {
                 val columns = requireNotNull(projection)
                 return MatrixCursor(columns).apply {
-                    addRow(columns.map { column ->
-                        when (column) {
-                            DocumentsContract.Document.COLUMN_DOCUMENT_ID -> "entry"
-                            DocumentsContract.Document.COLUMN_DISPLAY_NAME -> "note.txt"
-                            else -> null
-                        }
-                    })
+                    addRow(
+                        columns.map { column ->
+                            when (column) {
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID -> "entry"
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME -> "note.txt"
+                                else -> null
+                            }
+                        },
+                    )
                 }
             }
 
@@ -128,13 +132,16 @@ class SafWorkspaceDeleteTest {
     }
 
     private fun registerProvider(context: Context, authority: String, provider: ContentProvider) {
-        provider.attachInfo(context, ProviderInfo().apply {
-            applicationInfo = context.applicationInfo
-            packageName = context.packageName
-            name = provider.javaClass.name
-            this.authority = authority
-            exported = true
-        })
+        provider.attachInfo(
+            context,
+            ProviderInfo().apply {
+                applicationInfo = context.applicationInfo
+                packageName = context.packageName
+                name = provider.javaClass.name
+                this.authority = authority
+                exported = true
+            },
+        )
         ShadowContentResolver.registerProviderInternal(authority, provider)
     }
 }

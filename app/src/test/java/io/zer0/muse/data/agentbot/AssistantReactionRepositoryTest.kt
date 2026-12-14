@@ -117,8 +117,7 @@ class AssistantReactionRepositoryTest {
         assertTrue("公开群聊里的表情回应不能创建委派任务", db.botTaskDao().getAll().isEmpty())
     }
 
-    private fun sessionRepository() =
-        SessionRepository(db.sessionDao(), db.messageDao(), db, context, MessageImageStore(context.cacheDir))
+    private fun sessionRepository() = SessionRepository(db.sessionDao(), db.messageDao(), db, context, MessageImageStore(context.cacheDir))
 
     private fun groupRepository() =
         GroupChatRepository(db, db.groupChatDao(), db.groupChatMessageDao(), mockk(), MessageImageStore(context.cacheDir), context, mockk())

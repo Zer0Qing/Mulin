@@ -92,6 +92,20 @@ class StickerDraftImportTest {
     }
 
     @Test
+    fun explicitEmptySelectionNeverImportsOrDownloadsAll() = runTest {
+        val draft = repository.prepareDocument(writeDocx(), "pack.docx").getOrThrow()
+        assertTrue(repository.commitDraft(draft.id, emptySet()).isError)
+        assertTrue(repository.listStickers().isEmpty())
+        var attempts = 0
+        repository.downloadDraftOriginals(draft.id, emptySet()) { _, _ ->
+            attempts++
+            null
+        }
+        assertEquals(0, attempts)
+        assertTrue(repository.commitDraft(draft.id).isSuccess)
+    }
+
+    @Test
     fun `commit keeps only the checked ones`() = runTest {
         val draft = repository.prepareDocument(writeDocx(), "pack.docx").getOrThrow()
         val kept = draft.items.take(2).map { it.token }.toSet()

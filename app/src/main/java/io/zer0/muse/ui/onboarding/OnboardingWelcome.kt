@@ -13,12 +13,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,6 +41,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -50,12 +55,18 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import io.zer0.muse.R
+import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseButtonSizes
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.labelLargeStrong
 import io.zer0.muse.ui.theme.museDisplayGreeting
+import io.zer0.muse.ui.theme.pill
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -78,12 +89,7 @@ internal fun welcomeLocaleSequence(configuration: Configuration): List<Locale> {
 }
 
 @Composable
-internal fun StepWelcome(
-    onContinue: () -> Unit,
-    modifier: Modifier = Modifier,
-    saveFailed: Boolean = false,
-    active: Boolean = true,
-) {
+internal fun StepWelcome(onContinue: () -> Unit, modifier: Modifier = Modifier, saveFailed: Boolean = false, active: Boolean = true) {
     val configuration = LocalConfiguration.current
     val resourcesContext = LocalContext.current
     val locales = remember(configuration) { welcomeLocaleSequence(configuration) }
@@ -94,7 +100,6 @@ internal fun StepWelcome(
         }
     }
     val continueLabel = stringResource(R.string.onboarding_first_run_continue)
-    val hint = stringResource(R.string.onboarding_first_run_hint)
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val view = LocalView.current
     var windowFocused by remember(view) { mutableStateOf(view.hasWindowFocus()) }
@@ -148,6 +153,12 @@ internal fun StepWelcome(
                         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        Icon(
+                            painter = painterResource(R.drawable.onboarding_mulin_mark),
+                            contentDescription = null,
+                            modifier = Modifier.padding(bottom = MusePaddings.contentGap).size(MuseIconSizes.iconLarge),
+                            tint = MaterialTheme.accentColors.accent,
+                        )
                         Text(
                             words[index],
                             modifier = Modifier.fillMaxWidth(),
@@ -187,12 +198,26 @@ internal fun StepWelcome(
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
-        Text(
-            text = hint,
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurfaceVariant,
-            textAlign = TextAlign.Center,
+        // The page owns the action and focus while the bottom surface supplies its visible label.
+        Surface(
+            color = MuseActionColors.container,
+            contentColor = MuseActionColors.content,
+            shape = MuseShapes.pill,
             modifier = Modifier.clearAndSetSemantics {},
-        )
+        ) {
+            Box(
+                modifier = Modifier.heightIn(min = MuseButtonSizes.largeHeight).padding(
+                    horizontal = MuseButtonSizes.largePaddingH,
+                    vertical = MuseButtonSizes.largePaddingV,
+                ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = continueLabel,
+                    style = MaterialTheme.typography.labelLargeStrong,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
     }
 }

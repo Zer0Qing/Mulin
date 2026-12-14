@@ -26,6 +26,7 @@ import io.zer0.muse.data.assistant.roleProfile
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
+import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
 import kotlinx.coroutines.launch
@@ -55,6 +56,13 @@ internal fun AssistantRoleHistoryCard(assistant: AssistantEntity, canRestore: Bo
         item(
             onClick = { browsingGeneration = ProcessWriteGate.generation },
             headlineContent = { Text(title) },
+            supportingContent = {
+                if (revisions.isNotEmpty()) {
+                    val lastChanged = revisions.maxOf { it.replacedAt }
+                    Text(DateUtils.formatDateTime(context, lastChanged, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME))
+                }
+            },
+            trailingContent = { ChevronRight() },
         )
     }
     browsingGeneration?.let { generation ->
@@ -72,7 +80,8 @@ internal fun AssistantRoleHistoryCard(assistant: AssistantEntity, canRestore: Bo
                         }
                     }
                     val replacedAt = DateUtils.formatDateTime(
-                        context, revision.replacedAt,
+                        context,
+                        revision.replacedAt,
                         DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME,
                     )
                     MuseListItem(
@@ -98,7 +107,11 @@ internal fun AssistantRoleHistoryCard(assistant: AssistantEntity, canRestore: Bo
                 Column {
                     val preview = selection.profile.spokenInstructions()
                     Text(preview, maxLines = 6, overflow = TextOverflow.Ellipsis)
-                    Text(stringResource(if (canRestore) R.string.assistant_role_history_restore_hint else R.string.assistant_edit_finish_before_restore))
+                    Text(
+                        stringResource(
+                            if (canRestore) R.string.assistant_role_history_restore_hint else R.string.assistant_edit_finish_before_restore,
+                        ),
+                    )
                 }
             },
             confirmText = stringResource(R.string.assistant_role_history_restore_action),
@@ -118,7 +131,11 @@ internal fun AssistantRoleHistoryCard(assistant: AssistantEntity, canRestore: Bo
                                     R.string.assistant_role_history_changed
                                 }
                                 is Result.Error -> {
-                                    io.zer0.common.Logger.w("AssistantRoleHistory", "Cannot restore revision ${selection.id}", result.throwable)
+                                    io.zer0.common.Logger.w(
+                                        "AssistantRoleHistory",
+                                        "Cannot restore revision ${selection.id}",
+                                        result.throwable,
+                                    )
                                     R.string.assistant_role_history_failed
                                 }
                             }

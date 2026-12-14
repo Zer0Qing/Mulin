@@ -10,6 +10,15 @@ import org.junit.Test
 
 /** 自检里的 CPU 探测量：正常时 ok，取不到时 warn，且不影响整体结论。 */
 class RuntimeSelfCheckCpuProbeTest {
+    @Test
+    fun versionProbesRequireCompleteNonemptyOutput() {
+        val version = io.zer0.muse.runtime.MuseRuntime.ExecResult(0, "v24.1.0", "")
+        assertTrue(RuntimeSelfCheckTool.validVersion(version))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(stdout = " ")))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(captureError = "incomplete")))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(timedOut = true)))
+        assertFalse(RuntimeSelfCheckTool.validVersion(version.copy(exitCode = 1)))
+    }
 
     private val okProbe = RuntimeSelfCheckTool.CpuProbe(entries = 8, parallelism = 8, envCount = 8)
     private val emptyProbe = RuntimeSelfCheckTool.CpuProbe(entries = 0, parallelism = 0, envCount = 8)

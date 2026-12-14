@@ -1,10 +1,5 @@
 package io.zer0.muse.ui.screen
 
-import io.zer0.muse.ui.chat.CommandEntry
-import io.zer0.muse.ui.settings.SettingsSearchRecord
-import io.zer0.muse.ui.settings.rememberMatchingSettings
-import io.zer0.muse.ui.settings.settingsSearchItems
-import io.zer0.muse.ui.theme.MuseInlineTextStyles
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
@@ -15,15 +10,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -40,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -48,30 +46,37 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.muse.data.groupchat.GroupChatListEntry
+import io.zer0.muse.data.groupchat.GroupChatMessageDao
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.data.session.folderDisplayPath
 import io.zer0.muse.ui.chat.ChatViewModel
-import io.zer0.muse.ui.chat.isSameDay
-import io.zer0.muse.ui.common.form.MusePageTabs
+import io.zer0.muse.ui.chat.CommandEntry
+import io.zer0.muse.data.session.displaySessionTitle
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.museAnimateItem
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.settings.SettingsSearchRecord
+import io.zer0.muse.ui.settings.rememberMatchingSettings
+import io.zer0.muse.ui.settings.settingsSearchItems
 import io.zer0.muse.ui.theme.MuseDateFormats
-import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.theme.MuseInlineTextStyles
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.bodyMediumStrong
-import io.zer0.muse.ui.theme.labelSmallStrong
 import io.zer0.muse.ui.theme.statusColors
-import kotlinx.coroutines.delay
+import io.zer0.common.Logger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
@@ -79,37 +84,11 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-/**
- * v0.45: 独立全局搜索页。
- *
- * 从首页右上角搜索按钮进入,右滑入场。功能:
- *  - 顶部搜索框(自动聚焦)
- *  - 无输入:大面积空白空状态 + 热门搜索建议 chip
- *  - 有输入时按会话、消息和本地资料工具切换:
- *      - Tab=会话:展示会话标题/最后预览匹配结果
- *      - Tab=消息内容:展示消息内容匹配结果(FTS4/LIKE + 关键词黄色高亮),
- *        点击跳转对应会话并传 messageId 用于滚动定位 + 短暂高亮
- *
- * 数据源:
- *  - Tab=会话:对 state.sessions 做内存 contains 过滤
- *  - Tab=消息内容:走 [ChatViewModel.searchMessageContent](SessionRepository.searchMessageContentFlow,
- *    FTS4 snippet + LIKE 兜底)
- *
- * v2.x: 新增 [onOpenMessage] 回调,Tab=消息内容 点击消息项时触发,
- * MainActivity 据此 switchSession + setTargetMessage 后回到 HOME,
- * ChatScreen 监听 targetMessageId 滚动定位 + 短暂高亮。
- */
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun SearchScreen(
     onBack: () -> Unit,
     onOpenSession: suspend (String) -> Boolean,
-    /**
-     * v2.x: Tab=消息内容 点击消息项跳转回调。
-     * @param sessionId 目标会话 id
-     * @param messageId 目标消息 id(用于 ChatScreen 滚动定位)
-     * @param query 搜索关键词(用于 MessageBubble 内文本高亮)
-     */
     onOpenMessage: suspend (sessionId: String, messageId: String, query: String) -> Boolean,
     onConversationOpened: () -> Unit,
     onOpenKnowledge: (String, String) -> Unit,
@@ -119,6 +98,10 @@ internal fun SearchScreen(
     onOpenMcp: ((String) -> Unit)? = null,
     onOpenSetting: ((SettingsSearchRecord) -> Unit)? = null,
     shortcuts: List<CommandEntry> = emptyList(),
+    includeLibraryInAll: Boolean = false,
+    onOpenGroupChat: ((String) -> Unit)? = null,
+    onOpenGroupMessage: ((groupId: String, messageId: String, query: String?) -> Unit)? = null,
+    onOpenFavorite: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val query = state.searchQuery
@@ -128,8 +111,58 @@ internal fun SearchScreen(
     } else {
         null
     }
-    // v2.x: 当前搜索 Tab(0=会话, 1=消息内容)
     val searchTab = state.searchTab
+    val submitSignal = remember(viewModel, query, searchTab, commandMode) { CompletableDeferred<Unit>() }
+    var localFilter by rememberSaveable { mutableStateOf(0) }
+    val sessionOnly = searchTab == 0 && localFilter == 3
+    val groupsOnly = searchTab == 0 && localFilter == 4
+    val showGroups = onOpenGroupChat != null || onOpenGroupMessage != null || includeLibraryInAll
+    var groupRetry by remember { mutableStateOf(0) }
+    var groupPreviewId by rememberSaveable(query) { mutableStateOf<String?>(null) }
+    val searchGroups = showGroups && searchTab == 0 && !sessionOnly && query.isNotBlank() && !commandMode
+    val groupHits = if (searchGroups) {
+        key(groupRetry) { rememberUi106FindGroupHits(query, groupRetry) }
+    } else {
+        Ui106FindGroupHits()
+    }
+    val groupMessagesDao = if (onOpenGroupMessage != null) koinInject<GroupChatMessageDao>() else null
+    val favoriteSource = onOpenFavorite?.let { open ->
+        FavoriteSearchSource(
+            messages = state.favoriteMessages,
+            loading = state.isFavoritesLoading,
+            failed = state.favoritesError != null,
+            open = open,
+            retry = viewModel::retryLoadFavorites,
+        )
+    }
+    val groupHistory = if (searchGroups && groupMessagesDao != null) {
+        val result = rememberPublicGroupSearch(groupMessagesDao, query, groupRetry, submitSignal)
+        GroupHistorySearch(
+            hits = result?.getOrNull().orEmpty(),
+            loading = result == null,
+            failed = result?.isFailure == true,
+        )
+    } else {
+        GroupHistorySearch()
+    }
+    val sessionId = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
+    val libraryContext = ScopedSearchContext(
+        assistantId = state.currentAssistant?.id ?: "default",
+        sessionId = sessionId.takeUnless { state.isSwitchingSession },
+        agentSession = state.isAgentMode,
+        ready = !state.isAssistantsLoading && !state.isSwitchingSession,
+    )
+    val groupScroll = key(query, "groups") { rememberLazyListState() }
+    val allScroll = key(query, "all") { rememberLazyListState() }
+    val sessionScroll = key(query, "sessions") { rememberLazyListState() }
+    val messageScroll = key(query, "messages") { rememberLazyListState() }
+    val sessionsById = remember(state.sessions) { state.sessions.associateBy { it.id } }
+    val foldersById = remember(state.folders) { state.folders.associateBy { it.id } }
+    val sourcePaths = remember(sessionsById, foldersById) {
+        sessionsById.mapValues { (_, session) -> folderDisplayPath(session.folderId, foldersById) }
+    }
+    var waitingForFirstLookup by remember(submitSignal) { mutableStateOf(true) }
+    var lookupStarted by remember(submitSignal) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val libraryScroll = key(query) { rememberLazyListState() }
@@ -145,15 +178,25 @@ internal fun SearchScreen(
     }
     BackHandler(enabled = openingResult, onBack = leaveSearch)
 
+    fun leaveSearchFocus() {
+        focusManager.clearFocus()
+        keyboard?.hide()
+    }
+
     fun openConversation(open: suspend () -> Boolean) {
         if (openingResult) return
         openingResult = true
         openFailed = false
-        focusManager.clearFocus()
-        keyboard?.hide()
         openJob = scope.launch {
             try {
-                if (open()) onConversationOpened() else openFailed = true
+                val opened = open()
+                ensureActive()
+                if (opened) {
+                    leaveSearchFocus()
+                    onConversationOpened()
+                } else {
+                    openFailed = true
+                }
             } finally {
                 openingResult = false
             }
@@ -163,54 +206,109 @@ internal fun SearchScreen(
         openConversation { onOpenMessage(sessionId, messageId, keyword) }
     }
 
-    val submit: () -> Unit = {
-        focusManager.clearFocus()
-        keyboard?.hide()
-        commandState?.execute?.invoke()
+    val openGroupHistory: (PublicGroupSearchHit) -> Unit = { hit ->
+        if (!openingResult && groupMessagesDao != null && onOpenGroupMessage != null) {
+            openingResult = true
+            openFailed = false
+            openJob = scope.launch {
+                try {
+                    val current = groupMessagesDao.isPublicSearchResult(hit.groupId, hit.messageId)
+                    ensureActive()
+                    if (current) {
+                        leaveSearchFocus()
+                        onOpenGroupMessage(hit.groupId, hit.messageId, query)
+                    } else {
+                        openFailed = true
+                        groupRetry++
+                    }
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Logger.w("GlobalSearch", "Could not verify group message", error)
+                    openFailed = true
+                } finally {
+                    openingResult = false
+                }
+            }
+        }
     }
 
-    // 输入变化时(去抖 300ms)触发搜索
-    // v2.x: 根据 searchTab 切换走 search() 或 searchMessageContent()
-    LaunchedEffect(query, searchTab, commandMode) {
+    fun startLookup(): Job? {
+        val current = viewModel.state.value
+        if (current.searchQuery != query || current.searchTab != searchTab) return null
+        return if (searchTab == 1) viewModel.searchMessageContent() else viewModel.search()
+    }
+
+    var libraryRefresh by remember { mutableStateOf(0) }
+    val refresh: () -> Unit = {
+        groupRetry++
+        libraryRefresh++
+        if (lookupStarted) startLookup() else submitSignal.complete(Unit)
+    }
+    val submit: () -> Unit = {
+        if (!openingResult) {
+            leaveSearchFocus()
+            if (commandState != null) commandState.execute() else submitSignal.complete(Unit)
+        }
+    }
+
+    LaunchedEffect(submitSignal, sessionOnly, groupsOnly) {
         if (query.isBlank()) {
-            viewModel.clearSearch()
-        } else if (!commandMode && searchTab != 2) {
-            delay(300)
-            if (searchTab == 1) {
-                viewModel.searchMessageContent()
-            } else {
-                viewModel.search()
-            }
+            if (viewModel.state.value.searchQuery == query) viewModel.clearSearch()
+        } else if (!commandMode && searchTab != 2 && !sessionOnly && !groupsOnly) {
+            awaitSearchSubmission(submitSignal)
+            lookupStarted = true
+            startLookup()?.join()
+            waitingForFirstLookup = false
         }
     }
 
     SearchPageScaffold(
         query = query,
-        placeholder = stringResource(R.string.search_placeholder),
-        onQueryChange = viewModel::updateSearchQuery,
-        onClear = { viewModel.clearSearch() },
+        placeholder = stringResource(
+            when {
+                includeLibraryInAll -> R.string.global_search_scope
+                onOpenSetting != null || showGroups -> R.string.search_placeholder
+                else -> R.string.command_palette_placeholder
+            },
+        ),
+        onQueryChange = { updated ->
+            if (updated != query) openJob?.cancel()
+            viewModel.updateSearchQuery(updated)
+        },
+        onClear = {
+            localFilter = 0
+            viewModel.clearSearch()
+        },
         onSubmit = submit,
         onBack = leaveSearch,
-        inputEnabled = !openingResult && commandState?.running != true,
+        inputEnabled = commandState?.running != true,
         clearEnabled = !openingResult,
         imeAction = if (commandMode) ImeAction.Go else ImeAction.Search,
     ) {
         if (query.isNotBlank() && !commandMode) {
-            MusePageTabs(
-                tabs = listOf(
-                    stringResource(if (onOpenSetting == null) R.string.search_tab_sessions else R.string.search_tab_all),
-                    stringResource(R.string.search_tab_message_content),
-                    stringResource(R.string.search_tab_library),
-                ),
-                selectedIndex = searchTab,
-                onSelect = viewModel::switchSearchTab,
-                modifier = Modifier.padding(horizontal = MuseSpacing.sm),
+            Ui106SearchFilters(
+                selection = if (searchTab == 0) localFilter else searchTab,
+                showAll = onOpenSetting != null || includeLibraryInAll || showGroups,
+                showGroups = showGroups,
                 enabled = !openingResult,
+                onSelect = { selection ->
+                    localFilter = if (selection >= 3) selection else 0
+                    viewModel.switchSearchTab(if (selection >= 3) 0 else selection)
+                },
             )
         }
 
         if (openingResult) {
-            MuseSpinner(modifier = Modifier.align(Alignment.CenterHorizontally).padding(MuseSpacing.xs))
+            MuseSpinner(
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .zIndex(1f)
+                    .layout { measurable, constraints ->
+                        val indicator = measurable.measure(constraints)
+                        layout(indicator.width, 0) { indicator.placeRelative(0, 0) }
+                    }
+                    .padding(MuseSpacing.xs),
+            )
         }
         if (openFailed) {
             Text(
@@ -228,13 +326,40 @@ internal fun SearchScreen(
                 onExecute = submit,
             )
         } else if (query.isBlank()) {
-            SearchEmptyHint(
-                stringResource(if (shortcuts.isEmpty()) R.string.search_empty_hint else R.string.search_entry_hint),
-            )
+            if (shortcuts.isNotEmpty()) SearchEmptyHint(stringResource(R.string.global_search_commands_hint))
+        } else if (groupsOnly) {
+            val hasGroups = groupHits.entries.isNotEmpty() || groupHistory.hits.isNotEmpty()
+            when {
+                !hasGroups && (groupHits.failed || groupHistory.failed) -> MuseErrorStateBox(
+                    message = stringResource(R.string.groupchat_list_load_failed),
+                    onRetry = { groupRetry++ },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                !hasGroups && (groupHits.loading || groupHistory.loading) -> SearchLoadingState(Modifier.fillMaxSize())
+                !hasGroups -> SearchNoResults(Modifier.fillMaxSize(), showSearchTip = false)
+                else -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = groupScroll,
+                    contentPadding = PaddingValues(horizontal = MusePaddings.screen),
+                ) {
+                    ui106FindGroupItems(groupHits.entries, query) {
+                        if (!openingResult) {
+                            focusManager.clearFocus()
+                            keyboard?.hide()
+                            groupPreviewId = it
+                        }
+                    }
+                    publicGroupSearchRows(groupHistory.hits, query, openGroupHistory)
+                    groupSearchStatusRows(groupHits, groupHistory) { groupRetry++ }
+                }
+            }
         } else if (searchTab == 2) {
             LibrarySearchResults(
                 query = query,
+                submitSignal = submitSignal,
                 listState = libraryScroll,
+                scopedContext = libraryContext,
+                favoriteSource = favoriteSource,
                 onOpenMessage = openMessage,
                 onOpenKnowledge = { documentId ->
                     if (!openingResult) {
@@ -249,23 +374,33 @@ internal fun SearchScreen(
             )
         } else {
             PullToRefreshBox(
-                isRefreshing = if (searchTab == 0) state.isSearching else state.isSearchingMessages,
-                onRefresh = {
-                    if (searchTab == 1) viewModel.searchMessageContent() else viewModel.search()
-                },
+                isRefreshing = !sessionOnly && (if (searchTab == 0) state.isSearching else state.isSearchingMessages),
+                onRefresh = { if (!sessionOnly) refresh() },
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (searchTab == 0) {
-                    // Tab=会话:会话标题/预览匹配 + 消息内容匹配
                     SearchResults(
                         query = query,
                         sessions = state.sessions,
-                        folders = state.folders,
-                        messageResults = state.searchResults,
-                        isSearching = state.isSearching,
-                        searchError = state.searchError,
-                        onRetry = { viewModel.search() },
-                        onOpenSetting = onOpenSetting?.let { open ->
+                        sourcePaths = sourcePaths,
+                        messageResults = if (sessionOnly) emptyList() else state.searchResults,
+                        listState = if (sessionOnly) sessionScroll else allScroll,
+                        groupHits = groupHits,
+                        groupHistory = groupHistory,
+                        onOpenGroupHistory = openGroupHistory,
+                        onRetryGroups = { groupRetry++ },
+                        onSelectGroup = {
+                            if (!openingResult) {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                groupPreviewId = it
+                            }
+                        },
+                        isSearching = !sessionOnly && (waitingForFirstLookup || state.isSearching),
+                        searchError = state.searchError.takeUnless { sessionOnly },
+                        onRetry = refresh,
+                        submitSignal = submitSignal,
+                        onOpenSetting = onOpenSetting.takeUnless { sessionOnly }?.let { open ->
                             { record ->
                                 if (!openingResult) {
                                     focusManager.clearFocus()
@@ -276,16 +411,31 @@ internal fun SearchScreen(
                         },
                         onOpenSession = { id -> openConversation { onOpenSession(id) } },
                         onOpenMessage = openMessage,
+                        includeLibrary = includeLibraryInAll && !sessionOnly,
+                        scopedContext = libraryContext,
+                        libraryRefresh = libraryRefresh,
+                        favoriteSource = favoriteSource,
+                        onOpenKnowledge = { id ->
+                            if (!openingResult) {
+                                focusManager.clearFocus()
+                                keyboard?.hide()
+                                onOpenKnowledge(id, query)
+                            }
+                        },
+                        onOpenPlugin = { if (!openingResult) onOpenPlugin(it) },
+                        onOpenTask = { if (!openingResult) onOpenTask(it) },
+                        onOpenMcp = onOpenMcp?.let { open -> { if (!openingResult) open(it) } },
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
-                    // Tab=消息内容:展示 FTS4 snippet 结果,点击跳转传 messageId
                     MessageSearchResults(
                         query = query,
                         messageResults = state.messageResults,
-                        isSearching = state.isSearchingMessages,
-                        searchError = state.searchError,
-                        onRetry = { viewModel.searchMessageContent() },
+                        sourcePaths = sourcePaths,
+                        listState = messageScroll,
+                        isSearching = waitingForFirstLookup || state.isSearchingMessages,
+                        searchError = state.messageSearchError,
+                        onRetry = refresh,
                         onOpenMessage = openMessage,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -293,99 +443,100 @@ internal fun SearchScreen(
             }
         }
     }
+
+    groupHits.entries.firstOrNull { it.id == groupPreviewId }?.let { group ->
+        val preview = ui106FindGroupPreview(group.preview)
+        MuseDialog(
+            title = group.name,
+            onDismissRequest = { groupPreviewId = null },
+            dismissText = stringResource(R.string.common_close),
+            confirmText = stringResource(R.string.ui106_find_open_group),
+            onConfirm = onOpenGroupChat?.let { open ->
+                {
+                    groupPreviewId = null
+                    focusManager.clearFocus()
+                    keyboard?.hide()
+                    open(group.id)
+                }
+            },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    if (preview.isNotBlank()) Text(preview, style = MaterialTheme.typography.bodyLarge)
+                    Text(sessionHistoryTime(group.activityAt), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+        )
+    }
 }
 
-/** Tab=会话 搜索结果:会话标题/预览匹配 + 消息内容匹配(参考图样式)。 */
 @Composable
 private fun SearchResults(
     query: String,
     sessions: List<io.zer0.muse.data.session.SessionEntity>,
-    folders: List<io.zer0.muse.data.session.FolderEntity>,
+    sourcePaths: Map<String, String?>,
     messageResults: List<io.zer0.muse.data.session.SearchResult>,
+    listState: LazyListState,
+    groupHits: Ui106FindGroupHits,
+    groupHistory: GroupHistorySearch,
+    onOpenGroupHistory: (PublicGroupSearchHit) -> Unit,
+    onRetryGroups: () -> Unit,
+    onSelectGroup: (String) -> Unit,
     isSearching: Boolean,
     searchError: String? = null,
+    submitSignal: Deferred<Unit>,
     onRetry: () -> Unit = {},
     onOpenSetting: ((SettingsSearchRecord) -> Unit)?,
     onOpenSession: (String) -> Unit,
     onOpenMessage: (sessionId: String, messageId: String, query: String) -> Unit,
     modifier: Modifier = Modifier,
+    includeLibrary: Boolean,
+    scopedContext: ScopedSearchContext,
+    libraryRefresh: Int,
+    favoriteSource: FavoriteSearchSource?,
+    onOpenKnowledge: (String) -> Unit,
+    onOpenPlugin: (io.zer0.muse.ui.navigation.InstalledPluginRoute) -> Unit,
+    onOpenTask: (String) -> Unit,
+    onOpenMcp: ((String) -> Unit)?,
 ) {
     val settingsResults = if (onOpenSetting == null) emptyList() else rememberMatchingSettings(query)
-    // M-SS1: 用 remember 缓存过滤结果,避免每次 recomposition 重复计算(原实现每次都重新 filter)
-    val matchedSessions = remember(sessions, query) {
-        filterSearchSessions(sessions, query)
-    }
+    val matchedSessions = remember(sessions, query, sourcePaths) { filterSearchSessions(sessions, query, sourcePaths) }
     val uniqueMessageResults = remember(messageResults) { uniqueSearchResults(messageResults) }
-    val foldersById = remember(folders) { folders.associateBy { it.id } }
 
-    val hasAny = matchedSessions.isNotEmpty() || uniqueMessageResults.isNotEmpty() || settingsResults.isNotEmpty()
-    if (!hasAny && searchError != null) {
+    val hasAny = matchedSessions.isNotEmpty() || uniqueMessageResults.isNotEmpty() ||
+        settingsResults.isNotEmpty() || groupHits.entries.isNotEmpty() || groupHistory.hits.isNotEmpty() ||
+        groupHits.failed || groupHistory.failed
+    if (!includeLibrary && !hasAny && searchError != null) {
         MuseErrorStateBox(message = searchError, onRetry = onRetry, modifier = modifier)
         return
     }
 
-    // 搜索中且无结果:居中 loading
-    if (!hasAny && isSearching) {
-        Box(
-            modifier = modifier,
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                MuseLoadingState()
-                Text(
-                    text = stringResource(R.string.search_searching),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+    if (!includeLibrary && !hasAny && (isSearching || groupHits.loading || groupHistory.loading)) {
+        SearchLoadingState(modifier)
         return
     }
 
-    // 无匹配结果
-    if (!hasAny && !isSearching) {
-        SearchNoResults(modifier)
+    if (!includeLibrary && !hasAny && !isSearching) {
+        SearchNoResults(modifier, showSearchTip = false)
         return
     }
 
-    LazyColumn(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            horizontal = MusePaddings.screen,
-            vertical = 8.dp,
-        ),
-    ) {
-        // 会话结果 section
+    val conversationResults: LazyListScope.() -> Unit = {
         if (matchedSessions.isNotEmpty()) {
-            item(key = "section_sessions") { SectionTitle(stringResource(R.string.search_section_sessions)) }
+            item(key = "section_sessions") { Ui106FindHeading(stringResource(R.string.search_section_sessions), matchedSessions.size) }
             itemsIndexed(
                 matchedSessions,
                 key = { index, session -> "session_${session.id}_$index" },
             ) { _, session ->
                 Box(modifier = museAnimateItem()) {
-                    // 标题不能只用 ifBlank 兜底：像「...」这类无意义内容不算空，
-                    // 会原样渲染成一个省略号，用户看不出是哪条会话。
-                    // 这里要求至少两个非标点字符，否则回退到预览首句。
-                    val rawTitle = session.title.trim()
-                    val meaningfulTitle = rawTitle.takeIf { candidate ->
-                        candidate.count { it.isLetterOrDigit() } >= 2
-                    }
-                    val fallbackPreview = session.lastMessagePreview
-                        .trim()
-                        .lineSequence()
-                        .firstOrNull()
-                        ?.take(20)
-                        ?.takeIf { it.isNotBlank() }
                     SessionResultRow(
-                        title = meaningfulTitle
-                            ?: fallbackPreview
-                            ?: stringResource(R.string.chat_new_session),
+                        title = displaySessionTitle(
+                            session.title,
+                            session.lastMessagePreview.trim().lineSequence().firstOrNull()?.take(20)
+                                ?.takeIf(String::isNotBlank) ?: stringResource(R.string.chat_new_session),
+                        ),
                         preview = session.lastMessagePreview,
-                        location = remember(session.folderId, foldersById) { folderDisplayPath(session.folderId, foldersById) },
+                        query = query,
+                        location = sourcePaths[session.id],
                         updatedAt = session.updatedAt,
                         onClick = { onOpenSession(session.id) },
                     )
@@ -393,17 +544,11 @@ private fun SearchResults(
             }
         }
         if (onOpenSetting != null && settingsResults.isNotEmpty()) {
-            item(key = "section_settings") { SectionTitle(stringResource(R.string.settings_screen_title)) }
+            item(key = "section_settings") { Ui106FindHeading(stringResource(R.string.settings_screen_title), settingsResults.size) }
             settingsSearchItems(settingsResults, onOpenSetting)
         }
-        if (searchError != null) {
-            item(key = "conversation_search_error") {
-                MuseErrorStateBox(message = searchError, onRetry = onRetry)
-            }
-        }
-        // 消息内容 section(FTS 结果)
         if (uniqueMessageResults.isNotEmpty()) {
-            item(key = "section_messages") { SectionTitle(stringResource(R.string.search_section_messages)) }
+            item(key = "section_messages") { Ui106FindHeading(stringResource(R.string.search_section_messages), uniqueMessageResults.size) }
             itemsIndexed(
                 uniqueMessageResults,
                 key = { index, result -> "msg_${result.messageId}_$index" },
@@ -415,100 +560,120 @@ private fun SearchResults(
                         fallbackSnippet = result.contentSnippet,
                         query = query,
                         timestamp = result.createdAt,
+                        location = sourcePaths[result.sessionId],
                         onClick = { onOpenMessage(result.sessionId, result.messageId, query) },
                     )
                 }
             }
         }
+        ui106FindGroupItems(groupHits.entries, query, onSelectGroup)
+        publicGroupSearchRows(groupHistory.hits, query, onOpenGroupHistory)
+        groupSearchStatusRows(groupHits, groupHistory, onRetryGroups)
+        if (searchError != null) {
+            item("conversation_search_error") {
+                MuseErrorStateBox(message = searchError, onRetry = onRetry)
+            }
+        }
+    }
+    if (includeLibrary) {
+        LibrarySearchResults(
+            query = query,
+            submitSignal = submitSignal,
+            listState = listState,
+            modifier = modifier,
+            scopedContext = scopedContext,
+            refresh = libraryRefresh,
+            favoriteSource = favoriteSource,
+            onOpenMessage = onOpenMessage,
+            onOpenKnowledge = onOpenKnowledge,
+            onOpenPlugin = onOpenPlugin,
+            onOpenTask = onOpenTask,
+            onOpenMcp = onOpenMcp,
+            beforeResults = conversationResults.takeIf { hasAny || searchError != null },
+            waitingForOtherResults = (isSearching && searchError == null) || groupHits.loading || groupHistory.loading,
+        )
+    } else {
+        LazyColumn(
+            modifier = modifier,
+            state = listState,
+            contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
+            content = conversationResults,
+        )
     }
 }
 
-@Composable
-private fun SectionTitle(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.labelSmallStrong,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-    )
-}
+private data class GroupHistorySearch(
+    val hits: List<PublicGroupSearchHit> = emptyList(),
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+)
 
-/** 会话结果项:左侧聊天气泡图标 + 标题 + 副标题(预览/来源 · 相对时间)。 */
-@Composable
-private fun SessionResultRow(title: String, preview: String, location: String?, updatedAt: Long, onClick: () -> Unit) {
-    val context = LocalContext.current
-    val timeText = remember(updatedAt, context) { formatSearchRelativeTime(updatedAt, context) }
-    val subtitle = listOfNotNull(location, timeText, preview.takeIf(String::isNotBlank)).joinToString(" · ")
-    Surface(
-        onClick = onClick,
-        shape = MuseShapes.extraLarge,
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(
-            io.zer0.muse.ui.theme.MuseBorderWidth.hairline,
-            MaterialTheme.colorScheme.outlineVariant,
-        ),
-        shadowElevation = MuseElevation.none,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = MuseIcons.chat,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
-            )
-            Spacer(Modifier.size(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMediumStrong,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
-            }
+private fun LazyListScope.groupSearchStatusRows(
+    groups: Ui106FindGroupHits,
+    history: GroupHistorySearch,
+    onRetry: () -> Unit,
+) {
+    if (groups.failed || history.failed) {
+        item("group_search_error") {
+            MuseErrorStateBox(message = stringResource(R.string.groupchat_list_load_failed), onRetry = onRetry)
+        }
+    } else if (history.loading) {
+        item("group_history_loading") {
+            MuseLoadingState(message = stringResource(R.string.search_searching))
         }
     }
 }
 
-// ── v2.x: Tab=消息内容 搜索结果展示 ──────────────────────────────────
+private fun LazyListScope.ui106FindGroupItems(groups: List<GroupChatListEntry>, query: String, onSelect: (String) -> Unit) {
+    if (groups.isEmpty()) return
+    item("section_groups") { Ui106FindHeading(stringResource(R.string.groupchat_list_title), groups.size) }
+    items(groups, key = { "search_group:${it.id}" }) { group ->
+        val highlight = MaterialTheme.statusColors.highlight
+        Ui106FindRow(
+            title = buildHighlightedText(group.name, query, highlight),
+            icon = MuseIcons.users,
+            preview = buildHighlightedText(ui106FindGroupPreview(group.preview), query, highlight),
+            metadata = ui106FindMetadata(group.preview?.senderName, sessionHistoryTime(group.activityAt)),
+            onClick = { onSelect(group.id) },
+        )
+    }
+}
 
-/**
- * v2.x: Tab=消息内容 搜索结果列表。
- *
- * 展示 [SearchResult] 列表(会话标题 + 内容片段(高亮)+ 时间),
- * 点击调用 [onOpenMessage] 跳转对应会话并传 messageId 用于滚动定位 + 短暂高亮。
- *
- * 片段高亮:[SearchResult.contentSnippet] 由 FTS4 snippet() 生成,匹配 token 以 [ ] 包裹,
- * [buildHighlightedSnippet] 解析后给匹配部分加半透明黄色背景。
- *
- * 空结果 + 搜索中:居中 loading;空结果 + 非搜索中:无匹配提示。
- */
+@Composable
+private fun SearchLoadingState(modifier: Modifier) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        MuseLoadingState(message = stringResource(R.string.search_searching))
+    }
+}
+
+@Composable
+private fun SessionResultRow(title: String, preview: String, query: String, location: String?, updatedAt: Long, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val timeText = remember(updatedAt, context) { formatSearchRelativeTime(updatedAt, context) }
+    val highlight = MaterialTheme.statusColors.highlight
+    val annotatedTitle = remember(title, query, highlight) { buildHighlightedText(title, query, highlight) }
+    val annotatedPreview = remember(preview, query, highlight) { buildHighlightedText(preview, query, highlight) }
+    Ui106FindRow(
+        title = annotatedTitle,
+        icon = MuseIcons.chat,
+        preview = annotatedPreview,
+        metadata = ui106FindMetadata(location, timeText),
+        onClick = onClick,
+    )
+}
+
 @Composable
 private fun MessageSearchResults(
     query: String,
     messageResults: List<io.zer0.muse.data.session.SearchResult>,
+    sourcePaths: Map<String, String?>,
+    listState: LazyListState,
     isSearching: Boolean,
     searchError: String? = null,
     onRetry: () -> Unit = {},
     onOpenMessage: (sessionId: String, messageId: String, query: String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // v1.0.62: 统一错误态优先于 loading/空态展示
     if (searchError != null) {
         MuseErrorStateBox(
             message = searchError,
@@ -517,28 +682,11 @@ private fun MessageSearchResults(
         )
         return
     }
-    // 无结果 + 搜索中:居中大号 loading + 文案
     if (messageResults.isEmpty() && isSearching) {
-        Box(
-            modifier = modifier,
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                MuseLoadingState()
-                Text(
-                    text = stringResource(R.string.search_searching),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        SearchLoadingState(modifier)
         return
     }
 
-    // 无结果 + 非搜索中:无匹配提示
     if (messageResults.isEmpty() && !isSearching) {
         Box(
             modifier = modifier,
@@ -555,24 +703,20 @@ private fun MessageSearchResults(
     val uniqueMessageResults = remember(messageResults) { uniqueSearchResults(messageResults) }
     LazyColumn(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            horizontal = MusePaddings.screen,
-            vertical = 8.dp,
-        ),
+        state = listState,
+        contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
     ) {
-        // 搜索中时顶部显示小号 loading + 文案(结果已有但仍在追加)
         if (isSearching) {
             item(key = "loading") {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(MuseSpacing.sm),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     MuseSpinner(
-                        size = 20.dp,
+                        size = MuseIconSizes.iconMedium,
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(MuseSpacing.sm))
                     Text(
                         text = stringResource(R.string.search_searching),
                         style = MaterialTheme.typography.bodySmall,
@@ -581,18 +725,18 @@ private fun MessageSearchResults(
                 }
             }
         }
-        item(key = "section_messages_content") { SectionTitle(stringResource(R.string.search_section_message_content)) }
+        item(key = "section_messages_content") { Ui106FindHeading(stringResource(R.string.search_section_message_content), uniqueMessageResults.size) }
         itemsIndexed(
             uniqueMessageResults,
             key = { index, result -> "msg_content_${result.messageId}_$index" },
         ) { _, result ->
-            // 任务 2:Tab=消息内容结果项 — 优先用原文提取前后 2 句上下文 + 关键词高亮
             MessageSearchResultRow(
                 sessionTitle = result.sessionTitle,
                 content = result.content,
                 fallbackSnippet = result.contentSnippet,
                 query = query,
                 timestamp = result.createdAt,
+                location = sourcePaths[result.sessionId],
                 onClick = { onOpenMessage(result.sessionId, result.messageId, query) },
             )
         }
@@ -602,10 +746,11 @@ private fun MessageSearchResults(
 internal fun filterSearchSessions(
     sessions: List<io.zer0.muse.data.session.SessionEntity>,
     query: String,
+    sourcePaths: Map<String, String?> = emptyMap(),
 ): List<io.zer0.muse.data.session.SessionEntity> = sessions
     .filter {
         !it.externalA2aSession && !it.isMiniPhone && it.deletedAt == null &&
-            (it.title.contains(query, ignoreCase = true) || it.lastMessagePreview.contains(query, ignoreCase = true))
+            ui106FindMatches(query, it.title, it.lastMessagePreview, sourcePaths[it.id])
     }
     .distinctBy { it.id }
     .take(20)
@@ -613,24 +758,6 @@ internal fun filterSearchSessions(
 internal fun uniqueSearchResults(results: List<io.zer0.muse.data.session.SearchResult>): List<io.zer0.muse.data.session.SearchResult> =
     results.distinctBy { it.messageId }
 
-/**
- * 任务 2:统一的消息搜索结果行(Tab=会话/消息内容 共用)。
- *
- * 展示:
- *  - 顶部行:会话名(左侧,权重 1f + 省略号)+ 时间(右侧,labelSmall)
- *  - 底部:前后 2 句上下文,匹配关键词半透明黄色背景 + 加粗高亮
- *
- * 上下文来源优先级:
- *  1. [content](原文)非空 → 用 [extractContext] 提取前后 2 句,用 [buildHighlightedText] 高亮 query
- *  2. 否则(FTS4 snippet 路径)→ 用 [fallbackSnippet],用 [buildHighlightedSnippet] 解析 [xxx] 标记
- *
- * @param sessionTitle 会话标题
- * @param content 消息原文(可能为空 — FTS4 snippet 路径不返回原文时)
- * @param fallbackSnippet FTS4 snippet 含 [xxx] 标记的片段(content 为空时用)
- * @param query 搜索关键词(用于高亮)
- * @param timestamp 消息创建时间戳
- * @param onClick 点击回调(跳转对应会话 + 滚动到 messageId)
- */
 @Composable
 private fun MessageSearchResultRow(
     sessionTitle: String,
@@ -638,9 +765,9 @@ private fun MessageSearchResultRow(
     fallbackSnippet: String,
     query: String,
     timestamp: Long,
+    location: String?,
     onClick: () -> Unit,
 ) {
-    // 任务 2:优先用原文提取前后 2 句上下文,无原文时用 FTS4 snippet([xxx] 标记)
     val displayText = remember(content, fallbackSnippet, query) {
         if (content.isNotBlank()) {
             extractContext(content, query, sentencesAround = 2)
@@ -648,8 +775,6 @@ private fun MessageSearchResultRow(
             fallbackSnippet
         }
     }
-    // 任务 2:高亮 — 原文可用时直接用 query 高亮;否则解析 FTS4 snippet 的 [xxx] 标记
-    // v1.0.52: 高亮色从主题状态色读取,不再硬编码裸色
     val highlightColor = MaterialTheme.statusColors.highlight
     val annotatedText = remember(displayText, content, query, highlightColor) {
         if (content.isNotBlank()) {
@@ -658,59 +783,15 @@ private fun MessageSearchResultRow(
             buildHighlightedSnippet(displayText, highlightColor)
         }
     }
-    Surface(
+    val context = LocalContext.current
+    val timeText = remember(timestamp, context) { formatSearchTimestamp(timestamp, context) }
+    Ui106FindRow(
+        title = AnnotatedString(displaySessionTitle(sessionTitle, stringResource(R.string.chat_new_session))),
+        icon = MuseIcons.messages,
+        preview = annotatedText,
+        metadata = ui106FindMetadata(location, timeText),
         onClick = onClick,
-        shape = MuseShapes.extraLarge,
-        color = MaterialTheme.colorScheme.surface,
-        border = androidx.compose.foundation.BorderStroke(
-            io.zer0.muse.ui.theme.MuseBorderWidth.hairline,
-            MaterialTheme.colorScheme.outlineVariant,
-        ),
-        shadowElevation = MuseElevation.none,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-        ) {
-            // 顶部行:会话名 + 时间(右侧)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = io.zer0.muse.data.session.displaySessionTitle(
-                        sessionTitle,
-                        stringResource(R.string.chat_new_session),
-                    ),
-                    style = MaterialTheme.typography.bodyMediumStrong,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(Modifier.size(8.dp))
-                val context = LocalContext.current
-                Text(
-                    text = remember(timestamp, context) { formatSearchTimestamp(timestamp, context) },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // 任务 2:前后 2 句上下文 + 关键词高亮(maxLines=3 容纳更长上下文)
-            if (annotatedText.isNotEmpty()) {
-                Text(
-                    text = annotatedText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
-        }
-    }
+    )
 }
 
 /**
@@ -755,7 +836,7 @@ private fun extractContext(content: String, query: String, sentencesAround: Int 
  *
  * 用于搜索结果项展示原文上下文时高亮关键词。
  */
-private fun buildHighlightedText(text: String, query: String, highlightColor: Color): AnnotatedString {
+internal fun buildHighlightedText(text: String, query: String, highlightColor: Color): AnnotatedString {
     if (query.isBlank()) return buildAnnotatedString { append(text) }
     return buildAnnotatedString {
         var idx = 0

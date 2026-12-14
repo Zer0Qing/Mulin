@@ -22,7 +22,6 @@ import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.schedule.ScheduledTaskRunner
 import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -31,6 +30,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ScheduledMessageDeviceTest {
@@ -70,9 +70,7 @@ class ScheduledMessageDeviceTest {
             switchTo(session)
             compose.runOnIdle { viewModel.updateInput(draft) }
             compose.onNodeWithContentDescription(context.getString(R.string.chat_tools_cd)).assertIsDisplayed().performClick()
-            val scheduleAction = compose.onNodeWithText(context.getString(R.string.chat_schedule_message_action))
-            compose.waitUntil(10_000) { scheduleAction.isDisplayed() }
-            scheduleAction.performClick()
+            compose.tapChatSheetAction(context.getString(R.string.chat_schedule_message_action))
             compose.onNodeWithText(context.getString(R.string.chat_schedule_message_confirm)).performClick()
             compose.waitUntil(15_000) {
                 viewModel.snapshot.input.isEmpty() && compose.onNodeWithText(title, substring = true).isDisplayed()
@@ -113,9 +111,12 @@ class ScheduledMessageDeviceTest {
                 waiting
             }
             compose.waitUntil(15_000) { viewModel.messages.value.any { it.id == delivered.deliveredMessageId } }
-            assertEquals(listOf(delivered.deliveredMessageId), runBlocking {
-                sessions.getRecentMessages(session, 10).map { it.id }
-            })
+            assertEquals(
+                listOf(delivered.deliveredMessageId),
+                runBlocking {
+                    sessions.getRecentMessages(session, 10).map { it.id }
+                },
+            )
             assertTrue(runBlocking { sessions.getRecentMessages(other, 10).isEmpty() })
         } finally {
             compose.runOnIdle { previous?.let(viewModel::switchSession) }

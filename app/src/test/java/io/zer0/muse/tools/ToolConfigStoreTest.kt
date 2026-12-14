@@ -126,4 +126,26 @@ class ToolConfigStoreTest {
             ),
         )
     }
+
+    @Test
+    fun damagedPoliciesBlockDispatchAndCannotBeOverwritten() {
+        for (document in listOf("{", "null", """{"policies":false}""", """{"unrelated":1}""")) {
+            val policies = readToolPolicies(document)
+            assertEquals(ToolApprovalPolicy.ALWAYS_DENY, policies[ToolConfigStore.UNREADABLE])
+            val criteria = ToolSchemaRules.Criteria(deniedToolNames = policies.keys)
+            assertTrue(!ToolSchemaRules.localSelected("calculator", criteria))
+            assertTrue(!ToolSchemaRules.skillSelected("custom", emptySet(), criteria))
+            assertTrue(runCatching { updateToolPolicy(document, "calculator", ToolApprovalPolicy.ALWAYS_ALLOW) }.isFailure)
+        }
+    }
+
+    @Test
+    fun unknownPolicyIsBlockedWithoutErasingOtherChoicesOrFutureFields() {
+        val document = """{"version":3,"policies":{"x":"FUTURE","y":"ALWAYS_DENY"}}"""
+        val edited = updateToolPolicy(document, "z", ToolApprovalPolicy.ASK_EVERY_TIME)
+        assertTrue(edited.contains("FUTURE") && edited.contains("version"))
+        assertEquals(ToolApprovalPolicy.ALWAYS_DENY, readToolPolicies(edited)["x"])
+        assertEquals(ToolApprovalPolicy.ALWAYS_DENY, readToolPolicies(edited)["y"])
+        assertEquals(ToolApprovalPolicy.ASK_EVERY_TIME, readToolPolicies(edited)["z"])
+    }
 }

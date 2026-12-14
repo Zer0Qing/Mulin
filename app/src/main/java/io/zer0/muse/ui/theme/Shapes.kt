@@ -107,7 +107,7 @@ val Shapes.pill: RoundedCornerShape get() = PillShape
  *
  * 数值对应 [MuseCornerRadius.BUBBLE_TAIL] (6) 与 [MuseCornerRadius.CARD] (20)。
  */
-    /** 用户气泡:右下角小圆角模拟尾巴(主体 18dp + 尾巴 6dp)。 */
+/** 用户气泡:右下角小圆角模拟尾巴(主体 18dp + 尾巴 6dp)。 */
 private val UserBubbleShape = RoundedCornerShape(
     MuseCornerRadius.BUBBLE.dp,
     MuseCornerRadius.BUBBLE.dp,

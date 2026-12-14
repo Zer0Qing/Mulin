@@ -36,7 +36,9 @@ internal data class TeachReplayPlan(val id: String, val steps: List<TeachSkillTr
             if (steps.size !in 1..TeachEventSanitizer.MAX_STEPS ||
                 steps.withIndex().any { (index, step) -> step.index != index + 1 } ||
                 steps.none { it.liveStop() == null }
-            ) return null
+            ) {
+                return null
+            }
             return TeachReplayPlan("teach-${journal.computeKey(skill.teachProfileJson, skill.id)}", steps)
         }
     }
@@ -46,7 +48,9 @@ internal fun TeachSkillTrial.Step.liveStop(): TeachReplayStop? {
     if (requiresConfirmation || actionKind !in setOf("click", "window_changed") ||
         TeachEventSanitizer.isSensitivePackage(targetPackage) ||
         TeachSkillCompiler.classifyRisk("$action $targetText $contentDescription", targetPackage) != null
-    ) return TeachReplayStop.MANUAL_STEP
+    ) {
+        return TeachReplayStop.MANUAL_STEP
+    }
     if (appVersion?.packageName != targetPackage) return TeachReplayStop.VERSION_CHANGED
     if (activityName.isBlank() || !activityName.startsWith("$targetPackage.")) return TeachReplayStop.PAGE_CHANGED
     if (actionKind == "click" && !viewId.startsWith("$targetPackage:id/")) return TeachReplayStop.CONTROL_MISSING
@@ -104,19 +108,16 @@ internal class TeachReplay(private val journal: WorkflowJournal, private val por
         progress.copy(completed = expectedIndex + 1)
     }
 
-    suspend fun acknowledge(
-        plan: TeachReplayPlan,
-        expectedIndex: Int,
-        manualConfirmed: Boolean = false,
-    ): TeachReplayProgress = journal.withRunLock(plan.id) {
-        val state = read(plan)
-        val progress = state.progress
-        if (progress.completed != expectedIndex || ProcessWriteGate.restoring) return@withRunLock progress
-        val step = plan.steps.getOrNull(expectedIndex) ?: return@withRunLock progress
-        if (!progress.needsReview && !manualConfirmed && step.liveStop() != TeachReplayStop.MANUAL_STEP) return@withRunLock progress
-        write(plan, expectedIndex, state.epoch, DONE)
-        progress.copy(completed = expectedIndex + 1, stop = null)
-    }
+    suspend fun acknowledge(plan: TeachReplayPlan, expectedIndex: Int, manualConfirmed: Boolean = false): TeachReplayProgress =
+        journal.withRunLock(plan.id) {
+            val state = read(plan)
+            val progress = state.progress
+            if (progress.completed != expectedIndex || ProcessWriteGate.restoring) return@withRunLock progress
+            val step = plan.steps.getOrNull(expectedIndex) ?: return@withRunLock progress
+            if (!progress.needsReview && !manualConfirmed && step.liveStop() != TeachReplayStop.MANUAL_STEP) return@withRunLock progress
+            write(plan, expectedIndex, state.epoch, DONE)
+            progress.copy(completed = expectedIndex + 1, stop = null)
+        }
 
     suspend fun restartFinished(plan: TeachReplayPlan): TeachReplayProgress = journal.withRunLock(plan.id) {
         val state = read(plan)

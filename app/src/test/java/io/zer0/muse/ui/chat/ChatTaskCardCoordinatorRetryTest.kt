@@ -46,12 +46,29 @@ class ChatTaskCardCoordinatorRetryTest {
         )
     }
 
+    private fun withFakeDispatch(accessor: ChatStateAccessor, timeoutMs: Long) =
+        ChatTaskCardCoordinator(accessor, registry, retryTimeoutMs = timeoutMs) { card, step, coordinator ->
+            check(
+                coordinator.markTaskStepRunningIfNotPaused(card.id, step.toolCallId, -1) {
+                    it.copy(status = TaskStepStatus.RUNNING, startedAt = System.currentTimeMillis())
+                },
+            )
+            val text = registry.executeFromJson(step.toolName, step.rawArgs)
+            coordinator.updateTaskCardStepForCall(card.id, step.toolCallId, -1) {
+                it.copy(
+                    status = if (coordinator.isToolResultSuccess(text)) TaskStepStatus.SUCCESS else TaskStepStatus.FAILED,
+                    result = text,
+                    finishedAt = System.currentTimeMillis(),
+                )
+            }
+        }
+
     private fun cardWith(vararg statuses: Pair<String, TaskStepStatus>) = TaskCardData(
         id = CARD_ID,
         title = "任务",
         phase = TaskCardPhase.DONE,
         steps = statuses.map { (id, status) ->
-            TaskStep(id = id, title = "calculator", detail = "{}", status = status, rawArgs = "{}")
+            TaskStep(id = id, title = "Calculate", toolName = "calculator", detail = "truncated", status = status, rawArgs = "{}")
         },
     )
 
@@ -78,7 +95,7 @@ class ChatTaskCardCoordinatorRetryTest {
         stubToolRegistered()
         coEvery { registry.executeFromJson("calculator", any()) } coAnswers { "3" }
         val accessor = accessorWithCard(cardWith("s0" to TaskStepStatus.FAILED))
-        val coordinator = ChatTaskCardCoordinator(accessor, registry, retryTimeoutMs = 5_000L)
+        val coordinator = withFakeDispatch(accessor, 5_000L)
 
         coordinator.retryFailedStep(CARD_ID, "s0")
         awaitStatus(accessor, "s0", TaskStepStatus.SUCCESS)
@@ -92,7 +109,7 @@ class ChatTaskCardCoordinatorRetryTest {
         stubToolRegistered()
         coEvery { registry.executeFromJson("calculator", any()) } coAnswers { """{"error":"boom"}""" }
         val accessor = accessorWithCard(cardWith("s0" to TaskStepStatus.FAILED))
-        val coordinator = ChatTaskCardCoordinator(accessor, registry, retryTimeoutMs = 5_000L)
+        val coordinator = withFakeDispatch(accessor, 5_000L)
 
         coordinator.retryFailedStep(CARD_ID, "s0")
         awaitStatus(accessor, "s0", TaskStepStatus.FAILED)
@@ -108,7 +125,7 @@ class ChatTaskCardCoordinatorRetryTest {
             "too late"
         }
         val accessor = accessorWithCard(cardWith("s0" to TaskStepStatus.FAILED))
-        val coordinator = ChatTaskCardCoordinator(accessor, registry, retryTimeoutMs = 50L)
+        val coordinator = withFakeDispatch(accessor, 50L)
 
         coordinator.retryFailedStep(CARD_ID, "s0")
         awaitStatus(accessor, "s0", TaskStepStatus.TIMED_OUT)
@@ -128,7 +145,7 @@ class ChatTaskCardCoordinatorRetryTest {
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val accessor = accessorWithCard(cardWith("s0" to TaskStepStatus.FAILED), scope = scope)
-        val coordinator = ChatTaskCardCoordinator(accessor, registry, retryTimeoutMs = 60_000L)
+        val coordinator = withFakeDispatch(accessor, 60_000L)
 
         coordinator.retryFailedStep(CARD_ID, "s0")
         // 先确认重试已真正开始(RUNNING),再取消整个作用域
@@ -150,7 +167,7 @@ class ChatTaskCardCoordinatorRetryTest {
                 "s1" to TaskStepStatus.CANCELLED,
             ),
         )
-        val coordinator = ChatTaskCardCoordinator(accessor, registry, retryTimeoutMs = 5_000L)
+        val coordinator = withFakeDispatch(accessor, 5_000L)
 
         coordinator.retryFailedStep(CARD_ID, "ALL_FAILED")
 
@@ -163,7 +180,7 @@ class ChatTaskCardCoordinatorRetryTest {
     fun `non retryable status is ignored`() = runBlocking {
         stubToolRegistered()
         val accessor = accessorWithCard(cardWith("s0" to TaskStepStatus.SUCCESS))
-        val coordinator = ChatTaskCardCoordinator(accessor, registry, retryTimeoutMs = 5_000L)
+        val coordinator = withFakeDispatch(accessor, 5_000L)
 
         coordinator.retryFailedStep(CARD_ID, "s0")
         delay(50)
@@ -196,6 +213,55 @@ class ChatTaskCardCoordinatorRetryTest {
         assertEquals(TaskStepStatus.FAILED, step?.status)
         assertTrue("应提示需手动重试", step!!.result.contains("不自动重试"))
         io.mockk.coVerify(exactly = 0) { registry.executeFromJson("send_sms", any<String>()) }
+    }
+
+    @Test
+    fun stoppingBatchDuringSecondCallLeavesThirdRetryableAndRejectsDoubleTap() = runBlocking {
+        val accessor = accessorWithCard(
+            cardWith(
+                "one" to TaskStepStatus.FAILED,
+                "two" to TaskStepStatus.TIMED_OUT,
+                "three" to TaskStepStatus.FAILED,
+            ),
+        )
+        var calls = 0
+        coEvery { registry.executeFromJson("calculator", "{}") } coAnswers {
+            calls++
+            if (calls == 2) kotlinx.coroutines.awaitCancellation()
+            "done"
+        }
+        val coordinator = withFakeDispatch(accessor, 60_000)
+        coordinator.retryFailedStep(CARD_ID, "ALL_FAILED")
+        awaitStatus(accessor, "two", TaskStepStatus.RUNNING)
+        coordinator.retryFailedStep(CARD_ID, "ALL_FAILED")
+        assertTrue(coordinator.cancelRetry(CARD_ID))
+        awaitStatus(accessor, "two", TaskStepStatus.CANCELLED)
+        assertEquals(TaskStepStatus.SUCCESS, stepOf(accessor, "one")?.status)
+        assertEquals(TaskStepStatus.FAILED, stepOf(accessor, "three")?.status)
+        assertEquals(2, calls)
+        assertEquals(TaskCardPhase.DONE, accessor.snapshot.taskCards[CARD_ID]?.phase)
+    }
+
+    @Test
+    fun nestedStepUsesItsOwnPauseAndRetryActions() = runBlocking {
+        val parent = TaskStep(
+            "parent",
+            "plan",
+            status = TaskStepStatus.SUCCESS,
+            subSteps = listOf(
+                TaskStep("waiting", "wait", status = TaskStepStatus.PENDING, toolCallId = "wait"),
+                TaskStep("failed", "label", status = TaskStepStatus.FAILED, toolName = "calculator", rawArgs = "{}"),
+            ),
+        )
+        val accessor = accessorWithCard(cardWith().copy(steps = listOf(parent)))
+        coEvery { registry.executeFromJson("calculator", "{}") } returns "42"
+        val coordinator = withFakeDispatch(accessor, 5_000)
+        coordinator.toggleTaskStepPause(CARD_ID, "waiting")
+        assertTrue(coordinator.isTaskStepPauseRequested(CARD_ID, "wait"))
+        coordinator.retryFailedStep(CARD_ID, "failed")
+        val children = accessor.snapshot.taskCards.getValue(CARD_ID).steps.single().subSteps
+        assertTrue(children.first().pauseRequested)
+        assertEquals("42", children.last().result)
     }
 
     private companion object {

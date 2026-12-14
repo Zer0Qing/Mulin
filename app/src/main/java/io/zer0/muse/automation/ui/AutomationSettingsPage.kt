@@ -57,8 +57,8 @@ import io.zer0.muse.automation.capability.shellReadiness
 import io.zer0.muse.automation.capability.virtualDisplayReadiness
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.AutonomousAccessibilityGrant
-import io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
 import io.zer0.muse.automation.vdisplay.VirtualDisplayBinderRegistry
+import io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
 import io.zer0.muse.data.AutomationSettingsStore
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentModelRouter
@@ -78,8 +78,8 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.largeCard
 import io.zer0.muse.ui.theme.titleMediumStrong
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.java.KoinJavaComponent
 
@@ -127,7 +127,7 @@ fun AutomationSettingsPage(
     val visionRoute = AgentModelRouter.inspect(AgentModelRouter.Role.VISION, visionBinding, providers)
     val visionModelId = (visionRoute as? AgentModelRouter.Route.Selected)?.model?.name
 
-    var handoffExpanded by remember { mutableStateOf<Int?>(null) }
+    var handoffExpanded by remember { mutableStateOf<VirtualDisplayHandoffRegistry.Handoff?>(null) }
     val permissionState by manager.permissionState.collectAsStateWithLifecycle()
     val coordSnapshotState = resolvedCoordinator?.snapshot?.collectAsStateWithLifecycle()
     val a11yDead = coordSnapshotState?.value?.accessibilityServiceDead == true
@@ -140,7 +140,10 @@ fun AutomationSettingsPage(
     var packageEditor by remember { mutableStateOf(AutonomousAccessibilityDraftState().allowedPackages.joinToString("\n")) }
     var autonomousLoaded by remember { mutableStateOf(false) }
     var taskPreview by remember { mutableStateOf<ChatViewModel.AutonomousAccessibilityTaskPreview?>(null) }
-    var taskGrant by remember { mutableStateOf<AutonomousAccessibilityGrant?>(null) }
+    val taskGrant by automationSettingsStore.autonomousAccessibilityGrantFlow.collectAsStateWithLifecycle(initialValue = null)
+    val savedWindow by automationSettingsStore.autonomousAccessibilityWindowFlow.collectAsStateWithLifecycle(initialValue = null)
+    val ledger by automationSettingsStore.autonomousAccessibilityLedgerFlow.collectAsStateWithLifecycle(initialValue = null)
+    var refreshId by remember { mutableStateOf(0) }
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
 
     var subPage by remember { mutableStateOf(AutomationSubPage.LANDING) }
@@ -149,6 +152,7 @@ fun AutomationSettingsPage(
     DisposableEffect(lifecycleOwner, manager, resolvedCoordinator) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                refreshId++
                 scope.launch {
                     try {
                         manager.refreshPermissions()
@@ -171,9 +175,21 @@ fun AutomationSettingsPage(
                 automationSettingsStore.autonomousAccessibilityWindowFlow.first(),
             )
         packageEditor = autonomousDraft.allowedPackages.joinToString("\n")
-        taskPreview = runCatching { chatViewModel?.autonomousAccessibilityTaskPreview() }.getOrNull()
-        taskGrant = automationSettingsStore.autonomousAccessibilityGrantFlow.first()
         autonomousLoaded = true
+    }
+
+    LaunchedEffect(refreshId, subPage, chatViewModel) {
+        if (subPage == AutomationSubPage.AUTONOMOUS) {
+            taskPreview = null
+            taskPreview = try {
+                chatViewModel?.autonomousAccessibilityTaskPreview()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("AutomationSettings", "Cannot load task preview", error)
+                null
+            }
+        }
     }
 
     LaunchedEffect(subPage, manager) {
@@ -207,6 +223,11 @@ fun AutomationSettingsPage(
                         a11yDead = a11yDead,
                         visionModelId = visionModelId,
                         scope = scope,
+                        openAccessibility = {
+                            if (!manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)) {
+                                MuseToast.show(context.getString(R.string.automation_guard_settings_failed))
+                            }
+                        },
                         onOpenPermissionWizard = onOpenPermissionWizard,
                         onNavigate = { subPage = it },
                     )
@@ -229,12 +250,14 @@ fun AutomationSettingsPage(
                         item(key = "vdisplay-handoff") {
                             VirtualDisplayHandoffSection(
                                 handoffs = liveHandoffs,
-                                expandedId = handoffExpanded,
-                                onExpand = { id -> handoffExpanded = id },
-                                onClose = { id ->
-                                    VirtualDisplayHandoffRegistry.release(id)
+                                selected = handoffExpanded,
+                                onExpand = { handoffExpanded = it },
+                                onClose = { display ->
                                     handoffExpanded = null
-                                    scope.launch { AutomationRuntime.destroy(id) }
+                                    scope.launch {
+                                        val removed = VirtualDisplayHandoffRegistry.takeMatching(display, System.currentTimeMillis())
+                                        if (removed != null) AutomationRuntime.destroy(removed.displayId)
+                                    }
                                 },
                             )
                         }
@@ -253,7 +276,10 @@ fun AutomationSettingsPage(
                             store = automationSettingsStore,
                             onDraftChange = { autonomousDraft = it },
                             onPackageEditorChange = { packageEditor = it },
-                            onGrantChange = { taskGrant = it },
+                            savedWindow = savedWindow,
+                            ledgerUnavailable = ledger?.unavailable != false,
+                            readPreview = { chatViewModel?.autonomousAccessibilityTaskPreview() },
+                            onRefresh = { refreshId++ },
                         )
                     }
                 }
@@ -297,18 +323,9 @@ private fun LazyListScope.landingSubPage(
     visionModelId: String?,
     scope: kotlinx.coroutines.CoroutineScope,
     onOpenPermissionWizard: () -> Unit,
+    openAccessibility: () -> Unit,
     onNavigate: (AutomationSubPage) -> Unit,
 ) {
-    item(key = "intro") {
-        AutomationNoticeCard(
-            icon = MuseIcons.computer,
-            text = stringResource(R.string.automation_settings_intro),
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = MuseAlpha.mutedSurface),
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            iconTint = MaterialTheme.colorScheme.primary,
-        )
-    }
-
     val bannerKind = automationBannerKind(
         automationEnabled = automationEnabled,
         accessibilityEnabled = permissionState.accessibilityEnabled,
@@ -335,9 +352,27 @@ private fun LazyListScope.landingSubPage(
                 iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                 action = {
                     TextButton(onClick = {
-                        manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)
+                        openAccessibility()
                     }) { Text(stringResource(R.string.automation_a11y_off_action)) }
                 },
+            )
+        }
+    }
+
+    val switchEnabled = settings != null
+    item(key = "automation-master") {
+        CardGroup {
+            switchItem(
+                key = "automation_master",
+                title = stringResource(R.string.automation_master_title),
+                titleMaxLines = Int.MAX_VALUE,
+                subtitle = stringResource(R.string.automation_master_desc),
+                checked = automationEnabled,
+                onCheckedChange = { enabled ->
+                    settings?.let { repository -> scope.launch { repository.saveAutomationEnabled(enabled) } }
+                },
+                enabled = switchEnabled,
+                leadingContent = { SettingsRowIcon(MuseIcons.switch) },
             )
         }
     }
@@ -348,26 +383,14 @@ private fun LazyListScope.landingSubPage(
             a11yDead = a11yDead,
             visionModelId = visionModelId,
             onOpenAccessibility = {
-                manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)
+                openAccessibility()
             },
             onOpenPermissionWizard = onOpenPermissionWizard,
         )
     }
 
-    val switchEnabled = settings != null
-    item(key = "automation-master") {
+    item(key = "automation-tasker") {
         CardGroup {
-            switchItem(
-                key = "automation_master",
-                title = stringResource(R.string.automation_master_title),
-                subtitle = stringResource(R.string.automation_master_desc),
-                checked = automationEnabled,
-                onCheckedChange = { enabled ->
-                    settings?.let { repository -> scope.launch { repository.saveAutomationEnabled(enabled) } }
-                },
-                enabled = switchEnabled,
-                leadingContent = { SettingsRowIcon(MuseIcons.switch) },
-            )
             switchItem(
                 key = "automation_tasker",
                 title = stringResource(R.string.automation_tasker_title),
@@ -381,6 +404,7 @@ private fun LazyListScope.landingSubPage(
                 enabled = switchEnabled,
                 leadingContent = { SettingsRowIcon(MuseIcons.link) },
             )
+            if (settings != null && taskerEnabled) TaskerTestItem(settings)
         }
     }
 
@@ -517,7 +541,8 @@ private fun AutomationReadiness.labelRes(): Int = when (this) {
 private fun AutomationReadiness.checkState(): CheckState = when (this) {
     AutomationReadiness.ACTION_READY, AutomationReadiness.CONNECTED, AutomationReadiness.READABLE -> CheckState.PASS
     AutomationReadiness.DISCONNECTED, AutomationReadiness.STARTS_ON_DEMAND, AutomationReadiness.PARTIAL,
-    AutomationReadiness.PROTECTED -> CheckState.WARN
+    AutomationReadiness.PROTECTED,
+    -> CheckState.WARN
     AutomationReadiness.INACTIVE, AutomationReadiness.FAILED -> CheckState.FAIL
 }
 
@@ -805,7 +830,9 @@ private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Co
         if (readiness != AutomationReadiness.READABLE) {
             SelfTestItem(
                 title = context.getString(R.string.automation_selftest_check_screen),
-                detail = context.getString(if (readiness == AutomationReadiness.FAILED) R.string.automation_screen_unreadable else readiness.labelRes()),
+                detail = context.getString(
+                    if (readiness == AutomationReadiness.FAILED) R.string.automation_screen_unreadable else readiness.labelRes(),
+                ),
                 state = readiness.checkState(),
                 readiness = readiness,
             )
@@ -847,32 +874,38 @@ private suspend fun runFourPointSelfTest(manager: AutomationManager, context: Co
 }
 
 @Composable
-private fun VirtualDisplayHandoffSection(
+internal fun VirtualDisplayHandoffSection(
     handoffs: List<VirtualDisplayHandoffRegistry.Handoff>,
-    expandedId: Int?,
-    onExpand: (Int?) -> Unit,
-    onClose: (Int) -> Unit,
+    selected: VirtualDisplayHandoffRegistry.Handoff?,
+    onExpand: (VirtualDisplayHandoffRegistry.Handoff?) -> Unit,
+    onClose: (VirtualDisplayHandoffRegistry.Handoff) -> Unit,
 ) {
     if (!AutomationRuntime.isReady) return
-    val first = handoffs.firstOrNull() ?: return
-    val expanded = expandedId == first.displayId
     CardGroup {
-        navigationItem(
-            key = "handoff_entry",
-            title = stringResource(R.string.automation_handoff_title),
-            subtitle = stringResource(R.string.automation_handoff_desc, handoffs.size),
-            onClick = { onExpand(if (expanded) null else first.displayId) },
-            leadingContent = { SettingsRowIcon(MuseIcons.bolt) },
-        )
+        handoffs.forEach { display ->
+            navigationItem(
+                key = display.displayId,
+                title = stringResource(R.string.automation_vdisplay_title_with_pkg, display.displayId, display.packageName),
+                subtitle = stringResource(R.string.automation_handoff_title),
+                onClick = { onExpand(display.takeUnless { it == selected }) },
+                leadingContent = { SettingsRowIcon(MuseIcons.bolt) },
+            )
+        }
     }
-    if (expanded) {
+    val display = selected?.takeIf { it in handoffs } ?: return
+    val id = display.displayId
+    fun current() = !display.isExpired(System.currentTimeMillis()) && display in VirtualDisplayHandoffRegistry.handoffsFlow.value
+    androidx.compose.runtime.key(display) {
         VirtualDisplayHandoffPanel(
-            displayId = first.displayId,
-            packageName = first.packageName,
-            screenshot = { AutomationRuntime.screenshot(first.displayId) },
-            tap = { x, y -> AutomationRuntime.tap(first.displayId, x, y) },
-            bringToMain = { AutomationRuntime.launchOnMain(first.packageName) },
-            onClose = { onClose(first.displayId) },
+            displayId = id,
+            packageName = display.packageName,
+            screenshot = { if (current()) AutomationRuntime.screenshot(id) else null },
+            tap = { x, y -> current() && AutomationRuntime.tap(id, x, y) },
+            swipe = { x1, y1, x2, y2 -> current() && AutomationRuntime.swipe(id, x1, y1, x2, y2) },
+            inputText = { current() && AutomationRuntime.inputText(id, it) },
+            keyEvent = { current() && AutomationRuntime.keyEvent(id, it) },
+            bringToMain = { current() && AutomationRuntime.launchOnMain(display.packageName) },
+            onClose = { onClose(display) },
         )
     }
 }
@@ -888,13 +921,38 @@ private fun AutonomousAccessibilityItem(
     store: AutomationSettingsStore,
     onDraftChange: (AutonomousAccessibilityDraftState) -> Unit,
     onPackageEditorChange: (String) -> Unit,
-    onGrantChange: (AutonomousAccessibilityGrant?) -> Unit,
+    savedWindow: io.zer0.muse.automation.core.AutonomousAccessibilityWindow?,
+    ledgerUnavailable: Boolean,
+    readPreview: suspend () -> ChatViewModel.AutonomousAccessibilityTaskPreview?,
+    onRefresh: () -> Unit,
 ) {
     if (!loaded) return
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    var busy by remember { mutableStateOf(false) }
+    val window = draft.copy(allowedPackages = parseAutonomousPackages(packageEditor)).toWindow()
+    fun update(block: suspend () -> Int) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                MuseToast.show(context.getString(block()))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("AutomationSettings", "Cannot update autonomous settings", error)
+                MuseToast.show(context.getString(R.string.automation_guard_update_failed))
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     AutonomousAccessibilitySettingsCard(
+        busy = busy,
+        unsaved = window != savedWindow,
+        ledgerUnavailable = ledgerUnavailable,
         draft = draft,
         packageEditor = packageEditor,
         taskPreview = taskPreview,
@@ -903,51 +961,37 @@ private fun AutonomousAccessibilityItem(
         onDraftChange = onDraftChange,
         onPackageEditorChange = onPackageEditorChange,
         onSave = {
-            val next = draft.copy(allowedPackages = parseAutonomousPackages(packageEditor))
-            onDraftChange(next)
-            scope.launch {
-                runCatching { store.saveAutonomousAccessibilityWindow(next.toWindow()) }
-                    .onSuccess { MuseToast.show(context.getString(R.string.automation_autonomous_saved)) }
-                    .onFailure { Logger.w("AutomationSettings", "save autonomous plan failed: ${it.message}") }
+            update {
+                store.saveAutonomousAccessibilityWindow(window)
+                R.string.automation_autonomous_saved
             }
         },
-        onConfirmTask = {
-            val preview = taskPreview
-            val editedPackages = parseAutonomousPackages(packageEditor)
-            val resolvedPackages = editedPackages.ifEmpty { draft.allowedPackages }
-            val targetPackage = resolvedPackages.firstOrNull()
-            if (preview == null || targetPackage == null) {
-                MuseToast.show(context.getString(R.string.automation_autonomous_confirm_required))
-            } else {
-                scope.launch {
-                    if (editedPackages.isNotEmpty() && editedPackages != draft.allowedPackages) {
-                        val updatedDraft = draft.copy(allowedPackages = editedPackages)
-                        onDraftChange(updatedDraft)
-                        runCatching { store.saveAutonomousAccessibilityWindow(updatedDraft.toWindow()) }
-                    }
-                    val newGrant = buildAutonomousGrant(
-                        sessionId = preview.sessionId,
-                        latestUserMessage = preview.message,
-                        packageName = targetPackage,
-                        nowMillis = System.currentTimeMillis(),
-                    )
-                    if (newGrant == null) {
-                        MuseToast.show(context.getString(R.string.automation_autonomous_confirm_required))
-                    } else {
-                        store.saveAutonomousAccessibilityGrant(newGrant)
-                        onGrantChange(newGrant)
-                        MuseToast.show(context.getString(R.string.automation_autonomous_task_confirmed))
-                    }
+        onConfirmTask = { target ->
+            update {
+                val preview = readPreview()
+                if (preview == null || preview != taskPreview || target !in window.allowedPackages) {
+                    onRefresh()
+                    return@update R.string.automation_autonomous_confirm_required
+                }
+                val newGrant = buildAutonomousGrant(
+                    sessionId = preview.sessionId,
+                    latestUserMessage = preview.message,
+                    packageName = target,
+                    nowMillis = System.currentTimeMillis(),
+                ) ?: return@update R.string.automation_autonomous_confirm_required
+                if (store.confirmTask(newGrant, window, grant)) {
+                    R.string.automation_autonomous_task_confirmed
+                } else {
+                    R.string.automation_guard_changed
                 }
             }
         },
         onClearTask = {
-            val current = grant
-            if (current != null) {
-                scope.launch {
-                    store.clearAutonomousAccessibilityGrant(expected = current)
-                    onGrantChange(null)
-                    MuseToast.show(context.getString(R.string.automation_autonomous_task_cleared))
+            update {
+                if (grant != null && store.clearAutonomousAccessibilityGrant(expected = grant)) {
+                    R.string.automation_autonomous_task_cleared
+                } else {
+                    R.string.automation_guard_changed
                 }
             }
         },

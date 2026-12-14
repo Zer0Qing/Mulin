@@ -25,4 +25,27 @@
     <string name="mp_rp_conclude">Encerrar</string>
     <string name="mp_rp_delete_save">Excluir sessão</string>
     <string name="mp_rp_state_unreadable">Não foi possível ler o snapshot</string>
+    <string name="mp_rp_library">Biblioteca de roteiros</string>
+    <string name="mp_rp_scripts_tab">Roteiros</string>
+    <string name="mp_rp_script_actions">Ações do roteiro “%1$s”</string>
+    <string name="mp_rp_edit_script_action">Editar roteiro</string>
+    <string name="mp_rp_launch_script">Iniciar sessão</string>
+    <string name="mp_rp_continue_save">Continuar</string>
+    <string name="mp_rp_no_saved_runs">Nenhuma sessão salva</string>
+    <string name="mp_rp_delete_target">Excluir “%1$s”?</string>
+    <string name="mp_rp_delete_script_scope">Todas as sessões salvas e os finais deste roteiro também serão excluídos. Não é possível desfazer.</string>
+    <string name="mp_rp_delete_save_scope">O progresso e o final desta sessão serão excluídos. Não é possível desfazer.</string>
+    <string name="mp_rp_delete_failed">Não foi possível excluir. Tente novamente.</string>
+    <string name="mp_rp_delete_stale">Este item foi alterado ou excluído. Feche esta janela e selecione-o novamente.</string>
+    <string name="mp_rp_close">Fechar</string>
+    <string name="mp_rp_save_context">%1$s · %2$s</string>
+    <string name="mp_rp_count_summary">%1$s · %2$s</string>
+    <plurals name="mp_rp_save_count">
+        <item quantity="one">%1$d sessão salva</item>
+        <item quantity="other">%1$d sessões salvas</item>
+    </plurals>
+    <plurals name="mp_rp_ending_count">
+        <item quantity="one">%1$d final</item>
+        <item quantity="other">%1$d finais</item>
+    </plurals>
 </resources>

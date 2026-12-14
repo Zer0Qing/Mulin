@@ -10,8 +10,6 @@ import io.zer0.common.AppJson
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
-import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -29,6 +27,8 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -177,7 +177,11 @@ class MediaAssetDeletionTest {
         database.sessionDao().insert(SessionEntity("chat", "Chat history", 1L, 1L))
         database.messageDao().upsert(
             MessageEntity(
-                id = "message", sessionId = "chat", role = "ASSISTANT", content = "", createdAt = 1L,
+                id = "message",
+                sessionId = "chat",
+                role = "ASSISTANT",
+                content = "",
+                createdAt = 1L,
                 imageUrlsJson = AppJson.encodeToString(ListSerializer(String.serializer()), listOf("file://${image.absolutePath}")),
                 videoFileUri = "file://${video.absolutePath}",
             ),

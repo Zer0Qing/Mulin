@@ -32,12 +32,6 @@ import io.zer0.muse.data.media.MediaGenerationManager
 import io.zer0.muse.ui.artifact.ArtifactCenterScreen
 import io.zer0.muse.ui.common.SsrfGuard
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.net.InetAddress
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -50,6 +44,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetAddress
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class CreationPreviewRecoveryDeviceTest {
@@ -167,11 +167,7 @@ class CreationPreviewRecoveryDeviceTest {
         assertEquals(1, fixture.requests.get())
     }
 
-    private fun withFixture(
-        failFirst: Boolean = false,
-        kind: String = MediaGenTaskEntity.KIND_IMAGE,
-        block: (Fixture) -> Unit,
-    ) {
+    private fun withFixture(failFirst: Boolean = false, kind: String = MediaGenTaskEntity.KIND_IMAGE, block: (Fixture) -> Unit) {
         val context = compose.activity
         val dao = GlobalContext.get().get<MediaGenDao>()
         val id = UUID.randomUUID().toString()

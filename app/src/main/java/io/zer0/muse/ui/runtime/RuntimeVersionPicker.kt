@@ -1,9 +1,5 @@
 package io.zer0.muse.ui.runtime
 
-import io.zer0.muse.ui.common.form.MuseChoiceRow
-import io.zer0.muse.ui.common.form.MuseSelectionSheet
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.ui.unit.dp
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -22,13 +18,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.runtime.RuntimeVersion
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -44,11 +44,13 @@ fun RuntimeVersionPicker(
     onInstallRemote: (RuntimeVersion) -> Unit,
     onInstallLocal: (RuntimeVersion) -> Unit,
     onInstallCustom: (RuntimeVersion) -> Unit,
+    permittedUpdates: Set<String>,
 ) {
     val context = LocalContext.current
     var selectedRevision by remember(versions, currentRevision) { mutableStateOf(versions.firstOrNull()?.revision) }
     val selectedVersion = versions.firstOrNull { it.revision == selectedRevision }
-    val canDownload = !loading && selectedVersion != null && selectedVersion.revision != currentRevision
+    val canDownload = !loading && selectedVersion != null && selectedVersion.revision != currentRevision &&
+        (currentRevision == null || selectedVersion.revision in permittedUpdates)
 
     MuseSelectionSheet(
         onDismissRequest = onDismiss,
@@ -61,72 +63,74 @@ fun RuntimeVersionPicker(
             )
         },
     ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            ) {
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
-                    versions.forEach { version ->
-                        val revision = if (version.revision == currentRevision) {
-                            "${version.revision} · ${stringResource(R.string.runtime_version_current)}"
-                        } else {
-                            version.revision
-                        }
-                        val size = stringResource(
-                            R.string.runtime_version_download_size,
-                            Formatter.formatFileSize(context, version.archive.sizeBytes),
-                        )
-                        MuseChoiceRow(
-                            title = version.label.ifBlank { version.revision },
-                            supportingText = "$revision · $size",
-                            selected = selectedRevision == version.revision,
-                            enabled = !loading,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { selectedRevision = version.revision }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+        ) {
+            Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                versions.forEach { version ->
+                    val revision = if (version.revision == currentRevision) {
+                        "${version.revision} · ${stringResource(R.string.runtime_version_current)}"
+                    } else {
+                        version.revision
                     }
-                }
-                if (loading) {
-                    Text(stringResource(R.string.runtime_versions_loading), style = MaterialTheme.typography.bodyMedium)
-                    MuseIndeterminateProgressBar()
-                } else if (versions.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.runtime_version_list_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    val size = stringResource(
+                        R.string.runtime_version_download_size,
+                        Formatter.formatFileSize(context, version.archive.sizeBytes),
                     )
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.common_retry),
-                        onClick = onRetry,
-                        variant = IosCapsuleButtonVariant.Secondary,
-                        fillWidth = false,
-                    )
-                } else {
-                    MuseDivider(startIndent = 0.dp, modifier = Modifier.padding(vertical = MuseSpacing.xs))
-                    // 次要安装方式放在正文 FlowRow，避免把多个按钮塞进弹窗底部导致与取消按钮重叠。
-                    FlowRow(
+                    MuseChoiceRow(
+                        title = version.label.ifBlank { version.revision },
+                        supportingText = "$revision · $size · " + stringResource(
+                            runtimeArchiveCapabilityLabel(version),
+                        ),
+                        selected = selectedRevision == version.revision,
+                        enabled = !loading,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.runtime_action_local_install),
-                            onClick = { selectedVersion?.let(onInstallLocal) },
-                            enabled = selectedVersion != null,
-                            variant = IosCapsuleButtonVariant.Secondary,
-                            size = MuseButtonSize.Compact,
-                            fillWidth = false,
-                        )
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.runtime_action_custom_url),
-                            onClick = { selectedVersion?.let(onInstallCustom) },
-                            enabled = selectedVersion != null,
-                            variant = IosCapsuleButtonVariant.Secondary,
-                            size = MuseButtonSize.Compact,
-                            fillWidth = false,
-                        )
-                    }
+                    ) { selectedRevision = version.revision }
                 }
             }
+            if (loading) {
+                Text(stringResource(R.string.runtime_versions_loading), style = MaterialTheme.typography.bodyMedium)
+                MuseIndeterminateProgressBar()
+            } else if (versions.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.runtime_version_list_empty),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                MuseCapsuleButton(
+                    text = stringResource(R.string.common_retry),
+                    onClick = onRetry,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    fillWidth = false,
+                )
+            } else {
+                MuseDivider(startIndent = 0.dp, modifier = Modifier.padding(vertical = MuseSpacing.xs))
+                // 次要安装方式放在正文 FlowRow，避免把多个按钮塞进弹窗底部导致与取消按钮重叠。
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                ) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.runtime_action_local_install),
+                        onClick = { selectedVersion?.let(onInstallLocal) },
+                        enabled = selectedVersion != null,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                    )
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.runtime_action_custom_url),
+                        onClick = { selectedVersion?.let(onInstallCustom) },
+                        enabled = selectedVersion != null,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -31,11 +31,7 @@ internal data class ExplicitPreferenceDraft(
 )
 
 @Composable
-internal fun ExplicitPreferenceDialog(
-    draft: ExplicitPreferenceDraft,
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
-) {
+internal fun ExplicitPreferenceDialog(draft: ExplicitPreferenceDraft, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var text by remember(draft.scope, draft.originSessionId, draft.sourceMessageId) { mutableStateOf(draft.initialText) }
     val scopeChanged = draft.error == R.string.agent_about_you_preference_scope_changed
     val sourceChanged = draft.error == R.string.agent_about_you_preference_message_changed
@@ -46,7 +42,9 @@ internal fun ExplicitPreferenceDialog(
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 Text(
                     text = stringResource(
-                        R.string.agent_about_you_preference_target, draft.assistantName, draft.spaceName,
+                        R.string.agent_about_you_preference_target,
+                        draft.assistantName,
+                        draft.spaceName,
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -77,7 +77,7 @@ object McpStdioCommand {
         val tokens = tokenize(commandLine)
         if (tokens.isEmpty()) return Result.Error("命令为空")
         val head = tokens[0]
-        val rest = tokens.drop(1)
+        val rest = tokens.drop(1).map { RuntimeBridge.toGuestPath(context, it) }
         // Node 发行版自带 npm，直接用 rootfs 里的副本，不依赖 APK 的 npm 数据包。
         val npmCli = "/usr/local/lib/node_modules/npm/bin/npm-cli.js"
         val npxCli = "/usr/local/lib/node_modules/npm/bin/npx-cli.js"
@@ -90,7 +90,7 @@ object McpStdioCommand {
                     ?: return Result.Error("无法解析应用目录")
                 val file = runCatching { File(head).canonicalPath }.getOrNull()
                     ?: return Result.Error("无法解析路径")
-                if (root.isNotBlank() && file.startsWith(root) && File(file).isFile) {
+                if (root.isNotBlank() && file.startsWith(root + File.separator) && File(file).isFile) {
                     Result.Ok(listOf(RuntimeBridge.toGuestPath(context, file)) + rest)
                 } else {
                     Result.Error("仅允许应用运行时内的程序路径")

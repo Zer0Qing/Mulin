@@ -34,11 +34,11 @@ import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.workspace.WorkspaceLocation
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -152,8 +152,11 @@ fun WorkspaceLocationCard(root: File, modifier: Modifier = Modifier) {
                 scope.launch {
                     try {
                         val result = withContext(Dispatchers.IO + NonCancellable) {
-                            if (usingDownloads) WorkspaceLocation.migrateBackInternal(context)
-                            else WorkspaceLocation.migrateToDownloads(context)
+                            if (usingDownloads) {
+                                WorkspaceLocation.migrateBackInternal(context)
+                            } else {
+                                WorkspaceLocation.migrateToDownloads(context)
+                            }
                         }
                         when (result) {
                             is WorkspaceLocation.Migration.Moved -> prepared = result

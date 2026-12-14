@@ -15,7 +15,7 @@ import java.util.LinkedHashMap
  * 从 DB 重新加载。
  *
  * 设计要点:
- * - 基于 [LinkedHashMap](accessOrder = true) + [removeEldestEntry] 实现访问序 LRU:
+ * - 基于 [LinkedHashMap](accessOrder = true) 实现访问序 LRU:
  *   每次 [get]/[put] 命中的条目会被移到链表尾部,链表头部即为最久未访问的条目(eldest)。
  * - 通过 [Synchronized] 保证线程安全:消息列表在流式输出、切页、加载更多等多线程
  *   并发场景下会被读写,必须加锁。
@@ -49,37 +49,25 @@ class SessionMemoryCache(
         private const val TAG = "SessionCache"
     }
 
-    /**
-     * 访问序 LRU 底层 Map。
-     *
-     * accessOrder = true 时,[get] 与 [put] 会把命中条目移到链表尾部,
-     * [removeEldestEntry] 在 [put] 后触发,返回 true 则驱逐链表头部(最久未访问)条目。
-     */
-    private val cache = object : LinkedHashMap<String, MessageHistoryPage>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: Map.Entry<String, MessageHistoryPage>): Boolean {
-            // 注意:此处 size 是插入新条目后的容量,超过 maxSize 才驱逐
-            val shouldEvict = size > maxSizeProvider().coerceAtLeast(1)
-            if (shouldEvict) {
-                evictListener?.invoke(eldest.key, eldest.value.messages)
-            }
-            return shouldEvict
+    private val cache = LinkedHashMap<String, MessageHistoryPage>(16, 0.75f, true)
+
+    // 调低上限或覆盖旧键时，单次插入驱逐不足以释放所有超额条目。
+    @Synchronized
+    internal fun trimToSize() {
+        val limit = maxSizeProvider().coerceAtLeast(1)
+        while (cache.size > limit) {
+            val (id, page) = cache.entries.first()
+            cache.remove(id)
+            evictListener?.invoke(id, page.messages)
         }
     }
 
-    /**
-     * 条目被驱逐时的回调(在 [put] 触发 [removeEldestEntry] 时同步调用)。
-     *
-     * 默认实现记录 [Logger.d]。注意:回调在 [Synchronized] 锁内执行,
-     * 实现内请勿再回调本缓存的同步方法(JVM synchronized 可重入,但为清晰起见避免嵌套)。
-     */
     var evictListener: ((sessionId: String, messages: List<UIMessage>) -> Unit)? = null
 
     init {
         // 默认驱逐监听器:记录被驱逐会话的 id 与消息数,便于调试内存治理效果。
-        // 注:removeEldestEntry 触发时 eldest 尚未真正移除,故 cache.size 含被驱逐条目,
-        // 驱逐后实际大小为 size - 1。
         evictListener = { sessionId, messages ->
-            Logger.d(TAG, "LRU 驱逐会话: id=$sessionId, 消息数=${messages.size}, 驱逐后缓存大小=${cache.size - 1}")
+            Logger.d(TAG, "LRU 驱逐会话: id=$sessionId, 消息数=${messages.size}, 驱逐后缓存大小=${cache.size}")
         }
     }
 
@@ -91,6 +79,7 @@ class SessionMemoryCache(
     @Synchronized
     internal fun put(sessionId: String, page: MessageHistoryPage) {
         cache[sessionId] = page
+        trimToSize()
     }
 
     /**

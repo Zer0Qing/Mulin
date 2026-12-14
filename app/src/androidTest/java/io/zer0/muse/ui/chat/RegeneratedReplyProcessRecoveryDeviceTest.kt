@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Process
 import android.util.Log
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -20,9 +21,6 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -32,6 +30,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class RegeneratedReplyProcessRecoveryDeviceTest {
@@ -43,6 +45,8 @@ class RegeneratedReplyProcessRecoveryDeviceTest {
         return UUID.fromString(requireNotNull(argument)).toString()
     }
 
+    private fun marker(fixture: String) = File(ApplicationProvider.getApplicationContext<Context>().filesDir, "regeneration-$fixture.ready")
+
     @Test
     fun writeDurableFixturesThenWaitForForceStop() {
         val fixture = fixtureId()
@@ -52,6 +56,7 @@ class RegeneratedReplyProcessRecoveryDeviceTest {
         runBlocking {
             for ((stage, hasText) in listOf("empty" to false, "partial" to true)) {
                 val sessionId = "$fixture-$stage"
+                check(database.sessionDao().getById(sessionId) == null) { "Use a fresh fixture ID" }
                 val question = UIMessage(role = MessageRole.USER, content = "Explain process recovery")
                 val original = UIMessage(role = MessageRole.ASSISTANT, content = ORIGINAL)
                 val next = UIMessage(
@@ -70,11 +75,21 @@ class RegeneratedReplyProcessRecoveryDeviceTest {
                 if (hasText) {
                     repository.upsertMessage(sessionId, next.copy(content = PARTIAL), skipFts = true)
                     repository.upsertGenerationCheckpoint(
-                        sessionId, question.id.toString(), next.id.toString(), PARTIAL, checkpoint.createdAt, isRegeneratedReply = true,
+                        sessionId,
+                        question.id.toString(),
+                        next.id.toString(),
+                        PARTIAL,
+                        checkpoint.createdAt,
+                        isRegeneratedReply = true,
                     )
                 }
+                val saved = database.generationCheckpointDao().getBySession(sessionId).single()
+                assertTrue(saved.isRegeneratedReply)
+                assertEquals(next.id.toString(), saved.assistantMessageId)
+                assertEquals(if (hasText) PARTIAL else "", saved.content)
             }
         }
+        marker(fixture).writeText(Process.myPid().toString())
         Log.i("MuseRegenCrashTest", "READY $fixture ${Process.myPid()}")
         CountDownLatch(1).await(120, TimeUnit.SECONDS)
         error("Test harness did not force-stop the fixture process")
@@ -84,10 +99,11 @@ class RegeneratedReplyProcessRecoveryDeviceTest {
     fun reopensOldReplyAndRestoresPartialDraft() {
         val fixture = fixtureId()
         val previousPid = requireNotNull(InstrumentationRegistry.getArguments().getString("regenerationPreviousPid")).toInt()
+        assertEquals(previousPid, marker(fixture).readText().toInt())
         assertNotEquals(previousPid, Process.myPid())
         val koin = GlobalContext.get()
         val database = koin.get<MuseDb>()
-        val viewModel = koin.get<ChatViewModel>()
+        val viewModel = compose.runOnIdle { koin.get<ChatViewModel>() }
         val previous = viewModel.snapshot.currentSessionId
         val context = ApplicationProvider.getApplicationContext<Context>()
         val emptySession = "$fixture-empty"
@@ -96,7 +112,7 @@ class RegeneratedReplyProcessRecoveryDeviceTest {
             compose.setContent { MuseTheme { ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) } }
             compose.runOnIdle { viewModel.switchSession(emptySession) }
             compose.waitUntil(15_000) {
-                effectiveChatSessionId(viewModel.snapshot) == emptySession &&
+                !viewModel.snapshot.isSwitchingSession && effectiveChatSessionId(viewModel.snapshot) == emptySession &&
                     viewModel.messages.value.lastOrNull()?.content == ORIGINAL
             }
             compose.onNodeWithText(ORIGINAL).assertIsDisplayed()
@@ -105,11 +121,12 @@ class RegeneratedReplyProcessRecoveryDeviceTest {
 
             compose.runOnIdle { viewModel.switchSession(partialSession) }
             compose.waitUntil(15_000) {
-                effectiveChatSessionId(viewModel.snapshot) == partialSession &&
+                !viewModel.snapshot.isSwitchingSession && effectiveChatSessionId(viewModel.snapshot) == partialSession &&
                     viewModel.messages.value.lastOrNull()?.content == MessageMarkers.markInterrupted(PARTIAL)
             }
-            compose.onNodeWithText(context.getString(R.string.chat_tool_resume_action)).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.ux89_reply_rewrite_body)).assertIsDisplayed()
             compose.onNodeWithContentDescription(context.getString(R.string.branch_previous)).performClick()
+            compose.waitUntil(15_000) { compose.onNodeWithText(ORIGINAL).isDisplayed() }
             compose.onNodeWithText(ORIGINAL).assertIsDisplayed()
             assertEquals(3, runBlocking { database.messageDao().countBySession(partialSession) })
             for (sessionId in listOf(emptySession, partialSession)) {
@@ -123,6 +140,7 @@ class RegeneratedReplyProcessRecoveryDeviceTest {
                     database.sessionDao().deleteById(sessionId)
                 }
             }
+            check(marker(fixture).delete())
         }
     }
 

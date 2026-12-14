@@ -1,8 +1,8 @@
 package io.zer0.muse.ui.workspace
 
-import io.zer0.muse.ui.common.form.MuseCheckbox
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -12,9 +12,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.MuseCheckbox
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -25,11 +28,7 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 @Composable
-internal fun SessionWorkspaceScopeDialog(
-    sessionId: String,
-    onDismiss: () -> Unit,
-    manager: WorkspaceManager = koinInject(),
-) {
+internal fun SessionWorkspaceScopeDialog(sessionId: String, onDismiss: () -> Unit, manager: WorkspaceManager = koinInject()) {
     var mounts by remember(sessionId) { mutableStateOf<List<WorkspaceMount>?>(null) }
     var restricted by remember(sessionId) { mutableStateOf(false) }
     var selected by remember(sessionId) { mutableStateOf<Set<String>>(emptySet()) }
@@ -63,6 +62,7 @@ internal fun SessionWorkspaceScopeDialog(
                     headlineContent = { Text(stringResource(R.string.workspace_session_limit)) },
                     trailingContent = {
                         MuseSwitch(
+                            contentDescription = stringResource(R.string.workspace_session_limit),
                             checked = restricted,
                             onCheckedChange = if (mounts != null && !saving) ({ restricted = it }) else null,
                         )
@@ -80,10 +80,15 @@ internal fun SessionWorkspaceScopeDialog(
                             else -> mount.label
                         }
                         MuseListItem(
-                            onClick = if (saving) null else ({ update(mount.id !in selected) }),
+                            modifier = Modifier.toggleable(
+                                value = mount.id in selected,
+                                enabled = !saving,
+                                role = Role.Checkbox,
+                                onValueChange = update,
+                            ),
                             headlineContent = { Text(label) },
                             trailingContent = {
-                                MuseCheckbox(checked = mount.id in selected, enabled = !saving, onCheckedChange = update)
+                                MuseCheckbox(checked = mount.id in selected, enabled = !saving, onCheckedChange = null)
                             },
                         )
                     }

@@ -38,15 +38,27 @@ class SkillDelegateAgentImplTest {
 
     @Test
     fun teamMembersReceiveTheirOwnPersonaAndUserGoalAlongsideTheAssignment() = runBlocking {
-        val providerA = ProviderConfig("provider-research", "Research provider", models = listOf(Model("research-v1", providerId = "provider-research")))
-        val providerB = ProviderConfig("provider-review", "Review provider", models = listOf(Model("review-v1", providerId = "provider-review")))
+        val providerA =
+            ProviderConfig(
+                "provider-research",
+                "Research provider",
+                models = listOf(Model("research-v1", providerId = "provider-research")),
+            )
+        val providerB =
+            ProviderConfig("provider-review", "Review provider", models = listOf(Model("review-v1", providerId = "provider-review")))
         val research = AssistantEntity(
-            "research", "Research", personaDefinition = "ROLE-A research and extraction",
-            providerId = providerA.id, modelId = providerA.models.single().id,
+            "research",
+            "Research",
+            personaDefinition = "ROLE-A research and extraction",
+            providerId = providerA.id,
+            modelId = providerA.models.single().id,
         )
         val review = AssistantEntity(
-            "review", "Review", personaDefinition = "ROLE-B review and validation",
-            providerId = providerB.id, modelId = providerB.models.single().id,
+            "review",
+            "Review",
+            personaDefinition = "ROLE-B review and validation",
+            providerId = providerB.id,
+            modelId = providerB.models.single().id,
         )
         val repository = mockk<AssistantRepository>()
         coEvery { repository.getById(research.id) } returns research
@@ -70,12 +82,17 @@ class SkillDelegateAgentImplTest {
         } coAnswers { ChatCompletion(text = if (captured.size == 1) "A:S17:42" else "B:S17:confirmed") }
         val team = AgentTeam(
             memberIds = listOf(research.id, review.id),
-            workflow = DelegationContract.TeamWorkflow(listOf(
-                DelegationContract.TeamWorkflowNode("research", research.id, taskTemplate = "Extract the facts"),
-                DelegationContract.TeamWorkflowNode(
-                    "review", review.id, taskTemplate = "Check the facts", dependsOn = listOf("research"),
+            workflow = DelegationContract.TeamWorkflow(
+                listOf(
+                    DelegationContract.TeamWorkflowNode("research", research.id, taskTemplate = "Extract the facts"),
+                    DelegationContract.TeamWorkflowNode(
+                        "review",
+                        review.id,
+                        taskTemplate = "Check the facts",
+                        dependsOn = listOf("research"),
+                    ),
                 ),
-            )),
+            ),
         )
         val config = MultiAgentConfig(enabled = true, teams = listOf(team))
         val settings = mockk<SettingsRepository>()
@@ -101,12 +118,14 @@ class SkillDelegateAgentImplTest {
             journal = null,
         )
 
-        val result = impl.delegateAgent(DelegationContract.DelegationRequest(
-            requestId = "team-role-probe",
-            task = "GOAL-S17 Check the shipment",
-            targetType = DelegationContract.DelegationRequest.TargetType.TEAM,
-            targetId = team.id,
-        ))
+        val result = impl.delegateAgent(
+            DelegationContract.DelegationRequest(
+                requestId = "team-role-probe",
+                task = "GOAL-S17 Check the shipment",
+                targetType = DelegationContract.DelegationRequest.TargetType.TEAM,
+                targetId = team.id,
+            ),
+        )
         assertTrue(result.error.orEmpty(), result.success)
         assertEquals(2, captured.size)
         assertEquals(listOf(providerA.id, providerB.id), providers.map { it.id })
@@ -114,7 +133,12 @@ class SkillDelegateAgentImplTest {
         for ((index, role) in listOf(research, review).withIndex()) {
             val other = if (index == 0) review else research
             val system = captured[index].filter { it.role == MessageRole.SYSTEM }
-            assertTrue("Own persona must be in its own system message for ${role.name}", system.any { role.personaDefinition in it.content && other.personaDefinition !in it.content })
+            assertTrue(
+                "Own persona must be in its own system message for ${role.name}",
+                system.any {
+                    role.personaDefinition in it.content && other.personaDefinition !in it.content
+                },
+            )
             assertTrue(system.any { other.personaDefinition in it.content && role.personaDefinition !in it.content })
             assertTrue("The assignment must carry the user goal for ${role.name}", "GOAL-S17" in captured[index].last().content)
         }

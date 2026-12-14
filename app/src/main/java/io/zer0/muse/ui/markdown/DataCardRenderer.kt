@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.markdown
 
-import io.zer0.muse.ui.theme.titleSmallStrong
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +36,7 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.statusColors
+import io.zer0.muse.ui.theme.titleSmallStrong
 
 /**
  * v1.0.53: 数据卡片渲染(对应 show_card 工具)。

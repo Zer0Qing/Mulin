@@ -42,7 +42,10 @@ internal class GenericSearchProvider(
 
     override suspend fun search(query: String, maxResults: Int): List<WebSearchResult> = withContext(AppDispatchers.io) {
         resultOf { requestOnce(query, maxResults) }
-            .onError { msg, t -> Logger.w(TAG, "$name 搜索失败: $msg", t) }
+            .onError { msg, t ->
+                if (t is java.io.IOException || t is SearchProviderFailure || t is SearchRateLimitException) throw t
+                Logger.w(TAG, "$name 搜索失败: $msg", t)
+            }
             .getOrNull()
             ?: emptyList()
     }
@@ -85,8 +88,8 @@ internal class GenericSearchProvider(
         return client.newCall(request).execute().use { response ->
             when {
                 !response.isSuccessful -> {
-                    Logger.w(TAG, "$name HTTP ${response.code}")
-                    emptyList()
+                    SearchRateLimiter.assertNotRateLimited(name, response)
+                    throw SearchProviderFailure(name, response.code, "")
                 }
                 else -> {
                     val raw = response.body?.string().orEmpty()

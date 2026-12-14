@@ -8,14 +8,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,18 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.data.knowledge.KnowledgeBaseEntity
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.settings.SettingField
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.bodyLargeStrong
+import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
 
 @Composable
@@ -55,18 +49,19 @@ internal fun KnowledgeLibraryChooser(
         onDismissRequest = onDismiss,
         onDismiss = onDismiss,
         dismissText = stringResource(R.string.common_cancel),
+        scrollContent = false,
         content = {
             if (libraries.isEmpty()) {
                 Text(stringResource(R.string.knowledge_no_library_to_choose))
             } else {
-                Column {
-                    libraries.forEach { library ->
-                        MuseListItem(
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                    items(libraries, key = { it.id }) { library ->
+                        Ui106LibraryAction(
+                            label = library.name,
+                            detail = library.description.takeIf(String::isNotBlank),
+                            icon = MuseIcons.book,
                             onClick = { onSelect(library) },
-                            headlineContent = { Text(library.name) },
-                            supportingContent = library.description.takeIf(String::isNotBlank)?.let { description ->
-                                @Composable { Text(description, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                            },
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
@@ -86,94 +81,9 @@ data class KbRowActions(
     val onAddDocument: () -> Unit,
 )
 
-/** 保留添加文档的快捷入口，其余操作展开后显示完整名称。 */
 @Composable
 fun KbRow(kb: KnowledgeBaseEntity, actions: KbRowActions, indexRunning: Boolean = false) {
-    Surface(
-        shape = MuseShapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = actions.onOpen)
-                .padding(MusePaddings.cardInner),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                MuseIcons.folder,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.icon),
-            )
-            Spacer(Modifier.size(MusePaddings.contentGap))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    kb.name,
-                    style = MaterialTheme.typography.bodyLargeStrong,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (kb.description.isNotBlank()) {
-                    Text(
-                        kb.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    stringResource(R.string.kb_manage_doc_count, kb.docCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            KbActionIcon(
-                icon = MuseIcons.plus,
-                contentDescription = stringResource(R.string.kb_manage_add_doc),
-                tint = MaterialTheme.colorScheme.primary,
-                onClick = actions.onAddDocument,
-            )
-            Box {
-                var expanded by remember { mutableStateOf(false) }
-                KbActionIcon(
-                    icon = MuseIcons.moreVertical,
-                    contentDescription = stringResource(R.string.kb_manage_more_actions, kb.name),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    onClick = { expanded = true },
-                )
-                MuseAnchoredMenu(expanded, onDismissRequest = { expanded = false }, alignEnd = true) {
-                    MuseListItem(
-                        onClick = {
-                            expanded = false
-                            actions.onEdit()
-                        },
-                        headlineContent = { Text(stringResource(R.string.kb_manage_edit)) },
-                    )
-                    MuseListItem(
-                        onClick = {
-                            expanded = false
-                            actions.onReindex()
-                        },
-                        headlineContent = {
-                            Text(stringResource(if (indexRunning) R.string.knowledge_index_progress else R.string.kb_reindex_all))
-                        },
-                    )
-                    if (kb.id != "default") {
-                        MuseListItem(
-                            onClick = {
-                                expanded = false
-                                actions.onDelete()
-                            },
-                            headlineContent = { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) },
-                        )
-                    }
-                }
-            }
-        }
-    }
+    Ui106LibraryListRow(kb, actions, indexRunning)
 }
 
 /** 知识库与文件夹使用相同的触摸目标。 */

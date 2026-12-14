@@ -6,10 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -21,9 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -31,16 +29,12 @@ import io.zer0.muse.ui.theme.MuseChipSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.labelMediumStrong
+import io.zer0.muse.ui.theme.pill
 
-/**
- * 选择胶囊组件 — 替代 Material3 FilterChip / AssistChip。
- *
- * 视觉高度由 [MuseChipSizes.visualHeight]（32dp）控制，告别此前 48dp 实心砖观感，
- * 同时保留选中语义（role=Checkbox + selected）与无涟漪弹性反馈。
- */
-@OptIn(ExperimentalLayoutApi::class)
+enum class MuseChipRole { Checkbox, RadioButton, Button }
+
+/** [selected] controls the fill and text weight independently of the chip's action. */
 @Composable
 fun MuseChip(
     selected: Boolean,
@@ -50,6 +44,8 @@ fun MuseChip(
     leadingIcon: @Composable (() -> Unit)? = null,
     trailingIcon: @Composable (() -> Unit)? = null,
     enabled: Boolean = true,
+    chipRole: MuseChipRole = MuseChipRole.Checkbox,
+    labelContent: (@Composable () -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -68,6 +64,31 @@ fun MuseChip(
         animationSpec = MuseMotion.tween(MuseAnimation.TACTILE_MS),
         label = "chipContent",
     )
+    val interaction = when (chipRole) {
+        MuseChipRole.Checkbox -> Modifier.toggleable(
+            value = selected,
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = Role.Checkbox,
+            onValueChange = { onClick() },
+        )
+        MuseChipRole.RadioButton -> Modifier.selectable(
+            selected = selected,
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = Role.RadioButton,
+            onClick = onClick,
+        )
+        MuseChipRole.Button -> Modifier.clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            role = Role.Button,
+            onClick = onClick,
+        )
+    }
     Surface(
         shape = MuseShapes.pill,
         color = bgColor,
@@ -79,16 +100,7 @@ fun MuseChip(
             }
             .alpha(if (enabled) 1f else MuseAlpha.disabled)
             .heightIn(min = MuseChipSizes.visualHeight)
-            .semantics {
-                this.selected = selected
-                role = Role.Checkbox
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled,
-                onClick = onClick,
-            ),
+            .then(interaction),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
@@ -99,11 +111,14 @@ fun MuseChip(
             ),
         ) {
             if (leadingIcon != null) leadingIcon()
-            Text(
-                text = label,
-                style = if (selected) MaterialTheme.typography.labelMediumStrong else MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-            )
+            if (labelContent != null) {
+                labelContent()
+            } else {
+                Text(
+                    text = label,
+                    style = if (selected) MaterialTheme.typography.labelMediumStrong else MaterialTheme.typography.labelMedium,
+                )
+            }
             if (trailingIcon != null) trailingIcon()
         }
     }

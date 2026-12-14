@@ -18,8 +18,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.milestone.MilestoneDao
 import io.zer0.muse.data.milestone.MilestoneEntity
-import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.form.MuseTextAction
+import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.theme.MusePaddings
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -75,18 +75,26 @@ internal fun MilestoneSourceSection(assistantId: String, onOpenSource: () -> Uni
         }
     }
     deleting?.let { milestone ->
+        val failed = stringResource(R.string.common_save_failed)
+        var saving by remember(milestone.id) { mutableStateOf(false) }
         ConfirmDeleteDialog(
             title = stringResource(R.string.common_delete),
             itemName = milestone.title,
             onConfirm = {
-                deleting = null
-                scope.launch {
-                    io.zer0.common.resultOf { dao.dismiss(milestone.id) }.onError { _, error ->
-                        io.zer0.common.Logger.w("Milestone", "Could not dismiss milestone", error)
+                if (!saving) {
+                    saving = true
+                    scope.launch {
+                        io.zer0.common.resultOf { dao.dismiss(milestone.id) }
+                            .onSuccess { if (deleting == milestone) deleting = null }
+                            .onError { _, error ->
+                                io.zer0.common.Logger.w("Milestone", "Could not dismiss milestone", error)
+                                io.zer0.muse.ui.common.feedback.MuseToast.show(failed)
+                            }
+                        saving = false
                     }
                 }
             },
-            onDismiss = { deleting = null },
+            onDismiss = { if (!saving) deleting = null },
         )
     }
 }

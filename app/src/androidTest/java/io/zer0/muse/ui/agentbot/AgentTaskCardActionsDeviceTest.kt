@@ -4,6 +4,12 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -136,7 +142,13 @@ class AgentTaskCardActionsDeviceTest {
         }
         val preview = compose.onNodeWithText(text(R.string.agent_task_open_live_display))
         preview.assertDoesNotExist()
-        compose.onNodeWithText(text(R.string.agent_hub_mission_view_computer)).performClick()
+        val detailsAction = SemanticsMatcher("task details click label") {
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == text(R.string.agent_task_open_details_action)
+        }
+        val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        compose.onAllNodes(detailsAction).assertCountEquals(1)
+        compose.onNode(detailsAction and button and hasText(task.goal) and hasText(text(R.string.agent_bot_status_running)))
+            .assertIsDisplayed().performClick()
         compose.runOnIdle {
             assertEquals(task.taskId, detailsOpened)
             display = display.copy(taskId = task.taskId)

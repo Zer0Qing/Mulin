@@ -3,13 +3,9 @@ package io.zer0.muse.ui.agentbot
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,7 +13,6 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -26,9 +21,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,33 +29,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
-import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus.ActiveVirtualDisplay
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.computenode.ComputeNodeStatus
 import io.zer0.muse.runtime.RuntimeState
 import io.zer0.muse.ui.common.MuseFloatingActionItem
 import io.zer0.muse.ui.common.MuseFloatingActionMenu
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseSettingsIcon
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -74,28 +56,34 @@ import io.zer0.muse.ui.screen.DrawerFloatingCircleButton
 import io.zer0.muse.ui.theme.GlassIsland
 import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LocalLiquidGlass
-import io.zer0.muse.ui.theme.MuseAvatarSize
-import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseBotHeaderSizes
 import io.zer0.muse.ui.theme.MuseElevation
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.accentColors
 import io.zer0.muse.ui.theme.botDetailName
-import io.zer0.muse.ui.theme.menuOutline
 import io.zer0.muse.ui.theme.pill
 
 enum class AgentProfileDestination {
-    CHANNELS, MINI_PHONE, MCP, EXTENSIONS, PLUGINS, KNOWLEDGE, MEMORY, PERMISSIONS, APPROVALS, ASSISTANT_SETTINGS,
+    CHANNELS,
+    MINI_PHONE,
+    MCP,
+    EXTENSIONS,
+    PLUGINS,
+    KNOWLEDGE,
+    MEMORY,
+    PERMISSIONS,
+    APPROVALS,
+    ASSISTANT_SETTINGS,
 }
 
 internal data class AgentProfileStatus(
     @param:StringRes val label: Int,
     val detail: String = "",
     val ready: Boolean = false,
+    @param:StringRes val issue: Int? = null,
 )
 
 internal data class AgentProfileEnvironment(
@@ -113,6 +101,8 @@ internal fun AgentForegroundStatus.toProfileStatus(): AgentProfileStatus = Agent
     },
     detail = modelLabel,
     ready = availability is AgentForegroundAvailability.Ready,
+    issue = (availability as? AgentForegroundAvailability.NeedsSetup)?.issue
+        ?.messageRes(io.zer0.muse.data.agentbot.AgentModelRouter.Role.FOREGROUND),
 )
 
 internal fun agentProfileEnvironment(
@@ -161,7 +151,6 @@ internal fun agentProfileEnvironment(
     return AgentProfileEnvironment(badge, AgentProfileStatus(label, ready = label == R.string.agent_profile_local_ready))
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentProfileDetailScreen(
     assistant: AssistantEntity,
@@ -185,7 +174,7 @@ internal fun AgentProfileDetailScreen(
     onOpenStatus: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    var configMenu by remember { mutableStateOf<AgentProfileConfigMenu?>(null) }
+    var configMenu by rememberSaveable(assistant.id) { mutableStateOf<AgentProfileConfigMenu?>(null) }
     val settingsLabel = stringResource(R.string.agent_profile_settings)
     val workbenchLabel = stringResource(R.string.agent_hub_open_workbench)
     val switchLabel = stringResource(R.string.agent_hub_switch_bot)
@@ -202,13 +191,7 @@ internal fun AgentProfileDetailScreen(
             DrawerFloatingCircleButton(MuseIcons.chevronLeft, stringResource(R.string.action_back), onBack)
             AgentProfileActions(
                 onShare,
-                listOf(
-                    MuseFloatingActionItem("workbench", MuseIcons.computer, workbenchLabel, onClick = onOpenWorkbench),
-                    MuseFloatingActionItem("switch", MuseIcons.robot, switchLabel, onClick = onSwitchAssistant),
-                    MuseFloatingActionItem("settings", MuseIcons.sliders, settingsLabel) {
-                        onNavigate(AgentProfileDestination.ASSISTANT_SETTINGS)
-                    },
-                ),
+                listOf(MuseFloatingActionItem("switch", MuseIcons.robot, switchLabel, onClick = onSwitchAssistant)),
             )
         }
         Column(
@@ -217,101 +200,92 @@ internal fun AgentProfileDetailScreen(
                 .padding(bottom = MusePaddings.sectionGap),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
         ) {
-            Column(
-                Modifier.fillMaxWidth().padding(top = MuseSpacing.xs),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                Surface(shape = CircleShape, shadowElevation = MuseElevation.low, color = colors.surface) {
-                    AssistantAvatar(assistant, avatarSize = MuseBotHeaderSizes.detailAvatar)
-                }
-                Text(
-                    assistant.name,
-                    style = MaterialTheme.typography.botDetailName,
-                    textAlign = TextAlign.Center,
-                )
-                AgentStatusLine(modelStatus)
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+            Ui106BotDeskSurface {
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FlowRow(
-                        Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
-                    ) {
+                    AssistantAvatar(assistant, avatarSize = MuseBotHeaderSizes.detailAvatar)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
                         Text(
-                            stringResource(R.string.agent_profile_computer, assistant.name),
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                            style = MaterialTheme.typography.titleMedium,
+                            assistant.name,
+                            style = MaterialTheme.typography.botDetailName,
+                            modifier = Modifier.semantics { heading() },
                         )
-                        Surface(
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                            shape = MuseShapes.pill,
-                            color = colors.surfaceContainer,
-                        ) {
-                            Text(
-                                stringResource(environment.badge),
-                                modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
+                        AgentStatusLine(modelStatus)
                     }
-                    val environmentLabel = stringResource(R.string.agent_profile_environment)
-                    val localLabel = stringResource(R.string.agent_profile_local)
-                    val workspaceLabel = stringResource(R.string.home_drawer_hub_workspace)
-                    AgentActionMenu(buildList {
-                        add(MuseFloatingActionItem("computer", MuseIcons.computer, environmentLabel, onClick = onOpenEnvironment))
-                        onOpenRuntime?.let { add(MuseFloatingActionItem("runtime", MuseIcons.terminal, localLabel, onClick = it)) }
-                        onOpenWorkspace?.let { add(MuseFloatingActionItem("workspace", MuseIcons.code, workspaceLabel, onClick = it)) }
-                    })
-                }
-                AgentEnvironmentStage(assistant, environment, onOpenLive)
-                MuseCapsuleButton(
-                    text = stringResource(R.string.agent_profile_environment),
-                    onClick = onOpenEnvironment,
-                    modifier = Modifier.heightIn(min = MuseBotHeaderSizes.envCtaHeight),
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    leadingIcon = MuseIcons.computer,
-                    labelMaxLines = 2,
-                )
-            }
-
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                AgentCapabilityTile(
-                    MuseIcons.messages, R.string.agent_profile_channels, channelsConfigured, Modifier.weight(1f),
-                ) { onNavigate(AgentProfileDestination.CHANNELS) }
-                AgentCapabilityTile(
-                    MuseIcons.plug, R.string.agent_profile_mcp, mcpConfigured, Modifier.weight(1f),
-                ) { onNavigate(AgentProfileDestination.MCP) }
-                if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE && io.zer0.muse.feature.FeatureFlags.MINI_PHONE_ENTRY) {
-                    AgentCapabilityTile(
-                        MuseIcons.deviceMobile, R.string.home_miniphone_cd, true, Modifier.weight(1f),
-                    ) { onNavigate(AgentProfileDestination.MINI_PHONE) }
                 }
             }
 
             val statusLabel = stringResource(R.string.chat_status_title)
+            CardGroup(title = { Text(stringResource(R.string.ui106_botdesk_profile_activity)) }) {
+                onOpenStatus?.let { openStatus ->
+                    navigationItem(
+                        title = statusLabel,
+                        onClick = openStatus,
+                        value = pendingTaskCount.takeIf { it > 0 }?.toString(),
+                        icon = MuseIcons.activity,
+                    )
+                }
+                navigationItem(workbenchLabel, onOpenWorkbench, icon = MuseIcons.computer)
+            }
+
+            CardGroup(title = { Text(stringResource(R.string.agent_profile_environment)) }) {
+                val environmentStatus = stringResource(environment.status.label)
+                val environmentIssue = environment.status.issue?.let { stringResource(it) }
+                val environmentSummary = listOfNotNull(
+                    environmentStatus, environmentIssue, environment.status.detail.takeIf(String::isNotBlank),
+                ).joinToString(" · ")
+                navigationItem(
+                    title = stringResource(R.string.agent_profile_computer, assistant.name),
+                    subtitle = if (onOpenLive == null) environmentSummary else stringResource(environment.badge),
+                    icon = MuseIcons.computer,
+                    onClick = onOpenEnvironment,
+                )
+                if (onOpenLive != null) {
+                    val liveTitle = stringResource(R.string.agent_profile_live_display)
+                    navigationItem(
+                        title = liveTitle,
+                        subtitle = environmentSummary.takeUnless { it == liveTitle },
+                        icon = MuseIcons.activity,
+                        onClick = onOpenLive,
+                    )
+                }
+                if (onOpenRuntime != null) {
+                    navigationItem(stringResource(R.string.agent_profile_local), onOpenRuntime, icon = MuseIcons.terminal)
+                }
+                if (onOpenWorkspace != null) {
+                    navigationItem(stringResource(R.string.home_drawer_hub_workspace), onOpenWorkspace, icon = MuseIcons.code)
+                }
+            }
+
             val extensionsLabel = stringResource(R.string.agent_profile_extensions)
             val memoryLabel = stringResource(R.string.agent_profile_memory)
             val personaLabel = stringResource(R.string.agent_profile_persona)
             val modelLabel = stringResource(R.string.agent_profile_model_routing)
             val permissionsLabel = stringResource(R.string.agent_profile_permissions)
             CardGroup(title = { Text(stringResource(R.string.agent_profile_configuration)) }) {
-                onOpenStatus?.let { openStatus ->
+                navigationItem(settingsLabel, { onNavigate(AgentProfileDestination.ASSISTANT_SETTINGS) }, icon = MuseIcons.sliders)
+                val unconfiguredLabel = stringResource(R.string.agent_profile_not_configured)
+                navigationItem(
+                    stringResource(R.string.agent_profile_channels),
+                    { onNavigate(AgentProfileDestination.CHANNELS) },
+                    subtitle = unconfiguredLabel.takeUnless { channelsConfigured },
+                    icon = MuseIcons.messages,
+                )
+                navigationItem(
+                    stringResource(R.string.agent_profile_mcp),
+                    { onNavigate(AgentProfileDestination.MCP) },
+                    subtitle = unconfiguredLabel.takeUnless { mcpConfigured },
+                    icon = MuseIcons.plug,
+                )
+                if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE && io.zer0.muse.feature.FeatureFlags.MINI_PHONE_ENTRY) {
                     navigationItem(
-                        title = statusLabel,
-                        onClick = openStatus,
-                        value = pendingTaskCount.takeIf { it > 0 }?.toString(),
-                    ) { MuseSettingsIcon(MuseIcons.activity) }
+                        stringResource(R.string.home_miniphone_cd),
+                        { onNavigate(AgentProfileDestination.MINI_PHONE) },
+                        icon = MuseIcons.deviceMobile,
+                    )
                 }
                 navigationItem(extensionsLabel, { configMenu = AgentProfileConfigMenu.EXTENSIONS }) {
                     MuseSettingsIcon(MuseIcons.box)
@@ -412,39 +386,14 @@ private fun AgentProfileActions(onShare: (() -> Unit)?, items: List<MuseFloating
         }
         if (expanded) {
             MuseFloatingActionMenu(
-                items.map { item -> item.copy(onClick = { expanded = false; item.onClick() }) },
+                items.map { item ->
+                    item.copy(onClick = {
+                        expanded = false
+                        item.onClick()
+                    })
+                },
                 onDismiss = { expanded = false },
             )
-        }
-    }
-}
-
-@Composable
-private fun AgentEnvironmentStage(
-    assistant: AssistantEntity,
-    environment: AgentProfileEnvironment,
-    onOpenLive: (() -> Unit)?,
-) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(MuseBotHeaderSizes.envStageRadius)
-    Surface(
-        modifier = Modifier.fillMaxWidth().heightIn(min = MuseBotHeaderSizes.envStageHeight)
-            .clip(shape).then(if (onOpenLive != null) Modifier.clickable(role = Role.Button, onClick = onOpenLive) else Modifier),
-        shape = shape,
-        color = colors.surface,
-        border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
-    ) {
-        Column(
-            Modifier.padding(MusePaddings.cardInner),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm, Alignment.CenterVertically),
-        ) {
-            if (environment.live) {
-                Icon(MuseIcons.activity, null, Modifier.size(MuseIconSizes.iconLarge), tint = colors.onSurface)
-            } else {
-                AssistantAvatar(assistant, avatarSize = MuseAvatarSize.list)
-            }
-            AgentStatusLine(environment.status)
         }
     }
 }
@@ -453,7 +402,7 @@ private fun AgentEnvironmentStage(
 private fun AgentStatusLine(status: AgentProfileStatus) {
     val label = stringResource(status.label)
     val colors = MaterialTheme.colorScheme
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
@@ -465,73 +414,17 @@ private fun AgentStatusLine(status: AgentProfileStatus) {
             }
             Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
+        status.issue?.let { reason ->
+            Text(stringResource(reason), style = MaterialTheme.typography.bodySmall, color = colors.error)
+        }
         if (status.detail.isNotBlank()) {
             Text(
                 status.detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
-                textAlign = TextAlign.Center,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-    }
-}
-
-@Composable
-private fun AgentCapabilityTile(
-    icon: ImageVector,
-    @StringRes label: Int,
-    configured: Boolean,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val radius = MuseBotHeaderSizes.capabilityTileRadius
-    val shape = MuseShapes.large
-    val unconfiguredLabel = stringResource(R.string.agent_profile_not_configured)
-    val outline = colors.menuOutline
-    val stroke = if (configured) {
-        Modifier.border(MuseBorderWidth.hairline, colors.outlineVariant, shape)
-    } else {
-        Modifier.drawWithCache {
-            val width = MuseBorderWidth.thin.toPx()
-            val dash = MuseBotHeaderSizes.capabilityDash.toPx()
-            val dashStroke = Stroke(width, pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash)))
-            val inset = width / 2
-            onDrawBehind {
-                drawRoundRect(
-                    color = outline,
-                    topLeft = Offset(inset, inset),
-                    size = Size(size.width - width, size.height - width),
-                    cornerRadius = CornerRadius(radius.toPx() - inset),
-                    style = dashStroke,
-                )
-            }
-        }
-    }
-    Column(
-        modifier.heightIn(min = MuseBotHeaderSizes.capabilityTileHeight)
-            .clip(shape).background(if (configured) colors.surface else Color.Transparent).then(stroke)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { if (!configured) stateDescription = unconfiguredLabel }
-            .padding(vertical = MuseSpacing.sm, horizontal = MuseSpacing.xs),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm, Alignment.CenterVertically),
-    ) {
-        Box {
-            Icon(icon, null, Modifier.padding(MuseSpacing.xs).size(MuseIconSizes.icon), tint = colors.onSurface)
-            if (!configured) {
-                Box(
-                    Modifier.align(Alignment.BottomEnd).size(MuseBotHeaderSizes.capabilityBadgeSize)
-                        .background(MuseActionColors.container, CircleShape)
-                        .border(MuseBorderWidth.hairline, colors.background, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(MuseIcons.plus, null, Modifier.size(MuseIconSizes.iconTiny), tint = MuseActionColors.content)
-                }
-            }
-        }
-        Text(stringResource(label), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
     }
 }

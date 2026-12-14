@@ -607,4 +607,19 @@
     <string name="settings_bubble_color_theme">Design übernehmen</string>
     <string name="settings_bubble_color_reset">Standard wiederherstellen</string>
     <string name="settings_group_tools">Werkzeuge und Plugins</string>
+    <string name="settings_pet_restore_art_consequence">Das eigene Bild und seine Bewegungsbilder werden gelöscht.</string>
+    <string name="groupchat_reply_missing">%1$s konnte nicht antworten</string>
+    <string name="groupchat_reply_retry">Antwort erneut versuchen</string>
+    <string name="groupchat_reply_retry_running">Antwort wird erneut versucht</string>
+    <string name="groupchat_reply_retry_failed">Die Antwort konnte weiterhin nicht erstellt werden. Versuche es später erneut.</string>
+    <string name="groupchat_reply_retry_unavailable">Die ursprüngliche Nachricht oder das Mitglied ist nicht verfügbar.</string>
+    <string name="settings_import_rikkahub_history_not_imported">Unterhaltungen wurden nicht importiert. Bewahre die ursprüngliche Sicherung auf.</string>
+    <string name="provider_edit_stream_probe">Streaming-Antwort prüfen</string>
+    <string name="provider_edit_stream_probe_verified">Streaming-Antwort abgeschlossen</string>
+    <string name="provider_edit_stream_probe_unconfirmed">Antworttext empfangen. Der Abschluss konnte nicht bestätigt werden.</string>
+    <string name="provider_edit_stream_probe_failed">Streaming-Prüfung fehlgeschlagen. %1$s</string>
+    <string name="settings_experiments_parallel_tools_choice">Schreibgeschützte Werkzeuge parallel ausführen (können in anderer Reihenfolge fertig werden)</string>
+    <string name="settings_experiments_self_reflection_choice">Komplexe Antworten prüfen (kann länger dauern)</string>
+    <string name="settings_experiments_force_mood_choice">Stimmung auch bei ausgeschalteter Anzeige anfordern (kann mehr Token verbrauchen)</string>
+    <string name="settings_experiments_debug_mode_choice">Mehr Diagnosedaten zu Antworten und Werkzeugaufrufen erfassen</string>
 </resources>

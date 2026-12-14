@@ -13,11 +13,7 @@ interface SessionSummaryDao : SessionSummaryListingDao {
     suspend fun upsert(entity: SessionSummaryEntity)
 
     @Transaction
-    suspend fun saveDraftIfCurrent(
-        draft: SessionSummaryEntity,
-        expectedRevision: Long?,
-        keepSnapshot: Boolean,
-    ): Boolean {
+    suspend fun saveDraftIfCurrent(draft: SessionSummaryEntity, expectedRevision: Long?, keepSnapshot: Boolean): Boolean {
         val current = get(draft.sessionId)
         if (current?.summaryRevision != expectedRevision) return false
         upsert(
@@ -104,8 +100,21 @@ interface SessionSummaryDao : SessionSummaryListingDao {
     suspend fun markBranchChanged(sessionId: String, retainedMessageCount: Int): Int
 
     @Transaction
-    suspend fun markProcessedIfSourceCurrent(sessionId: String, revision: Long, fingerprint: String, now: String): Int {
-        if (get(sessionId)?.sourceFingerprint != fingerprint) return 0
+    suspend fun markProcessedIfSourceCurrent(
+        sessionId: String,
+        revision: Long,
+        fingerprint: String,
+        now: String,
+        expectedAssistantId: String? = null,
+        expectedSpaceId: String? = null,
+    ): Int {
+        val current = get(sessionId) ?: return 0
+        if (current.sourceFingerprint != fingerprint ||
+            expectedAssistantId != null && current.assistantId != expectedAssistantId ||
+            expectedSpaceId != null && current.spaceId != expectedSpaceId
+        ) {
+            return 0
+        }
         return markProcessedIfCurrent(sessionId, revision, now)
     }
 

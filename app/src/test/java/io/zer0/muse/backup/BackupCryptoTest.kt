@@ -12,6 +12,14 @@ import org.junit.Test
 class BackupCryptoTest {
 
     @Test
+    fun boundarySpacesArePartOfThePassword() {
+        val raw = "archive".encodeToByteArray()
+        val encrypted = BackupCrypto.encrypt(raw, " padded ")
+        assertArrayEquals(raw, BackupCrypto.decrypt(encrypted, " padded "))
+        assertThrows(Exception::class.java) { BackupCrypto.decrypt(encrypted, "padded") }
+    }
+
+    @Test
     fun `encrypt then decrypt restores original bytes`() {
         val plaintext = "备份内容 with 中文 and apiKey=sk-secret-test".toByteArray(Charsets.UTF_8)
         val encrypted = BackupCrypto.encrypt(plaintext, "backup-password")

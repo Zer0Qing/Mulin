@@ -26,6 +26,9 @@ class HomeLaunchPreferencesTest {
             val reopened = AppearanceSettingsStore(context)
             assertEquals(HomeLaunchPreferences(HomeLayoutMode.DRAWER, 2), reopened.homeLaunchPreferencesFlow.first())
 
+            store.saveHomeLayoutMode(HomeLayoutMode.MUSE_CLASSIC)
+            assertEquals(HomeLaunchPreferences(HomeLayoutMode.MUSE_CLASSIC, 2), reopened.homeLaunchPreferencesFlow.first())
+
             store.saveHomeLayoutMode(HomeLayoutMode.CLASSIC)
             assertEquals(HomeLaunchPreferences(HomeLayoutMode.CLASSIC, 2), reopened.homeLaunchPreferencesFlow.first())
 

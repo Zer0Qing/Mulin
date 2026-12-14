@@ -27,9 +27,7 @@ import io.zer0.muse.ui.channel.CHANNEL_RECOVERY_SCOPE
 import io.zer0.muse.ui.channel.channelHubMessages
 import io.zer0.muse.ui.channel.channelHubSelection
 import io.zer0.muse.ui.channel.channelManagementScope
-import java.io.File
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
+import io.zer0.muse.ui.channel.withoutWeClawAccount
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +56,9 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [33])
@@ -150,16 +151,22 @@ class ChannelBotBindingFlowTest {
         assertTrue(recordQq(first, "same-message", "same-peer"))
         assertFalse(recordQq(first, "same-message", "same-peer", event = "http-envelope"))
         assertTrue(recordQq(second, "same-message", "same-peer"))
-        assertTrue(ChannelInbox.recordWithJournal(
-            journal,
-            ChannelInbox.Source(
-                "WECLAW", "wechat-peer", wechat.id, "we-message",
-                encryptedReplyContextToken = protectWeClawReplyContextToken("fake-context"),
-                replyRouteId = wechat.replyRouteId,
-                replyPolicyVersion = wechat.replyPolicyVersion,
+        assertTrue(
+            ChannelInbox.recordWithJournal(
+                journal,
+                ChannelInbox.Source(
+                    "WECLAW",
+                    "wechat-peer",
+                    wechat.id,
+                    "we-message",
+                    encryptedReplyContextToken = protectWeClawReplyContextToken("fake-context"),
+                    replyRouteId = wechat.replyRouteId,
+                    replyPolicyVersion = wechat.replyPolicyVersion,
+                ),
+                "wechat inbound",
+                "",
             ),
-            "wechat inbound", "",
-        ))
+        )
         runtime.drainOnePending()
         runtime.drainOnePending()
         now += 3_000L
@@ -343,16 +350,22 @@ class ChannelBotBindingFlowTest {
                 assertEquals(listOf("reply from a", "reply from b"), sender.deliveries.map { it.text })
                 assertTrue(sender.deliveries.all { it.messageId == "same-id" && it.target == "peer" })
 
-                providers = listOf(providerA.copy(models = emptyList()), providerB.copy(
-                    models = providerB.models + Model(id = "model-a", providerId = providerB.id),
-                ))
+                providers = listOf(
+                    providerA.copy(models = emptyList()),
+                    providerB.copy(
+                        models = providerB.models + Model(id = "model-a", providerId = providerB.id),
+                    ),
+                )
                 now += 5_000
                 assertTrue(recordQq(first, "missing-model", "peer"))
                 assertTrue(runtime.drainOnePending())
                 assertEquals(1, upstreamA.requestCount)
                 assertEquals(1, upstreamB.requestCount)
                 assertEquals(2, sender.deliveries.size)
-                assertEquals(ChannelInbox.DispatchState.BLOCKED, journal.snapshot().first { it.sourceEventId == "missing-model" }.dispatchState)
+                assertEquals(
+                    ChannelInbox.DispatchState.BLOCKED,
+                    journal.snapshot().first { it.sourceEventId == "missing-model" }.dispatchState,
+                )
             }
         }
     }
@@ -408,10 +421,14 @@ class ChannelBotBindingFlowTest {
             MockWebServer().use { upstreamB ->
                 val manager = manager()
                 val first = connect(manager, "provider-context", ChannelPlatform.QQ, "bot-a")
-                assertTrue(manager.saveEditedBinding(first.copy(
-                    policyMode = ChannelPolicy.MODE_ALLOWLIST,
-                    policyTargets = listOf("peer", "other"),
-                )).ok)
+                assertTrue(
+                    manager.saveEditedBinding(
+                        first.copy(
+                            policyMode = ChannelPolicy.MODE_ALLOWLIST,
+                            policyTargets = listOf("peer", "other"),
+                        ),
+                    ).ok,
+                )
                 val assigned = manager.channels.value.single()
                 val providerA = fixtureProvider(upstreamA, "a", "model-a")
                 val providerB = fixtureProvider(upstreamB, "b", "model-b")
@@ -424,7 +441,11 @@ class ChannelBotBindingFlowTest {
                 )
                 var memoryEnabled = true
                 val runtime = providerRuntime(manager, providerA, providerB, rag = rag, memoryEnabled = { memoryEnabled })
-                ChannelContactMetaStore.setContextAccess(assigned.replyScope, "peer", ChannelConversationAccess("bot-a", knowledge = true, memory = true))
+                ChannelContactMetaStore.setContextAccess(
+                    assigned.replyScope,
+                    "peer",
+                    ChannelConversationAccess("bot-a", knowledge = true, memory = true),
+                )
                 seedChannelSummary(assigned, "peer", "ALLOWED_MEMORY_MARKER")
                 seedChannelSummary(assigned, "other", "OTHER_PEER_MEMORY_MARKER")
 
@@ -502,15 +523,20 @@ class ChannelBotBindingFlowTest {
     private fun fixtureProvider(server: MockWebServer, label: String, modelId: String): ProviderConfig {
         val providerId = "channel-fixture-$label"
         return ProviderConfig(
-            id = providerId, displayName = label, type = ProviderType.OPENAI,
-            baseUrl = server.url("/v1").toString(), apiKey = "synth-$label",
+            id = providerId,
+            displayName = label,
+            type = ProviderType.OPENAI,
+            baseUrl = server.url("/v1").toString(),
+            apiKey = "synth-$label",
             models = listOf(Model(id = modelId, providerId = providerId)),
         )
     }
 
     private fun fixtureCompletion(text: String): MockResponse = MockResponse()
         .setHeader("Content-Type", "application/json")
-        .setBody("""{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"$text"},"finish_reason":"stop"}]}""")
+        .setBody(
+            """{"id":"fixture","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"$text"},"finish_reason":"stop"}]}""",
+        )
 
     private fun requestModel(request: RecordedRequest): String? =
         AppJson.parseToJsonElement(request.body.clone().readUtf8()).jsonObject["model"]?.jsonPrimitive?.content
@@ -524,10 +550,173 @@ class ChannelBotBindingFlowTest {
         return request.body.readUtf8()
     }
 
+    @Test
+    fun disconnectedAccountDoesNotReserveTheReplacementIdentity() = runBlocking {
+        val manager = manager()
+        val first = connect(manager, "first", ChannelPlatform.QQ, "bot-a")
+        assertTrue(manager.disconnectAccount(first).ok)
+        assertTrue(manager.connectNew(first.copy(id = "second")).ok)
+        val second = manager.channels.value.single { it.id == "second" }
+        assertTrue(manager.setEnabled(second, false).ok)
+        assertTrue(manager.setEnabled(second, true).ok)
+        assertFalse(manager.connectNew(first.copy(id = "third")).ok)
+        assertTrue(manager.channels.value.single { it.id == "first" }.accountDisconnected)
+    }
+
+    @Test
+    fun localSourceFailureDoesNotPauseAutomaticReplies() = runBlocking {
+        val manager = manager()
+        for (platform in listOf(ChannelPlatform.QQ, ChannelPlatform.DINGTALK, ChannelPlatform.WECLAW)) {
+            val cfg = connect(manager, "missing-${platform.name}", platform, "bot-a")
+            val result = manager.sendManualReply(cfg.id, "missing", "manual", expectedReplyRouteId = cfg.replyRouteId)
+            assertFalse(result.ok)
+            assertFalse(ChannelContactMetaStore.isAiPaused(cfg.replyScope, "missing"))
+        }
+        assertTrue(sender.deliveries.isEmpty())
+    }
+
+    @Test
+    fun remotePauseCanBeResumedAfterRestartButLocalTakeoverCannot() = runBlocking {
+        val manager = manager()
+        val cfg = connect(manager, "pause", ChannelPlatform.WECLAW, "bot-a")
+        val runtime = runtime(manager)
+        suspend fun send(text: String) {
+            now += 4_000L
+            val source = ChannelInbox.Source(
+                "WECLAW",
+                "peer",
+                cfg.id,
+                "event-$now",
+                encryptedReplyContextToken = protectWeClawReplyContextToken("context"),
+                replyRouteId = cfg.replyRouteId,
+                replyPolicyVersion = cfg.replyPolicyVersion,
+            )
+            assertTrue(ChannelInbox.recordWithJournal(journal, source, text, ""))
+            now += 3_000L
+            runtime.drainOnePending()
+        }
+        send("/pause")
+        assertTrue(sender.deliveries.single().text.contains("/resume"))
+        ChannelContactMetaStore.resetForTest()
+        ChannelContactMetaStore.attach(context)
+        assertTrue(ChannelContactMetaStore.isAiPaused(cfg.replyScope, "peer"))
+        send("while paused")
+        assertEquals(1, sender.deliveries.size)
+        send("/resume")
+        assertEquals(2, sender.deliveries.size)
+        assertFalse(ChannelContactMetaStore.isAiPaused(cfg.replyScope, "peer"))
+        assertTrue(ChannelContactMetaStore.setAiPaused(cfg.replyScope, "peer", true))
+        send("/resume")
+        assertTrue(ChannelContactMetaStore.isAiPaused(cfg.replyScope, "peer"))
+        assertEquals(2, sender.deliveries.size)
+    }
+
+    @Test
+    fun unreadableSettingsCannotBeOverwrittenAndRefreshCanRecover() = runBlocking {
+        val manager = manager()
+        val original = connect(manager, "protected", ChannelPlatform.QQ, "bot-a")
+        val file = context.filesDir.resolve("channel_configs.json")
+        val good = file.readText()
+        for (damaged in listOf("{", """{"unrelated":true}""", good.replace("fixture:fixture-protected", "fixture:"))) {
+            file.writeText(damaged)
+            manager.refresh()
+            assertTrue(manager.configReadFailed)
+            assertFalse(manager.connectNew(original.copy(id = "another")).ok)
+            assertEquals(damaged, file.readText())
+        }
+        file.writeText(good)
+        manager.refresh()
+        assertEquals(original, manager.channels.value.single())
+        assertTrue(manager.setEnabled(original, false).ok)
+    }
+
+    @Test
+    fun weClawUnbindDoesNotSaveAnEditedOwnerOrLeaveContactPermissions() = runBlocking {
+        val manager = manager()
+        val draft = ChannelConfig(
+            id = "bound",
+            platform = ChannelPlatform.WECLAW,
+            appId = "bot",
+            appSecret = "fixture",
+            assistantId = "bot-a",
+            targetId = "peer",
+            policyMode = ChannelPolicy.MODE_ALLOWLIST,
+            policyTargets = listOf("peer"),
+        )
+        assertTrue(manager.connectNew(draft).ok)
+        val original = manager.channels.value.single()
+        val edited = original.copy(assistantId = "bot-b")
+        assertTrue(manager.saveEditedBinding(original.withoutWeClawAccount()).ok)
+        val disconnected = manager.channels.value.single()
+        assertNotEquals(edited.assistantId, disconnected.assistantId)
+        assertTrue(disconnected.accountDisconnected)
+        assertEquals("", disconnected.targetId)
+        assertTrue(disconnected.policyTargets.isEmpty())
+        assertFalse(manager.saveEditedBinding(edited).ok)
+    }
+
+    @Test
+    fun laterGroupKeywordSurvivesTheGenerationAndSendChecks() = runBlocking {
+        val manager = manager()
+        val cfg = connect(manager, "burst", ChannelPlatform.TELEGRAM, "bot-a")
+        assertTrue(
+            manager.saveEditedBinding(
+                cfg.copy(
+                    groupTriggerMode = ChannelConfig.GROUP_TRIGGER_KEYWORD,
+                    triggerKeywords = listOf("trigger"),
+                ),
+            ).ok,
+        )
+        val current = manager.channels.value.single()
+        for ((index, text) in listOf("before", "trigger").withIndex()) {
+            val source = ChannelInbox.Source(
+                "TELEGRAM",
+                "group:peer",
+                current.id,
+                "event-$index",
+                isGroup = true,
+                replyRouteId = current.replyRouteId,
+                replyPolicyVersion = current.replyPolicyVersion,
+            )
+            assertTrue(ChannelInbox.recordWithJournal(journal, source, text, ""))
+            now += 100L
+        }
+        now += 3_000L
+        runtime(manager).drainOnePending()
+        assertEquals(1, sender.deliveries.size)
+        assertTrue(journal.snapshot().all { it.dispatchState == ChannelInbox.DispatchState.COMPLETED })
+    }
+
+    @Test
+    fun rateLimitCannotScheduleBackoffPastReplyExpiry() = runBlocking {
+        val manager = manager()
+        val cfg = connect(manager, "throttled", ChannelPlatform.TELEGRAM, "bot-a")
+        val source = ChannelInbox.Source(
+            "TELEGRAM",
+            "peer",
+            cfg.id,
+            "event",
+            replyRouteId = cfg.replyRouteId,
+            replyPolicyVersion = cfg.replyPolicyVersion,
+            anchor = ChannelMessageAnchor("message", expiresAtMillis = now + 3_800L),
+        )
+        assertTrue(ChannelInbox.recordWithJournal(journal, source, "hello", ""))
+        now += 3_000L
+        sender.failure = ChannelHttpFailure(429, 0L)
+        runtime(manager).drainOnePending()
+        val blocked = journal.snapshot().single()
+        assertEquals("rate_limit_deadline", blocked.dispatchErrorCode)
+        assertFalse(journal.retryBlocked(blocked.dispatchId))
+    }
 
     private fun manager(): ChannelManager = ChannelManager(
         context,
-        mapOf(ChannelPlatform.QQ to sender, ChannelPlatform.WECLAW to sender),
+        mapOf(
+            ChannelPlatform.QQ to sender,
+            ChannelPlatform.WECLAW to sender,
+            ChannelPlatform.DINGTALK to sender,
+            ChannelPlatform.TELEGRAM to sender,
+        ),
         bindingValidator = { ChannelValidationResult(ok = it.appSecret != "reject") },
         inboxJournal = journal,
         nowMillis = { now },
@@ -535,9 +724,11 @@ class ChannelBotBindingFlowTest {
     )
 
     private suspend fun connect(manager: ChannelManager, id: String, platform: ChannelPlatform, owner: String): ChannelConfig {
-        assertTrue(manager.connectNew(
-            ChannelConfig(id, platform, appId = id, appSecret = "fixture-$id", assistantId = owner),
-        ).ok)
+        assertTrue(
+            manager.connectNew(
+                ChannelConfig(id, platform, appId = id, appSecret = "fixture-$id", assistantId = owner),
+            ).ok,
+        )
         return manager.channels.value.single { it.id == id }
     }
 
@@ -566,8 +757,11 @@ class ChannelBotBindingFlowTest {
         platformTime: Long = now,
     ): Boolean {
         val isoTime = java.time.Instant.ofEpochMilli(platformTime).toString()
-        val fields = if (group) """"group_openid":"$peer","author":{"member_openid":"member"}"""
-            else """"author":{"user_openid":"$peer"}"""
+        val fields = if (group) {
+            """"group_openid":"$peer","author":{"member_openid":"member"}"""
+        } else {
+            """"author":{"user_openid":"$peer"}"""
+        }
         val type = if (group) "GROUP_AT_MESSAGE_CREATE" else "C2C_MESSAGE_CREATE"
         val payload = """{"op":0,"t":"$type","id":"$event","d":{"id":"$id","timestamp":"$isoTime","content":"test message",$fields}}"""
         val inbound = requireNotNull(parseQqInbound(AppJson.parseToJsonElement(payload).jsonObject, config))
@@ -576,10 +770,16 @@ class ChannelBotBindingFlowTest {
 
     private class FixtureSender : ChannelSender {
         data class Delivery(
-            val owner: String, val target: String?, val text: String, val messageId: String?, val sequence: Int?, val contextToken: String?,
+            val owner: String,
+            val target: String?,
+            val text: String,
+            val messageId: String?,
+            val sequence: Int?,
+            val contextToken: String?,
         )
 
         val deliveries = mutableListOf<Delivery>()
+        var failure: Throwable? = null
         var onDelivery: (Delivery) -> Unit = {}
 
         override suspend fun sendText(config: ChannelConfig, text: String, targetOverride: String?): Result<Unit> =
@@ -593,9 +793,11 @@ class ChannelBotBindingFlowTest {
             sourceEventIdOverride: String?,
             sourceEventSequenceOverride: Int?,
         ): Result<Unit> {
-            val delivery = Delivery(config.assistantId, targetOverride, text, sourceEventIdOverride, sourceEventSequenceOverride, contextTokenOverride)
+            val delivery =
+                Delivery(config.assistantId, targetOverride, text, sourceEventIdOverride, sourceEventSequenceOverride, contextTokenOverride)
             deliveries += delivery
             onDelivery(delivery)
+            failure?.let { return Result.failure(it) }
             return Result.success(Unit)
         }
     }

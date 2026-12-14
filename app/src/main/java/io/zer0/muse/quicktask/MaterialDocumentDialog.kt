@@ -1,7 +1,5 @@
 package io.zer0.muse.quicktask
 
-import android.content.Context
-import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,13 +29,12 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.launchSafely
+import io.zer0.muse.util.writeCreatedDocument
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 private val handoffResultName = Regex("""muse-document-[a-f0-9-]{36}\.(md|pdf)""")
@@ -81,17 +78,26 @@ internal fun MaterialDocumentDialog(
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(operation.mime)) { uri ->
         val file = pendingFile()
         prepared = null
-        if (file != null) {
-            if (uri == null) {
-                file.delete()
-            } else {
-                perform {
-                    try {
-                        writeDocument(context, uri, file)
-                        MuseToast.show(savedNotice)
-                    } finally {
-                        file.delete()
+        if (uri == null) {
+            file?.delete()
+        } else {
+            perform {
+                try {
+                    issue = writeCreatedDocument(context, uri, R.string.workspace_export_failed) { sink ->
+                        val operation = currentCoroutineContext()
+                        requireNotNull(file).inputStream().use { stream ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                operation.ensureActive()
+                                val count = stream.read(buffer)
+                                if (count < 0) break
+                                sink.write(buffer, 0, count)
+                            }
+                        }
                     }
+                    if (issue == null) MuseToast.show(savedNotice)
+                } finally {
+                    file?.delete()
                 }
             }
         }
@@ -177,22 +183,6 @@ internal fun MaterialDocumentDialog(
             }
         },
     )
-}
-
-private suspend fun writeDocument(context: Context, uri: Uri, file: File) = withContext(Dispatchers.IO) {
-    val operation = currentCoroutineContext()
-    val output = checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
-    output.use { sink ->
-        file.inputStream().use { stream ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                operation.ensureActive()
-                val count = stream.read(buffer)
-                if (count < 0) break
-                sink.write(buffer, 0, count)
-            }
-        }
-    }
 }
 
 private fun documentError(code: String?): Int = when (code) {

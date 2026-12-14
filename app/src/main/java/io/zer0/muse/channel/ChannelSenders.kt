@@ -109,20 +109,16 @@ private val HTTP: OkHttpClient by lazy {
 private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 
 /** 发送 JSON POST 请求;非 2xx 抛带响应片段的异常(用于 Result 链)。 */
-private fun postJson(
-    url: String,
-    body: String,
-    headers: Map<String, String> = emptyMap(),
-    delivery: Boolean = false,
-): Result<String> = runCatching {
-    val builder = Request.Builder().url(url).post(body.toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
-    headers.forEach { (k, v) -> builder.header(k, v) }
-    HTTP.newCall(builder.build()).execute().use { resp ->
-        val text = resp.body.string()
-        if (!resp.isSuccessful) throw channelHttpFailure(resp, text, includeBody = delivery)
-        text
+private fun postJson(url: String, body: String, headers: Map<String, String> = emptyMap(), delivery: Boolean = false): Result<String> =
+    runCatching {
+        val builder = Request.Builder().url(url).post(body.toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        HTTP.newCall(builder.build()).execute().use { resp ->
+            val text = resp.body.string()
+            if (!resp.isSuccessful) throw channelHttpFailure(resp, text, includeBody = delivery)
+            text
+        }
     }
-}
 
 internal fun RequestBody.forChannelDelivery(delivery: Boolean): RequestBody {
     if (!delivery) return this
@@ -160,7 +156,9 @@ internal class FeishuChannelSender : ChannelSender {
                 }
                 val raw = postJson(
                     "${feishuOpenBase(config)}/open-apis/im/v1/messages?receive_id_type=open_id",
-                    body.toString(), mapOf("Authorization" to "Bearer $token"), delivery = true,
+                    body.toString(),
+                    mapOf("Authorization" to "Bearer $token"),
+                    delivery = true,
                 ).getOrThrow()
                 val code = (channelDeliveryObject(raw)["code"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
                     ?: throw ChannelDeliveryUnconfirmed()
@@ -202,42 +200,42 @@ internal class FeishuChannelSender : ChannelSender {
         contextTokenOverride: String?,
         sourceEventIdOverride: String?,
     ): Result<Unit> = withContext(Dispatchers.IO) {
-            runCatching {
-                val token = tokenFor(config)
-                val target = targetOverride?.takeIf { it.isNotBlank() } ?: config.targetId
-                val destination = target.substringBefore("#topic:")
-                val replyId = sourceEventIdOverride?.takeIf { it.matches(Regex("om_[a-zA-Z0-9_]{1,128}")) }
-                if (destination != target && replyId == null) error("Feishu thread requires an anchored message")
-                val idType = when {
-                    destination.startsWith("oc_") -> "chat_id"
-                    destination.startsWith("ou_") -> "open_id"
-                    destination.startsWith("on_") -> "union_id"
-                    else -> "chat_id"
-                }
-                val body = buildJsonObject {
-                    if (replyId == null) put("receive_id", destination)
-                    if (replyId != null && destination != target) put("reply_in_thread", true)
-                    put("msg_type", "text")
-                    put("content", buildJsonObject { put("text", text) }.toString())
-                }.toString()
-                val path = if (replyId != null) "messages/$replyId/reply" else "messages?receive_id_type=$idType"
-                val response = postJson(
-                    "${feishuOpenBase(config)}/open-apis/im/v1/$path",
-                    body,
-                    mapOf("Authorization" to "Bearer $token"),
-                    delivery = true,
-                ).getOrThrow()
-                val code = (channelDeliveryObject(response)["code"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
-                    ?: throw ChannelDeliveryUnconfirmed()
-                if (code != "0") error("飞书发送失败: code=$code")
-            }.fold(
-                onSuccess = { Result.success(Unit) },
-                onFailure = { e ->
-                    Logger.w(TAG, "飞书发送失败: ${e.message}")
-                    Result.failure(e)
-                },
-            )
-        }
+        runCatching {
+            val token = tokenFor(config)
+            val target = targetOverride?.takeIf { it.isNotBlank() } ?: config.targetId
+            val destination = target.substringBefore("#topic:")
+            val replyId = sourceEventIdOverride?.takeIf { it.matches(Regex("om_[a-zA-Z0-9_]{1,128}")) }
+            if (destination != target && replyId == null) error("Feishu thread requires an anchored message")
+            val idType = when {
+                destination.startsWith("oc_") -> "chat_id"
+                destination.startsWith("ou_") -> "open_id"
+                destination.startsWith("on_") -> "union_id"
+                else -> "chat_id"
+            }
+            val body = buildJsonObject {
+                if (replyId == null) put("receive_id", destination)
+                if (replyId != null && destination != target) put("reply_in_thread", true)
+                put("msg_type", "text")
+                put("content", buildJsonObject { put("text", text) }.toString())
+            }.toString()
+            val path = if (replyId != null) "messages/$replyId/reply" else "messages?receive_id_type=$idType"
+            val response = postJson(
+                "${feishuOpenBase(config)}/open-apis/im/v1/$path",
+                body,
+                mapOf("Authorization" to "Bearer $token"),
+                delivery = true,
+            ).getOrThrow()
+            val code = (channelDeliveryObject(response)["code"] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+                ?: throw ChannelDeliveryUnconfirmed()
+            if (code != "0") error("飞书发送失败: code=$code")
+        }.fold(
+            onSuccess = { Result.success(Unit) },
+            onFailure = { e ->
+                Logger.w(TAG, "飞书发送失败: ${e.message}")
+                Result.failure(e)
+            },
+        )
+    }
 
     /** v2.0.1: 飞书开放平台域名 — 中国版 / 国际版 Lark 二选一。 */
     private fun feishuOpenBase(config: ChannelConfig): String =

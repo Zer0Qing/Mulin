@@ -33,15 +33,15 @@ import io.zer0.muse.data.media.MediaGenDao
 import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class MediaStudioImagePreviewDeviceTest {

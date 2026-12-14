@@ -16,6 +16,7 @@ import kotlinx.serialization.json.Json
  * 模型据此形成错误的能力认知。规则只在这里写一次，三处都调它。
  */
 object ToolSchemaRules {
+    internal const val UNRESOLVED_SKILL_PREFIX = "unresolved:"
 
     /** 筛选条件：来自当前助手的工具/技能/MCP 绑定与用户的工具审批策略。 */
     data class Criteria(
@@ -23,6 +24,7 @@ object ToolSchemaRules {
         val mcpServerIds: Set<String> = emptySet(),
         val configuredSkillIds: Set<String> = emptySet(),
         val deniedToolNames: Set<String> = emptySet(),
+        val allowsAppUiVisibility: Boolean = false,
     )
 
     /**
@@ -35,7 +37,9 @@ object ToolSchemaRules {
      * - 未绑定任何 MCP 服务时，`mcp_<server>__<tool>` 一律不下发。
      */
     fun localSelected(name: String, criteria: Criteria): Boolean {
-        if (name in criteria.deniedToolNames) return false
+        if (name == "list_stickers" || name == "send_sticker") return false
+        if (ToolConfigStore.UNREADABLE in criteria.deniedToolNames || name in criteria.deniedToolNames) return false
+        if (name == AppUiVisibilityTool.NAME) return criteria.allowsAppUiVisibility
         val selectedByTool =
             criteria.configuredToolIds.isEmpty() || name in criteria.configuredToolIds ||
                 name == FindToolsTool.TOOL_NAME
@@ -53,7 +57,9 @@ object ToolSchemaRules {
      * 否则可用技能版以任意 agent 身份向任意群聊发言，绕过身份绑定防护。
      */
     fun skillSelected(id: String, localToolNames: Set<String>, criteria: Criteria): Boolean {
-        if (id in localToolNames || id.startsWith("channel_")) return false
+        if (ToolConfigStore.UNREADABLE in criteria.deniedToolNames) return false
+        if (id.startsWith(UNRESOLVED_SKILL_PREFIX) || id in localToolNames || id.startsWith("channel_") || id in criteria.deniedToolNames) return false
+        if (id == "list_stickers" || id == "send_sticker") return false
         return criteria.configuredSkillIds.isEmpty() || id in criteria.configuredSkillIds
     }
 

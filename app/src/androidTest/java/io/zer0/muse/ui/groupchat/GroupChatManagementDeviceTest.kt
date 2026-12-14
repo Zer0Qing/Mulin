@@ -6,11 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -28,9 +30,6 @@ import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupArchiveResult
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -42,6 +41,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.androidx.compose.koinViewModel
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatManagementDeviceTest {
@@ -64,7 +66,11 @@ class GroupChatManagementDeviceTest {
                 val vm: GroupChatViewModel = koinViewModel()
                 MuseTheme {
                     if (showing) {
-                        CreateGroupChatDialog(members, emptyList(), onDismiss = { showing = false }) { name, selected, team, mode, length, id ->
+                        CreateGroupChatDialog(
+                            members,
+                            emptyList(),
+                            onDismiss = { showing = false },
+                        ) { name, selected, team, mode, length, id ->
                             attemptedId.set(id)
                             releaseWrite.await()
                             val result = vm.createChat(name, selected, team, mode, length, id)
@@ -74,15 +80,25 @@ class GroupChatManagementDeviceTest {
                     }
                 }
             }
-            compose.onNode(hasSetTextAction()).performTextReplacement("Project review")
+            val create = compose.onNodeWithText(label(R.string.groupchat_create_btn))
+            val field = compose.onNode(hasSetTextAction())
+            create.assertIsNotEnabled()
+            compose.onNodeWithText(label(R.string.groupchat_name_required)).assertExists()
+            compose.onNodeWithText(label(R.string.groupchat_member_required)).assertExists()
+            compose.onNodeWithText("Lena").performClick()
+            field.performTextReplacement("   ")
+            create.assertIsNotEnabled()
+            field.performTextReplacement("Project review")
+            create.assertIsEnabled()
+
             compose.onNodeWithText(label(R.string.groupchat_template_debate)).performClick()
             compose.onNode(hasSetTextAction() and hasText("Project review")).assertIsDisplayed()
-            compose.onNodeWithText("Lena").performClick()
-            compose.onNodeWithText(label(R.string.groupchat_create_btn)).performClick()
+            create.assertIsNotEnabled()
             waitForText(label(R.string.groupchat_need_two_speakers))
             assertNull(attemptedId.get())
 
             compose.onNodeWithText("Sam").performClick()
+            create.assertIsEnabled()
             assertTrue(ProcessWriteGate.begin())
             try {
                 compose.onNodeWithText(label(R.string.groupchat_create_btn)).performClick()
@@ -103,9 +119,12 @@ class GroupChatManagementDeviceTest {
             assertEquals("debate", group.discussionMode)
             assertEquals("standard", group.replyLengthMode)
             assertEquals(members.map { it.id }, repository.parseMemberIds(group))
-            assertEquals(id, runBlocking {
-                repository.createChat("Retried", members.map { it.id }, discussionMode = "debate", creationId = id)
-            })
+            assertEquals(
+                id,
+                runBlocking {
+                    repository.createChat("Retried", members.map { it.id }, discussionMode = "debate", creationId = id)
+                },
+            )
             assertEquals(group.name, runBlocking { repository.getChat(id)?.name })
         } finally {
             releaseWrite.complete(Unit)
@@ -124,10 +143,15 @@ class GroupChatManagementDeviceTest {
             roster.forEach { assistantRepository.upsert(it) }
             assertFalse(repository.updateChat(id, observerIds = memberIds))
             assertEquals("host", repository.getChat(id)?.discussionMode)
-            assertTrue(repository.updateChat(
-                id, memberIds = listOf(memberIds[1], third.id), discussionMode = "round_robin",
-                hostId = "", observerIds = listOf(memberIds.first(), third.id),
-            ))
+            assertTrue(
+                repository.updateChat(
+                    id,
+                    memberIds = listOf(memberIds[1], third.id),
+                    discussionMode = "round_robin",
+                    hostId = "",
+                    observerIds = listOf(memberIds.first(), third.id),
+                ),
+            )
             val edited = requireNotNull(repository.getChat(id))
             assertNull(edited.hostId)
             assertEquals(listOf(third.id), repository.parseObserverIds(edited))
@@ -135,10 +159,16 @@ class GroupChatManagementDeviceTest {
             assistantRepository.upsert(members[1].copy(enabled = false))
             assertTrue(repository.updateChat(id, name = "Renamed unavailable roster"))
             assertFalse(repository.updateChat(id, observerIds = listOf(memberIds[1], third.id)))
-            assertNull(repository.sendMessage(
-                chatId = id, senderType = "assistant", senderId = memberIds[1], senderName = members[1].name,
-                body = "Finished after permission changed", expectedPublicSpeakerId = memberIds[1],
-            ))
+            assertNull(
+                repository.sendMessage(
+                    chatId = id,
+                    senderType = "assistant",
+                    senderId = memberIds[1],
+                    senderName = members[1].name,
+                    body = "Finished after permission changed",
+                    expectedPublicSpeakerId = memberIds[1],
+                ),
+            )
             val retained = requireNotNull(repository.getChat(id))
             assertEquals("Renamed unavailable roster", retained.name)
             assertEquals(listOf(third.id), repository.parseObserverIds(retained))
@@ -170,7 +200,7 @@ class GroupChatManagementDeviceTest {
             compose.onNodeWithText(label(R.string.groupchat_edit_members)).performClick()
             waitForText(label(R.string.groupchat_edit_title))
             val unavailableLabel = context.getString(R.string.groupchat_member_unavailable_name, unavailable.name)
-            compose.onNodeWithText(unavailableLabel).performScrollTo().assertIsSelected()
+            compose.onNodeWithText(unavailableLabel).performScrollTo().assertIsOn()
             compose.onNodeWithText(label(R.string.groupchat_mode_host)).performScrollTo().performClick()
             compose.onNodeWithText(label(R.string.groupchat_need_two_speakers)).assertExists()
             compose.onNodeWithText(label(R.string.common_save)).performClick()
@@ -197,6 +227,33 @@ class GroupChatManagementDeviceTest {
                 members.forEach { assistantRepository.delete(it.id) }
             }
         }
+    }
+
+    @Test
+    fun twoMissingMembersCanBeIdentifiedAndRemovedIndependently() {
+        val missing = listOf("missing-one", "missing-two")
+        val remaining = AtomicReference<List<String>>()
+        compose.setContent {
+            MuseTheme {
+                EditGroupChatDialog(
+                    dialogKey = "fixture",
+                    initialName = "Fixture",
+                    assistants = members,
+                    initialMemberIds = members.map { it.id } + missing,
+                    onDismiss = {},
+                    onConfirm = { _, ids, _, _, _, _, _ ->
+                        remaining.set(ids)
+                        true
+                    },
+                )
+            }
+        }
+        fun missingLabel(id: String) = context.getString(R.string.groupchat_missing_member_id, id)
+        compose.onNodeWithText(missingLabel(missing.last())).performScrollTo().performClick()
+        compose.onNodeWithText(missingLabel(missing.first())).assertIsOn()
+        compose.onNodeWithText(label(R.string.common_save)).performClick()
+        compose.waitUntil(8_000) { remaining.get() != null }
+        assertEquals(members.map { it.id } + missing.first(), remaining.get())
     }
 
     @Test
@@ -270,7 +327,7 @@ class GroupChatManagementDeviceTest {
             compose.onNodeWithText(label(R.string.groupchat_edit_members)).performClick()
             val editTitle = label(R.string.groupchat_edit_title)
             waitForText(editTitle)
-            compose.onNodeWithText(missing).assertIsSelected()
+            compose.onNodeWithText(missing).assertIsOn()
             compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("Renamed roster")
             compose.onNodeWithText(label(R.string.common_save)).performClick()
             compose.waitUntil(8_000) { compose.onAllNodes(hasText(editTitle)).fetchSemanticsNodes().isEmpty() }

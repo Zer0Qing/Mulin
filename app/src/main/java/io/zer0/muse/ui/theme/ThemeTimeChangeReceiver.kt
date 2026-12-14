@@ -14,6 +14,9 @@ class ThemeTimeChangeReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> ThemeReconcileReason.PACKAGE_REPLACED
             else -> return
         }
+        if (intent.action == Intent.ACTION_TIME_CHANGED || intent.action == Intent.ACTION_TIMEZONE_CHANGED) {
+            io.zer0.muse.schedule.ScheduleClockWorker.enqueue(context)
+        }
         ThemeReconcileWorker.enqueue(context, reason)
     }
 

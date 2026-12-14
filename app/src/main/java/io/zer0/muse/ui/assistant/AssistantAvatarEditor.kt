@@ -2,14 +2,13 @@ package io.zer0.muse.ui.assistant
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -38,12 +38,15 @@ import io.zer0.muse.data.assistant.AvatarDraft
 import io.zer0.muse.data.assistant.AvatarPreparation
 import io.zer0.muse.data.assistant.AvatarStorage
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.media.assistantAvatarImageRequest
+import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseAvatarSize
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -184,11 +187,9 @@ internal class AssistantAvatarEditorState : ViewModel() {
         if (!saving) preview?.draft?.let { AvatarStorage.removeFile(it.file) }
     }
 
-    private fun selection(assistant: AssistantEntity) =
-        AvatarSelection(assistant.id, assistant.avatarImageUrl, ProcessWriteGate.generation)
+    private fun selection(assistant: AssistantEntity) = AvatarSelection(assistant.id, assistant.avatarImageUrl, ProcessWriteGate.generation)
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AssistantAvatarCard(
     assistant: AssistantEntity,
@@ -199,47 +200,30 @@ internal fun AssistantAvatarCard(
     val image = assistant.avatarImageUrl.isNotBlank()
     CardGroup(modifier = modifier) {
         item(
+            onClick = onPick.takeUnless { state.busy },
+            leadingContent = { AssistantAvatar(assistant, avatarSize = MuseAvatarSize.botDetail) },
             headlineContent = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
-                    AssistantAvatar(assistant, avatarSize = MuseAvatarSize.detail)
-                    Column {
-                        Text(stringResource(R.string.assistant_detail_avatar))
-                        val mode = when {
-                            image -> R.string.assistant_detail_avatar_image_set
-                            assistant.avatarEmoji.isNotBlank() -> R.string.assistant_detail_avatar_emoji
-                            else -> R.string.assistant_detail_avatar_initial
-                        }
-                        Text(stringResource(mode), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                Text(stringResource(if (image) R.string.assistant_avatar_replace else R.string.assistant_avatar_choose))
+            },
+            supportingContent = {
+                val error = state.error
+                if (error != null) {
+                    Text(avatarErrorText(error), color = MaterialTheme.colorScheme.error)
+                } else if (state.busy) {
+                    Text(stringResource(R.string.assistant_detail_loading))
                 }
             },
+            trailingContent = { ChevronRight() },
         )
-        item(
-            headlineContent = {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                    MuseCapsuleButton(
-                        text = stringResource(if (image) R.string.assistant_avatar_replace else R.string.assistant_avatar_choose),
-                        onClick = onPick,
-                        enabled = !state.busy,
-                        loading = state.preparing,
-                        variant = IosCapsuleButtonVariant.Secondary,
-                        fillWidth = false,
-                    )
-                    if (image) {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.assistant_avatar_remove),
-                            onClick = { state.askRemove(assistant) },
-                            enabled = !state.busy,
-                            variant = IosCapsuleButtonVariant.Text,
-                            fillWidth = false,
-                        )
-                    }
-                }
-            },
-            supportingContent = state.error?.let { resource ->
-                { Text(avatarErrorText(resource), color = MaterialTheme.colorScheme.error) }
-            },
-        )
+        if (image) {
+            item(
+                onClick = if (state.busy) null else { { state.askRemove(assistant) } },
+                leadingContent = {
+                    Icon(MuseIcons.trash, null, Modifier.size(MuseIconSizes.iconMedium), tint = MaterialTheme.colorScheme.error)
+                },
+                headlineContent = { Text(stringResource(R.string.assistant_avatar_remove), color = MaterialTheme.colorScheme.error) },
+            )
+        }
     }
 }
 
@@ -254,6 +238,12 @@ internal fun AssistantAvatarDialogs(state: AssistantAvatarEditorState) {
         val request = remember(file, pixels) { assistantAvatarImageRequest(context, file.absolutePath, pixels) }
         var loaded by remember(file) { mutableStateOf(false) }
         var failed by remember(file) { mutableStateOf(false) }
+        val targetAlpha = if (loaded) 1f else 0f
+        val reveal = if (MuseMotion.isReducedMotion()) null else animateFloatAsState(
+            targetAlpha,
+            MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS),
+            label = "assistant-avatar-preview",
+        )
         MuseDialog(
             title = stringResource(R.string.assistant_avatar_preview),
             onDismissRequest = { state.dismiss() },
@@ -265,7 +255,8 @@ internal fun AssistantAvatarDialogs(state: AssistantAvatarEditorState) {
                     AsyncImage(
                         model = request,
                         contentDescription = stringResource(R.string.assistant_avatar_preview),
-                        modifier = Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+                            .graphicsLayer { alpha = reveal?.value ?: targetAlpha },
                         contentScale = ContentScale.Crop,
                         onSuccess = {
                             failed = false

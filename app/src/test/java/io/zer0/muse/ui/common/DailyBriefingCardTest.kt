@@ -61,8 +61,7 @@ class DailyBriefingCardTest {
     fun standardKeepsFullSummaryInLightTheme() = verifyFullSummary(compact = false, dark = false, fontScale = 1f)
 
     @Test
-    fun compactKeepsFullSummaryOnNarrowDarkLayoutWithLargeText() =
-        verifyFullSummary(compact = true, dark = true, fontScale = 1.45f)
+    fun compactKeepsFullSummaryOnNarrowDarkLayoutWithLargeText() = verifyFullSummary(compact = true, dark = true, fontScale = 1.45f)
 
     private fun verifyFullSummary(compact: Boolean, dark: Boolean, fontScale: Float) {
         val summary = "Finished the prototype review and wrote down the remaining accessibility checks.\n\n" +

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_access_conversation_menu">Меню беседы</string>
+    <string name="mp_access_pick_failed">Не удалось открыть выбор фото. Повторите попытку позже.</string>
+    <string name="mp_access_pick_limit">Оставлены первые %1$d изображений.</string>
+</resources>

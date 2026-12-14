@@ -11,9 +11,11 @@ import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolCallSanitizer
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.R
+import io.zer0.muse.chat.PendingToolCallStore
+import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.chat.ConversationTree
-import io.zer0.muse.R
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.ui.chat.ChatErrorType
@@ -24,12 +26,16 @@ import io.zer0.muse.ui.chat.InMemoryChatStateAccessor
 import io.zer0.muse.ui.taskcard.TaskStepStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.uuid.Uuid
@@ -41,6 +47,10 @@ import kotlin.uuid.Uuid
  * 通过 mock ToolRegistry + fake ToolLoopHost 注入,不依赖 ChatViewModel。
  */
 class ToolOrchestratorRunLoopTest {
+    @get:Rule val files = TemporaryFolder()
+    private val checkpointField = PendingToolCallStore::class.java.getDeclaredField("fileRef").apply { isAccessible = true }
+    private var priorCheckpoint: File? = null
+    private lateinit var priorCipher: SecureKeyCipher
 
     private lateinit var registry: ToolRegistry
     private lateinit var skillRepository: SkillRepository
@@ -61,6 +71,15 @@ class ToolOrchestratorRunLoopTest {
         assistantRepository = mockk(relaxed = true)
         sessionRepository = mockk(relaxed = true)
         context = mockk(relaxed = true)
+        priorCheckpoint = checkpointField.get(PendingToolCallStore) as? File
+        priorCipher = PendingToolCallStore.persistenceCipher
+        every { context.applicationContext } returns context
+        every { context.filesDir } returns files.root
+        PendingToolCallStore.persistenceCipher = mockk {
+            coEvery { encrypt(any()) } answers { firstArg<String>() }
+            coEvery { decryptOrNull(any()) } answers { firstArg<String>() }
+        }
+        PendingToolCallStore.init(context)
         every { context.getString(R.string.tool_budget_round_limit, any()) } returns "Reached the tool round limit."
         every { context.getString(R.string.tool_budget_call_limit) } returns "Reached the tool call limit for this reply."
         every { context.getString(R.string.tool_budget_call_skipped, any()) } returns "Tool skipped after reaching the call limit."
@@ -81,6 +100,12 @@ class ToolOrchestratorRunLoopTest {
         every {
             coordinator.markTaskStepRunningIfNotPaused(any(), any(), any(), any())
         } returns true
+    }
+
+    @After
+    fun restoreCheckpointStore() {
+        PendingToolCallStore.persistenceCipher = priorCipher
+        checkpointField.set(PendingToolCallStore, priorCheckpoint)
     }
 
     private fun orchestrator(
@@ -202,6 +227,7 @@ class ToolOrchestratorRunLoopTest {
         assertEquals(1, result.totalToolCallCount)
         assertEquals(1, history.count { it.role == MessageRole.TOOL })
         assertTrue(history.any { it.role == MessageRole.TOOL && it.content == "3" })
+        coVerify(exactly = 1) { skillExecutor.clearSearchTurn(match { it.startsWith("session-1/") }) }
     }
 
     @Test
@@ -235,12 +261,8 @@ class ToolOrchestratorRunLoopTest {
                 return finalRound().copy(assistantMessage = answer)
             }
 
-            override suspend fun requestToolApproval(
-                toolName: String,
-                toolCallId: String,
-                argsPreview: String,
-                args: Map<String, Any?>,
-            ) = ToolApprovalState.Approved()
+            override suspend fun requestToolApproval(toolName: String, toolCallId: String, argsPreview: String, args: Map<String, Any?>) =
+                ToolApprovalState.Approved()
 
             override fun onToolLoopError(type: ChatErrorType, message: String, recoverable: Boolean) = Unit
         }
@@ -385,9 +407,18 @@ class ToolOrchestratorRunLoopTest {
             listOf(toolRound(failedCalls + mcpCall)),
         )
         for ((index, rounds) in requests.withIndex()) {
+            val sessionId = "script-mcp-session-$index"
+            every { accessor.snapshot.currentSessionId } returns sessionId
             val host = FakeToolLoopHost(ArrayDeque(rounds + finalRound()))
             val history = mutableListOf<UIMessage>()
-            val result = orchestrator().runLoop(params().copy(turnId = "script-mcp-$index"), history, host, accessor, coordinator)
+            // The serial and batched cases are independent chats and can reuse synthetic provider call IDs.
+            val result = orchestrator().runLoop(
+                params().copy(sessionId = sessionId, turnId = "script-mcp-$index"),
+                history,
+                host,
+                accessor,
+                coordinator,
+            )
 
             assertTrue(result.success)
             assertEquals(ToolLoopTerminationReason.COMPLETED, result.terminationReason)

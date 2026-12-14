@@ -35,25 +35,24 @@ class FolderRepository(
     suspend fun getById(id: String): FolderEntity? = folderDao.getById(id)
 
     /** 新建文件夹,返回 id；[parentId] 非空时必须指向已存在的文件夹。 */
-    suspend fun createFolder(name: String, sortIndex: Int = 0, parentId: String? = null): String =
-        database.withTransaction {
-            require(parentId == null || folderDao.getById(parentId) != null) { "Parent folder no longer exists" }
-            val id = Uuid.random().toString()
-            val now = System.currentTimeMillis()
-            val inserted = folderDao.insert(
-                FolderEntity(
-                    id = id,
-                    name = name.ifBlank { context.getString(R.string.folder_repo_default_name) },
-                    sortIndex = sortIndex,
-                    createdAt = now,
-                    updatedAt = now,
-                    expanded = true,
-                    parentId = parentId,
-                ),
-            )
-            check(inserted != -1L) { "Folder was not created" }
-            id
-        }
+    suspend fun createFolder(name: String, sortIndex: Int = 0, parentId: String? = null): String = database.withTransaction {
+        require(parentId == null || folderDao.getById(parentId) != null) { "Parent folder no longer exists" }
+        val id = Uuid.random().toString()
+        val now = System.currentTimeMillis()
+        val inserted = folderDao.insert(
+            FolderEntity(
+                id = id,
+                name = name.ifBlank { context.getString(R.string.folder_repo_default_name) },
+                sortIndex = sortIndex,
+                createdAt = now,
+                updatedAt = now,
+                expanded = true,
+                parentId = parentId,
+            ),
+        )
+        check(inserted != -1L) { "Folder was not created" }
+        id
+    }
 
     /** 重命名文件夹。 */
     suspend fun renameFolder(id: String, name: String) {

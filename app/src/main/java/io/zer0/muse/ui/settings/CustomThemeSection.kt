@@ -5,7 +5,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,18 +16,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +56,7 @@ import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSlider
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
@@ -60,26 +64,21 @@ import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.theme.CustomTheme
 import io.zer0.muse.ui.theme.CustomThemeFile
-import io.zer0.muse.ui.theme.MuseListItemSizes
-import io.zer0.muse.ui.theme.forMuseAppearance
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.forMuseAppearance
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.util.launchSafely
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 @Composable
-internal fun CustomThemeSection(
-    appearance: AppearanceSettingsStore,
-    selectedThemeId: String,
-    isDark: Boolean,
-    highContrast: Boolean,
-) {
+internal fun CustomThemeSection(appearance: AppearanceSettingsStore, selectedThemeId: String, isDark: Boolean, highContrast: Boolean) {
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -447,6 +446,7 @@ private fun CustomThemeEditDialog(
     var primaryInput by rememberSaveable(initialTheme.id) { mutableStateOf<String?>(null) }
     var secondaryInput by rememberSaveable(initialTheme.id) { mutableStateOf<String?>(null) }
     var tertiaryInput by rememberSaveable(initialTheme.id) { mutableStateOf<String?>(null) }
+    var presetRevision by rememberSaveable(initialTheme.id) { mutableIntStateOf(0) }
     val nameTooLong = currentTheme.name.trim().length > CustomThemeFile.MAX_NAME_LENGTH
     val invalidColor = listOfNotNull(primaryInput, secondaryInput, tertiaryInput).any { parseHslCode(it) == null }
     val scheme = remember(currentTheme, isDark) { currentTheme.generateColorScheme(isDark) }
@@ -497,6 +497,7 @@ private fun CustomThemeEditDialog(
                                 primaryInput = null
                                 secondaryInput = null
                                 tertiaryInput = null
+                                presetRevision++
                                 currentTheme = currentTheme.copy(
                                     primaryColorArgb = preset.primary.toLong() and 0xFFFFFFFFL,
                                     secondaryColorArgb = preset.secondary.toLong() and 0xFFFFFFFFL,
@@ -507,37 +508,40 @@ private fun CustomThemeEditDialog(
                     }
                 }
 
-                ThemeColorEditor(
-                    label = stringResource(R.string.settings_theme_custom_primary_color),
-                    color = Color(currentTheme.primaryColorArgb.toInt()),
-                    input = primaryInput,
-                    onInputChange = { primaryInput = it },
-                    onColorChange = { currentTheme = currentTheme.copy(primaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL) },
-                )
-                ThemeColorEditor(
-                    label = stringResource(R.string.settings_theme_custom_secondary_color),
-                    color = currentTheme.secondaryColorArgb?.let { Color(it.toInt()) } ?: scheme.secondary,
-                    input = secondaryInput,
-                    onInputChange = { secondaryInput = it },
-                    onColorChange = { currentTheme = currentTheme.copy(secondaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL) },
-                    automatic = currentTheme.secondaryColorArgb == null,
-                    useAutomatic = {
-                        secondaryInput = null
-                        currentTheme = currentTheme.copy(secondaryColorArgb = null)
-                    },
-                )
-                ThemeColorEditor(
-                    label = stringResource(R.string.settings_theme_custom_tertiary_color),
-                    color = currentTheme.tertiaryColorArgb?.let { Color(it.toInt()) } ?: scheme.tertiary,
-                    input = tertiaryInput,
-                    onInputChange = { tertiaryInput = it },
-                    onColorChange = { currentTheme = currentTheme.copy(tertiaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL) },
-                    automatic = currentTheme.tertiaryColorArgb == null,
-                    useAutomatic = {
-                        tertiaryInput = null
-                        currentTheme = currentTheme.copy(tertiaryColorArgb = null)
-                    },
-                )
+                // Presets replace every slot even when a slot's new color quantizes to its previous value.
+                key(presetRevision) {
+                    ThemeColorEditor(
+                        label = stringResource(R.string.settings_theme_custom_primary_color),
+                        color = Color(currentTheme.primaryColorArgb.toInt()),
+                        input = primaryInput,
+                        onInputChange = { primaryInput = it },
+                        onColorChange = { currentTheme = currentTheme.copy(primaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL) },
+                    )
+                    ThemeColorEditor(
+                        label = stringResource(R.string.settings_theme_custom_secondary_color),
+                        color = currentTheme.secondaryColorArgb?.let { Color(it.toInt()) } ?: scheme.secondary,
+                        input = secondaryInput,
+                        onInputChange = { secondaryInput = it },
+                        onColorChange = { currentTheme = currentTheme.copy(secondaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL) },
+                        automatic = currentTheme.secondaryColorArgb == null,
+                        useAutomatic = {
+                            secondaryInput = null
+                            currentTheme = currentTheme.copy(secondaryColorArgb = null)
+                        },
+                    )
+                    ThemeColorEditor(
+                        label = stringResource(R.string.settings_theme_custom_tertiary_color),
+                        color = currentTheme.tertiaryColorArgb?.let { Color(it.toInt()) } ?: scheme.tertiary,
+                        input = tertiaryInput,
+                        onInputChange = { tertiaryInput = it },
+                        onColorChange = { currentTheme = currentTheme.copy(tertiaryColorArgb = it.toArgb().toLong() and 0xFFFFFFFFL) },
+                        automatic = currentTheme.tertiaryColorArgb == null,
+                        useAutomatic = {
+                            tertiaryInput = null
+                            currentTheme = currentTheme.copy(tertiaryColorArgb = null)
+                        },
+                    )
+                }
             }
         },
         confirmText = stringResource(R.string.common_save),
@@ -546,6 +550,28 @@ private fun CustomThemeEditDialog(
         onDismiss = onDismiss,
     )
 }
+
+internal data class ThemePickerHsl(val hue: Float, val saturation: Float, val lightness: Float) {
+    fun toArgb(): Int = ColorUtils.HSLToColor(floatArrayOf(hue, saturation, lightness))
+
+    fun retainedFor(argb: Int): ThemePickerHsl? = takeIf { toArgb() == argb }
+
+    companion object {
+        fun fromArgb(argb: Int): ThemePickerHsl {
+            val channels = FloatArray(3)
+            ColorUtils.colorToHSL(argb, channels)
+            return ThemePickerHsl(channels[0], channels[1], channels[2])
+        }
+
+        fun fromInput(input: String): ThemePickerHsl? =
+            parseHslCode(input)?.let { (hue, saturation, lightness) -> ThemePickerHsl(hue, saturation, lightness) }
+    }
+}
+
+internal val ThemePickerHslSaver = listSaver<ThemePickerHsl?, Float>(
+    save = { draft -> draft?.let { listOf(it.hue, it.saturation, it.lightness) }.orEmpty() },
+    restore = { channels -> channels.takeIf { it.size == 3 }?.let { ThemePickerHsl(it[0], it[1], it[2]) } },
+)
 
 @Composable
 internal fun ThemeColorEditor(
@@ -558,13 +584,29 @@ internal fun ThemeColorEditor(
     useAutomatic: (() -> Unit)? = null,
     automaticLabel: String = stringResource(R.string.settings_theme_custom_color_automatic),
     resetLabel: String = stringResource(R.string.settings_theme_custom_color_reset),
+    stackSliderLabels: Boolean = false,
 ) {
-    val hsl = remember(color) { FloatArray(3).also { ColorUtils.colorToHSL(color.toArgb(), it) } }
+    var draftHsl by rememberSaveable(stateSaver = ThemePickerHslSaver) { mutableStateOf<ThemePickerHsl?>(null) }
+    val argb = color.toArgb()
+    val currentDraft = draftHsl
+    val retained = remember(currentDraft, argb) { currentDraft?.retainedFor(argb) }
+    val colorHsl = remember(argb) { ThemePickerHsl.fromArgb(argb) }
+    val hsl = retained ?: colorHsl
     val invalid = input != null && parseHslCode(input) == null
 
-    fun updateColor(hue: Float, saturation: Float, lightness: Float) {
+    // Only keep local channels while the parent reflects the color emitted by this slot.
+    if (currentDraft != retained) {
+        SideEffect { if (draftHsl == currentDraft) draftHsl = null }
+    }
+
+    fun publishHsl(next: ThemePickerHsl) {
+        draftHsl = next
+        onColorChange(Color(next.toArgb()))
+    }
+
+    fun moveSlider(change: ThemePickerHsl.() -> ThemePickerHsl) {
         onInputChange(null)
-        onColorChange(Color(ColorUtils.HSLToColor(floatArrayOf(hue, saturation, lightness))))
+        publishHsl((draftHsl ?: colorHsl).change())
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
@@ -579,7 +621,10 @@ internal fun ThemeColorEditor(
             } else {
                 MuseTextAction(
                     text = resetLabel,
-                    onClick = useAutomatic,
+                    onClick = {
+                        draftHsl = null
+                        useAutomatic()
+                    },
                 )
             }
         }
@@ -590,16 +635,22 @@ internal fun ThemeColorEditor(
         ) {
             Canvas(Modifier.size(MuseIconSizes.iconLarge).clip(CircleShape)) { drawCircle(color = color) }
             Column(modifier = Modifier.weight(1f)) {
-                ThemeColorSlider(R.string.settings_theme_custom_color_h, hsl[0], 0f..360f) { updateColor(it, hsl[1], hsl[2]) }
-                ThemeColorSlider(R.string.settings_theme_custom_color_s, hsl[1], 0f..1f) { updateColor(hsl[0], it, hsl[2]) }
-                ThemeColorSlider(R.string.settings_theme_custom_color_l, hsl[2], 0f..1f) { updateColor(hsl[0], hsl[1], it) }
+                ThemeColorSlider(R.string.settings_theme_custom_color_h, hsl.hue, 0f..360f, stackSliderLabels) { value ->
+                    moveSlider { copy(hue = value) }
+                }
+                ThemeColorSlider(R.string.settings_theme_custom_color_s, hsl.saturation, 0f..1f, stackSliderLabels) { value ->
+                    moveSlider { copy(saturation = value) }
+                }
+                ThemeColorSlider(R.string.settings_theme_custom_color_l, hsl.lightness, 0f..1f, stackSliderLabels) { value ->
+                    moveSlider { copy(lightness = value) }
+                }
             }
         }
         MuseTextField(
-            value = input ?: formatHslCode(hsl[0], hsl[1], hsl[2]),
+            value = input ?: formatHslCode(hsl.hue, hsl.saturation, hsl.lightness),
             onValueChange = { value ->
                 onInputChange(value)
-                parseHslCode(value)?.let { onColorChange(Color(ColorUtils.HSLToColor(it))) }
+                ThemePickerHsl.fromInput(value)?.let(::publishHsl)
             },
             label = { Text("HSL") },
             modifier = Modifier.fillMaxWidth(),
@@ -615,8 +666,31 @@ internal fun ThemeColorEditor(
 }
 
 @Composable
-private fun ThemeColorSlider(labelRes: Int, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+private fun ThemeColorSlider(
+    labelRes: Int,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    stackLabel: Boolean,
+    onChange: (Float) -> Unit,
+) {
     val label = stringResource(labelRes)
+    val slider: @Composable (Modifier) -> Unit = { modifier ->
+        MuseSlider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            showValueLabel = false,
+            accessibilityLabel = label,
+            modifier = modifier,
+        )
+    }
+    if (stackLabel) {
+        Column {
+            Text(text = label, style = MaterialTheme.typography.labelSmall)
+            slider(Modifier.fillMaxWidth())
+        }
+        return
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
@@ -628,14 +702,7 @@ private fun ThemeColorSlider(labelRes: Int, value: Float, range: ClosedFloatingP
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        MuseSlider(
-            value = value,
-            onValueChange = onChange,
-            valueRange = range,
-            showValueLabel = false,
-            accessibilityLabel = label,
-            modifier = Modifier.weight(0.58f),
-        )
+        slider(Modifier.weight(0.58f))
     }
 }
 

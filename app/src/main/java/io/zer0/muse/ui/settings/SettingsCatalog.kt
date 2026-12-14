@@ -275,8 +275,8 @@ object SettingsCatalog {
                     MuseIcons.user,
                     SettingsEntryAction.Navigate(UserProfileEditRoute),
                     keywords = listOf(
-                        "用户画像", "用户资料", "我的资料", "个人资料", "昵称", "头像", "profile",
-                        "yonghuhuaxiang", "yonghuziliao", "ziliao", "nicheng", "touxiang", "yhhx", "yhzl", "zl", "nc", "tx",
+                        "用户画像", "用户资料", "我的资料", "profile",
+                        "yonghuhuaxiang", "yonghuziliao", "ziliao", "yhhx", "yhzl", "zl",
                     ),
                 ),
                 entry(
@@ -293,7 +293,7 @@ object SettingsCatalog {
         ),
         group(
             SettingsGroupKind.ASSISTANTS,
-            R.string.settings_paper_assistants,
+            R.string.settings_directory_agent,
             MuseIcons.users,
             entries(
                 entry(
@@ -305,11 +305,12 @@ object SettingsCatalog {
                 ),
                 entry(
                     SettingsEntryId.AGENT,
-                    R.string.chat_agent_tab_title,
+                    R.string.ux89_settings_assistant_chat,
                     MuseIcons.users,
                     SettingsEntryAction.Navigate(SettingsAgentRoute),
                     keywords = listOf(
-                        "Agent", "Agent 后台", "代理", "智能体", "自主", "daili", "zhinengti", "zizhu", "dl", "znt",
+                        "Agent", "BOT", "Agent 设置", "Agent 后台", "助手专聊", "代理", "智能体", "自主",
+                        "daili", "zhinengti", "zizhu", "dl", "znt",
                     ),
                 ),
                 entry(
@@ -555,11 +556,11 @@ object SettingsCatalog {
             entries(
                 entry(
                     SettingsEntryId.PROACTIVE,
-                    R.string.settings_agent_proactive_title,
+                    R.string.ux89_settings_proactive_reminders,
                     MuseIcons.bell,
                     SettingsEntryAction.Navigate(SettingsProactiveRoute),
                     keywords = listOf(
-                        "主动消息", "主动", "推送", "定时发送", "proactive", "zhudongxiaoxi", "zhudong",
+                        "主动消息", "主动", "推送", "定时发送", "proactive", "proactive messages", "zhudongxiaoxi", "zhudong",
                         "tuisong", "dingshifasong", "zdxx", "zd", "ts",
                     ),
                 ),

@@ -46,7 +46,11 @@ internal fun MaterialOriginalArchiveAction(
     var visible by rememberSaveable { mutableStateOf(false) }
     TaskTextButton(R.string.material_archive_title, enabled) { visible = true }
     if (visible) {
-        MuseSelectionSheet(title = stringResource(R.string.material_archive_title), onDismissRequest = { visible = false }) {
+        MuseSelectionSheet(
+            title = stringResource(R.string.material_archive_title),
+            onDismissRequest = { visible = false },
+            scrollContent = false,
+        ) {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 items(originals, key = { it.file.hash }) { row ->
                     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
@@ -58,7 +62,10 @@ internal fun MaterialOriginalArchiveAction(
                             }
                             val imported = source.packageSources.map { it.take(8) }
                             val provenance = when {
-                                imported.isNotEmpty() -> stringResource(R.string.material_archive_signed_source, imported.joinToString(", "))
+                                imported.isNotEmpty() -> stringResource(
+                                    R.string.material_archive_signed_source,
+                                    imported.joinToString(", "),
+                                )
                                 source.chatSessionId != null -> stringResource(R.string.material_archive_chat_source)
                                 else -> stringResource(R.string.material_archive_inbox_source)
                             }

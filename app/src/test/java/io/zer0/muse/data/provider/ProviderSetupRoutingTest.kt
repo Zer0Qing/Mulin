@@ -2,6 +2,9 @@ package io.zer0.muse.data.provider
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import io.zer0.muse.data.museSettingsDataStore
 import io.mockk.mockk
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatStreamEvent
@@ -20,6 +23,9 @@ import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.SecureKeyStore
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.SettingsRepositoryTestApplication
+import io.zer0.muse.data.routing.UtilityModelBinding
+import io.zer0.muse.data.routing.UtilityModelRouter
+import io.zer0.muse.data.routing.UtilityTier
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -277,6 +283,163 @@ class ProviderSetupRoutingTest {
             assertEquals(manual.models, mergeDiscoveredModels(manual, emptyList()))
             assertEquals(1, server.requestCount)
         }
+    }
+
+    @Test
+    fun invalidProviderBetweenValidEntriesPreventsDestructiveChanges() = runBlocking {
+        val original = """[{"id":"a","displayName":"A"},{"models":false},{"id":"b","displayName":"B"}]"""
+        repo.restoreLocalProviders(original)
+        val store = ApplicationProvider.getApplicationContext<Context>().museSettingsDataStore
+        val legacyKey = stringPreferencesKey("provider_config_json")
+        val legacy = """{"id":"older","displayName":"Legacy"}"""
+        store.edit { it[legacyKey] = legacy }
+        repo.startStartupWork().join()
+        assertEquals(original, repo.rawProvidersForLocalRecovery())
+        assertEquals(legacy, store.data.first()[legacyKey])
+        assertTrue(repo.providerManagementFlow.first().second)
+        val incoming = ProviderConfig("c", "New")
+        val actions = listOf<suspend () -> Unit>(
+            { repo.addProvider(incoming) },
+            { repo.updateProvider(incoming) },
+            { repo.saveProviderAndDefault(incoming, null) },
+            { repo.deleteProvider("a") },
+        )
+        for (action in actions) {
+            val error = runCatching { action() }.exceptionOrNull()
+            assertTrue(error is SettingsRepository.UnreadableProvidersException)
+            assertEquals(original, repo.rawProvidersForLocalRecovery())
+        }
+    }
+
+    @Test
+    fun decryptionFailureDoesNotReplaceTheStoredPoolWithEmptyText() = runBlocking {
+        repo.addProvider(ProviderConfig("kept", "Kept", apiKey = "synthetic"))
+        val original = repo.rawProvidersForLocalRecovery()
+        SecureKeyStore.delegate = object : SecureKeyCipher {
+            override suspend fun encrypt(plain: String) = plain
+            override suspend fun decrypt(stored: String) = ""
+            override suspend fun decryptOrNull(stored: String): String? = stored.takeIf { it.isEmpty() }
+        }
+        val error = runCatching { repo.addProvider(ProviderConfig("next", "Next")) }.exceptionOrNull()
+        assertTrue(error is SettingsRepository.UnreadableProvidersException)
+        assertEquals(original, repo.rawProvidersForLocalRecovery())
+    }
+
+    @Test
+    fun existingProviderEditorRejectsAnEditAfterTheStoredAddressChanged() = runBlocking {
+        repo.addProvider(ProviderConfig("editing", "Local", apiKey = "kept", baseUrl = "https://first.invalid"))
+        val expected = repo.providersFlow.first().single()
+        repo.saveProviderAndDefault(expected.copy(displayName = "Updated"), null, expected)
+        val current = repo.providersFlow.first().single()
+        assertEquals("Updated", current.displayName)
+        repo.updateProvider(current.copy(baseUrl = "https://changed.invalid", apiKey = ""))
+        assertTrue(runCatching {
+            repo.saveProviderAndDefault(current.copy(apiKey = "new-key"), null, current)
+        }.isFailure)
+        val after = repo.providersFlow.first().single()
+        assertEquals("https://changed.invalid", after.baseUrl)
+        assertTrue(after.apiKey.isEmpty())
+    }
+
+    @Test
+    fun replacingAnUnreadableKeyNeedsConsentAndPreservesEveryOtherSecret() = runBlocking {
+        val initial = ProviderConfig("selected", "Local", apiKey = "lost-a")
+        repo.addProvider(initial)
+        repo.addProvider(ProviderConfig("neighbor", "Other", apiKey = "lost-b"))
+        val before = requireNotNull(repo.rawProvidersForLocalRecovery())
+        SecureKeyStore.delegate = object : SecureKeyCipher {
+            override suspend fun encrypt(plain: String) = if (plain.isEmpty()) plain else "protected:" + plain.reversed()
+            override suspend fun decrypt(stored: String) = decryptOrNull(stored).orEmpty()
+            override suspend fun decryptOrNull(stored: String): String? = when {
+                stored.startsWith("lost-") -> null
+                stored.startsWith("protected:") -> stored.removePrefix("protected:").reversed()
+                else -> stored
+            }
+        }
+        val expected = repo.providersFlow.first().single { it.id == "selected" }
+        val edited = expected.copy(apiKey = "replacement")
+        suspend fun offer(config: ProviderConfig) = (runCatching {
+            repo.saveProviderAndDefault(config, null, expected)
+        }.exceptionOrNull() as? SettingsRepository.UnreadableProvidersException)?.replacement
+        assertEquals(null, offer(expected))
+        assertEquals(null, offer(edited.copy(baseUrl = "https://other.invalid/")))
+        val consent = requireNotNull(offer(edited))
+        assertEquals(before, repo.rawProvidersForLocalRecovery())
+        assertTrue(runCatching {
+            repo.saveProviderAndDefault(edited.copy(apiKey = "another"), null, expected, consent)
+        }.isFailure)
+        assertEquals(before, repo.rawProvidersForLocalRecovery())
+        repo.restoreLocalProviders(before.replace("Other", "Renamed"))
+        assertTrue(runCatching { repo.saveProviderAndDefault(edited, null, expected, consent) }.isFailure)
+        val fresh = requireNotNull(offer(edited))
+        repo.saveProviderAndDefault(edited, null, expected, fresh)
+        val stored = requireNotNull(repo.rawProvidersForLocalRecovery())
+        assertTrue("lost-b" in stored && "Renamed" in stored && "lost-a" !in stored && "replacement" !in stored)
+        assertEquals("replacement", repo.providersFlow.first().single { it.id == "selected" }.apiKey)
+    }
+
+    @Test
+    fun ambiguousLegacySelectionDoesNotFollowTheFirstOrOnlyEnabledProvider() = runBlocking {
+        val model = Model(id = "repeated", providerId = "first")
+        repo.addProvider(ProviderConfig("first", "First", allowMissingApiKey = true, models = listOf(model), enabled = false))
+        repo.addProvider(ProviderConfig("second", "Second", allowMissingApiKey = true, models = listOf(model.copy(providerId = "second"))))
+        repo.saveToolModel(model.id)
+        repo.migrateLegacyUtilityBindingsIfNeeded()
+        assertEquals(UtilityModelBinding("", model.id), repo.utilityModelBindingFlow.first())
+        assertTrue(runCatching { UtilityModelRouter(repo).resolve(UtilityTier.SMALL) }.isFailure)
+        repo.saveSelectedUtilityModel(null, large = false)
+        assertEquals(null, repo.utilityModelBindingFlow.first())
+        assertEquals(null, repo.toolModelIdFlow.first())
+    }
+
+    @Test
+    fun uniqueLegacyBindingAndExplicitSelectionUseTheSameTextRules() = runBlocking {
+        val model = Model(id = "mixed", providerId = "owner", inputModalities = setOf("Text"), outputModalities = setOf("TEXT"))
+        val owner = ProviderConfig("owner", "Owner", allowMissingApiKey = true, models = listOf(model))
+        repo.addProvider(owner)
+        repo.saveToolModel(model.id)
+        repo.migrateLegacyUtilityBindingsIfNeeded()
+        val binding = UtilityModelBinding(owner.id, model.id)
+        assertEquals(binding, repo.utilityModelBindingFlow.first())
+        repo.saveDefaultChatModel(owner.id, model.id)
+        assertEquals(binding, repo.defaultChatBindingFlow.first())
+        repo.saveSelectedUtilityModel(binding, large = true)
+        assertEquals(binding, repo.utilityLargeModelBindingFlow.first())
+        repo.saveVisionModel(owner.id, model.id)
+        val rejected = owner.copy(id = "other", enabled = false, models = listOf(model.copy(providerId = "other")))
+        repo.addProvider(rejected)
+        assertTrue(runCatching { repo.saveVisionModel(rejected.id, model.id) }.isFailure)
+        assertEquals(owner.id to model.id, repo.visionSelectionFlow.first())
+        assertTrue(runCatching { repo.saveSelectedUtilityModel(binding.copy(providerId = rejected.id), large = true) }.isFailure)
+        assertEquals(binding, repo.utilityLargeModelBindingFlow.first())
+    }
+
+    @Test
+    fun historyAndStreamingOptOutSurviveCatalogProjectionAndRequestPreparation() = runBlocking {
+        val model = Model(
+            "shared", providerId = "edited", supportsStreaming = false, userEdited = true,
+            editedFields = setOf(ModelEditField.STREAMING),
+        )
+        val provider = ProviderConfig(
+            "edited", "Edited", allowMissingApiKey = true, models = listOf(model),
+            specific = ProviderSpecificConfig.OpenAI(includeHistoryReasoning = false),
+        )
+        repo.saveProviderAndDefault(provider, model.id)
+        val ready = repo.prepareProviderForRequest(requireNotNull(repo.getProviderById(provider.id)))
+        assertEquals(false, ready.models.single().supportsStreaming)
+        assertEquals(false, (ready.specific as? ProviderSpecificConfig.OpenAI)?.includeHistoryReasoning)
+    }
+
+    @Test
+    fun customRelayRetainsResponsesSelectionAndTemplateOnReopen() = runBlocking {
+        val template = ProviderSpecificConfig.Custom(chatCompletionsPath = "/relay", requestTemplate = "fixture")
+        val config = ProviderConfig(
+            id = "relay", displayName = "Relay", type = ProviderType.OPENAI_RESPONSES, specific = template,
+        )
+        repo.saveProviderAndDefault(config, null)
+        val restored = requireNotNull(repo.getProviderById(config.id))
+        assertEquals(ProviderType.OPENAI_RESPONSES, restored.type)
+        assertEquals(template, restored.specific)
     }
 
     private fun provider(id: String, server: MockWebServer, key: String) = ProviderConfig(

@@ -14,7 +14,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -94,14 +96,26 @@ fun MuseCheckbox(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, enable
 /** The selectable row owns the action and touch target. */
 @Composable
 fun MuseRadioIndicator(selected: Boolean) {
-    Box(Modifier.size(MuseIconSizes.iconMedium), contentAlignment = Alignment.Center) {
-        if (selected) {
-            Icon(
-                MuseIcons.check,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconMedium),
-            )
-        }
+    val target = if (selected) 1f else 0f
+    val selection = if (MuseMotion.isReducedMotion()) {
+        null
+    } else {
+        animateFloatAsState(
+            targetValue = target,
+            animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS, MuseAnimation.EaseOutCubic),
+            label = "radio selection",
+        )
     }
+    Icon(
+        MuseIcons.check,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(MuseIconSizes.iconMedium)
+            .drawChoiceCheck { selection?.value ?: target },
+    )
+}
+
+internal fun Modifier.drawChoiceCheck(progress: () -> Float): Modifier = drawWithContent {
+    val fraction = progress()
+    if (fraction > 0f) scale(fraction) { this@drawWithContent.drawContent() }
 }

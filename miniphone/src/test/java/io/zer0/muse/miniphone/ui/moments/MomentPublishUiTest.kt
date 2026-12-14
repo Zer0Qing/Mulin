@@ -1,15 +1,23 @@
 package io.zer0.muse.miniphone.ui.moments
 
 import android.net.Uri
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import io.zer0.muse.miniphone.R
+import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 import org.junit.Assert.assertEquals
@@ -107,7 +115,10 @@ class MomentPublishUiTest {
         render(captured)
 
         compose.onNode(hasSetTextAction()).performTextInput("只给自己看")
-        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_VISIBLE_SELF).performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_VISIBLE_PUBLIC).assertIsSelected()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_VISIBLE_SELF).assertIsNotSelected().performClick()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_VISIBLE_SELF).assertIsSelected()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_VISIBLE_PUBLIC).assertIsNotSelected()
         compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).performClick()
 
         assertEquals(1, captured.calls)
@@ -123,5 +134,36 @@ class MomentPublishUiTest {
 
         assertEquals(1, captured.closes)
         assertEquals("取消不该顺手发布", 0, captured.calls)
+    }
+
+    @Test
+    fun selectedRecipientsAreReachableAndSurviveRestorationById() {
+        val restoration = StateRestorationTester(compose)
+        val people = List(20) { MpCharacter("person-$it", "同名角色") }
+        var audience: MpMomentAudience? = null
+        restoration.setContent {
+            MiniPhoneTheme(darkTheme = false) {
+                MomentPublishScreen(
+                    onClose = {},
+                    onPublish = { _, _, value -> audience = value },
+                    characters = people,
+                )
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("hello")
+        val mode = compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_VISIBLE_SELECTED)
+        mode.performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).assertIsNotEnabled()
+        val last = compose.onNodeWithTag(MiniPhoneMomentsTags.publishCharacter("person-19"))
+        last.performScrollTo().assertIsDisplayed().assertIsOff().performClick().assertIsOn()
+        last.performClick().assertIsOff()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).assertIsNotEnabled()
+        last.performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        mode.assertIsSelected()
+        last.performScrollTo().assertIsOn()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.publishCharacter("person-18")).assertIsOff()
+        compose.onNodeWithTag(MiniPhoneMomentsTags.PUBLISH_CONFIRM).assertIsEnabled().performClick()
+        assertEquals(MpMomentAudience.Selected(setOf("person-19")), audience)
     }
 }

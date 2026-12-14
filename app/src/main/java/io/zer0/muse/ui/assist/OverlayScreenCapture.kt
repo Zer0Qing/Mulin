@@ -102,9 +102,13 @@ internal object OverlayScreenCapture {
                                         bitmap.recycle()
                                     }
                                 }.onFailure { Logger.w(TAG, "无法准备窗口截图：${it.javaClass.simpleName}") }.getOrDefault("")
-                                val result = if (image.isBlank()) Result.Failure.UNAVAILABLE else Result.Captured(
-                                    AssistSnapshot(packageName = target.packageName, imageBase64 = image),
-                                )
+                                val result = if (image.isBlank()) {
+                                    Result.Failure.UNAVAILABLE
+                                } else {
+                                    Result.Captured(
+                                        AssistSnapshot(packageName = target.packageName, imageBase64 = image),
+                                    )
+                                }
                                 if (continuation.isActive) continuation.resume(result)
                             }
                         }

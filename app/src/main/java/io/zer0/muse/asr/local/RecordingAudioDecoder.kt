@@ -8,16 +8,17 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
+import kotlinx.coroutines.ensureActive
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
-import kotlinx.coroutines.ensureActive
 
 internal class RecordingAudioDecoder {
     suspend fun read(
         context: Context,
         uri: Uri,
+        onPcm: ((ShortArray, Int) -> Unit)? = null,
         onSegment: suspend (RecordingPcmSegment) -> Unit,
         onProgress: suspend (processedMs: Long, durationMs: Long?) -> Unit,
     ) {
@@ -33,8 +34,10 @@ internal class RecordingAudioDecoder {
             val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
             val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) {
                 (format.getLong(MediaFormat.KEY_DURATION) / 1000).takeIf { it > 0L }
-            } else null
-            val timeline = DecoderTimeline(onSegment) { processedUs -> onProgress(processedUs / 1000, duration) }
+            } else {
+                null
+            }
+            val timeline = DecoderTimeline(onSegment, onPcm) { processedUs -> onProgress(processedUs / 1000, duration) }
             if (mime == MediaFormat.MIMETYPE_AUDIO_RAW) {
                 readRaw(extractor, PcmFormat.from(format), timeline)
             } else {
@@ -61,12 +64,7 @@ internal class RecordingAudioDecoder {
         }
     }
 
-    private suspend fun readCompressed(
-        extractor: MediaExtractor,
-        format: MediaFormat,
-        mime: String,
-        timeline: DecoderTimeline,
-    ) {
+    private suspend fun readCompressed(extractor: MediaExtractor, format: MediaFormat, mime: String, timeline: DecoderTimeline) {
         val codec = MediaCodec.createDecoderByType(mime)
         try {
             codec.configure(format, null, null, 0)
@@ -102,7 +100,9 @@ internal class RecordingAudioDecoder {
                                 bytes.position(info.offset)
                                 bytes.limit(info.offset + info.size)
                                 pcm.toMono(bytes)
-                            } else null
+                            } else {
+                                null
+                            }
                         } finally {
                             codec.releaseOutputBuffer(output, false)
                         }
@@ -129,7 +129,9 @@ internal class RecordingAudioDecoder {
         require(sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0)
         val codecFlags = if (sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME != 0) {
             MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
-        } else 0
+        } else {
+            0
+        }
         codec.queueInputBuffer(index, 0, length, extractor.sampleTime.coerceAtLeast(0), codecFlags)
         extractor.advance()
         return false
@@ -144,6 +146,7 @@ internal class RecordingAudioDecoder {
 
 private class DecoderTimeline(
     private val onSegment: suspend (RecordingPcmSegment) -> Unit,
+    private val onPcm: ((ShortArray, Int) -> Unit)?,
     private val onProgress: suspend (Long) -> Unit,
 ) {
     private var current: RecordingSpeechSegments? = null
@@ -154,6 +157,10 @@ private class DecoderTimeline(
 
     suspend fun accept(timestamp: Long, format: PcmFormat, samples: ShortArray) {
         if (samples.isEmpty()) return
+        if (onPcm != null) {
+            onPcm(samples, format.rate)
+            return
+        }
         val previous = current
         val end = previous?.nextSampleUs ?: 0L
         val segmenter = if (previous == null || previousRate != format.rate || timestamp > end + 120_000L) {
@@ -162,7 +169,9 @@ private class DecoderTimeline(
                 current = it
                 previousRate = format.rate
             }
-        } else previous
+        } else {
+            previous
+        }
         segmenter.push(samples, onSegment)
         val processed = segmenter.nextSampleUs
         if (processed - reportedUs >= 1_000_000L) {
@@ -197,8 +206,10 @@ private data class PcmFormat(val rate: Int, val channels: Int, val encoding: Int
             repeat(channels) {
                 sum += when (encoding) {
                     AudioFormat.ENCODING_PCM_8BIT -> ((bytes.get().toInt() and 0xFF) - 128) shl 8
-                    AudioFormat.ENCODING_PCM_FLOAT -> (bytes.float.takeIf(Float::isFinite)
-                        ?.coerceIn(-1f, 1f)?.times(Short.MAX_VALUE) ?: 0f).roundToInt()
+                    AudioFormat.ENCODING_PCM_FLOAT -> (
+                        bytes.float.takeIf(Float::isFinite)
+                            ?.coerceIn(-1f, 1f)?.times(Short.MAX_VALUE) ?: 0f
+                        ).roundToInt()
                     else -> bytes.short.toInt()
                 }
             }
@@ -212,7 +223,9 @@ private data class PcmFormat(val rate: Int, val channels: Int, val encoding: Int
             format.getInteger(MediaFormat.KEY_CHANNEL_COUNT),
             if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
                 format.getInteger(MediaFormat.KEY_PCM_ENCODING)
-            } else AudioFormat.ENCODING_PCM_16BIT,
+            } else {
+                AudioFormat.ENCODING_PCM_16BIT
+            },
         )
     }
 }

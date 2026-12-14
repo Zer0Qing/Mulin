@@ -8,8 +8,8 @@ import io.mockk.mockk
 import io.mockk.verify
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
-import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.ProactiveMessageConfig
+import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.session.MessageHistoryPage
@@ -123,6 +123,52 @@ class ChatSessionControllerTest {
     )
 
     @Test
+    fun firstMessageInANewChatHasNoAncestorOrSelectionFromThePreviousRoom() = runTest {
+        val question = UIMessage(role = MessageRole.USER, content = "previous question")
+        val previous = ChatUiState().copy(
+            currentSessionId = "old",
+            pinnedMessageId = question.id,
+            pinnedMessageContent = question.content,
+            selectionMode = true,
+            selectedMessageIds = setOf(question.id.toString()),
+            inputHistory = listOf(question.content),
+            replyingTo = question,
+        )
+        val accessor = ScopedAccessor(previous, this)
+        val store = ChatStateStore()
+        store.conversationTree.value = io.zer0.muse.data.chat.ConversationTree.build(listOf(question))
+        val repo = mockk<SessionRepository>(relaxed = true)
+        coEvery { repo.createSession(assistantId = "default") } returns "new"
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        every { settings.defaultAssistantIdFlow } returns flowOf("default")
+        every { settings.defaultSessionPermissionModeFlow } returns flowOf(SessionPermissionMode.ASK)
+        var sent = false
+        val controller = controller(this, repo, accessor = accessor, stateStore = store, settings = settings, onSend = {
+            assertEquals("new", accessor.snapshot.currentSessionId)
+            assertEquals(null, store.conversationTree.value.continuationParentId)
+            assertEquals(null, accessor.snapshot.replyingTo)
+            assertEquals(null, accessor.snapshot.pinnedMessageId)
+            assertTrue(accessor.snapshot.inputHistory.isEmpty())
+            assertTrue(accessor.snapshot.selectedMessageIds.isEmpty())
+            assertFalse(accessor.snapshot.selectionMode)
+            sent = true
+        })
+        controller.sendToNewChat("next").join()
+        assertTrue(sent)
+    }
+
+    @Test
+    fun notificationCannotReplaceTheVisibleConversationWhenTheTargetIsGone() = runTest {
+        val repo = mockk<SessionRepository>()
+        coEvery { repo.getSearchConversation("gone", null) } returns null
+        val original = ChatUiState(sessionState = ChatSessionState(currentSessionId = "previous", sessionsError = "retry"))
+        val accessor = ScopedAccessor(original, this)
+        val controller = controller(this, repo, accessor = accessor)
+        assertEquals(null, controller.switchToSearchSession("gone", null))
+        assertEquals(original, accessor.snapshot)
+    }
+
+    @Test
     fun quickNoteCreationFailureKeepsTheOldChatAndSuccessfulRetrySendsOnce() = runTest {
         val accessor = ScopedAccessor(ChatUiState(sessionState = ChatSessionState(currentSessionId = "old")), this)
         val repo = mockk<SessionRepository>(relaxed = true)
@@ -178,8 +224,13 @@ class ChatSessionControllerTest {
             val accessor = ScopedAccessor(ChatUiState(sessionState = ChatSessionState(currentSessionId = "other")), this)
             val stateStore = ChatStateStore()
             val controller = controller(
-                this, repo, accessor = accessor, settings = settings, generationManager = generationManager,
-                messageController = messageController, stateStore = stateStore,
+                this,
+                repo,
+                accessor = accessor,
+                settings = settings,
+                generationManager = generationManager,
+                messageController = messageController,
+                stateStore = stateStore,
             )
 
             controller.switchSession(sessionId)
@@ -263,11 +314,14 @@ class ChatSessionControllerTest {
         every { settings.defaultAssistantIdFlow } returns flowOf(enabled.id)
         every { settings.defaultSessionPermissionModeFlow } returns flowOf(SessionPermissionMode.ASK)
         coEvery { repo.findReusableEmptySession(enabled.id) } returns "empty-task"
-        val accessor = ScopedAccessor(ChatUiState(
-            inputState = ChatInputState(input = "Old draft", pendingImages = listOf("old")),
-            agentState = ChatAgentState(isAgentMode = true, agentSessionId = "old-agent"),
-            isSwitchingSession = true,
-        ), this)
+        val accessor = ScopedAccessor(
+            ChatUiState(
+                inputState = ChatInputState(input = "Old draft", pendingImages = listOf("old")),
+                agentState = ChatAgentState(isAgentMode = true, agentSessionId = "old-agent"),
+                isSwitchingSession = true,
+            ),
+            this,
+        )
         var readySession: String? = null
         controller(this, repo, accessor = accessor, settings = settings, assistants = assistants).createNewSession(
             assistantIdOverride = disabled.id,
@@ -381,7 +435,8 @@ class ChatSessionControllerTest {
         coEvery { messages.loadMessagesPaged(target.id) } returns MessageHistoryPage(emptyList(), null)
         val source = ChatUiState(agentState = ChatAgentState(isAgentMode = true, agentSessionId = "old-room"))
         val accessor = ScopedAccessor(source, this)
-        val controller = controller(this, repo, accessor = accessor, assistants = assistants, settings = settings, messageController = messages)
+        val controller =
+            controller(this, repo, accessor = accessor, assistants = assistants, settings = settings, messageController = messages)
 
         assertEquals(null, controller.switchToAgentAssistant(assistant.id))
         assertEquals(source, accessor.snapshot)
@@ -442,7 +497,10 @@ class ChatSessionControllerTest {
         val accessor = ScopedAccessor(original, this)
         val modeRequests = mutableListOf<Boolean>()
         val controller = controller(
-            this, repo, accessor = accessor, flushComposerDraft = { CompletableDeferred(false) },
+            this,
+            repo,
+            accessor = accessor,
+            flushComposerDraft = { CompletableDeferred(false) },
             onModeSwitchFailed = { modeRequests.add(it) },
         )
 
@@ -494,9 +552,13 @@ class ChatSessionControllerTest {
         val repo = mockk<SessionRepository>()
         coEvery { repo.setSessionIgnoreMemory(archived.id, true) } returns true
         val accessor = ScopedAccessor(
-            ChatUiState(sessionState = ChatSessionState(
-                currentSessionId = archived.id, sessions = listOf(other), archivedSessions = listOf(archived),
-            )),
+            ChatUiState(
+                sessionState = ChatSessionState(
+                    currentSessionId = archived.id,
+                    sessions = listOf(other),
+                    archivedSessions = listOf(archived),
+                ),
+            ),
             this,
         )
 
@@ -737,5 +799,39 @@ class ChatSessionControllerTest {
         advanceUntilIdle()
 
         assertEquals(listOf(false), outcomes)
+    }
+
+    @Test
+    fun forwardedTextUsesAnEnabledAssistantOrDoesNotSend() = runTest {
+        val repo = mockk<SessionRepository>(relaxed = true)
+        val account = mockk<SettingsRepository>(relaxed = true)
+        every { account.defaultAssistantIdFlow } returns flowOf("paused")
+        every { account.defaultSessionPermissionModeFlow } returns flowOf(SessionPermissionMode.ASK)
+        val enabled = AssistantEntity("other", "other")
+        val paused = AssistantEntity("paused", "paused", enabled = false)
+        val assistants = mockk<AssistantRepository>()
+        coEvery { assistants.getById("default") } returns null
+        coEvery { assistants.getById("paused") } returns paused
+        coEvery { assistants.getById("other") } returns enabled
+        coEvery { assistants.getAll() } returns listOf(paused)
+        val accessor = ScopedAccessor(ChatUiState(), this)
+        val sent = mutableListOf<String?>()
+        val controller = controller(
+            this,
+            repo,
+            accessor = accessor,
+            settings = account,
+            assistants = assistants,
+            onSend = { sent += accessor.snapshot.currentAssistant?.id },
+        )
+        controller.sendToNewChat("note").join()
+        assertTrue(sent.isEmpty())
+        assertFalse(accessor.snapshot.isSwitchingSession)
+        coVerify(exactly = 0) { repo.createSession(assistantId = any()) }
+        coEvery { assistants.getAll() } returns listOf(paused, enabled)
+        coEvery { repo.createSession(assistantId = "other") } returns "new"
+        controller.sendToNewChat("note").join()
+        assertEquals(listOf("other"), sent)
+        coVerify(exactly = 0) { repo.createSession(assistantId = "paused") }
     }
 }

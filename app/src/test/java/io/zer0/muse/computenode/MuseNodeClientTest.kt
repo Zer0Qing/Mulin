@@ -20,15 +20,15 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
-import org.junit.Test
 import org.junit.Rule
+import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.security.KeyPairGenerator
 import java.security.PublicKey
@@ -76,11 +76,16 @@ class MuseNodeClientTest {
         assertArrayEquals(content, upload.body.readByteArray())
         val public = requireNotNull(upload.getHeader("X-Muse-Material-Key"))
         assertArrayEquals(sender.publicKey.encoded, Base64.getDecoder().decode(public))
-        assertMaterialProof(sender.publicKey, "muse-material-sync-v1\n$recipient\n${expected.sha256}\n${expected.bytes}",
-            requireNotNull(upload.getHeader("X-Muse-Material-Signature")))
+        assertMaterialProof(
+            sender.publicKey,
+            "muse-material-sync-v1\n$recipient\n${expected.sha256}\n${expected.bytes}",
+            requireNotNull(upload.getHeader("X-Muse-Material-Signature")),
+        )
 
         val target = files.newFile().apply { writeText("existing") }
-        server.enqueue(MockResponse().setHeader("content-type", MaterialResultPackage.MIME).setBody(okio.Buffer().write(ByteArray(content.size))))
+        server.enqueue(
+            MockResponse().setHeader("content-type", MaterialResultPackage.MIME).setBody(okio.Buffer().write(ByteArray(content.size))),
+        )
         val rejected = runCatching { client.downloadMaterialSync(node(), expected, target) }.exceptionOrNull()
         assertEquals(MuseNodeError.INVALID_RESPONSE, (rejected as? MuseNodeException)?.error)
         assertEquals("existing", target.readText())
@@ -103,8 +108,11 @@ class MuseNodeClientTest {
         client.acknowledgeMaterialSync(node(), expected, receiver)
         val acknowledgement = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
         assertEquals("$route/ack", acknowledgement.path)
-        assertMaterialProof(receiver.publicKey, "muse-material-sync-ack-v1\n$recipient\n${expected.sha256}",
-            requireNotNull(acknowledgement.getHeader("X-Muse-Material-Signature")))
+        assertMaterialProof(
+            receiver.publicKey,
+            "muse-material-sync-ack-v1\n$recipient\n${expected.sha256}",
+            requireNotNull(acknowledgement.getHeader("X-Muse-Material-Signature")),
+        )
     }
 
     @Test
@@ -397,18 +405,22 @@ class MuseNodeClientTest {
     @Test
     fun execReconnectsFromTheLastConsumedSequenceAndDeliversExitUnderBackpressure() = runBlocking {
         server.enqueue(MockResponse().setBody("""{"ok":true,"runId":"run-resume","status":"running"}"""))
-        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                webSocket.send("""{"type":"stdout","text":"initial","seq":1}""")
-                webSocket.close(1000, "disconnected")
-            }
-        }))
-        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                for (seq in 2..130) webSocket.send("""{"type":"stdout","text":"$seq","seq":$seq}""")
-                webSocket.send("""{"type":"exit","exitCode":7,"seq":131}""")
-            }
-        }))
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send("""{"type":"stdout","text":"initial","seq":1}""")
+                    webSocket.close(1000, "disconnected")
+                }
+            }),
+        )
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    for (seq in 2..130) webSocket.send("""{"type":"stdout","text":"$seq","seq":$seq}""")
+                    webSocket.send("""{"type":"exit","exitCode":7,"seq":131}""")
+                }
+            }),
+        )
         val session = client.startExec(node(), ExecRequest(ExecKind.SHELL, command = "echo hello", runId = "run-resume"))
 
         val events = session.use {

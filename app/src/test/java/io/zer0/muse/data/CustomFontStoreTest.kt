@@ -1,12 +1,12 @@
 package io.zer0.muse.data
 
-import java.io.DataOutputStream
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.DataOutputStream
+import java.io.File
 
 class CustomFontStoreTest {
     @get:Rule val files = TemporaryFolder()
@@ -25,19 +25,18 @@ class CustomFontStoreTest {
         assertNull(CustomFontStore.fontExtension(files.newFile("unrecognized.ttf").apply { writeText("This is not a font") }))
     }
 
-    private fun fontHeader(name: String, signature: Int, offset: Int, tableSize: Int): File =
-        files.newFile(name).also { file ->
-            DataOutputStream(file.outputStream()).use { data ->
-                data.writeInt(signature)
-                data.writeShort(1)
-                data.writeShort(16)
-                data.writeShort(0)
-                data.writeShort(0)
-                data.writeInt(0x68656164)
-                data.writeInt(0)
-                data.writeInt(offset)
-                data.writeInt(tableSize)
-                data.writeInt(0)
-            }
+    private fun fontHeader(name: String, signature: Int, offset: Int, tableSize: Int): File = files.newFile(name).also { file ->
+        DataOutputStream(file.outputStream()).use { data ->
+            data.writeInt(signature)
+            data.writeShort(1)
+            data.writeShort(16)
+            data.writeShort(0)
+            data.writeShort(0)
+            data.writeInt(0x68656164)
+            data.writeInt(0)
+            data.writeInt(offset)
+            data.writeInt(tableSize)
+            data.writeInt(0)
         }
+    }
 }

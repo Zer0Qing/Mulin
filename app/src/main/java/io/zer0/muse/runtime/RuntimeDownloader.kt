@@ -17,8 +17,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URI
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -191,8 +191,10 @@ class RuntimeDownloader(
             currentCoroutineContext().ensureActive()
             val attempt = DownloadAttempt(request, target, part, partMetadata, index, url, throttle, onProgress)
             val currentMetadata = readPartMetadata(partMetadata)
-            if (part.exists() && (currentMetadata?.identity != attempt.identity || part.length() > expectedSize ||
-                    (target.sha256 == null && (part.length() == expectedSize || !isStrongEtag(currentMetadata.etag))))
+            if (part.exists() && (
+                    currentMetadata?.identity != attempt.identity || part.length() > expectedSize ||
+                        (target.sha256 == null && (part.length() == expectedSize || !isStrongEtag(currentMetadata.etag)))
+                    )
             ) {
                 java.nio.file.Files.deleteIfExists(part.toPath())
                 java.nio.file.Files.deleteIfExists(partMetadata.toPath())
@@ -366,16 +368,12 @@ class RuntimeDownloader(
         }
     }
 
-    private fun checkArchive(
-        part: File,
-        partMetadata: File,
-        expectedSize: Long,
-        expectedSha: String?,
-        actual: String,
-    ) {
+    private fun checkArchive(part: File, partMetadata: File, expectedSize: Long, expectedSha: String?, actual: String) {
         if (part.length() == expectedSize &&
             (expectedSha == null || actual.equals(expectedSha, ignoreCase = true))
-        ) return
+        ) {
+            return
+        }
         val actualSize = part.length()
         part.delete()
         partMetadata.delete()
@@ -426,10 +424,7 @@ class RuntimeDownloader(
         Result.success(Unit)
     }
 
-    private suspend fun fetch(
-        request: FetchRequest,
-        onProgress: (Long, Long, Long) -> Unit,
-    ): FetchResult = coroutineScope {
+    private suspend fun fetch(request: FetchRequest, onProgress: (Long, Long, Long) -> Unit): FetchResult = coroutineScope {
         suspendCancellableCoroutine { continuation ->
             val activeConnection = AtomicReference<HttpURLConnection?>(null)
             // The caller may reuse the partial file once cancellation returns, so join the writer before returning.
@@ -529,8 +524,10 @@ class RuntimeDownloader(
             val responseEtag = connection.getHeaderField("ETag")
             val responseLastModified = connection.getHeaderField("Last-Modified")
             val responseUrl = connection.url.toString()
-            if (append && (expectedEtag != null && responseEtag != expectedEtag ||
-                    request.unverified && (!isStrongEtag(expectedEtag) || request.metadata?.responseUrl != responseUrl))
+            if (append && (
+                    expectedEtag != null && responseEtag != expectedEtag ||
+                        request.unverified && (!isStrongEtag(expectedEtag) || request.metadata?.responseUrl != responseUrl)
+                    )
             ) {
                 java.nio.file.Files.deleteIfExists(request.part.toPath())
                 java.nio.file.Files.deleteIfExists(request.partMetadata.toPath())
@@ -686,8 +683,7 @@ class RuntimeDownloader(
             uri.host in setOf("127.0.0.1", "[::1]", "localhost")
     }
 
-    private fun validateConnectionUrl(raw: String): String? =
-        "下载连接目标必须是公开 HTTPS 地址".takeIf { !RuntimeUrlPolicy.isAllowed(raw) }
+    private fun validateConnectionUrl(raw: String): String? = "下载连接目标必须是公开 HTTPS 地址".takeIf { !RuntimeUrlPolicy.isAllowed(raw) }
 
     private fun validateRequest(request: RuntimeDownloadRequest): Exception? {
         return listOfNotNull(
@@ -809,7 +805,6 @@ class RuntimeDownloader(
         const val DEFAULT_SOURCE_DEADLINE_MS = 15 * 60 * 1_000L
         const val WATCHDOG_INTERVAL_MS = 250L
         val CONTENT_RANGE = Regex("^bytes (\\d+)-(\\d+)/(\\d+)$", RegexOption.IGNORE_CASE)
-        fun isStrongEtag(etag: String?): Boolean =
-            etag != null && etag.length >= 2 && etag.first() == '"' && etag.last() == '"'
+        fun isStrongEtag(etag: String?): Boolean = etag != null && etag.length >= 2 && etag.first() == '"' && etag.last() == '"'
     }
 }

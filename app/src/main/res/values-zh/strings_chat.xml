@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_fork_source_unavailable">找不到这条消息的分支。请返回会话后重试。</string>
+    <string name="chat_attachment_send_unavailable">无法打开附件。请重试或重新选择文件。</string>
+    <string name="chat_images_omitted">部分图片未能发给模型。</string>
+    <string name="chat_images_unavailable">图片无法发给模型，已保留在对话中。</string>
+</resources>

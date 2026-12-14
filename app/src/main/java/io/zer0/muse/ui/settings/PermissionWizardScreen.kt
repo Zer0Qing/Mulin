@@ -1,6 +1,9 @@
 package io.zer0.muse.ui.settings
 
-import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,14 +25,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,6 +40,7 @@ import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.automation.AutomationInitializer
 import io.zer0.muse.automation.executors.RootRequestFailure
+import io.zer0.muse.permission.PermissionCoordinator
 import io.zer0.muse.tools.system.AccessibilityProviderInstaller
 import io.zer0.muse.tools.system.AndroidPermissionLevel
 import io.zer0.muse.tools.system.RootAuthorizer
@@ -50,31 +53,37 @@ import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.statusColors
 import io.zer0.muse.util.launchSafely
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import io.zer0.muse.accessibility.R as AccessibilityR
 
-/**
- * P3-3: 权限引导页 — 三通道(无障碍/Shizuku/Root)权限配置向导。
- *
- * 引导用户逐步启用 UI 自动化能力:
- *  1. 无障碍服务(ACCESSIBILITY):基础通道,UI 操作必需
- *  2. Shizuku(SHIZUKU):shell 权限执行命令,无需 root(推荐)
- *  3. Root(ROOT):降级通道,需 root 设备
- *
- * 页面展示当前权限等级 + 各通道状态 + 操作按钮(启用/安装/授权)。
- */
 @Composable
-fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) {
+fun PermissionWizardScreen(onBack: () -> Unit) {
+    var wirelessOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler { if (wirelessOpen) wirelessOpen = false else onBack() }
+    if (wirelessOpen) {
+        val registry: io.zer0.muse.tools.ToolRegistry = koinInject()
+        val closeWireless = { wirelessOpen = false }
+        io.zer0.muse.automation.ui.AutomationReadyContent(registry, closeWireless) {
+            SettingsSubPageScaffold(title = stringResource(R.string.local_adb_title), onBack = closeWireless) {
+                item { io.zer0.muse.automation.ui.LocalWirelessDebuggingSettings() }
+            }
+        }
+        return
+    }
     val a11yInstaller: AccessibilityProviderInstaller = koinInject()
     val shizukuInstaller: ShizukuInstaller = koinInject()
     val shizukuAuthorizer: ShizukuAuthorizer = koinInject()
     // 权限体系重设计: 向导以协调层快照为单一事实源（与工具预检/管理器同源），
     // 不再自带一套阻塞探针；刷新走协调层被动探测（off-main、零副作用）。
-    val coordinator: io.zer0.muse.permission.PermissionCoordinator = koinInject()
+    val coordinator: PermissionCoordinator = koinInject()
     val snapshot by coordinator.snapshot.collectAsStateWithLifecycle()
     // v2.x: Root 授权请求(自「UI 自动化」页迁移 — 该页权限卡已收敛到本向导)
     // managerOrNull：初始化未完成时为 null，不抛——下面 requestRoot 前判空并给可读提示。
@@ -84,11 +93,31 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
 
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val localizedResources = LocalResources.current
+    val localizedResources by rememberUpdatedState(LocalResources.current)
     val lifecycleOwner = LocalLifecycleOwner.current
+    var sendAllowed by remember { mutableStateOf(false) }
+    var readAllowed by remember { mutableStateOf(false) }
+    var overlayAllowed by remember { mutableStateOf(false) }
+    var systemChecked by remember { mutableStateOf(false) }
+    val systemError = stringResource(R.string.settings_fix_external_failed)
+
+    fun checkSystemAccess() {
+        sendAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        readAllowed = io.zer0.muse.notification.MuseNotificationListenerService.hasListenerAccess(context)
+        overlayAllowed = Settings.canDrawOverlays(context)
+        systemChecked = true
+    }
+
+    fun openShizuku(appHint: Int) {
+        val hint = when (shizukuInstaller.openDestination()) {
+            ShizukuInstaller.Destination.APP -> appHint
+            ShizukuInstaller.Destination.DOWNLOAD -> R.string.automation_guard_shizuku_download
+            ShizukuInstaller.Destination.FAILED -> R.string.automation_guard_shizuku_failed
+        }
+        MuseToast.show(localizedResources.getString(hint), 5000)
+    }
 
     // 主通道状态全部派生自协调层快照。
-    val a11yEnabled = snapshot.accessibilityEnabled
     val shizukuInstalled = snapshot.shizukuInstalled
     val shizukuAvailable = snapshot.shizukuState in setOf(
         ShizukuAuthorizer.ShizukuState.NOT_AUTHORIZED,
@@ -107,10 +136,40 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
     val termuxOutdated = snapshot.termuxAvailability is io.zer0.muse.terminal.TermuxChannel.Availability.OutdatedVersion
 
     var rootRequesting by remember { mutableStateOf(false) }
-    var suiAvailable by remember { mutableStateOf(false) }
 
     // v2.2.1: Termux 扩展通道(可选;不参与"三通道权限等级"判定)
     val termuxChannel = remember { io.zer0.muse.terminal.TermuxChannel.get(context) }
+    val refreshOwner = remember(scope) {
+        PermissionWizardRefresh<Boolean, TermuxWizardStatus>(scope) { stage, error ->
+            Logger.w("PermissionWizard", "读取权限状态失败 ($stage)", error)
+        }
+    }
+    val refreshState by refreshOwner.state.collectAsStateWithLifecycle()
+    val primary = refreshState.primary
+    val suiAvailable = (primary as? PermissionWizardCheck.Confirmed)?.value == true
+
+    fun refreshAsync(forceTermuxProbe: Boolean = true) {
+        checkSystemAccess()
+        refreshOwner.request(
+            checkPrimary = {
+                if (forceTermuxProbe) shizukuAuthorizer.resetBindBackoff()
+                coordinator.refresh()
+                shizukuAuthorizer.isSuiBackendAvailable()
+            },
+            checkTermux = {
+                val permitted = termuxChannel.hasPermission()
+                val probeable = termuxChannel.isInstalled() && permitted &&
+                    termuxChannel.availability() is io.zer0.muse.terminal.TermuxChannel.Availability.Ready
+                if (probeable) {
+                    val ready = termuxChannel.probe(forceRefresh = forceTermuxProbe) is
+                        io.zer0.muse.terminal.TermuxChannel.Availability.Ready
+                    TermuxWizardStatus(permitted, ready, termuxChannel.lastError)
+                } else {
+                    TermuxWizardStatus(permitted, probeOk = null, detail = null)
+                }
+            },
+        )
+    }
     // v2.6.7 修复: Termux 的 RUN_COMMAND 是 dangerous 运行时权限，
     // 必须由系统弹框授予（设置页里没有这个开关）。
     val termuxPermissionLauncher =
@@ -120,57 +179,28 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
             if (!granted) {
                 MuseToast.show(context.getString(R.string.permission_termux_grant_denied_hint), 3500)
             }
+            refreshAsync(forceTermuxProbe = false)
         }
-    // Termux 权限位与 probe 结果不在协调层被动快照里（probe 会唤醒 Termux），就地被动查询/缓存。
-    var termuxPermitted by remember { mutableStateOf(false) }
-    var termuxProbe by remember { mutableStateOf<Boolean?>(null) }
-    var termuxDetail by remember { mutableStateOf<String?>(null) }
 
     // Root 与 Termux 属于可选升级通道：初始跟随「是否已配置」展开，
     // 但用户手动折叠后必须真的能收起（此前用 `showAdvanced || advancedReady` 恒展开）。
-    var showAdvanced by remember { mutableStateOf<Boolean?>(null) }
+    var showAdvanced by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var showActionHelp by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
 
-    // 刷新状态：协调层被动刷新四通道快照；Termux probe 按 force 决定缓存/重探。
-    suspend fun refresh(forceTermuxProbe: Boolean = false) {
-        runCatching {
-            coordinator.refresh()
-            suiAvailable = shizukuAuthorizer.isSuiBackendAvailable()
-            termuxPermitted = termuxChannel.hasPermission()
-            // 用即时被动查询判定是否值得 probe，不捕获快照派生值（协调层刷新后重组才更新，会滞后）。
-            val termuxProbeable = termuxChannel.isInstalled() && termuxPermitted &&
-                termuxChannel.availability() is io.zer0.muse.terminal.TermuxChannel.Availability.Ready
-            termuxProbe =
-                if (termuxProbeable) {
-                    termuxChannel.probe(forceRefresh = forceTermuxProbe) is io.zer0.muse.terminal.TermuxChannel.Availability.Ready
-                } else {
-                    null
-                }
-            // 探测结论没变（false→false）时 termuxProbe 不触发重组，
-            // 失败原因要单独存一份 state 才刷得出来。
-            termuxDetail = if (termuxProbeable) termuxChannel.lastError else null
-        }.onFailure { e ->
-            // 探针抛的运行时异常种类枚举不完；漏出去一次 repeatOnLifecycle 循环就永久停摆。
-            if (e is CancellationException) throw e
-            Logger.w("PermissionWizard", "刷新权限状态失败: ${e.message}", e)
-        }
-    }
-
-    // 手动「刷新状态」按钮强制重探 Termux；页面 RESUMED 用缓存避免反复唤醒。
-    fun refreshAsync() {
-        // 手动刷新要真的重绑 UserService：自动刷新留下的失败退避不该挡用户主动重试。
-        shizukuAuthorizer.resetBindBackoff()
-        scope.launch { refresh(forceTermuxProbe = true) }
-    }
-
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, refreshOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            refresh(forceTermuxProbe = false)
+            refreshAsync(forceTermuxProbe = false)
+            try {
+                awaitCancellation()
+            } finally {
+                refreshOwner.cancel()
+            }
         }
     }
 
     val currentLevel =
         AndroidPermissionLevel.highestOf(
-            AndroidPermissionLevel.ACCESSIBILITY to a11yEnabled,
+            AndroidPermissionLevel.ACCESSIBILITY to (snapshot.accessibilityEnabled && !snapshot.accessibilityServiceDead),
             AndroidPermissionLevel.SHIZUKU to (shizukuAvailable && shizukuAuthorized),
             AndroidPermissionLevel.ROOT to (rootAvailable || suiAvailable),
         )
@@ -183,7 +213,7 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                 icon = MuseIcons.refresh,
                 onClick = { refreshAsync() },
                 contentDescription = stringResource(R.string.permission_refresh),
-                compact = true,
+                enabled = primary != PermissionWizardCheck.Checking,
             )
         },
         body = {
@@ -194,101 +224,102 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                     .padding(bottom = MusePaddings.screen),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.cardGap),
             ) {
-                // 当前权限等级总览
-                PermissionPanel {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.permission_current_level),
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        val levelText =
-                            when (currentLevel) {
-                                AndroidPermissionLevel.NONE -> stringResource(R.string.permission_level_none)
-                                AndroidPermissionLevel.ACCESSIBILITY -> stringResource(R.string.permission_level_accessibility)
-                                AndroidPermissionLevel.SHIZUKU -> stringResource(R.string.permission_level_shizuku)
-                                AndroidPermissionLevel.ROOT -> stringResource(R.string.permission_level_root)
-                            }
-                        Text(text = levelText, style = MaterialTheme.typography.titleLarge)
-                        Spacer(Modifier.height(8.dp))
-                        // 五张卡并列时看不出先做哪一步：基础通道没开就点名它，开了就说明其余是可选的。
-                        Text(
-                            text = if (a11yEnabled) {
-                                stringResource(R.string.permission_optional_channels)
-                            } else {
-                                stringResource(
-                                    R.string.permission_next_step,
-                                    stringResource(R.string.accessibility_section_title),
+                if (primary !is PermissionWizardCheck.Confirmed) {
+                    PermissionWizardCheckPanel(
+                        title = stringResource(R.string.permission_current_level),
+                        checking = primary == PermissionWizardCheck.Checking,
+                        onRetry = { refreshAsync() },
+                    )
+                } else {
+                    val levelRes = when (currentLevel) {
+                        AndroidPermissionLevel.NONE -> R.string.permission_level_none
+                        AndroidPermissionLevel.ACCESSIBILITY -> R.string.permission_level_accessibility
+                        AndroidPermissionLevel.SHIZUKU -> R.string.permission_level_shizuku
+                        AndroidPermissionLevel.ROOT -> R.string.permission_level_root
+                    }
+                    PermissionWizardPrivacyStatus(stringResource(levelRes))
+                }
+
+                if (primary is PermissionWizardCheck.Confirmed) {
+                    Ui106PermissionsHeading(stringResource(R.string.ui106_permissions_automation))
+                    AccessibilityAuthorizationCard(snapshot) {
+                        if (!a11yInstaller.openSettings()) {
+                            MuseToast.show(context.getString(R.string.automation_guard_settings_failed))
+                        }
+                    }
+                }
+
+                Ui106PermissionsHeading(stringResource(R.string.ui106_permissions_system_access))
+                CardGroup {
+                    val appUri = Uri.fromParts("package", context.packageName, null)
+                    content(key = "send_notifications") {
+                        Ui106PermissionsSystemRow(
+                            title = stringResource(R.string.ui106_permissions_send),
+                            detail = stringResource(R.string.ui106_permissions_send_use),
+                            granted = sendAllowed.takeIf { systemChecked },
+                            onClick = {
+                                ui106OpenPermissionsSettings(
+                                    context,
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
+                                    systemError,
                                 )
                             },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
                         )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = stringResource(R.string.permission_wizard_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    }
+                    content(key = "read_notifications") {
+                        Ui106PermissionsSystemRow(
+                            title = stringResource(R.string.ui106_permissions_read),
+                            detail = stringResource(R.string.ui106_permissions_read_use),
+                            granted = readAllowed.takeIf { systemChecked },
+                            onClick = {
+                                ui106OpenPermissionsSettings(
+                                    context,
+                                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    systemError,
+                                )
+                            },
+                        )
+                    }
+                    content(key = "overlay") {
+                        Ui106PermissionsSystemRow(
+                            title = stringResource(R.string.ui106_permissions_overlay),
+                            detail = stringResource(R.string.ui106_permissions_overlay_use),
+                            granted = overlayAllowed.takeIf { systemChecked },
+                            onClick = {
+                                ui106OpenPermissionsSettings(context, Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, appUri), systemError)
+                            },
                         )
                     }
                 }
 
                 if (io.zer0.muse.automation.localadb.LocalWirelessDebugging.supported) {
-                    io.zer0.muse.ui.common.surface.MuseListItem(
-                        headlineContent = { Text(stringResource(R.string.local_adb_title)) },
-                        supportingContent = {
-                            Text(
-                                stringResource(
-                                    when (wirelessStatus) {
-                                        null -> R.string.local_adb_unavailable
-                                        io.zer0.muse.automation.localadb.LocalWirelessDebugging.Status.CONNECTED -> R.string.local_adb_connected
-                                        else -> R.string.local_adb_disconnected
-                                    },
-                                ),
-                            )
-                        },
-                        onClick = onOpenWireless,
-                    )
-                }
-
-                // 动手授权之前先说清边界：只做在本机、可随时撤销。
-                PermissionPanel {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.permission_privacy_notice_title),
-                            style = MaterialTheme.typography.titleMedium,
-                            // LAYOUT-01: 卡片标题取宽 + 限行，防放大字号下挤成一列
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(R.string.permission_privacy_notice_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    CardGroup {
+                        navigationItem(
+                            title = stringResource(R.string.local_adb_title),
+                            subtitle = stringResource(
+                                when (wirelessStatus) {
+                                    null -> R.string.local_adb_unavailable
+                                    io.zer0.muse.automation.localadb.LocalWirelessDebugging.Status.CONNECTED -> R.string.local_adb_connected
+                                    else -> R.string.local_adb_disconnected
+                                },
+                        ),
+                            titleMaxLines = Int.MAX_VALUE,
+                            onClick = { wirelessOpen = true },
                         )
                     }
                 }
 
-                // 通道 1: 无障碍服务
-                ChannelCard(
-                    title = stringResource(R.string.accessibility_section_title),
-                    enabled = a11yEnabled,
-                    enabledText = stringResource(R.string.accessibility_status_enabled),
-                    disabledText = stringResource(R.string.accessibility_status_disabled),
-                    actionText = stringResource(R.string.accessibility_enable_btn),
-                    onAction = {
-                        a11yInstaller.openSettings()
-                    },
-                    onRefresh = { refreshAsync() },
-                )
+                if (primary !is PermissionWizardCheck.Confirmed) return@Column
 
                 // 通道 1.5(v2.2.1): 无障碍独立 Provider — 可选增强:主应用更新不打断无障碍授权
                 if (providerBundled || providerInstalled) {
                     A11yProviderCard(
                         installed = providerInstalled,
                         bundled = providerBundled,
+                        installedServiceLabel = snapshot.providerServiceLabel,
                         needsBrandUpdate = snapshot.providerNeedsBrandUpdate,
+                        needsAbortUpdate = snapshot.providerNeedsAbortUpdate,
                         onInstall = {
                             val launched = a11yInstaller.installProvider()
                             if (!launched) {
@@ -296,7 +327,6 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                             }
                             refreshAsync()
                         },
-                        onRefresh = { refreshAsync() },
                     )
                 }
 
@@ -307,7 +337,11 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                     authorized = shizukuAuthorized,
                     permissionGranted = snapshot.shizukuPermissionGranted,
                     versionTooOld = shizukuVersionTooOld,
-                    onInstall = { shizukuInstaller.openDownloadPage() },
+                    onInstall = {
+                        if (!shizukuInstaller.openDownloadPage()) {
+                            MuseToast.show(context.getString(R.string.automation_guard_shizuku_failed))
+                        }
+                    },
                     onAuthorize = {
                         // 先给一次即时反馈：授权弹窗由 Shizuku 应用弹出，没弹出来时用户也得知道点到了。
                         MuseToast.show(context.getString(R.string.permission_shizuku_request_sent_hint), 4000)
@@ -316,48 +350,47 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                                 ShizukuAuthorizer.PermissionRequestResult.Granted -> Unit
                                 ShizukuAuthorizer.PermissionRequestResult.PermanentlyDenied -> {
                                     // 系统弹窗已被「不再询问」封死：直开 Shizuku 应用内授权页手动允许。
-                                    shizukuInstaller.openApp()
-                                    MuseToast.show(context.getString(R.string.permission_shizuku_manual_grant_hint), 5000)
+                                    openShizuku(R.string.permission_shizuku_manual_grant_hint)
                                 }
                                 ShizukuAuthorizer.PermissionRequestResult.Denied ->
-                                    MuseToast.show(context.getString(R.string.permission_shizuku_denied_toast))
+                                    MuseToast.show(localizedResources.getString(R.string.permission_shizuku_denied_toast))
                                 ShizukuAuthorizer.PermissionRequestResult.Timeout -> {
                                     // 超时多半是弹窗没起来（后台启动限制/管理器不在当前用户）：
                                     // 直开 Shizuku，让用户手动确认，而不是只弹一句「超时」。
-                                    shizukuInstaller.openApp()
-                                    MuseToast.show(localizedResources.getString(R.string.permission_shizuku_manual_grant_hint), 5000)
+                                    openShizuku(R.string.permission_shizuku_manual_grant_hint)
                                 }
                                 ShizukuAuthorizer.PermissionRequestResult.Unavailable ->
                                     MuseToast.show(localizedResources.getString(R.string.permission_shizuku_unavailable_toast))
                             }
                             // 授权状态刚变化过：清掉旧退避，让这次刷新真正尝试绑定 Shell 服务。
                             shizukuAuthorizer.resetBindBackoff()
-                            refresh()
+                            refreshAsync(forceTermuxProbe = false)
                         }
                     },
                     onStartService = {
                         // 直开已安装的 Shizuku(启动服务要在它里面点),不再错误地跳下载页。
-                        shizukuInstaller.openApp()
-                        MuseToast.show(localizedResources.getString(R.string.permission_shizuku_opened_toast), 5000)
+                        openShizuku(R.string.permission_shizuku_opened_toast)
                     },
-                    onRefresh = { refreshAsync() },
                 )
 
                 // 五张卡并列时最靠前的是没开通的 Root/Termux，等于同时飘三张红；
                 // 收进一个折叠，已经装上或已授权的机器直接展开，不让现有配置看起来消失了。
                 val advancedReady = rootAvailable || suiAvailable || termuxInstalled
                 val advancedExpanded = showAdvanced ?: advancedReady
-                MuseCapsuleButton(
-                    text = stringResource(R.string.permission_advanced_channels),
-                    onClick = { showAdvanced = !advancedExpanded },
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    trailingIcon = if (advancedExpanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                )
+                CardGroup {
+                    navigationItem(
+                        title = stringResource(R.string.permission_advanced_channels),
+                        onClick = { showAdvanced = !advancedExpanded },
+                        expanded = advancedExpanded,
+                        titleMaxLines = Int.MAX_VALUE,
+                    )
+                }
                 if (advancedExpanded) {
                     // 通道 3: Root — 未授权时主行为是发起 su 授权请求(Magisk/KernelSU 弹窗)
                     ChannelCard(
                         title = stringResource(R.string.root_section_title),
                         optional = true,
+                        actionBusy = rootRequesting,
                         enabled = rootAvailable,
                         enabledText = stringResource(R.string.root_status_available),
                         disabledText = stringResource(R.string.root_status_unavailable),
@@ -371,8 +404,11 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                                         return@launch
                                     }
                                     rootRequesting = true
-                                    val result = manager.requestRoot()
-                                    rootRequesting = false
+                                    val result = try {
+                                        manager.requestRoot()
+                                    } finally {
+                                        rootRequesting = false
+                                    }
                                     if (result.granted) {
                                         MuseToast.show(localizedResources.getString(R.string.automation_root_granted))
                                     } else {
@@ -386,11 +422,10 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                                             }
                                         MuseToast.show(localizedResources.getString(msgRes))
                                     }
-                                    refresh()
+                                    refreshAsync(forceTermuxProbe = false)
                                 }
                             }
                         },
-                        onRefresh = { refreshAsync() },
                     )
 
                     // 有 root 方案却没装管理器：su 会被静默拒绝，告诉用户去装哪个，而不是笼统报「未授权」。
@@ -412,95 +447,108 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                     }
 
                     // 通道 4(v2.2.1): Termux 扩展通道 — 完整 Linux 环境命令执行(可选)
-                    TermuxChannelCard(
-                        installed = termuxInstalled,
-                        permitted = termuxPermitted,
-                        probeOk = termuxProbe,
-                        detail = termuxDetail,
-                        onGet = {
-                            runCatching {
-                                context.startActivity(
-                                    android.content.Intent(
-                                        android.content.Intent.ACTION_VIEW,
-                                        android.net.Uri.parse("https://f-droid.org/packages/com.termux/"),
-                                    ),
-                                )
-                            }
-                        },
-                        onGrant = {
-                            // v2.6.7 修复（用户反馈：Termux 永远授不上权限）:
-                            // `com.termux.permission.RUN_COMMAND` 是 Termux 自己声明的
-                            // `dangerous` 运行时权限（Termux 官方安全公告原文:
-                            // "a `dangerous` runtime permission, to be granted to the calling app"）。
-                            //
-                            // 这类权限只能由系统弹框授予，或 `adb shell pm grant`，
-                            // **不会**出现在设置页的权限列表里。旧实现只跳
-                            // ACTION_APPLICATION_DETAILS_SETTINGS，于是:
-                            //   跳过去 → 那里没有这个开关 → 回来 hasPermission() 仍 false → 永远卡住。
-                            // 多数 ROM 都没有「附加权限」二级页，文案里的入口实际不存在。
-                            //
-                            // 正确做法:直接在 Muse 侧发起运行时请求，让系统弹授权框。
-                            // Termux 未安装 / 未声明该权限时，系统会直接回调拒绝，
-                            // 此时再回落成 adb 引导（下面 tryStart 那段保留）。
-                            val activity = context.findActivity()
-                            // launcher 始终已注册（Compose 组合期创建），有 Activity 就发请求。
-                            // 未装 Termux 时系统会直接回调拒绝，由 denied 提示引导用户先装。
-                            if (activity != null) {
-                                termuxPermissionLauncher.launchSafely(
-                                    io.zer0.muse.terminal.TermuxChannel.PERMISSION,
-                                    context,
-                                )
-                                return@TermuxChannelCard
-                            }
-                            // 回落: 无法发起运行时请求时，给可自查的 adb 命令而不是指错路。
-                            val pkg = io.zer0.muse.terminal.TermuxChannel.PKG
-                            val pkgUri = android.net.Uri.fromParts("package", pkg, null)
-
-                            // ① 部分 ROM(ColorOS/MIUI/EMUI)支持直接开应用详情并定位到权限页
-                            fun tryStart(action: String, uri: android.net.Uri?): Boolean = runCatching {
-                                val i = if (uri != null) {
-                                    android.content.Intent(action, uri)
-                                } else {
-                                    android.content.Intent(action)
+                    val termux = refreshState.termux
+                    if (termux is PermissionWizardCheck.Confirmed) {
+                        TermuxChannelCard(
+                            installed = termuxInstalled,
+                            permitted = termux.value.permitted,
+                            probeOk = termux.value.probeOk,
+                            detail = termux.value.detail,
+                            onGet = {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse("https://f-droid.org/packages/com.termux/"),
+                                        ),
+                                    )
+                                }.onFailure {
+                                    MuseToast.show(localizedResources.getString(R.string.automation_guard_termux_get))
                                 }
-                                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                context.startActivity(i)
-                            }.isSuccess
+                            },
+                            onGrant = {
+                                // v2.6.7 修复（用户反馈：Termux 永远授不上权限）:
+                                // `com.termux.permission.RUN_COMMAND` 是 Termux 自己声明的
+                                // `dangerous` 运行时权限（Termux 官方安全公告原文:
+                                // "a `dangerous` runtime permission, to be granted to the calling app"）。
+                                //
+                                // 这类权限只能由系统弹框授予，或 `adb shell pm grant`，
+                                // **不会**出现在设置页的权限列表里。旧实现只跳
+                                // ACTION_APPLICATION_DETAILS_SETTINGS，于是:
+                                //   跳过去 → 那里没有这个开关 → 回来 hasPermission() 仍 false → 永远卡住。
+                                // 多数 ROM 都没有「附加权限」二级页，文案里的入口实际不存在。
+                                //
+                                // 正确做法:直接在 Muse 侧发起运行时请求，让系统弹授权框。
+                                // Termux 未安装 / 未声明该权限时，系统会直接回调拒绝，
+                                // 此时再回落成 adb 引导（下面 tryStart 那段保留）。
+                                val activity = context.findActivity()
+                                // launcher 始终已注册（Compose 组合期创建），有 Activity 就发请求。
+                                // 未装 Termux 时系统会直接回调拒绝，由 denied 提示引导用户先装。
+                                if (activity != null) {
+                                    termuxPermissionLauncher.launchSafely(
+                                        io.zer0.muse.terminal.TermuxChannel.PERMISSION,
+                                        context,
+                                    )
+                                    return@TermuxChannelCard
+                                }
+                                // 回落: 无法发起运行时请求时，给可自查的 adb 命令而不是指错路。
+                                val pkg = io.zer0.muse.terminal.TermuxChannel.PKG
+                                val pkgUri = android.net.Uri.fromParts("package", pkg, null)
 
-                            val ok = tryStart(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri) ||
-                                tryStart(android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS, null)
+                                // ① 部分 ROM(ColorOS/MIUI/EMUI)支持直接开应用详情并定位到权限页
+                                fun tryStart(action: String, uri: android.net.Uri?): Boolean = runCatching {
+                                    val i = if (uri != null) {
+                                        android.content.Intent(action, uri)
+                                    } else {
+                                        android.content.Intent(action)
+                                    }
+                                    i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(i)
+                                }.isSuccess
 
-                            if (!ok) {
-                                MuseToast.show(localizedResources.getString(R.string.permission_termux_grant_manual_hint), 3500)
-                            } else {
-                                // 跳转成功也要给逐步指引 —— 应用信息首屏看不到这个开关。
-                                MuseToast.show(localizedResources.getString(R.string.permission_termux_grant_toast), 3500)
-                            }
-                        },
-                        onOpenApp = {
-                            runCatching {
-                                context.packageManager.getLaunchIntentForPackage(io.zer0.muse.terminal.TermuxChannel.PKG)
-                                    ?.let { context.startActivity(it) }
-                            }
-                        },
-                        onRefresh = { refreshAsync() },
-                    )
+                                val ok = tryStart(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri) ||
+                                    tryStart(android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS, null)
+
+                                if (!ok) {
+                                    MuseToast.show(localizedResources.getString(R.string.permission_termux_grant_manual_hint), 3500)
+                                } else {
+                                    // 跳转成功也要给逐步指引 —— 应用信息首屏看不到这个开关。
+                                    MuseToast.show(localizedResources.getString(R.string.permission_termux_grant_toast), 3500)
+                                }
+                            },
+                            onOpenApp = {
+                                runCatching {
+                                    context.packageManager.getLaunchIntentForPackage(io.zer0.muse.terminal.TermuxChannel.PKG)
+                                        ?.let { context.startActivity(it) }
+                                        ?: MuseToast.show(localizedResources.getString(R.string.automation_guard_termux_open))
+                                }.onFailure {
+                                    MuseToast.show(localizedResources.getString(R.string.automation_guard_termux_open))
+                                }
+                            },
+                        )
+                    } else {
+                        PermissionWizardCheckPanel(
+                            title = stringResource(R.string.permission_termux_title),
+                            checking = termux == PermissionWizardCheck.Checking,
+                            onRetry = { refreshAsync() },
+                        )
+                    }
                 }
 
                 // Sui 后端兼容提示
                 if (suiAvailable) {
                     PermissionPanel {
                         Row(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier.padding(MuseSpacing.lg),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Icon(
                                 imageVector = MuseIcons.circleCheck,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp),
+                                modifier = Modifier.size(MuseIconSizes.icon),
                             )
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(MuseSpacing.md))
                             Text(
                                 text = stringResource(R.string.permission_sui_detected),
                                 style = MaterialTheme.typography.bodySmall,
@@ -509,18 +557,21 @@ fun PermissionWizardScreen(onBack: () -> Unit, onOpenWireless: () -> Unit = {}) 
                     }
                 }
 
-                // 全局动作常量说明
-                PermissionPanel {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.permission_global_action_title),
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = buildGlobalActionsHelp(context),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                CardGroup {
+                    navigationItem(
+                        title = stringResource(R.string.permission_global_action_title),
+                        onClick = { showActionHelp = !showActionHelp },
+                        expanded = showActionHelp,
+                        titleMaxLines = Int.MAX_VALUE,
+                    )
+                    if (showActionHelp) {
+                        item(
+                            headlineContent = {
+                                Text(
+                                    text = stringResource(R.string.permission_action_id_help),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            },
                         )
                     }
                 }
@@ -534,6 +585,75 @@ private fun PermissionPanel(panelContent: @Composable () -> Unit) {
     CardGroup { content { panelContent() } }
 }
 
+private data class TermuxWizardStatus(val permitted: Boolean, val probeOk: Boolean?, val detail: String?)
+
+@Composable
+private fun PermissionWizardCheckPanel(title: String, checking: Boolean, onRetry: () -> Unit) {
+    PermissionPanel {
+        Column(
+            modifier = Modifier.padding(MusePaddings.cardInner),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        ) {
+            Text(text = title, style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = stringResource(
+                    if (checking) R.string.permission_check_in_progress else R.string.permission_check_unavailable,
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!checking) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.permission_refresh_status),
+                    onClick = onRetry,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    fillWidth = false,
+                    labelMaxLines = Int.MAX_VALUE,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PermissionWizardPrivacyStatus(title: String) {
+    Ui106PermissionsStatus(
+        title = title,
+        detail = stringResource(
+            R.string.permission_privacy_notice_body,
+            stringResource(AccessibilityR.string.device_automation_cloud_vision_disclosure),
+        ),
+    )
+}
+
+@Composable
+internal fun AccessibilityAuthorizationCard(
+    snapshot: PermissionCoordinator.PermissionSnapshot,
+    onOpenSettings: () -> Unit,
+) {
+    val builtInLabel = stringResource(R.string.automation_permission_a11y)
+    val standaloneLabel = snapshot.providerServiceLabel ?: stringResource(R.string.permission_a11y_provider_title)
+    ChannelCard(
+        title = stringResource(R.string.accessibility_section_title),
+        enabled = snapshot.accessibilityEnabled && !snapshot.accessibilityServiceDead,
+        enabledText = stringResource(R.string.accessibility_status_enabled),
+        disabledText = stringResource(
+            if (snapshot.accessibilityServiceDead) R.string.ui106_permissions_screen_unavailable
+            else R.string.permission_accessibility_builtin_off,
+        ),
+        actionText = stringResource(R.string.permission_accessibility_open_system_settings),
+        onAction = onOpenSettings,
+        details = listOfNotNull(
+            stringResource(R.string.permission_accessibility_builtin_system_label, builtInLabel),
+            if (snapshot.providerInstalled) {
+                stringResource(R.string.permission_accessibility_standalone_system_label, standaloneLabel)
+            } else {
+                null
+            },
+        ),
+    )
+}
+
 @Composable
 private fun ChannelCard(
     title: String,
@@ -542,12 +662,13 @@ private fun ChannelCard(
     disabledText: String,
     actionText: String,
     onAction: () -> Unit,
-    onRefresh: () -> Unit,
     // 可选通道没开通不是故障，不该和主通道一起飘红。
     optional: Boolean = false,
+    actionBusy: Boolean = false,
+    details: List<String> = emptyList(),
 ) {
     PermissionPanel {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(MuseSpacing.lg)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
@@ -556,9 +677,6 @@ private fun ChannelCard(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
-                    // LAYOUT-01: Row 内标题取宽 + 限行，防放大字号下被右侧状态图标挤成一列
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 Icon(
                     imageVector = if (enabled) {
@@ -574,10 +692,10 @@ private fun ChannelCard(
                         optional -> MaterialTheme.colorScheme.onSurfaceVariant
                         else -> MaterialTheme.colorScheme.error
                     },
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(MuseIconSizes.icon),
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MuseSpacing.sm))
             Text(
                 text = if (enabled) enabledText else disabledText,
                 style = MaterialTheme.typography.bodyMedium,
@@ -587,18 +705,24 @@ private fun ChannelCard(
                     MaterialTheme.colorScheme.error
                 },
             )
-            if (actionText.isNotBlank()) {
-                Spacer(Modifier.height(12.dp))
-                // ST-08b: M3 Button → MuseCapsuleButton(主样式)
-                MuseCapsuleButton(text = actionText, onClick = onAction)
+            details.forEach { message ->
+                Spacer(Modifier.height(MuseSpacing.xs))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            Spacer(Modifier.height(8.dp))
-            // ST-08b: M3 OutlinedButton → MuseCapsuleButton(次样式)
-            MuseCapsuleButton(
-                text = stringResource(R.string.permission_refresh_status),
-                onClick = onRefresh,
-                variant = IosCapsuleButtonVariant.Secondary,
-            )
+            if (actionText.isNotBlank()) {
+                Spacer(Modifier.height(MuseSpacing.md))
+                // ST-08b: M3 Button → MuseCapsuleButton(主样式)
+                Ui106PermissionsAction(
+                    title = if (actionBusy) stringResource(R.string.permission_check_in_progress) else actionText,
+                    icon = MuseIcons.chevronRight,
+                    onClick = onAction.takeUnless { actionBusy },
+                )
+            }
+            Spacer(Modifier.height(MuseSpacing.sm))
         }
     }
 }
@@ -613,10 +737,9 @@ private fun ShizukuChannelCard(
     onInstall: () -> Unit,
     onAuthorize: () -> Unit,
     onStartService: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
     PermissionPanel {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(MuseSpacing.lg)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
@@ -625,19 +748,16 @@ private fun ShizukuChannelCard(
                     text = stringResource(R.string.shizuku_section_title),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
-                    // LAYOUT-01: 限 1 行（见 PROJECT_GUIDE §5）
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 val ready = installed && available && authorized
                 Icon(
                     imageVector = if (ready) MuseIcons.circleCheck else MuseIcons.lock,
                     contentDescription = null,
                     tint = if (ready) MaterialTheme.statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(MuseIconSizes.icon),
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MuseSpacing.sm))
             // 分步状态展示
             StatusLine(
                 done = installed,
@@ -658,7 +778,7 @@ private fun ShizukuChannelCard(
             // 服务未运行时给出可操作的激活路径(重启后必掉是非 root 设备的常态,不是故障)。
             // 版本过旧不是「未激活」，别给无线调试指引误导用户。
             if (installed && !available && !versionTooOld) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(MuseSpacing.smTight))
                 Text(
                     text = stringResource(R.string.permission_shizuku_activation_hint),
                     style = MaterialTheme.typography.bodySmall,
@@ -674,27 +794,29 @@ private fun ShizukuChannelCard(
                 },
             )
             if (permissionGranted && !authorized) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(MuseSpacing.smTight))
                 Text(
                     text = stringResource(R.string.permission_shizuku_service_not_ready),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.height(MuseSpacing.md))
+            Column {
                 // ST-08b: 三个动作按钮 M3 Button → MuseCapsuleButton(fillWidth = false 保持并排)
                 if (!installed) {
                     MuseCapsuleButton(
                         text = stringResource(R.string.shizuku_install_btn),
                         onClick = onInstall,
                         fillWidth = false,
+                        labelMaxLines = Int.MAX_VALUE,
                     )
                 } else if (!available) {
                     MuseCapsuleButton(
                         text = stringResource(R.string.permission_open_shizuku_service),
                         onClick = onStartService,
                         fillWidth = false,
+                        labelMaxLines = Int.MAX_VALUE,
                     )
                 } else if (!authorized && !permissionGranted) {
                     // 已授权但 Shell 服务没绑上时不再给「授权」按钮：再点只会拿到「已授权」，
@@ -703,14 +825,9 @@ private fun ShizukuChannelCard(
                         text = stringResource(R.string.shizuku_authorize_btn),
                         onClick = onAuthorize,
                         fillWidth = false,
+                        labelMaxLines = Int.MAX_VALUE,
                     )
                 }
-                MuseCapsuleButton(
-                    text = stringResource(R.string.permission_refresh_status),
-                    onClick = onRefresh,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    fillWidth = false,
-                )
             }
         }
     }
@@ -725,10 +842,9 @@ private fun TermuxChannelCard(
     onGet: () -> Unit,
     onGrant: () -> Unit,
     onOpenApp: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
     PermissionPanel {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(MuseSpacing.lg)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
@@ -737,19 +853,16 @@ private fun TermuxChannelCard(
                     text = stringResource(R.string.permission_termux_title),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
-                    // LAYOUT-01: 限 1 行（见 PROJECT_GUIDE §5）
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 val ready = installed && permitted && probeOk == true
                 Icon(
                     imageVector = if (ready) MuseIcons.circleCheck else MuseIcons.lock,
                     contentDescription = null,
                     tint = if (ready) MaterialTheme.statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(MuseIconSizes.icon),
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MuseSpacing.sm))
             StatusLine(
                 done = installed,
                 text =
@@ -780,7 +893,7 @@ private fun TermuxChannelCard(
             // 探测失败时把通道自己报的原因摊开：三条回传路径全空、服务起不来、配置没生效
             // 是三种完全不同的修法，只给一句「探测失败」用户无从下手。
             if (probeOk == false && !detail.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(MuseSpacing.smTight))
                 Text(
                     text = detail,
                     style = MaterialTheme.typography.bodySmall,
@@ -788,7 +901,7 @@ private fun TermuxChannelCard(
                 )
             }
             if (installed && permitted && probeOk != true) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MuseSpacing.sm))
                 // issue #3.4: 用户反映「手册里追加的允许外部调用指令也无效」。
                 // 根因是只写 termux.properties 不会生效,必须 termux-reload-settings
                 // (旧文案只写了「重启 Termux」,部分 ROM/后台场景下重启不生效)。
@@ -801,7 +914,7 @@ private fun TermuxChannelCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(MuseSpacing.smTight))
                     // lint LocalContextGetResourceValueCall: 资源取值必须在组合期完成,
                     // 不能在点击回调里调 getString。这里文案无占位符,用无参 stringResource。
                     val copyDoneText = stringResource(R.string.permission_termux_copy_cmd_done)
@@ -813,17 +926,19 @@ private fun TermuxChannelCard(
                         },
                         variant = IosCapsuleButtonVariant.Secondary,
                         fillWidth = false,
+                        labelMaxLines = Int.MAX_VALUE,
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(Modifier.height(MuseSpacing.md))
+            Column {
                 when {
                     !installed -> {
                         MuseCapsuleButton(
                             text = stringResource(R.string.permission_termux_get_btn),
                             onClick = onGet,
                             fillWidth = false,
+                            labelMaxLines = Int.MAX_VALUE,
                         )
                     }
 
@@ -832,6 +947,7 @@ private fun TermuxChannelCard(
                             text = stringResource(R.string.permission_termux_grant_btn),
                             onClick = onGrant,
                             fillWidth = false,
+                            labelMaxLines = Int.MAX_VALUE,
                         )
                     }
 
@@ -840,41 +956,34 @@ private fun TermuxChannelCard(
                             text = stringResource(R.string.permission_termux_open_btn),
                             onClick = onOpenApp,
                             fillWidth = false,
+                            labelMaxLines = Int.MAX_VALUE,
                         )
                     }
                 }
-                MuseCapsuleButton(
-                    text = stringResource(R.string.permission_refresh_status),
-                    onClick = onRefresh,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    fillWidth = false,
-                )
             }
         }
     }
 }
 
 @Composable
-private fun A11yProviderCard(
+internal fun A11yProviderCard(
     installed: Boolean,
     bundled: Boolean,
+    installedServiceLabel: String?,
     needsBrandUpdate: Boolean,
+    needsAbortUpdate: Boolean,
     onInstall: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
     PermissionPanel {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(MuseSpacing.lg)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = stringResource(R.string.permission_a11y_provider_title),
+                    text = installedServiceLabel ?: stringResource(R.string.permission_a11y_provider_title),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
-                    // LAYOUT-01: 限 1 行（见 PROJECT_GUIDE §5）
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 // 可选增强:未安装时用中性色,避免与"未授权的必需通道"混淆
                 Icon(
@@ -886,43 +995,47 @@ private fun A11yProviderCard(
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(MuseIconSizes.icon),
                 )
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MuseSpacing.sm))
             Text(
-                text =
-                if (installed) {
-                    stringResource(R.string.permission_a11y_provider_installed)
-                } else {
-                    stringResource(R.string.permission_a11y_provider_not_installed)
-                },
+                text = stringResource(
+                    if (installed) R.string.permission_a11y_provider_installed
+                    else R.string.permission_a11y_provider_not_installed,
+                ),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MuseSpacing.sm))
             Text(
                 text = stringResource(R.string.permission_a11y_provider_desc),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (bundled && (!installed || needsBrandUpdate)) {
+            Spacer(Modifier.height(MuseSpacing.md))
+            if (needsAbortUpdate) {
+                Text(
+                    text = stringResource(R.string.automation_guard_provider_update),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(MuseSpacing.sm))
+            }
+            Column {
+                if (bundled && (!installed || needsBrandUpdate || needsAbortUpdate)) {
                     MuseCapsuleButton(
                         text = stringResource(
-                            if (installed) R.string.permission_a11y_provider_update_btn
-                            else R.string.permission_a11y_provider_install_btn,
+                            if (installed) {
+                                R.string.permission_a11y_provider_update_btn
+                            } else {
+                                R.string.permission_a11y_provider_install_btn
+                            },
                         ),
                         onClick = onInstall,
                         fillWidth = false,
+                        labelMaxLines = Int.MAX_VALUE,
                     )
                 }
-                MuseCapsuleButton(
-                    text = stringResource(R.string.permission_refresh_status),
-                    onClick = onRefresh,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    fillWidth = false,
-                )
             }
         }
     }
@@ -930,15 +1043,15 @@ private fun A11yProviderCard(
 
 @Composable
 private fun StatusLine(done: Boolean, text: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = MuseSpacing.xxs)) {
         Icon(
             imageVector = if (done) MuseIcons.circleCheck else MuseIcons.lock,
             contentDescription = null,
             // 步骤没完成只是"还没开通"，这些通道本身是可选的，报错误色等于同时喊五张卡。
             tint = if (done) MaterialTheme.statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(MuseIconSizes.iconSmall),
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(MuseSpacing.sm))
         Text(
             text = text,
             style = MaterialTheme.typography.bodySmall,
@@ -947,4 +1060,3 @@ private fun StatusLine(done: Boolean, text: String) {
     }
 }
 
-private fun buildGlobalActionsHelp(context: Context): String = context.getString(R.string.permission_action_id_help)

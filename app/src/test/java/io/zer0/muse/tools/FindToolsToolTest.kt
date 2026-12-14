@@ -84,4 +84,26 @@ class FindToolsToolTest {
         assertTrue("扩展分组应出现", "extension" in list)
         assertTrue("自身不应出现在清单里", "find_tools:" !in list)
     }
+
+    @Test
+    fun reasonsForUnavailableToolsDoNotSuggestEnablingHiddenOrDeniedEntries() {
+        val restricted = ToolSchemaRules.Criteria(configuredToolIds = setOf("echo"), deniedToolNames = setOf("set_alarm"))
+        assertTrue(unavailableToolHint(def("set_alarm", ""), restricted).contains("disabled"))
+        assertTrue(unavailableToolHint(def("mcp_x__call", ""), restricted).contains("MCP"))
+        assertTrue(unavailableToolHint(def("get_name", ""), restricted).contains("Assistant settings"))
+        assertTrue(unavailableToolHint(def("alias", "").copy(hiddenFromSchema = true), restricted).contains("compatibility"))
+        assertTrue(FindToolsTool.search("missing_name", tools).isEmpty())
+    }
+
+    @Test
+    fun retiredSkillsNeverReachTheSnapshotEvenWhenExplicitlySelected() {
+        val ids = setOf("send_sticker", "list_stickers", "other")
+        val skills = ids.map { io.zer0.muse.data.skill.SkillEntity(it, it, "") }
+        for (selected in listOf(emptySet(), ids)) {
+            val visible = ToolSchemaRules.selectSkills(skills, emptySet(), ToolSchemaRules.Criteria(configuredSkillIds = selected))
+            val snapshot = RouteTable.snapshot(emptyList(), visible)
+            assertEquals(setOf("other"), snapshot.routes.keys)
+            assertEquals(listOf("other"), snapshot.definitions.map { it.name })
+        }
+    }
 }

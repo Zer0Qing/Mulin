@@ -71,6 +71,7 @@ object ChannelConversationStore {
         /** 保留近期派发轮次身份,即使摘要压缩已经从 turns 中移除原始轮次。 */
         val recentDispatchTurnIds: List<String> = emptyList(),
         val archivedAttachments: List<AttachmentRef> = emptyList(),
+        val readLedger: ChannelReadLedger = ChannelReadLedger(),
     )
 
     private const val TAG = "ChannelConversations"
@@ -204,7 +205,14 @@ object ChannelConversationStore {
     }
 
     @Synchronized
-    fun appendTurn(channelId: String, from: String, turn: Turn, extendConfirmedReply: Boolean = false) {
+    fun appendTurn(
+        channelId: String,
+        from: String,
+        turn: Turn,
+        extendConfirmedReply: Boolean = false,
+        inboundCount: Int = 1,
+    ) {
+        require(inboundCount > 0)
         val key = key(channelId, from)
         val current = _conversations.value[key] ?: Conversation()
         val dispatchTurnKey = channelDispatchTurnIdentity(turn.dispatchId, turn.role)
@@ -228,6 +236,7 @@ object ChannelConversationStore {
             turns = turns,
             updatedAt = System.currentTimeMillis(),
             recentDispatchTurnIds = dispatchTurnIds,
+            readLedger = if (turn.role == "user" && !known) current.readLedger.receive(inboundCount) else current.readLedger,
             archivedAttachments = retainAttachmentReferences(
                 current.archivedAttachments,
                 untrimmedTurns.take(untrimmedTurns.size - turns.size).mapNotNull { it.storedAttachmentRef() },
@@ -315,7 +324,9 @@ object ChannelConversationStore {
                 val turnId = channelDispatchTurnIdentity(entry.dispatchId, "user")
                 if (turnId == null || turnId !in writtenTurns || entry.dispatchId in activeDispatches ||
                     entry.mediaPath in existingPaths
-                ) return@mapNotNull null
+                ) {
+                    return@mapNotNull null
+                }
                 val file = runCatching { resolveChannelAttachment(filesDir, entry.mediaPath) }
                     .onFailure { Logger.w(TAG, "Could not verify a previously received attachment: ${it.javaClass.simpleName}") }
                     .getOrNull()
@@ -330,12 +341,25 @@ object ChannelConversationStore {
         _conversations.value = updated
     }
 
+    @Synchronized
+    internal fun acknowledgeRead(scope: String, from: String, position: ChannelReadPosition): Boolean {
+        val key = key(scope, from)
+        val previous = _conversations.value[key] ?: return true
+        val ledger = previous.readLedger.acknowledge(position, System.currentTimeMillis())
+        if (ledger == previous.readLedger) return true
+        val updated = previous.copy(readLedger = ledger)
+        if (!persistConversation(key, updated)) return false
+        _conversations.value = _conversations.value + (key to updated)
+        return true
+    }
+
     /** 清空单个对话。删分片成功才更新内存,保证界面与磁盘一致。 */
     @Synchronized
-    fun clear(channelId: String, from: String) {
+    fun clear(channelId: String, from: String): Boolean {
         val key = key(channelId, from)
-        if (!deleteConversation(key)) return
+        if (ProcessWriteGate.restoring || !deleteConversation(key)) return false
         _conversations.value = _conversations.value - key
+        return true
     }
 
     /** v2.0.1: 写入图片轮次的视觉降级描述缓存(按时间戳定位,最多命中一条)。 */

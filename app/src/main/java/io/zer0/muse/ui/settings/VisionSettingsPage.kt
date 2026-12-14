@@ -1,10 +1,17 @@
 package io.zer0.muse.ui.settings
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -16,27 +23,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentModelRouter
+import io.zer0.muse.ui.chat.ListActionFeedback
+import io.zer0.muse.ui.chat.rememberListAction
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.vision.VisionBridge
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import io.zer0.muse.accessibility.R as AccessibilityR
 
 /**
  * 视觉辅助设置页 — 让纯文本模型通过视觉模型"看到"图片。
@@ -59,14 +77,16 @@ fun VisionSettingsPage(onBack: () -> Unit) {
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     val enabled by settings.visionEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
-    val visionModelId by settings.visionModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
-    val visionProviderId by settings.visionProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    val visionSelection by settings.visionSelectionFlow.collectAsStateWithLifecycle(initialValue = null to null)
+    val (visionProviderId, visionModelId) = visionSelection
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val scope = rememberCoroutineScope()
 
-    // v1.0.1 (P1): "显示全部模型"开关 — 中转站高级模式
-    //  开启后跳过 supportsVisionInput 过滤,显示所有模型,让用户手动选择未被识别的视觉模型
     var showAllModels by rememberSaveable { mutableStateOf(false) }
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
+    var advancedOpen by rememberSaveable { mutableStateOf(false) }
+    val sampleIndex by rememberSaveable { mutableStateOf(visionProbeSamples.indices.random()) }
+    val sample = visionProbeSamples[sampleIndex]
+    val toggle = rememberListAction()
 
     val mainProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val mainModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -74,207 +94,246 @@ fun VisionSettingsPage(onBack: () -> Unit) {
         rememberCoroutineScope()
     }
     var probeState by remember(probeScope) {
-        mutableStateOf<ProbeState>(ProbeState.Idle)
+        mutableStateOf<Ui106VisionProbeState>(Ui106VisionProbeState.Idle)
     }
 
+    var lastProbeForDevice by remember(probeScope) { mutableStateOf(false) }
+
+    val imageRoute = AgentModelRouter.inspect(
+        AgentModelRouter.Role.VISION,
+        AgentModelRouter.visionBinding(AgentModelRouter.Binding(), visionProviderId, visionModelId),
+        providers,
+    ) as? AgentModelRouter.Route.Selected
+    val deviceRoute = AgentModelRouter.inspect(
+        AgentModelRouter.Role.VISION,
+        AgentModelRouter.deviceVisionBinding(routes, providers, mainProviderId, mainModelId),
+        providers,
+    ) as? AgentModelRouter.Route.Selected
+
     fun runProbe(deviceControl: Boolean) {
-        if (probeState is ProbeState.Running) return
-        if (!deviceControl && !enabled) {
-            probeState = ProbeState.Failed(context.getString(R.string.agent_route_vision_unavailable))
+        if (probeState is Ui106VisionProbeState.Running) return
+        lastProbeForDevice = deviceControl
+        val target = if (deviceControl) deviceRoute else imageRoute
+        if (target == null || (!deviceControl && !enabled)) {
+            probeState = Ui106VisionProbeState.Failed(context.getString(R.string.agent_route_vision_unavailable))
             return
         }
-        probeState = ProbeState.Running(deviceControl)
+        probeState = Ui106VisionProbeState.Running(deviceControl)
+        val submittedSample = sample
         probeScope.launch {
-            val sample = visionProbeSamples.random()
             val result = resultOf {
                 visionBridge.askWithImage(
                     prompt = "What is the dominant color in this image? Reply with only RED, GREEN, or BLUE.",
-                    imageBase64 = sample.second,
+                    imageBase64 = submittedSample.second,
                     deviceControl = deviceControl,
                 )
             }
             probeState = when (result) {
-                is Result.Success -> if (matchesVisionProbeColor(result.data, sample.first)) {
-                    ProbeState.Success
+                is Result.Success -> if (matchesVisionProbeColor(result.data, submittedSample.first)) {
+                    Ui106VisionProbeState.Success
                 } else {
-                    ProbeState.Failed(context.getString(R.string.agent_route_probe_wrong_color))
+                    Ui106VisionProbeState.Failed(context.getString(R.string.agent_route_probe_wrong_color))
                 }
-                is Result.Error -> ProbeState.Failed(localizedResources.getString(R.string.settings_provider_probe_failed))
+                is Result.Error -> Ui106VisionProbeState.Failed(localizedResources.getString(R.string.settings_provider_probe_failed))
             }
         }
     }
 
-    // v1.0.1 (P0): 过滤前调用 enhanceModel 增强,识别中转站模型
-    //  中转站拉取的模型列表通常不带 abilities/inputModalities 字段,直接 supportsVisionInput() 返回 false
-    //  enhanceModel 通过 modelId token 匹配预设规则,自动补全 supportsVision=true
-    val allModelItems = providers.flatMap { provider ->
-        provider.models.map { model ->
-            // 增强后的模型(若未匹配预设规则则原样返回)
-            val enhanced = ModelRegistry.enhanceModel(model)
-            VisionModelItem(
-                modelId = model.id,
-                modelName = model.name,
-                providerId = provider.id,
-                providerName = provider.displayName,
-                supportsVision = enhanced.supportsVisionInput(),
-            )
+    val selection = rememberListAction()
+    val allModelItems = remember(providers) {
+        providers.filter { it.enabled }.flatMap { provider ->
+            provider.models.filter { provider.hasProviderCredentials(it.id) }.map { model ->
+                VisionModelItem(
+                    modelId = model.id,
+                    modelName = model.name,
+                    providerId = provider.id,
+                    providerName = provider.displayName,
+                    supportsVision = ModelRegistry.enhanceModel(model).supportsVisionInput(),
+                )
+            }
         }
     }
-    // 2026-11-20(P3-13):「显示全部模型」只有在确实存在「未被识别为视觉」的模型时才有意义。
-    // 真机上只有一个视觉模型时,这个开关打开前后列表一模一样,用户会以为开关坏了。
-    val hiddenModelCount = allModelItems.count { !it.supportsVision }
+    val chosen = allModelItems.firstOrNull { it.modelId == visionModelId && it.providerId == visionProviderId }
+    val canShowMore = allModelItems.any { !it.supportsVision }
     val visionModels = allModelItems.filter { showAllModels || it.supportsVision }
+    val isRunning = probeState is Ui106VisionProbeState.Running
 
     SettingsSubPageScaffold(
-        title = stringResource(R.string.settings_vision_title),
+        title = stringResource(R.string.ui106_searchmodel_vision_title),
         onBack = onBack,
     ) {
         item(key = "vision_enable_group") {
-            CardGroup(title = { Text(stringResource(R.string.settings_vision_description)) }) {
+            CardGroup {
                 switchItem(
                     key = "vision_enabled",
                     title = stringResource(R.string.settings_vision_enabled),
                     checked = enabled,
-                    onCheckedChange = { v -> scope.launch { settings.saveVisionEnabled(v) } },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.eye,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
+                    enabled = !toggle.pending,
+                    icon = MuseIcons.eye,
+                    onCheckedChange = { value ->
+                        toggle.submit(onSuccess = {}) { resultOf { settings.saveVisionEnabled(value) }.isSuccess }
                     },
                 )
-            }
-        }
-
-        if (enabled) {
-            item(key = "vision_models_group") {
-                val showAllSub = stringResource(
-                    if (hiddenModelCount > 0) {
-                        R.string.settings_vision_show_all_models_subtitle
-                    } else {
-                        R.string.settings_vision_show_all_models_subtitle_no_hidden
-                    },
-                )
-                CardGroup(title = { Text(stringResource(R.string.settings_vision_model_section)) }) {
-                    switchItem(
-                        key = "vision_show_all",
-                        title = stringResource(R.string.settings_vision_show_all_models),
-                        subtitle = showAllSub,
-                        checked = showAllModels,
-                        enabled = hiddenModelCount > 0,
-                        onCheckedChange = { showAllModels = it },
-                        leadingContent = {
-                            Icon(
-                                imageVector = MuseIcons.eye,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                    )
-                    if (visionModels.isEmpty()) {
-                        content(key = "vision_empty") {
-                            Text(
-                                text = stringResource(R.string.settings_vision_no_models),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(MusePaddings.cardInner),
-                            )
-                        }
-                    } else {
-                        visionModels.forEach { item ->
-                            val isSelected = item.modelId == visionModelId && item.providerId == visionProviderId
-                            val manualSelected = showAllModels && !item.supportsVision
-                            val subtitle = if (manualSelected) {
-                                "${item.providerName} · ${stringResource(R.string.settings_vision_manual_selected)}"
-                            } else {
-                                item.providerName
-                            }
-                            item(
-                                key = "${item.providerId}_${item.modelId}",
-                                onClick = {
-                                    scope.launch {
-                                        settings.saveVisionModelId(item.modelId)
-                                        settings.saveVisionProviderId(item.providerId)
-                                    }
-                                },
-                                leadingContent = {
-                                    Icon(
-                                        imageVector = if (isSelected) MuseIcons.circleCheck else MuseIcons.circle,
-                                        contentDescription = null,
-                                        tint = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                    )
-                                },
-                                headlineContent = { Text(item.modelName) },
-                                supportingContent = { Text(subtitle) },
-                            )
-                        }
-                    }
-                }
-            }
-
-        }
-
-        item(key = "vision_probe_group") {
-            val isRunning = probeState is ProbeState.Running
-            CardGroup(title = { Text(stringResource(R.string.settings_vision_probe_section)) }) {
-                content(key = "vision_probe_desc") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MusePaddings.cardInner),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_vision_probe_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        when (val s = probeState) {
-                            is ProbeState.Idle -> Unit
-                            is ProbeState.Running -> Unit
-                            is ProbeState.Success -> {
-                                Text(
-                                    text = stringResource(R.string.agent_route_probe_passed),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            is ProbeState.Failed -> {
-                                Text(
-                                    text = stringResource(R.string.settings_vision_probe_failed, s.message),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
+                if (toggle.pending || toggle.failed) {
+                    content(key = "vision_toggle_feedback") {
+                        Column(Modifier.padding(MusePaddings.cardInner)) {
+                            ListActionFeedback(toggle, R.string.common_save_failed)
                         }
                     }
                 }
                 if (enabled) {
+                    val modelSummary = chosen?.let { "${it.modelName} · ${it.providerName}" }
+                        ?: stringResource(
+                            if (visionModelId.isNullOrBlank()) R.string.settings_speech_follow_unset
+                            else R.string.ui106_searchmodel_vision_unavailable,
+                        )
+                    navigationItem(
+                        key = "vision_models_group",
+                        title = stringResource(R.string.settings_vision_model_section),
+                        subtitle = modelSummary,
+                        onClick = { pickerOpen = true },
+                    )
+                }
+            }
+        }
+        item(key = "vision_description") {
+            val visionPurpose = stringResource(R.string.settings_vision_description)
+            val screenDisclosure = stringResource(AccessibilityR.string.device_automation_cloud_vision_disclosure)
+            Ui106SearchModelFootnote("$visionPurpose\n\n$screenDisclosure")
+        }
+
+        if (enabled) {
+            item(key = "vision_probe_group") {
+                CardGroup(title = { Text(stringResource(R.string.ui106_searchmodel_vision_test)) }) {
+                    content(key = "vision_test_preview") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val bitmap = remember(sample) {
+                                val bytes = Base64.decode(sample.second, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(MuseIconSizes.iconEmpty).clip(MuseShapes.small),
+                                )
+                            } else {
+                                Icon(MuseIcons.eye, contentDescription = null)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                                Text(stringResource(R.string.ui106_searchmodel_vision_sample), style = MaterialTheme.typography.titleSmall)
+                                Ui106SearchModelNote(
+                                    if (imageRoute == null) stringResource(R.string.agent_route_vision_unavailable)
+                                    else stringResource(
+                                        R.string.ui107_searchmodel_vision_target,
+                                        imageRoute.provider.displayName,
+                                        imageRoute.model.name,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                     actionItem(
                         key = "vision_probe_run",
                         title = stringResource(R.string.settings_vision_probe_button),
-                        loading = (probeState as? ProbeState.Running)?.deviceControl == false,
-                        enabled = !isRunning,
+                        loading = (probeState as? Ui106VisionProbeState.Running)?.deviceControl == false,
+                        enabled = !isRunning && imageRoute != null,
                         onClick = { runProbe(deviceControl = false) },
                     )
+                    if (!lastProbeForDevice && probeState != Ui106VisionProbeState.Idle) {
+                        content(key = "vision_model_probe_status") {
+                            Ui106VisionProbeStatus(probeState)
+                        }
+                    }
                 }
-                actionItem(
-                    key = "vision_probe_device_route",
-                    title = stringResource(R.string.agent_route_probe_device),
-                    loading = (probeState as? ProbeState.Running)?.deviceControl == true,
-                    enabled = !isRunning,
-                    onClick = { runProbe(deviceControl = true) },
+            }
+        }
+
+        item(key = "vision_advanced_group") {
+            CardGroup {
+                navigationItem(
+                    key = "vision_advanced",
+                    title = stringResource(R.string.settings_common_advanced),
+                    expanded = advancedOpen,
+                    onClick = { advancedOpen = !advancedOpen },
                 )
+                if (advancedOpen) {
+                    content(key = "vision_device_target") {
+                        Ui106SearchModelNote(
+                            if (deviceRoute == null) stringResource(R.string.agent_route_vision_unavailable)
+                            else stringResource(
+                                R.string.ui107_searchmodel_vision_target,
+                                deviceRoute.provider.displayName,
+                                deviceRoute.model.name,
+                            ),
+                            Modifier.padding(MusePaddings.cardInner),
+                        )
+                    }
+                    actionItem(
+                        key = "vision_probe_device_route",
+                        title = stringResource(R.string.agent_route_probe_device),
+                        loading = (probeState as? Ui106VisionProbeState.Running)?.deviceControl == true,
+                        enabled = !isRunning && deviceRoute != null,
+                        onClick = { runProbe(deviceControl = true) },
+                    )
+                    if (lastProbeForDevice && probeState != Ui106VisionProbeState.Idle) {
+                        content(key = "vision_device_probe_status") { Ui106VisionProbeStatus(probeState) }
+                    }
+                }
+            }
+        }
+    }
+
+    if (enabled && pickerOpen) {
+        MuseSelectionSheet(
+            title = stringResource(R.string.settings_vision_model_section),
+            onDismissRequest = { pickerOpen = false },
+            scrollContent = false,
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+            ) {
+                if (selection.pending || selection.failed) {
+                    item(key = "save_feedback") { ListActionFeedback(selection, R.string.common_save_failed) }
+                }
+                if (visionModels.isEmpty()) {
+                    item(key = "no_models") { Ui106SearchModelNote(stringResource(R.string.settings_vision_no_models)) }
+                }
+                if (canShowMore) {
+                    item(key = "vision_show_all") {
+                        CardGroup {
+                            switchItem(
+                                key = "vision_show_all",
+                                title = stringResource(R.string.settings_vision_show_all_models),
+                                checked = showAllModels,
+                                onCheckedChange = { showAllModels = it },
+                            )
+                        }
+                    }
+                }
+                items(visionModels, key = { "model_${it.providerId}_${it.modelId}" }) { model ->
+                    MuseChoiceRow(
+                        title = model.modelName,
+                        supportingText = if (model.supportsVision) {
+                            model.providerName
+                        } else {
+                            "${model.providerName} · ${stringResource(R.string.settings_vision_manual_selected)}"
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        selected = model == chosen,
+                        enabled = !selection.pending,
+                        onClick = {
+                            selection.submit(onSuccess = { pickerOpen = false }) {
+                                resultOf { settings.saveVisionModel(model.providerId, model.modelId) }.isSuccess
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -289,21 +348,6 @@ private data class VisionModelItem(
     /** v1.0.1 (P0): 是否被 enhanceModel 识别为视觉模型(用于决定是否标记"手动选择") */
     val supportsVision: Boolean = false,
 )
-
-/**
- * v1.0.5: 探针测试状态机。
- *
- *  - [Idle]: 初始状态,未触发过测试
- *  - [Running]: 测试进行中(按钮禁用 + 显示 spinner)
- *  - [Success]: 模型返回测试图的颜色
- *  - [Failed]: 配置不可用、连接失败或颜色不匹配
- */
-private sealed interface ProbeState {
-    data object Idle : ProbeState
-    data class Running(val deviceControl: Boolean) : ProbeState
-    data object Success : ProbeState
-    data class Failed(val message: String) : ProbeState
-}
 
 // Solid color samples let the connection check verify the image was actually used.
 private val visionProbeSamples = listOf(

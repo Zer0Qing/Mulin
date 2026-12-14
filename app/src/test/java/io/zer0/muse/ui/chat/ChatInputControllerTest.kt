@@ -36,7 +36,7 @@ class ChatInputControllerTest {
 
     private fun controller(
         state: ChatUiState,
-        onSend: (PendingMessage, String) -> Boolean = { _, _ -> true },
+        onSend: (List<PendingMessage>, String) -> Boolean = { _, _ -> true },
         persistQueueChange: suspend (ComposerQueueChange) -> Boolean = { true },
     ): Pair<ChatInputController, FakeAccessor> {
         val accessor = FakeAccessor(state)
@@ -104,6 +104,8 @@ class ChatInputControllerTest {
         val queue = accessor.snapshot.sendQueue
         assertEquals(1, queue.size)
         assertEquals("hello", queue[0].text)
+        assertFalse(queue[0].autoSteer)
+        assertTrue(accessor.claimSteeringMessages("s1").isEmpty())
         assertEquals(listOf("img1"), queue[0].images)
         assertEquals("", accessor.snapshot.input)
         assertTrue(accessor.snapshot.pendingImages.isEmpty())
@@ -131,7 +133,10 @@ class ChatInputControllerTest {
                 inputState = ChatInputState(input = "Follow up", replyingTo = source, pendingDocuments = listOf(document)),
                 sessionState = ChatSessionState(currentSessionId = "original"),
             ),
-            onSend = { item, _ -> sent = item; true },
+            onSend = { items, _ ->
+                sent = items.single()
+                true
+            },
         )
         controller.enqueuePendingSend()
         assertEquals(null, accessor.snapshot.replyingTo)
@@ -142,7 +147,7 @@ class ChatInputControllerTest {
 
         accessor.update { it.copy(currentSessionId = "other") }
         assertTrue(accessor.snapshot.visiblePendingMessages().isEmpty())
-        controller.editPendingSend(queued.id, false)
+        controller.editPendingSend(queued.id, "Edited follow up")
         controller.sendPendingSend(queued.id)
         controller.removePendingSend(queued.id)
         assertEquals(1, accessor.snapshot.sendQueue.size)
@@ -150,12 +155,11 @@ class ChatInputControllerTest {
         assertEquals(null, accessor.snapshot.replyingTo)
 
         accessor.update { it.copy(currentSessionId = "original") }
-        controller.editPendingSend(queued.id, false)
-        assertEquals(source, accessor.snapshot.replyingTo)
-        assertEquals(listOf(document), accessor.snapshot.pendingDocuments)
-        controller.enqueuePendingSend()
-        controller.sendPendingSend(accessor.snapshot.sendQueue.single().id)
-        assertEquals(queued.outgoingText(), sent?.outgoingText())
+        controller.editPendingSend(queued.id, "Edited follow up")
+        assertEquals(null, accessor.snapshot.replyingTo)
+        assertTrue(accessor.snapshot.pendingDocuments.isEmpty())
+        controller.sendPendingSend(queued.id)
+        assertEquals(queued.copy(text = "Edited follow up").outgoingText(), sent?.outgoingText())
         assertEquals(source, sent?.replySource)
         assertEquals(listOf(document), sent?.documents)
         assertTrue(accessor.snapshot.sendQueue.isEmpty())
@@ -176,9 +180,11 @@ class ChatInputControllerTest {
 
     @Test
     fun `history returns to the original draft even after recalling multiline text`() {
-        val (controller, accessor) = controller(ChatUiState(
-            inputState = ChatInputState(input = "Draft", inputHistory = listOf("Past\nmessage")),
-        ))
+        val (controller, accessor) = controller(
+            ChatUiState(
+                inputState = ChatInputState(input = "Draft", inputHistory = listOf("Past\nmessage")),
+            ),
+        )
         assertFalse(controller.navigateInputHistory(1))
         assertTrue(controller.navigateInputHistory(-1))
         assertEquals("Past\nmessage", accessor.snapshot.input)
@@ -191,9 +197,11 @@ class ChatInputControllerTest {
 
     @Test
     fun `editing recalled history replaces the draft and exits navigation`() {
-        val (controller, accessor) = controller(ChatUiState(
-            inputState = ChatInputState(input = "Original draft", inputHistory = listOf("Past message")),
-        ))
+        val (controller, accessor) = controller(
+            ChatUiState(
+                inputState = ChatInputState(input = "Original draft", inputHistory = listOf("Past message")),
+            ),
+        )
         assertTrue(controller.navigateInputHistory(-1))
         controller.updateInput("Edited past message")
         assertFalse(controller.navigateInputHistory(1))
@@ -201,17 +209,23 @@ class ChatInputControllerTest {
     }
 
     @Test
-    fun `editing a queued message parks the actual draft instead of the history preview`() = runBlocking {
+    fun `editing an unsent message keeps its place and leaves input history intact`() = runBlocking {
         val pending = PendingMessage("Queued", sessionId = "s1")
-        val (controller, accessor) = controller(ChatUiState(
-            inputState = ChatInputState(input = "Original draft", inputHistory = listOf("Past message"), sendQueue = listOf(pending)),
-            sessionState = ChatSessionState(currentSessionId = "s1"),
-        ))
+        val (controller, accessor) = controller(
+            ChatUiState(
+                inputState = ChatInputState(input = "Original draft", inputHistory = listOf("Past message"), sendQueue = listOf(pending)),
+                sessionState = ChatSessionState(currentSessionId = "s1"),
+            ),
+        )
         assertTrue(controller.navigateInputHistory(-1))
-        assertTrue(controller.editPendingSend(pending.id, keepCurrentDraft = true))
+        assertTrue(controller.editPendingSend(pending.id, "Edited"))
 
-        assertEquals("Queued", accessor.snapshot.input)
-        assertEquals("Original draft", accessor.snapshot.sendQueue.single().text)
+        assertEquals("Past message", accessor.snapshot.input)
+        assertEquals("Original draft", accessor.snapshot.inputHistoryDraft)
+        val edited = accessor.snapshot.sendQueue.single()
+        assertEquals(pending.id, edited.id)
+        assertEquals(pending.queueOrder, edited.queueOrder)
+        assertEquals("Edited", edited.text)
     }
 
     @Test
@@ -239,7 +253,7 @@ class ChatInputControllerTest {
                 inputState = ChatInputState(input = "Draft", sendQueue = listOf(item, next)),
                 sessionState = ChatSessionState(currentSessionId = "s1"),
             ),
-            onSend = { message, session -> sent.add(message to session) },
+            onSend = { message, session -> sent.add(message.single() to session) },
         )
         controller.sendPendingSend(item.id)
         controller.sendPendingSend(item.id)
@@ -261,7 +275,10 @@ class ChatInputControllerTest {
                 sessionState = ChatSessionState(currentSessionId = "task-session"),
                 agentState = ChatAgentState(isAgentMode = true, agentSessionId = "agent-session"),
             ),
-            onSend = { message, session -> sent = message to session; true },
+            onSend = { message, session ->
+                sent = message.single() to session
+                true
+            },
         )
         controller.sendPendingSend(item.id)
         assertTrue(accessor.snapshot.sendQueue.isEmpty())
@@ -279,7 +296,10 @@ class ChatInputControllerTest {
                 sessionState = ChatSessionState(currentSessionId = "s1"),
                 streamState = ChatStreamState(isStreaming = true),
             ),
-            onSend = { _, _ -> sent = true; true },
+            onSend = { _, _ ->
+                sent = true
+                true
+            },
         )
         controller.sendPendingSend(item.id)
         // P0-7: 流式中禁止"单独发送"(会 cancel 当前生成),消息保留在队列
@@ -307,10 +327,10 @@ class ChatInputControllerTest {
     }
 
     @Test
-    fun `editing with a draft requires consent and parks the complete draft for manual send`() = runBlocking {
+    fun `editing with a draft preserves the complete composer and queued attachments`() = runBlocking {
         val quote = UIMessage(role = MessageRole.ASSISTANT, content = "source")
         val document = PendingDocument(name = "draft.txt", content = "draft", charCount = 5)
-        val item = PendingMessage("queued", sessionId = "s1")
+        val item = PendingMessage("queued", sessionId = "s1", images = listOf("queued image"))
         val (controller, accessor) = controller(
             ChatUiState(
                 inputState = ChatInputState(
@@ -325,19 +345,17 @@ class ChatInputControllerTest {
             ),
         )
 
-        assertFalse(controller.editPendingSend(item.id, false))
-        assertEquals("Draft", accessor.snapshot.input)
-        assertEquals(listOf(item), accessor.snapshot.sendQueue)
-        assertTrue(controller.editPendingSend(item.id, true))
+        assertTrue(controller.editPendingSend(item.id, "Edited"))
 
-        val parked = accessor.snapshot.sendQueue.single()
-        assertEquals("queued", accessor.snapshot.input)
-        assertEquals("Draft", parked.text)
-        assertEquals(listOf("image"), parked.images)
-        assertEquals(listOf(document), parked.documents)
-        assertEquals(quote, parked.replySource)
-        assertEquals("excerpt", parked.replyOverride)
-        assertFalse(parked.autoSteer)
+        val edited = accessor.snapshot.sendQueue.single()
+        assertEquals("Edited", edited.text)
+        assertEquals(listOf("queued image"), edited.images)
+        assertFalse(edited.autoSteer)
+        assertEquals("Draft", accessor.snapshot.input)
+        assertEquals(listOf("image"), accessor.snapshot.pendingImages)
+        assertEquals(listOf(document), accessor.snapshot.pendingDocuments)
+        assertEquals(quote, accessor.snapshot.replyingTo)
+        assertEquals("excerpt", accessor.snapshot.replyQuoteOverride)
     }
 
     @Test
@@ -350,10 +368,67 @@ class ChatInputControllerTest {
         val (controller, accessor) = controller(state, persistQueueChange = { false })
 
         assertFalse(controller.enqueuePendingSend())
-        assertFalse(controller.editPendingSend(item.id, true))
+        assertFalse(controller.editPendingSend(item.id, "Edited"))
         assertFalse(controller.removePendingSend(item.id))
         assertFalse(controller.clearPendingQueue("s1"))
         assertEquals(state, accessor.snapshot)
+    }
+
+    @Test
+    fun `group claims the displayed drafts once in stored order and leaves input untouched`() {
+        val first = PendingMessage("First", sessionId = "s1", autoSteer = false)
+        val second = PendingMessage("Second", sessionId = "s1", autoSteer = false)
+        val other = PendingMessage("Other", sessionId = "s2", autoSteer = false)
+        val sent = mutableListOf<List<PendingMessage>>()
+        val (controller, accessor) = controller(
+            ChatUiState(
+                inputState = ChatInputState(input = "Unconfirmed", sendQueue = listOf(second, other, first)),
+                sessionState = ChatSessionState(currentSessionId = "s1"),
+            ),
+            onSend = { messages, _ -> sent.add(messages) },
+        )
+
+        controller.sendPendingGroup(listOf(first.id, other.id))
+        assertTrue(sent.isEmpty())
+        controller.sendPendingGroup(listOf(second.id, first.id))
+        controller.sendPendingGroup(listOf(second.id, first.id))
+        assertEquals(listOf(listOf(first, second)), sent)
+        assertEquals(listOf(other), accessor.snapshot.sendQueue)
+        assertEquals("Unconfirmed", accessor.snapshot.input)
+    }
+
+    @Test
+    fun `confirmed split stores all bubbles and keeps attachments on the opening bubble`() = runBlocking {
+        val quote = UIMessage(role = MessageRole.ASSISTANT, content = "Quoted")
+        val document = PendingDocument("one.txt", "Document", 8)
+        val (controller, accessor) = controller(
+            ChatUiState(
+                inputState = ChatInputState(
+                    input = "First\n\nSecond",
+                    pendingImages = listOf("one", "two"),
+                    pendingDocuments = listOf(document),
+                    replyingTo = quote,
+                ),
+                sessionState = ChatSessionState(currentSessionId = "s1"),
+                streamState = ChatStreamState(isStreaming = true),
+            ),
+        )
+        val preview = ChatDraftSplitPreview("s1", accessor.snapshot.currentComposerSnapshot(), listOf("First", "Second"))
+        controller.updateInput("Changed")
+        assertFalse(controller.enqueuePendingSend(preview))
+        assertTrue(accessor.snapshot.sendQueue.isEmpty())
+        controller.updateInput(preview.composer.input)
+        assertTrue(controller.enqueuePendingSend(preview))
+        val (first, second) = accessor.snapshot.sendQueue
+        assertEquals(listOf("First", "Second"), accessor.snapshot.sendQueue.map(PendingMessage::text))
+        assertEquals(listOf("one", "two"), first.images)
+        assertEquals(listOf(document), first.documents)
+        assertEquals(quote, first.replySource)
+        assertTrue(second.images.isEmpty())
+        assertTrue(second.documents.isEmpty())
+        assertEquals(null, second.replySource)
+        assertTrue(accessor.claimSteeringMessages("s1").isEmpty())
+        assertEquals("", accessor.snapshot.input)
     }
 
     @Test

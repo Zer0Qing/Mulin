@@ -259,4 +259,38 @@ class SkillSearchToolsImplTest {
             db.close()
         }
     }
+
+    @Test
+    fun degradationChecksSwitchDenialsAndSharedTurnBudget() = runBlocking {
+        var calls = 0
+        var allowed = false
+        val service = object : WebSearchService {
+            override val name = "fixture"
+            override suspend fun search(query: String, maxResults: Int): List<WebSearchResult> {
+                calls++
+                return emptyList()
+            }
+        }
+        val tools = SkillSearchToolsImpl(
+            context = context,
+            client = OkHttpClient(),
+            webSearchService = service,
+            knowledgeDocDao = null,
+            ragService = null,
+            webSearchCoordinator = io.zer0.muse.web.WebSearchCoordinator(service),
+            webSearchPolicyProvider = { io.zer0.muse.web.WebSearchPolicy(maxSearchesPerTurn = 1, enabled = allowed) },
+        )
+        val url = "https://fixture.invalid/path"
+        listOf(-1, 404, 503).forEach { assertEquals(null, tools.degradeToSearchSummary(url, it, turnKey = "test")) }
+        allowed = true
+        listOf(401, 403).forEach { assertEquals(null, tools.degradeToSearchSummary(url, it, turnKey = "test")) }
+        assertEquals(0, calls)
+        tools.degradeToSearchSummary(url, 404, turnKey = "test")
+        val blocked = tools.execWebSearch(mapOf("query" to "android"), "test")
+        assertTrue(blocked.contains("1 次"))
+        assertEquals(1, calls)
+        tools.clearSearchTurn("test")
+        tools.execWebSearch(mapOf("query" to "android"), "test")
+        assertEquals(2, calls)
+    }
 }

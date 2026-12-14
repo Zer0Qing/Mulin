@@ -3,14 +3,11 @@ package io.zer0.muse.asr.local
 import android.content.Context
 import io.zer0.ai.core.ProxyProvider
 import io.zer0.common.Logger
-import io.zer0.muse.data.AtomicFileStore
-import io.zer0.muse.runtime.DownloadRouteProbe
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.asr.AsrConstants
+import io.zer0.muse.data.AtomicFileStore
+import io.zer0.muse.runtime.DownloadRouteProbe
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
-import java.io.File
-import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -24,6 +21,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 internal object LocalModelDownloader {
     private const val TAG = "LocalModelDownloader"
@@ -114,6 +114,7 @@ internal object LocalModelDownloader {
         checkWritable(generation)
         val directory = LocalModelStore.modelDir(context)
         check(directory.isDirectory || directory.mkdirs())
+        LocalModelStore.verifyFiles(context)
         val missingSpace = LocalModelStore.remainingBytes(context) - directory.usableSpace
         if (missingSpace > 0) return DownloadState.NeedsSpace(missingSpace)
 
@@ -129,12 +130,10 @@ internal object LocalModelDownloader {
             }
             completed += artifact.bytes
         }
-        return if (LocalModelStore.isReady(context)) DownloadState.Done else DownloadState.Failed
+        return if (LocalModelStore.verifyFiles(context)) DownloadState.Done else DownloadState.Failed
     }
 
-    private suspend fun downloadArtifact(
-        artifact: Artifact, target: File, completed: Long, generation: Long, allowFallback: Boolean,
-    ) {
+    private suspend fun downloadArtifact(artifact: Artifact, target: File, completed: Long, generation: Long, allowFallback: Boolean) {
         val sources = if (allowFallback) listOf(BASE_URL, FALLBACK_BASE_URL) else listOf(BASE_URL)
         val part = File(target.parentFile, "${target.name}.part")
         val sourceFile = File(target.parentFile, "${target.name}.part.source")

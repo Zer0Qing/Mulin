@@ -3,6 +3,7 @@ package io.zer0.muse.data.session
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.data.assistant.AssistantEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -38,6 +39,7 @@ class MessageDaoWidgetAssistantQueryTest {
     }
 
     private suspend fun session(id: String, assistantId: String, deletedAt: Long? = null) {
+        database.assistantDao().upsert(AssistantEntity(assistantId, assistantId))
         val now = 1_000L
         database.sessionDao().insert(
             SessionEntity(
@@ -82,6 +84,7 @@ class MessageDaoWidgetAssistantQueryTest {
     fun returnsNullWhenSelectedAssistantHasNoReply() = runTest {
         session("s-a", "assistant-a")
         assistantMessage("m-a1", "s-a", "a-only", createdAt = 1_000L)
+        session("s-b", "assistant-b")
 
         assertNull(database.messageDao().observeWidgetReply("assistant-b", 100).first())
     }

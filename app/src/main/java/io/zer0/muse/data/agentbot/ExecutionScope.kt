@@ -30,6 +30,7 @@ data class TaskCreationInput(
     val spaceId: String = "",
     val previousDedupeKeys: List<String> = emptyList(),
     val storageGeneration: Long = io.zer0.common.ProcessWriteGate.generation,
+    val nativeLive: Boolean = false,
 )
 
 @Serializable
@@ -83,6 +84,9 @@ data class ExecutionScope(
     val threadId: String = "",
     /** 本代执行的围栏令牌。旧 worker 醒来时令牌落后，写不进当前版本。 */
     val generationId: Long = 0L,
+    val spaceId: String = "",
+    val storageGeneration: Long = io.zer0.common.ProcessWriteGate.generation,
+    val liveStateVersion: Long? = null,
 ) {
     /**
      * 执行前的基本自检。

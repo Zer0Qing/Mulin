@@ -55,9 +55,12 @@ internal class DesktopPetWindow(
         nextBuiltInAssistantName: String? = null,
     ) {
         val nextShortcuts = PetAction.entries.filter { it in state.shortcuts }
+        val configurationChanged = menuConfiguration != languageContext.resources.configuration
         if (shortcuts != nextShortcuts || fontScale != nextFontScale ||
-            menuConfiguration != languageContext.resources.configuration || builtInAssistantName != nextBuiltInAssistantName
-        ) closeShortcuts()
+            configurationChanged || builtInAssistantName != nextBuiltInAssistantName
+        ) {
+            closeShortcuts()
+        }
         shortcuts = nextShortcuts
         strings = languageContext
         menuConfiguration = Configuration(languageContext.resources.configuration)
@@ -80,12 +83,12 @@ internal class DesktopPetWindow(
         if (existing == null) {
             val pet = createView()
             pet.configure(state)
-            updateAccessibility(pet, languageContext, state.appearance.base != null)
+            updateAccessibility(pet, languageContext, state.appearance, configurationChanged)
             manager.addView(pet, params)
             view = pet
         } else {
             existing.configure(state)
-            updateAccessibility(existing, languageContext, state.appearance.base != null)
+            updateAccessibility(existing, languageContext, state.appearance, configurationChanged)
             if (layoutChanged) manager.updateViewLayout(existing, params)
         }
     }
@@ -167,13 +170,14 @@ internal class DesktopPetWindow(
         }
     }
 
-    private fun updateAccessibility(pet: DesktopPetView, languageContext: Context, custom: Boolean) {
-        val petName = if (custom) {
-            languageContext.getString(R.string.desktop_pet_custom_art)
-        } else {
-            languageContext.getString(R.string.desktop_pet_character, languageContext.getString(R.string.assistant_repo_default_name))
-        }
-        if (pet.contentDescription == petName) return
+    private fun updateAccessibility(
+        pet: DesktopPetView,
+        languageContext: Context,
+        appearance: PetAppearance,
+        configurationChanged: Boolean,
+    ) {
+        val petName = appearance.description(languageContext.resources)
+        if (!configurationChanged && pet.contentDescription == petName) return
         pet.contentDescription = petName
         pet.edgeActions.forEach { ViewCompat.removeAccessibilityAction(pet, it) }
         pet.edgeActions = listOf(false, true).map { right ->

@@ -35,6 +35,7 @@ internal val ndjsonTypeToMetaKey: Map<String, String> = mapOf(
     "groupChatMessage" to "groupChatMessages",
     "scheduledTask" to "scheduledTasks",
     "scheduledTaskExecution" to "scheduledTaskExecutions",
+    "scheduledTaskCreation" to "scheduledTaskCreations",
     "knowledgeDoc" to "knowledgeDocs",
     "knowledgeStudyTopic" to "knowledgeStudyTopics",
     "assistantRoleRevision" to "assistantRoleRevisions",

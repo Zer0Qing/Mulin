@@ -126,43 +126,54 @@ private fun HomeAssistantScenesDialog(connector: HomeAssistantScenes, onClose: (
                         ) {
                             if (current == null && issue != HomeSceneProblem.STORAGE) {
                                 MuseTextAction(
-                                    text = stringResource(R.string.home_scene_connect), enabled = !busy, onClick = { editing = true },
+                                    text = stringResource(R.string.home_scene_connect),
+                                    enabled = !busy,
+                                    onClick = { editing = true },
                                 )
                             } else {
                                 if (current != null) {
                                     MuseTextAction(
-                                        text = stringResource(R.string.home_scene_refresh), enabled = !busy,
+                                        text = stringResource(R.string.home_scene_refresh),
+                                        enabled = !busy,
                                         onClick = { run { readScenes() } },
                                     )
                                     MuseTextAction(
-                                        text = stringResource(R.string.common_edit), enabled = !busy, onClick = { editing = true },
+                                        text = stringResource(R.string.common_edit),
+                                        enabled = !busy,
+                                        onClick = { editing = true },
                                     )
                                 }
                                 MuseTextAction(
-                                    text = stringResource(R.string.home_scene_disconnect), enabled = !busy,
+                                    text = stringResource(R.string.home_scene_disconnect),
+                                    enabled = !busy,
                                     onClick = { disconnect = true },
                                 )
                             }
                         }
                     }
-                    if (current?.allowActivation == false) item {
-                        Text(stringResource(R.string.home_scene_read_only), style = MaterialTheme.typography.bodySmall)
+                    if (current?.allowActivation == false) {
+                        item {
+                            Text(stringResource(R.string.home_scene_read_only), style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                    if (receipt != null && receipt.delivery != HomeSceneDelivery.RESOLVED) item {
-                        Text(
-                            stringResource(receipt.delivery.messageResource(), receipt.title),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                        if (receipt.needsReview && current != null) {
-                            MuseTextAction(
-                                text = stringResource(R.string.home_scene_acknowledge), enabled = !busy,
-                                onClick = {
-                                    run {
-                                        connection = connector.acknowledge(current.revision, receipt.approvalId)
-                                        readScenes()
-                                    }
-                                },
+                    if (receipt != null && receipt.delivery != HomeSceneDelivery.RESOLVED) {
+                        item {
+                            Text(
+                                stringResource(receipt.delivery.messageResource(), receipt.title),
+                                style = MaterialTheme.typography.bodyMedium,
                             )
+                            if (receipt.needsReview && current != null) {
+                                MuseTextAction(
+                                    text = stringResource(R.string.home_scene_acknowledge),
+                                    enabled = !busy,
+                                    onClick = {
+                                        run {
+                                            connection = connector.acknowledge(current.revision, receipt.approvalId)
+                                            readScenes()
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                     if (busy) item { Text(stringResource(R.string.home_scene_working)) }
@@ -180,7 +191,9 @@ private fun HomeAssistantScenesDialog(connector: HomeAssistantScenes, onClose: (
                                 },
                                 onClick = if (actionable) {
                                     { run { approval = connector.offer(rows, scene) } }
-                                } else null,
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
@@ -262,8 +275,11 @@ private fun HomeConnectionEditor(
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 MuseTextField(
-                    address, { address = it.take(2_048) }, enabled = !busy,
-                    singleLine = true, label = { Text(stringResource(R.string.home_scene_address)) },
+                    address,
+                    { address = it.take(2_048) },
+                    enabled = !busy,
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.home_scene_address)) },
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 )

@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -36,6 +38,7 @@ import io.zer0.muse.data.prompttemplate.copyForEditing
 import io.zer0.muse.data.prompttemplate.usesLegacyFields
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
+import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -44,8 +47,8 @@ import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.screen.Ui106RolebookResourceRow
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseSpacing
 import java.util.UUID
@@ -59,6 +62,11 @@ private val templateSaver = Saver<PromptTemplate?, String>(
 
 @Composable
 fun PromptTemplateManagerPage(onBack: () -> Unit) {
+    PromptTemplateManagerPage(onBack = onBack, onApplyTemplate = null)
+}
+
+@Composable
+fun PromptTemplateManagerPage(onBack: () -> Unit, onApplyTemplate: ((PromptTemplate) -> Unit)?) {
     val settings: SettingsRepository = koinInject()
     val scope = rememberCoroutineScope()
     var templates by remember { mutableStateOf<List<PromptTemplate>?>(null) }
@@ -79,11 +87,7 @@ fun PromptTemplateManagerPage(onBack: () -> Unit) {
             }
     }
 
-    fun write(
-        @StringRes error: Int,
-        change: (List<PromptTemplate>) -> List<PromptTemplate>?,
-        onSuccess: () -> Unit = {},
-    ) {
+    fun write(@StringRes error: Int, change: (List<PromptTemplate>) -> List<PromptTemplate>?, onSuccess: () -> Unit = {}) {
         if (writing) return
         writing = true
         writeError = null
@@ -109,7 +113,14 @@ fun PromptTemplateManagerPage(onBack: () -> Unit) {
         editing = template
     }
 
+    var category by rememberSaveable { mutableStateOf("") }
+    var previewId by rememberSaveable { mutableStateOf<String?>(null) }
     val entryList = templates
+    val categories = remember(entryList) { entryList.orEmpty().map { it.category }.filter { it.isNotBlank() }.distinct() }
+    val activeCategory = category.takeIf { it in categories }.orEmpty()
+    val filteredTemplates = remember(entryList, activeCategory) {
+        entryList.orEmpty().withIndex().filter { activeCategory.isEmpty() || it.value.category == activeCategory }
+    }
     val canWrite = entryList != null && !loadFailed && !writing
     val newLabel = stringResource(R.string.prompt_template_manager_add)
     val openCreate = {
@@ -119,6 +130,7 @@ fun PromptTemplateManagerPage(onBack: () -> Unit) {
     SettingsSubPageScaffold(
         title = stringResource(R.string.prompt_template_manager_title),
         onBack = { if (!writing) onBack() },
+        itemSpacing = MuseSpacing.sm,
         headerActions = {
             if (!entryList.isNullOrEmpty() && !loadFailed) {
                 MuseTactileButton(icon = MuseIcons.plus, onClick = openCreate, contentDescription = newLabel, enabled = canWrite)
@@ -144,48 +156,113 @@ fun PromptTemplateManagerPage(onBack: () -> Unit) {
                     onAction = openCreate,
                 )
             }
-            else -> item(key = "templates_list") {
-                if (writing && editing == null && deleting == null) MuseSpinner()
-                CardGroup {
-                    entryList.forEachIndexed { index, template ->
-                        item(
-                            key = template.id,
-                            onClick = if (canWrite) ({ openEditor(template, isNew = false) }) else null,
-                            headlineContent = {
-                                Text(template.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                            supportingContent = {
-                                val details = listOfNotNull(
-                                    stringResource(R.string.prompt_template_manager_built_in).takeIf { template.builtIn },
-                                    template.category.takeIf { it.isNotBlank() },
-                                )
-                                if (details.isNotEmpty()) {
-                                    Text(details.joinToString(" · "), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            },
-                            trailingContent = {
-                                val copyName = stringResource(R.string.prompt_template_manager_copy_name, template.name)
-                                TemplateActions(
-                                    name = template.name,
-                                    enabled = canWrite,
-                                    onMoveUp = if (index > 0) ({
-                                        write(R.string.prompt_template_manager_move_failed, { it.moveTemplate(template.id, -1) })
-                                    }) else null,
-                                    onMoveDown = if (index < entryList.lastIndex) ({
-                                        write(R.string.prompt_template_manager_move_failed, { it.moveTemplate(template.id, 1) })
-                                    }) else null,
-                                    onCopy = { openEditor(template.copyForEditing(newTemplateId(), copyName), isNew = true) },
-                                    onDelete = if (!template.builtIn) ({
-                                        writeError = null
-                                        deleting = template
-                                    }) else null,
-                                )
-                            },
+            else -> {
+                if (categories.isNotEmpty()) {
+                    item(key = "template_category") {
+                        MuseDropdown(
+                            value = activeCategory,
+                            onValueChange = { category = it },
+                            label = stringResource(R.string.prompt_template_manager_category),
+                            options = listOf("" to stringResource(R.string.common_all)) + categories.map { it to it },
                         )
                     }
                 }
+                if (writing && editing == null && deleting == null) item(key = "template_writing") { MuseSpinner() }
+                items(filteredTemplates, key = { "template_entry_${it.value.id}" }) { (index, template) ->
+                    Ui106RolebookResourceRow(
+                        title = template.name,
+                        onOpen = {
+                            if (onApplyTemplate == null) openEditor(template, isNew = false) else previewId = template.id
+                        },
+                        openLabel = stringResource(
+                            if (onApplyTemplate == null) R.string.common_edit else R.string.prompt_template_draft_preview,
+                        ),
+                        enabled = canWrite,
+                        detail = {
+                            val details = listOfNotNull(
+                                stringResource(R.string.prompt_template_manager_built_in).takeIf { template.builtIn },
+                                template.category.takeIf { it.isNotBlank() },
+                            )
+                            if (details.isNotEmpty()) {
+                                Text(
+                                    details.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                template.content,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        },
+                        controls = {
+                            val copyName = stringResource(R.string.prompt_template_manager_copy_name, template.name)
+                            TemplateActions(
+                                name = template.name,
+                                enabled = canWrite,
+                                onPreview = { previewId = template.id },
+                                onMoveUp = if (index > 0) {
+                                    { write(R.string.prompt_template_manager_move_failed, { it.moveTemplate(template.id, -1) }) }
+                                } else {
+                                    null
+                                },
+                                onMoveDown = if (index < entryList.lastIndex) {
+                                    { write(R.string.prompt_template_manager_move_failed, { it.moveTemplate(template.id, 1) }) }
+                                } else {
+                                    null
+                                },
+                                onCopy = { openEditor(template.copyForEditing(newTemplateId(), copyName), isNew = true) },
+                                onDelete = if (!template.builtIn) {
+                                    {
+                                        writeError = null
+                                        deleting = template
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        },
+                    )
+                }
             }
         }
+    }
+
+    val previewFeedback = rememberSettingsFeedback(previewId)
+    entryList?.firstOrNull { it.id == previewId }?.let { template ->
+        MuseDialog(
+            onDismissRequest = { previewId = null },
+            title = template.name,
+            content = {
+                Column(
+                    modifier = Modifier.settingsFeedback(previewFeedback, MaterialTheme.colorScheme.primary),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+                ) {
+                    SelectionContainer {
+                        Text(template.content, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (onApplyTemplate != null) {
+                        Text(
+                            stringResource(R.string.ui107_assistant_template_draft_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmText = stringResource(
+                if (onApplyTemplate == null) R.string.common_close else R.string.ui106_assistant_use_template,
+            ),
+            confirmEnabled = !writing && !loadFailed,
+            onConfirm = {
+                previewId = null
+                if (!writing && !loadFailed) onApplyTemplate?.invoke(template)
+            },
+            dismissText = if (onApplyTemplate == null) null else stringResource(R.string.common_cancel),
+        )
     }
 
     editing?.let { original ->
@@ -254,6 +331,7 @@ fun PromptTemplateManagerPage(onBack: () -> Unit) {
 private fun TemplateActions(
     name: String,
     enabled: Boolean,
+    onPreview: () -> Unit,
     onMoveUp: (() -> Unit)?,
     onMoveDown: (() -> Unit)?,
     onCopy: () -> Unit,
@@ -261,6 +339,7 @@ private fun TemplateActions(
 ) {
     var expanded by remember { mutableStateOf(false) }
     val actions = listOf(
+        Triple(R.string.prompt_template_draft_preview, MuseIcons.eye, onPreview),
         Triple(R.string.prompt_template_manager_move_up, MuseIcons.arrowUp, onMoveUp),
         Triple(R.string.prompt_template_manager_move_down, MuseIcons.arrowDown, onMoveDown),
         Triple(R.string.prompt_template_manager_create_copy, MuseIcons.copy, onCopy),
@@ -308,8 +387,11 @@ private fun PromptTemplateEditor(
     var discard by rememberSaveable(original.id) { mutableStateOf(false) }
     val dismiss = {
         if (!writing) {
-            if (name != original.name || category != original.category || content != original.content) discard = true
-            else onClose()
+            if (name != original.name || category != original.category || content != original.content) {
+                discard = true
+            } else {
+                onClose()
+            }
         }
     }
     if (discard) {

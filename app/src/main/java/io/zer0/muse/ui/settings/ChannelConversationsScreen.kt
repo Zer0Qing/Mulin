@@ -1,18 +1,25 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -21,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,36 +48,50 @@ import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.ChannelRuntimeRegistry
 import io.zer0.muse.channel.ChannelWorkflowTickets
-import io.zer0.muse.channel.replyScope
+import io.zer0.muse.channel.canViewConversationRoute
 import io.zer0.muse.channel.channelReplyScope
-import io.zer0.muse.channel.canRetryReply
-import io.zer0.muse.ui.channel.channelFailureText
-import io.zer0.muse.ui.channel.ChannelTagPill
+import io.zer0.muse.channel.replyScope
+import io.zer0.muse.ui.channel.ChannelUnreadLabel
 import io.zer0.muse.ui.channel.ContactAvatarWithPlatform
-import io.zer0.muse.ui.channel.LiveStatusPill
+import io.zer0.muse.ui.channel.Ui106ChannelsAction
+import io.zer0.muse.ui.channel.Ui106ChannelsHeading
+import io.zer0.muse.ui.channel.Ux89ChannelListenerStatus
+import io.zer0.muse.ui.channel.channelFailureText
+import io.zer0.muse.ui.channel.retryAvailable
+import io.zer0.muse.ui.channel.updateBlockedMessage
+import io.zer0.muse.ui.channel.ux89CurrentRuntime
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
+import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MusePropertyOptions
+import io.zer0.muse.ui.common.form.MuseTextAction
+import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
+import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.MusePageScaffold
-import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.statusColors
+import java.util.Date
 import kotlinx.coroutines.flow.catch
 import org.koin.compose.koinInject
-import java.util.Date
 
 /**
  * 渠道会话列表页 — 按单渠道查看联系人会话记录、实时连接状态、接管标志与失败重试。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConversation: (String, String?) -> Unit) {
+fun ChannelConversationsScreen(
+    channelId: String,
+    onBack: () -> Unit,
+    onOpenConversation: (String, String?) -> Unit,
+    expectedAssistantId: String? = null,
+) {
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     val manager: ChannelManager = koinInject()
@@ -87,14 +109,35 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
     }
     val workflowRequests by requestFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    LaunchedEffect(Unit) {
+    var loaded by remember(channelId) { mutableStateOf(false) }
+    var loadFailed by remember(channelId) { mutableStateOf(false) }
+    var refreshAttempt by remember(channelId) { mutableStateOf(0) }
+    var query by rememberSaveable(channelId) { mutableStateOf("") }
+    var pinnedAssistantId by rememberSaveable(channelId, expectedAssistantId) { mutableStateOf(expectedAssistantId) }
+    var unreadOnly by rememberSaveable(channelId) { mutableStateOf(false) }
+
+    LaunchedEffect(channelId, expectedAssistantId, refreshAttempt) {
+        loaded = false
         manager.refresh()
+        loadFailed = manager.configReadFailed
+        if (!loadFailed && pinnedAssistantId == null) {
+            pinnedAssistantId = manager.channels.value.firstOrNull { it.id == channelId }?.assistantId
+        }
         ChannelInbox.attach(context)
         ChannelConversationStore.attach(context)
         ChannelContactMetaStore.attach(context)
+        loaded = true
     }
 
-    val channelConfig = channels.firstOrNull { it.id == channelId }
+    val channelConfig = channels.firstOrNull { it.id == channelId && it.assistantId == pinnedAssistantId && !loadFailed }
+    fun openConversation(from: String, routeId: String) {
+        val current = manager.channels.value.firstOrNull { it.id == channelId }
+        if (current != null && current.assistantId == pinnedAssistantId && current.canViewConversationRoute(routeId)) {
+            onOpenConversation(from, routeId)
+        } else {
+            MuseToast.show(localizedResources.getString(R.string.channel_reply_route_changed))
+        }
+    }
     val replyScope = channelConfig?.replyScope.orEmpty()
     val replyRouteId = channelConfig?.replyRouteId
     val platform = channelConfig?.platform ?: ChannelPlatform.FEISHU
@@ -117,12 +160,26 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
             .sortedByDescending { (_, conversation) -> conversation.updatedAt }
     }
     val archived = remember(conversations, channelConfig) {
-        channelConfig?.historicalReplyRoutes.orEmpty().flatMap { archive ->
+        val config = channelConfig ?: return@remember emptyList()
+        config.historicalReplyRoutes.filter { config.canViewConversationRoute(it.routeId) }.flatMap { archive ->
             val scope = channelReplyScope(channelId, archive.routeId)
             conversations.filterKeys { it.startsWith("$scope|") }.map { (key, conversation) ->
                 Triple(archive.routeId, key.substringAfter("|"), conversation)
             }
         }.sortedByDescending { (_, _, conversation) -> conversation.updatedAt }
+    }
+    val search = query.trim()
+    fun matches(scope: String, sender: String, conversation: ChannelConversationStore.Conversation): Boolean =
+        search.isEmpty() || ChannelContactMetaStore.resolvedName(scope, sender, groupLabel).contains(search, ignoreCase = true) ||
+            conversation.turns.lastOrNull()?.text?.contains(search, ignoreCase = true) == true ||
+            conversation.summary.contains(search, ignoreCase = true)
+
+    val visibleEntries = entries.filter { (from, conversation) ->
+        (!unreadOnly || conversation.readLedger.unreadCount > 0L) && matches(replyScope, from, conversation)
+    }
+    val visibleArchives = archived.filter { (routeId, from, conversation) ->
+        (!unreadOnly || conversation.readLedger.unreadCount > 0L) &&
+            matches(channelReplyScope(channelId, routeId), from, conversation)
     }
     var resetTarget by remember(replyScope) { mutableStateOf<String?>(null) }
     val blockedLatest = remember(inbox, channelId, replyRouteId) {
@@ -148,7 +205,9 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .imePadding()
+                .navigationBarsPadding(),
         ) {
             val boundedHeight = boundedSettingsScrollHeight(
                 parentMaxHeight = maxHeight,
@@ -166,44 +225,100 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
                 ),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
             ) {
-                if (channelConfig != null) {
-                    item(key = "channel_status_bar") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            LiveStatusPill(
-                                enabled = channelConfig.enabled,
-                                status = statuses[channelId],
-                            )
-                            Text(
-                                text = stringResource(R.string.channel_card_chats_count, entries.size),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                if (!loaded) {
+                    item(key = "loading") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(MuseIconSizes.iconMedium))
                         }
+                    }
+                    return@LazyColumn
+                }
+                if (loadFailed || channelConfig == null) {
+                    item(key = "unavailable") {
+                        Text(
+                            stringResource(if (loadFailed) R.string.channel_settings_read_failed else R.string.ui106_channels_unavailable),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (loadFailed) {
+                        item(key = "retry") {
+                            MuseTextAction(stringResource(R.string.common_retry), onClick = { refreshAttempt++ })
+                        }
+                    }
+                    return@LazyColumn
+                }
+                item(key = "channel_status_bar") {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                    ) {
+                        Ux89ChannelListenerStatus(
+                            enabled = channelConfig.enabled,
+                            disconnected = channelConfig.accountDisconnected,
+                            status = channelConfig.ux89CurrentRuntime(statuses[channelId]),
+                        )
+                        Text(
+                            text = stringResource(R.string.channel_card_chats_count, entries.size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 if (blockedLatest != null) {
                     item(key = "last_failure") {
                         FailureBanner(
                             message = channelFailureText(localizedResources, blockedLatest.dispatchErrorCode),
-                            canRetry = blockedLatest.canRetryReply(),
+                            canRetry = blockedLatest.retryAvailable(),
                             onRetry = {
-                                if (ChannelInbox.retryBlocked(blockedLatest.dispatchId)) {
-                                    MuseToast.show(localizedResources.getString(R.string.channel_retry_enqueued))
-                                }
+                                updateBlockedMessage(localizedResources, blockedLatest.dispatchId, retry = true)
                             },
                         )
                     }
                 }
                 if (entries.isEmpty() && archived.isEmpty()) {
                     item(key = "empty") { EmptyHint() }
+                } else {
+                    item(key = "search") {
+                        MuseTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = { Text(stringResource(R.string.ui106_channels_search_conversations)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            leadingIcon = {
+                                Icon(MuseIcons.search, contentDescription = null)
+                            },
+                        )
+                    }
+                    if (channelConfig.assistantId.isNotBlank()) {
+                        item(key = "read_filter") {
+                            MusePropertyOptions(
+                                title = stringResource(R.string.channel_inbox_filter_title),
+                                options = listOf(
+                                    stringResource(R.string.channel_inbox_filter_all),
+                                    stringResource(R.string.ui107_channels_unread),
+                                ),
+                                selectedIndex = if (unreadOnly) 1 else 0,
+                                onSelect = { unreadOnly = it == 1 },
+                            )
+                        }
+                    }
+                    if (visibleEntries.isEmpty() && visibleArchives.isEmpty()) {
+                        item(key = "no_matches") {
+                            Text(
+                                stringResource(
+                                    if (unreadOnly && search.isEmpty()) R.string.ui107_channels_no_unread
+                                    else R.string.ui106_channels_no_matches,
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
-                items(entries, key = { (from, _) -> from }) { (from, conversation) ->
+                items(visibleEntries, key = { (from, _) -> "current:$from" }) { (from, conversation) ->
                     val meta = metas[ChannelContactMetaStore.key(replyScope, from)]
                     val resolvedName = ChannelContactMetaStore.resolvedName(replyScope, from, groupLabel)
                     val isGroup = meta?.isGroup == true || from.startsWith("group:")
@@ -212,19 +327,17 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
                         platform = platform,
                         isGroup = isGroup,
                         aiPaused = meta?.aiPaused == true,
+                        showUnread = channelConfig.assistantId.isNotBlank(),
                         conversation = conversation,
-                        onOpen = { onOpenConversation(from, replyRouteId) },
+                        onOpen = { openConversation(from, channelConfig.replyRouteId) },
                         onReset = { resetTarget = from },
                     )
                 }
-                if (archived.isNotEmpty()) {
+                if (visibleArchives.isNotEmpty()) {
                     item(key = "historical_conversations") {
-                        Text(
-                            text = stringResource(R.string.channel_history_read_only),
-                            style = MaterialTheme.typography.titleSmall,
-                        )
+                        Ui106ChannelsHeading(stringResource(R.string.channel_history_read_only))
                     }
-                    items(archived, key = { (routeId, from, _) -> "$routeId|$from" }) { (routeId, from, conversation) ->
+                    items(visibleArchives, key = { (routeId, from, _) -> "archive:$routeId|$from" }) { (routeId, from, conversation) ->
                         val archiveScope = channelReplyScope(channelId, routeId)
                         val meta = metas[ChannelContactMetaStore.key(archiveScope, from)]
                         ConversationCard(
@@ -232,8 +345,9 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
                             platform = platform,
                             isGroup = meta?.isGroup == true || from.startsWith("group:"),
                             aiPaused = false,
+                            showUnread = true,
                             conversation = conversation,
-                            onOpen = { onOpenConversation(from, routeId) },
+                            onOpen = { openConversation(from, routeId) },
                             onReset = null,
                         )
                     }
@@ -245,8 +359,13 @@ fun ChannelConversationsScreen(channelId: String, onBack: () -> Unit, onOpenConv
     ResetContextDialog(
         target = resetTarget,
         onConfirm = { from ->
-            ChannelConversationStore.clear(replyScope, from)
-            resetTarget = null
+            if (manager.channels.value.none { it.id == channelId && it.replyScope == replyScope }) {
+                MuseToast.show(localizedResources.getString(R.string.channel_reply_route_changed))
+            } else if (ChannelConversationStore.clear(replyScope, from)) {
+                resetTarget = null
+            } else {
+                MuseToast.show(localizedResources.getString(R.string.channel_reset_failed))
+            }
         },
         onDismiss = { resetTarget = null },
     )
@@ -273,6 +392,7 @@ private fun ConversationCard(
     platform: ChannelPlatform,
     isGroup: Boolean,
     aiPaused: Boolean,
+    showUnread: Boolean,
     conversation: ChannelConversationStore.Conversation,
     onOpen: () -> Unit,
     onReset: (() -> Unit)?,
@@ -283,67 +403,69 @@ private fun ConversationCard(
         if (conversation.updatedAt <= 0L) "" else MuseDateFormats.dateTimeShort().format(Date(conversation.updatedAt))
     }
     val colors = MaterialTheme.statusColors
+    var menuOpen by remember { mutableStateOf(false) }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen),
-        shape = MuseShapes.large,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MuseShapes.medium,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            MuseBorderWidth.hairline,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
-        ),
     ) {
         Row(
             modifier = Modifier.padding(MusePaddings.cardInner),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
-            ContactAvatarWithPlatform(
-                displayName = displayName,
-                platform = platform,
-                isGroup = isGroup,
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+            Row(
+                modifier = Modifier.weight(1f)
+                    .heightIn(min = MuseIconSizes.touchTarget)
+                    .clickable(onClick = onOpen),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                ContactAvatarWithPlatform(displayName = displayName, platform = platform, isGroup = isGroup)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
                     Text(
                         text = displayName,
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
                     if (aiPaused) {
-                        ChannelTagPill(
+                        Text(
                             text = stringResource(R.string.channel_badge_manual_paused),
-                            containerColor = colors.warningContainer,
-                            contentColor = colors.warning,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.warning,
                         )
                     }
-                    if (onReset != null) MuseCapsuleButton(
-                        text = stringResource(R.string.channel_conversation_reset),
-                        onClick = onReset,
-                        variant = IosCapsuleButtonVariant.Text,
-                        fillWidth = false,
-                        size = MuseButtonSize.Compact,
+                    if (showUnread && conversation.readLedger.unreadCount > 0L) ChannelUnreadLabel()
+                    LastTurnPreview(lastTurn)
+                    Text(
+                        text = stringResource(R.string.channel_conversation_meta, turns.size, timeText),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (conversation.summary.isNotBlank()) SummaryLine(conversation.summary)
                 }
-                Text(
-                    text = stringResource(R.string.channel_conversation_meta, turns.size, timeText),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                LastTurnPreview(lastTurn)
-                if (conversation.summary.isNotBlank()) {
-                    SummaryLine(conversation.summary)
+            }
+            if (onReset != null) {
+                Box {
+                    MuseTactileButton(
+                        icon = MuseIcons.moreHorizontal,
+                        contentDescription = stringResource(R.string.channel_card_more_cd),
+                        onClick = { menuOpen = true },
+                    )
+                    MuseAnchoredMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, alignEnd = true) {
+                        MuseListItem(
+                            onClick = {
+                                menuOpen = false
+                                onReset()
+                            },
+                            headlineContent = { Text(stringResource(R.string.channel_conversation_reset)) },
+                        )
+                    }
                 }
             }
         }
@@ -366,27 +488,17 @@ private fun FailureBanner(message: String, canRetry: Boolean, onRetry: () -> Uni
         shape = MuseShapes.medium,
         color = colors.errorContainer,
     ) {
-        Row(
+        Column(
             modifier = Modifier.padding(MusePaddings.cardInner),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
             Text(
                 text = stringResource(R.string.channel_last_failure, message),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.error,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
             )
             if (canRetry) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.channel_card_retry_now),
-                    onClick = onRetry,
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                    size = MuseButtonSize.Compact,
-                )
+                Ui106ChannelsAction(text = stringResource(R.string.channel_card_retry_now), onClick = onRetry)
             }
         }
     }

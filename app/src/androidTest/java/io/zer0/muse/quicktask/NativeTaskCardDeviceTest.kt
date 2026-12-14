@@ -18,7 +18,6 @@ import io.zer0.muse.ui.markdown.MarkdownText
 import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
 import io.zer0.muse.ui.navigation.NativeChatLinkSource
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -26,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class NativeTaskCardDeviceTest {

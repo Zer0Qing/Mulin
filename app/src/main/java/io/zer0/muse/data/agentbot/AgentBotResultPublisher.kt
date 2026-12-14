@@ -6,6 +6,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
 /**
@@ -23,11 +24,17 @@ import kotlinx.coroutines.flow.first
  * 执行结果（`TASK_RESULT_READY`）只是审核入口：它带着子 Agent 的自述，
  * 没被审核核对过，不能直接进公共消息。
  */
-class AgentBotResultPublisher(
+class AgentBotResultPublisher internal constructor(
     private val context: Context,
     private val publication: PublicationService,
-    private val settings: SettingsRepository? = null,
+    private val settings: SettingsRepository?,
+    internal val liveProgress: BotLiveProgressDelivery?,
 ) {
+    constructor(
+        context: Context,
+        publication: PublicationService,
+        settings: SettingsRepository? = null,
+    ) : this(context, publication, settings, null)
 
     /**
      * 一条事件的处理结局。
@@ -59,13 +66,19 @@ class AgentBotResultPublisher(
     suspend fun publish(event: BotEventEntity, fallbackBotId: String, fallbackSessionId: String): Boolean =
         dispatch(event, fallbackBotId, fallbackSessionId) != Outcome.RETRY
 
+    internal suspend fun canRelay(event: BotEventEntity, assistantId: String, sessionId: String): Boolean {
+        if (liveProgress?.isNativeTask(event.taskId) == true && !liveProgress.allowsNativePublication(event)) return false
+        return publication.canRelay(event, assistantId, sessionId)
+    }
+
     /**
      * 处理一条中枢事件并返回结局。
      *
      * 后台驱动器要据此决定"要不要补通知"：只有 [Outcome.PUBLISHED] 才有正文。
      */
     suspend fun dispatch(event: BotEventEntity, fallbackBotId: String, fallbackSessionId: String): Outcome = when {
-        event.botId != fallbackBotId -> Outcome.REFUSED
+        event.botId.isBlank() -> Outcome.REFUSED
+        event.botId != fallbackBotId -> Outcome.RETRY
         event.kind == BotEventKind.TASK_PUBLICATION_READY ->
             publishReviewed(event)
         // 执行完成只是"有材料了"。审核还没说能不能发，这里一个字都不说。
@@ -114,22 +127,29 @@ class AgentBotResultPublisher(
             Logger.e(LOG_TAG, "发布事实缺少 publicationKey，拒绝: ${event.eventId}")
             return Outcome.REFUSED
         }
-        val result = runCatching {
-            publication.publishReviewed(
-                decision = decision,
-                scope = PublicationService.PublicationScope(
-                    botId = event.botId,
-                    originSessionId = event.originSessionId,
-                    taskId = event.taskId,
-                    runId = event.runId,
-                    taskRevision = decision.taskRevision,
-                ),
-            )
+        suspend fun publish() = publication.publishReviewed(
+            decision = decision,
+            scope = PublicationService.PublicationScope(
+                botId = event.botId,
+                originSessionId = event.originSessionId,
+                taskId = event.taskId,
+                runId = event.runId,
+                taskRevision = decision.taskRevision,
+            ),
+        )
+        val native = liveProgress?.takeIf { it.isNativeTask(event.taskId) }
+        val attempt = runCatching {
+            if (native == null) publish() else native.sealNativePublication(event, ::publish)
         }.onFailure {
+            if (it is CancellationException) throw it
             Logger.w(LOG_TAG, "发布失败，保留事件待重试: ${event.eventId} | ${it.message}")
-        }.getOrNull()
-        if (result == null) return Outcome.RETRY
-        if (result.messageIds.isNotEmpty()) return Outcome.PUBLISHED
+        }
+        if (attempt.isFailure) return Outcome.RETRY
+        val result = attempt.getOrNull() ?: return Outcome.REFUSED
+        if (result.messageIds.isNotEmpty()) {
+            notifyNativePublication(event)
+            return Outcome.PUBLISHED
+        }
         if (result.refusedReason.isNotBlank()) {
             Logger.e(LOG_TAG, "发布被拒绝，不再重试: ${event.eventId} | ${result.refusedReason}")
             return Outcome.REFUSED
@@ -139,19 +159,37 @@ class AgentBotResultPublisher(
 
     private suspend fun publishDecisionRequest(event: BotEventEntity): Outcome {
         val decision = ReviewDecision.decode(event.payloadRef) ?: return Outcome.REFUSED
+        if (decision.disposition == ReviewDisposition.REJECT) {
+            val result = publication.publishDecisionRequest(event, decision)
+            return when {
+                result.messageIds.isNotEmpty() -> Outcome.PUBLISHED
+                result.refusedReason.isNotBlank() -> Outcome.REFUSED
+                else -> Outcome.RETRY
+            }
+        }
         if (decision.disposition != ReviewDisposition.NEEDS_USER) return Outcome.HANDLED
-        val result = publication.publishDecisionRequest(event, decision)
+        val native = liveProgress?.takeIf { it.isNativeTask(event.taskId) }
+        val result = if (native == null) {
+            publication.publishDecisionRequest(event, decision)
+        } else {
+            native.sealNativePublication(event) { publication.publishDecisionRequest(event, decision) }
+                ?: return Outcome.REFUSED
+        }
         return when {
             result.messageIds.isNotEmpty() -> {
                 // Post before acknowledging the event. If the process dies here, the message is
                 // reused and the same Android notification is updated, without a second alert.
-                settings?.let {
-                    MuseNotificationManager(context).notifyAgentDecision(
-                        policy = it.notificationPolicyFlow.first(),
-                        target = MuseNotificationTarget.AgentDecision(event.originSessionId, event.taskId),
-                        title = context.getString(R.string.agent_screen_needs_action),
-                        text = context.getString(R.string.agent_voice_relay_status_needs_decision),
-                    )
+                if (native != null) {
+                    notifyNativePublication(event)
+                } else {
+                    settings?.let {
+                        MuseNotificationManager(context).notifyAgentDecision(
+                            policy = it.notificationPolicyFlow.first(),
+                            target = MuseNotificationTarget.AgentDecision(event.originSessionId, event.taskId),
+                            title = context.getString(R.string.agent_screen_needs_action),
+                            text = context.getString(R.string.agent_voice_relay_status_needs_decision),
+                        )
+                    }
                 }
                 Outcome.PUBLISHED
             }
@@ -166,6 +204,14 @@ class AgentBotResultPublisher(
             Logger.w(LOG_TAG, "Failure receipt has no recorded origin: ${event.eventId}")
             return Outcome.REFUSED
         }
+        val native = liveProgress?.takeIf { it.isNativeTask(event.taskId) }
+        if (native == null) return publishLegacyFailure(event)
+        return native.sealNativePublication(event) {
+            if (native.ownsNativeFailure(event)) Outcome.HANDLED else publishLegacyFailure(event)
+        } ?: Outcome.REFUSED
+    }
+
+    private suspend fun publishLegacyFailure(event: BotEventEntity): Outcome {
         val result = runCatching {
             publication.publishTaskFailure(event, textOf(event))
         }.onFailure {
@@ -176,6 +222,16 @@ class AgentBotResultPublisher(
             result.messageIds.isNotEmpty() -> Outcome.PUBLISHED
             result.refusedReason.isNotBlank() -> Outcome.REFUSED
             else -> Outcome.RETRY
+        }
+    }
+
+    private suspend fun notifyNativePublication(event: BotEventEntity) {
+        try {
+            liveProgress?.notifyPublished(event)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(LOG_TAG, "Live task notification could not be posted after publication", error)
         }
     }
 
@@ -193,12 +249,14 @@ class AgentBotResultPublisher(
         BotEventKind.TASK_RESULT_READY,
         BotEventKind.REVIEW_READY,
         -> context.getString(R.string.agent_bot_result_empty)
-        BotEventKind.TASK_FAILED -> context.getString(when (event.payloadRef) {
-            "foreground_timeout", "task_timeout", "runner_timeout" -> R.string.agent_bot_result_timeout
-            "foreground_start_failed" -> R.string.agent_bot_result_foreground_denied
-            "binding_unavailable" -> R.string.agent_bot_result_binding_unavailable
-            else -> R.string.agent_bot_result_failed
-        })
+        BotEventKind.TASK_FAILED -> context.getString(
+            when (event.payloadRef) {
+                "foreground_timeout", "task_timeout", "runner_timeout" -> R.string.agent_bot_result_timeout
+                "foreground_start_failed" -> R.string.agent_bot_result_foreground_denied
+                "binding_unavailable" -> R.string.agent_bot_result_binding_unavailable
+                else -> R.string.agent_bot_result_failed
+            },
+        )
         else -> {
             // 其余类型本就不该走到这里；保留旧算法只为诊断入口不崩。
             val summary = event.payloadRef.substringBefore(BotResultApplier.STAGED_MARKER).trim()

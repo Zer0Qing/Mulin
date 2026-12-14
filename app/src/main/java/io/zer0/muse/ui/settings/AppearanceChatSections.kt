@@ -49,15 +49,15 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.brush
-import java.io.IOException
-import java.text.NumberFormat
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.text.NumberFormat
+import kotlin.math.roundToInt
 
 @Composable
 internal fun ChatTypographySection(
@@ -107,7 +107,7 @@ internal fun ChatTypographySection(
                 title = stringResource(R.string.settings_chat_letter_spacing),
                 value = spacing,
                 valueRange = ChatBodyTypography.spacingRange,
-                steps = 11,
+                steps = 7,
                 valueText = spacingValue,
                 onValueChange = {
                     spacingRevision++
@@ -151,12 +151,7 @@ internal fun ChatTypographySection(
     }
 }
 
-internal fun persistAppearanceChoice(
-    scope: CoroutineScope,
-    saveFailure: String,
-    onSettled: () -> Unit = {},
-    write: suspend () -> Unit,
-) {
+internal fun persistAppearanceChoice(scope: CoroutineScope, saveFailure: String, onSettled: () -> Unit = {}, write: suspend () -> Unit) {
     scope.launch(start = CoroutineStart.UNDISPATCHED) {
         try {
             // A confirmed choice belongs to DataStore even if the settings page is immediately closed.
@@ -185,45 +180,40 @@ internal fun ChatBackgroundSection(settings: SettingsRepository, scope: Coroutin
         item(
             key = "bg_light",
             headlineContent = { Text(stringResource(R.string.settings_chat_background_title)) },
+            supportingContent = { ChatBackgroundButtons(editor, ChatBackgroundTarget.Default, chatBackground) },
         )
-        item(key = "bg_light_actions", headlineContent = {
-            ChatBackgroundButtons(editor, ChatBackgroundTarget.Default, chatBackground)
-        })
         item(
             key = "bg_dark",
             headlineContent = { Text(stringResource(R.string.settings_chat_background_dark_title)) },
+            supportingContent = { ChatBackgroundButtons(editor, ChatBackgroundTarget.Dark, darkBg) },
         )
-        item(key = "bg_dark_actions", headlineContent = {
-            ChatBackgroundButtons(editor, ChatBackgroundTarget.Dark, darkBg)
-        })
         content(key = "bg_gradient") {
             val hasWallpaper = !chatBackground.isNullOrBlank() || (LocalIsDarkTheme.current && !darkBg.isNullOrBlank())
             ChatGradientChoices(chatGradient, hasWallpaper) { chosen ->
                 persistAppearanceChoice(scope, saveFailure) { settings.saveChatGradient(chosen) }
             }
         }
+        val previewWallpaper = darkBg?.takeIf { LocalIsDarkTheme.current && it.isNotBlank() }
+            ?: chatBackground?.takeIf(String::isNotBlank)
+        moodBackgroundItem(settings, scope, previewWallpaper, chatGradient)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ChatGradientChoices(
-    selected: ChatGradient?,
-    hasWallpaper: Boolean,
-    onSelect: (ChatGradient?) -> Unit,
-) {
+private fun ChatGradientChoices(selected: ChatGradient?, hasWallpaper: Boolean, onSelect: (ChatGradient?) -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
         Text(stringResource(R.string.settings_chat_gradient_title), style = MaterialTheme.typography.titleMedium)
-        Text(
-            stringResource(
-                if (hasWallpaper) R.string.settings_chat_gradient_wallpaper_active else R.string.settings_chat_gradient_subtitle,
-            ),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (hasWallpaper) {
+            Text(
+                stringResource(R.string.settings_chat_gradient_wallpaper_active),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         FlowRow(
             modifier = Modifier.selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
@@ -243,11 +233,13 @@ private fun ChatGradientChoices(
                     Box(
                         modifier = Modifier.size(MusePaddings.touchTarget)
                             .clip(shape)
-                            .then(if (gradient == null) {
-                                Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
-                            } else {
-                                Modifier.background(gradient.brush())
-                            })
+                            .then(
+                                if (gradient == null) {
+                                    Modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+                                } else {
+                                    Modifier.background(gradient.brush())
+                                },
+                            )
                             .border(
                                 if (isSelected) MuseBorderWidth.thick else MuseBorderWidth.thin,
                                 if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,

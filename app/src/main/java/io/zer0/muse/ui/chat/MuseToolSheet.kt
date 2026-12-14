@@ -34,7 +34,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,8 +60,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -66,8 +73,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.zer0.common.Logger
@@ -80,11 +88,11 @@ import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseToolSheetSizes
 import io.zer0.muse.ui.theme.bodyMediumStrong
@@ -94,6 +102,8 @@ import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
@@ -112,13 +122,15 @@ internal data class ToolEntry(
     val enabled: Boolean = true,
 )
 
+internal const val TOOL_SHEET_MEDIA_TAG = "toolSheetMedia"
+
 internal fun List<ToolEntry>.findToolEntry(titleRes: Int): ToolEntry? = firstOrNull { it.titleRes == titleRes }
 
 /**
  * 输入栏加号工具面板(浮层式)。
  *
  * 布局:
- *  - 顶部媒体区:第一格 = 相机实时取景预览(点击调系统相机拍照),
+ *  - 相机在点击后才启动预览或直接进入拍摄。
  *    后面跟随相册最近图片(横向缩略图多选)与系统相册入口。
  *  - 核心主操作双胶囊(联网搜索 / 深度思考或工作台等)。
  *  - 其余功能入口横向胶囊行。
@@ -132,170 +144,25 @@ internal fun MuseToolSheet(
     entries: List<ToolEntry>,
     onDismiss: () -> Unit,
     featuredTitleRes: List<Int> = listOf(R.string.chat_web_search_cd, R.string.chat_deep_thinking_cd),
-    galleryActionLabel: String = stringResource(R.string.action_send),
+    galleryActionLabel: String = stringResource(R.string.settings_common_add),
     captureWithoutPreview: Boolean = false,
 ) {
-    val context = LocalContext.current
     val stackFeaturedTools = LocalDensity.current.fontScale >= 1.3f
     MuseBottomSheet(
         onDismissRequest = onDismiss,
         maxHeightFraction = 0.78f,
         horizontalPadding = MusePaddings.screen,
         bottomContentSpacing = MuseElevation.none,
+        paneTitle = stringResource(R.string.chat_tools_cd),
     ) {
-        Text(
-            text = stringResource(R.string.native_chat_tool_caption),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        ToolSheetMedia(
+            hapticFeedback,
+            galleryActionLabel,
+            onPickImage,
+            onPickGalleryImages,
+            onCapturePhoto,
+            captureWithoutPreview,
         )
-
-        Spacer(Modifier.height(MusePaddings.contentGap))
-
-        val cameraPermission = Manifest.permission.CAMERA
-        var cameraGranted by remember {
-            mutableStateOf(
-                ContextCompat.checkSelfPermission(context, cameraPermission) == PackageManager.PERMISSION_GRANTED,
-            )
-        }
-        val cameraPermissionLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission(),
-        ) { cameraGranted = it }
-
-        val galleryPermissions = remember {
-            when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
-                    Manifest.permission.READ_MEDIA_IMAGES,
-                    Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-                )
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
-                    Manifest.permission.READ_MEDIA_IMAGES,
-                )
-                else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-            }
-        }
-        var galleryGranted by remember {
-            mutableStateOf(hasGalleryReadAccess(context))
-        }
-        val galleryPermissionLauncher = rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestMultiplePermissions(),
-        ) {
-            galleryGranted = hasGalleryReadAccess(context)
-        }
-        var recentImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
-        var selectedGalleryImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
-        LaunchedEffect(galleryGranted) {
-            recentImages = if (galleryGranted) {
-                withContext(Dispatchers.IO) {
-                    queryRecentGalleryImages(context, maxCount = RECENT_GALLERY_LIMIT)
-                }
-            } else {
-                emptyList()
-            }
-            selectedGalleryImages = selectedGalleryImages.filter { it in recentImages }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(MuseToolSheetSizes.mediaTile)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
-            if (cameraGranted) {
-                Box(
-                    modifier = Modifier
-                        .size(MuseToolSheetSizes.mediaTile)
-                        .clip(MuseShapes.extraLarge),
-                ) {
-                    CameraLivePreviewBox(
-                        modifier = Modifier.fillMaxSize(),
-                        onTap = {
-                            MuseHaptics.light(hapticFeedback)
-                            onCapturePhoto()
-                        },
-                    )
-                }
-            } else {
-                ToolMediaCard(
-                    icon = MuseIcons.camera,
-                    label = stringResource(R.string.chat_tool_camera),
-                    modifier = Modifier.size(MuseToolSheetSizes.mediaTile),
-                    onClick = {
-                        MuseHaptics.light(hapticFeedback)
-                        if (captureWithoutPreview) onCapturePhoto()
-                        else cameraPermissionLauncher.launchSafely(cameraPermission, context)
-                    },
-                )
-            }
-
-            if (galleryGranted && recentImages.isNotEmpty()) {
-                recentImages.forEach { uri ->
-                    GalleryThumbnail(
-                        uri = uri,
-                        selectionIndex = selectedGalleryImages.indexOf(uri),
-                        onClick = {
-                            MuseHaptics.light(hapticFeedback)
-                            selectedGalleryImages = if (uri in selectedGalleryImages) {
-                                selectedGalleryImages - uri
-                            } else if (selectedGalleryImages.size < MAX_GALLERY_SELECTION) {
-                                selectedGalleryImages + uri
-                            } else {
-                                selectedGalleryImages
-                            }
-                        },
-                    )
-                }
-            } else if (!galleryGranted) {
-                ToolMediaCard(
-                    icon = MuseIcons.image,
-                    label = stringResource(R.string.chat_authorize_gallery),
-                    modifier = Modifier.size(MuseToolSheetSizes.mediaTile),
-                    onClick = {
-                        MuseHaptics.light(hapticFeedback)
-                        galleryPermissionLauncher.launchSafely(galleryPermissions, context)
-                    },
-                )
-            }
-
-            ToolMediaCard(
-                icon = MuseIcons.photoLibrary,
-                label = stringResource(R.string.native_chat_gallery),
-                modifier = Modifier.size(MuseToolSheetSizes.mediaTile),
-                onClick = {
-                    MuseHaptics.light(hapticFeedback)
-                    onPickImage(false)
-                },
-            )
-        }
-
-        if (selectedGalleryImages.isNotEmpty()) {
-            Spacer(Modifier.height(MusePaddings.contentGap))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.code_gap_gallery_selected, selectedGalleryImages.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(MusePaddings.contentGap))
-                MuseCapsuleButton(
-                    text = galleryActionLabel,
-                    onClick = {
-                        MuseHaptics.medium(hapticFeedback)
-                        val picked = selectedGalleryImages
-                        selectedGalleryImages = emptyList()
-                        onPickGalleryImages(picked)
-                    },
-                    variant = IosCapsuleButtonVariant.Primary,
-                    size = MuseButtonSize.Compact,
-                    leadingIcon = MuseIcons.arrowUp,
-                    fillWidth = false,
-                )
-            }
-        }
 
         Spacer(Modifier.height(MusePaddings.cardGap))
 
@@ -414,13 +281,19 @@ private fun FeaturedToolLabel(label: String, level: String?, modifier: Modifier,
     val colors = MaterialTheme.colorScheme
     Column(modifier) {
         Text(
-            label, Modifier.fillMaxWidth(),
-            color = colors.onSurface, style = MaterialTheme.typography.labelLarge, textAlign = textAlign,
+            label,
+            Modifier.fillMaxWidth(),
+            color = colors.onSurface,
+            style = MaterialTheme.typography.labelLarge,
+            textAlign = textAlign,
         )
         if (level != null) {
             Text(
-                level, Modifier.fillMaxWidth(),
-                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, textAlign = textAlign,
+                level,
+                Modifier.fillMaxWidth(),
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall,
+                textAlign = textAlign,
             )
         }
     }
@@ -432,7 +305,7 @@ private fun ToolMediaCard(icon: ImageVector, label: String, modifier: Modifier =
     Surface(
         shape = MuseShapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.clickable(role = Role.Button, onClick = onClick),
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -525,8 +398,188 @@ private fun ToolListRow(
     }
 }
 
-private const val MAX_GALLERY_SELECTION = 4
-private const val RECENT_GALLERY_LIMIT = 12
+@Composable
+private fun ToolSheetMedia(
+    hapticFeedback: HapticFeedback,
+    galleryActionLabel: String,
+    onPickImage: (Boolean) -> Unit,
+    onPickGalleryImages: (List<Uri>) -> Unit,
+    onCapturePhoto: () -> Unit,
+    captureWithoutPreview: Boolean,
+) {
+    val context = LocalContext.current
+    val galleryPermissions = remember {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+    var galleryGranted by remember {
+        mutableStateOf(hasGalleryReadAccess(context))
+    }
+    var galleryRevision by remember { mutableStateOf(0) }
+    val galleryPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        galleryGranted = hasGalleryReadAccess(context)
+        galleryRevision++
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        galleryGranted = hasGalleryReadAccess(context)
+        galleryRevision++
+    }
+    var recentImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var selectedGalleryImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    LaunchedEffect(galleryGranted, galleryRevision) {
+        recentImages = if (galleryGranted) {
+            withContext(Dispatchers.IO) { queryRecentGalleryImages(context) }
+        } else {
+            emptyList()
+        }
+        val readable = recentImages.toHashSet()
+        selectedGalleryImages = selectedGalleryImages.filter { it in readable }
+    }
+
+    val visibleGalleryImages = if (galleryGranted) recentImages else emptyList()
+    val galleryShortcutIndex = visibleGalleryImages.size.coerceAtMost(GALLERY_SHORTCUT_POSITION)
+    val selectionIndices = remember(selectedGalleryImages) {
+        selectedGalleryImages.withIndex().associate { (index, uri) -> uri to index }
+    }
+    val toggleImage: (Uri) -> Unit = { uri ->
+        MuseHaptics.light(hapticFeedback)
+        selectedGalleryImages = if (uri in selectedGalleryImages) selectedGalleryImages - uri else selectedGalleryImages + uri
+    }
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(MuseToolSheetSizes.mediaTile)
+            .testTag(TOOL_SHEET_MEDIA_TAG),
+        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+    ) {
+        item("camera") {
+            ToolSheetCamera(hapticFeedback, onCapturePhoto, captureWithoutPreview)
+        }
+
+        if (!galleryGranted) {
+            item("authorize") {
+                ToolMediaCard(
+                    icon = MuseIcons.image,
+                    label = stringResource(R.string.chat_authorize_gallery),
+                    modifier = Modifier.size(MuseToolSheetSizes.mediaTile),
+                    onClick = {
+                        MuseHaptics.light(hapticFeedback)
+                        galleryPermissionLauncher.launchSafely(galleryPermissions, context)
+                    },
+                )
+            }
+        }
+
+        itemsIndexed(visibleGalleryImages.subList(0, galleryShortcutIndex), key = { _, uri -> uri.toString() }) { index, uri ->
+            GalleryThumbnail(uri, index, selectionIndices[uri]) { toggleImage(uri) }
+        }
+
+        item("gallery") {
+            ToolMediaCard(
+                icon = MuseIcons.photoLibrary,
+                label = stringResource(R.string.native_chat_gallery),
+                modifier = Modifier.size(MuseToolSheetSizes.mediaTile),
+                onClick = {
+                    MuseHaptics.light(hapticFeedback)
+                    onPickImage(false)
+                },
+            )
+        }
+
+        itemsIndexed(
+            visibleGalleryImages.subList(galleryShortcutIndex, visibleGalleryImages.size),
+            key = { _, uri -> uri.toString() },
+        ) { index, uri ->
+            GalleryThumbnail(uri, galleryShortcutIndex + index, selectionIndices[uri]) { toggleImage(uri) }
+        }
+    }
+
+    if (selectedGalleryImages.isNotEmpty()) {
+        Spacer(Modifier.height(MusePaddings.contentGap))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.code_gap_gallery_selected, selectedGalleryImages.size),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(MusePaddings.contentGap))
+            MuseCapsuleButton(
+                text = galleryActionLabel,
+                onClick = {
+                    MuseHaptics.medium(hapticFeedback)
+                    val picked = selectedGalleryImages
+                    selectedGalleryImages = emptyList()
+                    onPickGalleryImages(picked)
+                },
+                variant = IosCapsuleButtonVariant.Primary,
+                size = MuseButtonSize.Compact,
+                leadingIcon = MuseIcons.arrowUp,
+                fillWidth = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolSheetCamera(
+    hapticFeedback: HapticFeedback,
+    onCapturePhoto: () -> Unit,
+    captureWithoutPreview: Boolean,
+) {
+    val context = LocalContext.current
+    val cameraPermission = Manifest.permission.CAMERA
+    var cameraPreviewRequested by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> cameraPreviewRequested = granted }
+
+    if (cameraPreviewRequested) {
+        Box(
+            modifier = Modifier
+                .size(MuseToolSheetSizes.mediaTile)
+                .clip(MuseShapes.extraLarge),
+        ) {
+            CameraLivePreviewBox(
+                modifier = Modifier.fillMaxSize(),
+                onTap = {
+                    MuseHaptics.light(hapticFeedback)
+                    onCapturePhoto()
+                },
+            )
+        }
+    } else {
+        ToolMediaCard(
+            icon = MuseIcons.camera,
+            label = stringResource(R.string.chat_tool_camera),
+            modifier = Modifier.size(MuseToolSheetSizes.mediaTile),
+            onClick = {
+                MuseHaptics.light(hapticFeedback)
+                when {
+                    captureWithoutPreview -> onCapturePhoto()
+                    ContextCompat.checkSelfPermission(context, cameraPermission) == PackageManager.PERMISSION_GRANTED ->
+                        cameraPreviewRequested = true
+                    else -> cameraPermissionLauncher.launchSafely(cameraPermission, context)
+                }
+            },
+        )
+    }
+}
+
+private const val GALLERY_SHORTCUT_POSITION = 12
 
 private fun hasGalleryReadAccess(context: Context): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -542,33 +595,34 @@ private fun hasGalleryReadAccess(context: Context): Boolean {
 }
 
 @Composable
-private fun GalleryThumbnail(
-    uri: Uri,
-    selectionIndex: Int,
-    onClick: () -> Unit,
-) {
-    val selected = selectionIndex >= 0
+private fun GalleryThumbnail(uri: Uri, galleryIndex: Int, selectionIndex: Int?, onClick: () -> Unit) {
+    val position = selectionIndex?.plus(1)
+    val imageLabel = stringResource(R.string.composer_gallery_image_position, galleryIndex + 1)
+    val selectionLabel = position?.let { stringResource(R.string.composer_gallery_selection_order, it) }
     Box(
         modifier = Modifier
             .size(MuseToolSheetSizes.mediaTile)
             .clip(MuseShapes.extraLarge)
             .then(
-                if (selected) {
+                if (position != null) {
                     Modifier.border(MuseBorderWidth.thin, MaterialTheme.colorScheme.onSurface, MuseShapes.extraLarge)
                 } else {
                     Modifier
                 },
             )
-            .clickable(role = Role.Checkbox, onClick = onClick)
-            .semantics { this.selected = selected },
+            .toggleable(value = position != null, role = Role.Checkbox, onValueChange = { onClick() })
+            .semantics {
+                contentDescription = imageLabel
+                if (selectionLabel != null) stateDescription = selectionLabel
+            },
     ) {
         SmartImage(
             model = uri,
-            contentDescription = stringResource(R.string.chat_gallery_image_cd),
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
-        if (selected) {
+        if (position != null) {
             Surface(
                 shape = CircleShape,
                 color = MuseActionColors.container,
@@ -579,7 +633,8 @@ private fun GalleryThumbnail(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = (selectionIndex + 1).toString(),
+                        text = position.toString(),
+                        modifier = Modifier.clearAndSetSemantics { hideFromAccessibility() },
                         style = MaterialTheme.typography.labelSmallStrong,
                         color = MuseActionColors.content,
                     )
@@ -689,16 +744,15 @@ private fun CameraLivePreviewBox(modifier: Modifier, onTap: () -> Unit) {
     }
 }
 
-private suspend fun awaitCameraProvider(context: Context): ProcessCameraProvider =
-    suspendCancellableCoroutine { continuation ->
-        val future = ProcessCameraProvider.getInstance(context)
-        future.addListener({
-            // 初始化进程级 provider 的 Future 不能撤回，已退出的面板无需处理结果。
-            if (!continuation.isActive) return@addListener
-            val result = runCatching { future.get() }
-            result.fold({ continuation.resume(it) }, { continuation.resumeWithException(it) })
-        }, ContextCompat.getMainExecutor(context))
-    }
+private suspend fun awaitCameraProvider(context: Context): ProcessCameraProvider = suspendCancellableCoroutine { continuation ->
+    val future = ProcessCameraProvider.getInstance(context)
+    future.addListener({
+        // 初始化进程级 provider 的 Future 不能撤回，已退出的面板无需处理结果。
+        if (!continuation.isActive) return@addListener
+        val result = runCatching { future.get() }
+        result.fold({ continuation.resume(it) }, { continuation.resumeWithException(it) })
+    }, ContextCompat.getMainExecutor(context))
+}
 
 internal class CameraPreviewBinding {
     var isActive = true
@@ -727,10 +781,16 @@ internal class CameraPreviewBinding {
 }
 
 /** 查询系统相册最近图片。每次打开面板都会重新读取，保证显示最新内容。 */
-private fun queryRecentGalleryImages(context: Context, maxCount: Int): List<Uri> {
-    return runCatching {
-        val uris = mutableListOf<Uri>()
-        val projection = arrayOf(MediaStore.Images.Media._ID)
+private suspend fun queryRecentGalleryImages(context: Context): List<Uri> {
+    val coroutine = currentCoroutineContext()
+    return try {
+        val uris = linkedSetOf<Uri>()
+        val hasVolumes = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val projection = if (hasVolumes) {
+            arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.VOLUME_NAME)
+        } else {
+            arrayOf(MediaStore.Images.Media._ID)
+        }
         val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC, ${MediaStore.Images.Media._ID} DESC"
         context.contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -740,13 +800,24 @@ private fun queryRecentGalleryImages(context: Context, maxCount: Int): List<Uri>
             sortOrder,
         )?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-            while (cursor.moveToNext() && uris.size < maxCount) {
-                uris += ContentUris.withAppendedId(
-                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    cursor.getLong(idColumn),
-                )
+            val volumeColumn = if (hasVolumes) cursor.getColumnIndex(MediaStore.Images.Media.VOLUME_NAME) else -1
+            while (cursor.moveToNext()) {
+                coroutine.ensureActive()
+                // An item ID belongs to its storage volume.
+                val volume = if (volumeColumn >= 0) cursor.getString(volumeColumn) else null
+                val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !volume.isNullOrBlank()) {
+                    MediaStore.Images.Media.getContentUri(volume)
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                }
+                uris += ContentUris.withAppendedId(collection, cursor.getLong(idColumn))
             }
         }
-        uris
-    }.onFailure { e -> Logger.w("MuseToolSheet", "查询相册失败", e) }.getOrDefault(emptyList())
+        uris.toList()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Logger.w("MuseToolSheet", "查询相册失败", error)
+        emptyList()
+    }
 }

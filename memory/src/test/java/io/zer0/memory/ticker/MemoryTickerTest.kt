@@ -2,18 +2,26 @@ package io.zer0.memory.ticker
 
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.memory.compile.MemoryCompiler
 import io.zer0.memory.deep.DeepMemoryProcessor
 import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
 import io.zer0.memory.llm.MemoryLlmClient
+import io.zer0.memory.prompt.FactExtractionPrompt
+import io.zer0.memory.prompt.RollingSummaryPrompt
+import io.zer0.memory.runtime.ConversationMemoryAuthorization
 import io.zer0.memory.summary.CompiledSectionDao
 import io.zer0.memory.summary.CompiledSectionEntity
 import io.zer0.memory.summary.DailyStateDao
 import io.zer0.memory.summary.DailyStateEntity
 import io.zer0.memory.summary.MemoryDb
+import io.zer0.memory.summary.RollingSummaryModelRoute
+import io.zer0.memory.summary.RollingSummaryRouteCapture
+import io.zer0.memory.summary.RollingSummarySource
 import io.zer0.memory.summary.ScopedCompiledSectionEntity
 import io.zer0.memory.summary.SessionSummaryDao
 import io.zer0.memory.summary.SessionSummaryEntity
@@ -46,6 +54,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Phase 2.3.3: [MemoryTicker] 单元测试。
@@ -627,6 +636,115 @@ class MemoryTickerTest {
         }
     }
 
+    @Test
+    fun manualCompileUsesOnlyRequestedAssistantAndSpace() = runTest(testDispatcher) {
+        val target = io.zer0.memory.compile.MemoryCompileTarget("child", "child", "work")
+        assertFalse(newTicker(this) { false }.forceCompileNow(targetOverride = target))
+        assertTrue(fakeDao.ranges.isEmpty())
+        val ticker = newTicker(this) { true }
+        assertTrue(ticker.forceCompileNow(targetOverride = target))
+        assertEquals(listOf("child" to "work", "child" to "work"), fakeDao.ranges)
+    }
+
+    @Test
+    fun repeatedProviderEndSavesOneSummaryRequestAndRetriesDirtyExtraction() = runTest(testDispatcher) {
+        fakeDao.keepRows = true
+        fakeDao.rejectProcessed = true
+        fakeLlm.useRollingResponses = true
+        val ticker = newTicker(this) { true }
+        val session = "repeat-end-${System.nanoTime()}"
+        val authorization = requireNotNull(ConversationMemoryAuthorization.capture("default", session))
+        val history = rollingHistory()
+        val source = RollingSummarySource(authorization, "default") { history }
+
+        suspend fun finish() {
+            ticker.notifySessionEndFromProvider(
+                sessionId = session,
+                messagesProvider = { history },
+                model = null,
+                assistantId = "default",
+                spaceId = "default",
+                isAuthorized = authorization::isCurrent,
+                rollingSource = source,
+            ).join()
+        }
+
+        finish()
+        val first = requireNotNull(fakeDao.get(session))
+        assertEquals("", first.snapshot)
+        assertEquals(1, fakeLlm.rollingCalls.get())
+        assertEquals(1, fakeLlm.extractionCalls.get())
+
+        fakeDao.rejectProcessed = false
+        finish()
+        val processed = requireNotNull(fakeDao.get(session))
+        assertEquals(first.summaryRevision, processed.summaryRevision)
+        assertEquals(first.updatedAt, processed.updatedAt)
+        assertEquals(processed.summary, processed.snapshot)
+        assertEquals(1, fakeLlm.rollingCalls.get())
+        assertEquals(2, fakeLlm.extractionCalls.get())
+
+        finish()
+        assertEquals(1, fakeLlm.rollingCalls.get())
+        assertEquals(2, fakeLlm.extractionCalls.get())
+        ticker.stop()
+    }
+
+    @Test
+    fun providerEndWithNewerHistoryWaitsForAnInFlightSummaryAndKeepsTheNewTail() = runTest(testDispatcher) {
+        fakeDao.keepRows = true
+        fakeLlm.useRollingResponses = true
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val checkedNewSource = CompletableDeferred<Unit>()
+        fakeLlm.beforeRollingResponse = { count ->
+            if (count == 1) {
+                entered.complete(Unit)
+                release.await()
+            }
+        }
+        val ticker = newTicker(this) { true }
+        val session = "new-tail-${System.nanoTime()}"
+        val authorization = requireNotNull(ConversationMemoryAuthorization.capture("default", session))
+        val original = rollingHistory()
+        val newer = original + UIMessage(role = MessageRole.USER, content = "新尾巴", createdAt = 3L)
+        val current = java.util.concurrent.atomic.AtomicReference(original)
+        fun finish(history: List<UIMessage>, source: RollingSummarySource): Job = ticker.notifySessionEndFromProvider(
+            sessionId = session,
+            messagesProvider = { history },
+            model = null,
+            assistantId = "default",
+            spaceId = "default",
+            isAuthorized = authorization::isCurrent,
+            rollingSource = source,
+        )
+
+        val first = finish(original, RollingSummarySource(authorization, "default") { current.get() })
+        entered.await()
+        current.set(newer)
+        val second = finish(
+            newer,
+            RollingSummarySource(authorization, "default") {
+                checkedNewSource.complete(Unit)
+                current.get()
+            },
+        )
+        checkedNewSource.await()
+        release.complete(Unit)
+        first.join()
+        second.join()
+
+        assertEquals(2, fakeLlm.rollingCalls.get())
+        assertEquals(newer.size, fakeDao.get(session)?.messageCount)
+        assertTrue(fakeLlm.lastRollingInput.contains("新尾巴"))
+        ticker.stop()
+    }
+
+    private fun rollingHistory() = listOf(
+        UIMessage(role = MessageRole.USER, content = "我喜欢热茶", createdAt = 1L),
+        UIMessage(role = MessageRole.ASSISTANT, content = "记得你的偏好", createdAt = 2L),
+    )
+
     private fun newTicker(scope: CoroutineScope, isMemoryEnabled: () -> Boolean): MemoryTicker {
         return MemoryTicker(
             summaryManager = summaryManager,
@@ -647,11 +765,19 @@ class MemoryTickerTest {
 
 /** Fake [SessionSummaryDao]: 全部返回空数据,记录调用次数便于断言。 */
 private class FakeSessionSummaryDao : SessionSummaryDao {
+    private val rows = java.util.concurrent.ConcurrentHashMap<String, SessionSummaryEntity>()
+
+    @Volatile var keepRows = false
+
+    @Volatile var rejectProcessed = false
+    val ranges = mutableListOf<Pair<String?, String?>>()
+
     @Volatile var lastUpserted: SessionSummaryEntity? = null
     override suspend fun upsert(entity: SessionSummaryEntity) {
         lastUpserted = entity
+        if (keepRows) rows[entity.sessionId] = entity
     }
-    override suspend fun get(sessionId: String): SessionSummaryEntity? = null
+    override suspend fun get(sessionId: String): SessionSummaryEntity? = rows[sessionId]
     override suspend fun getAll(): List<SessionSummaryEntity> = emptyList()
     override suspend fun getInRange(
         startISO: String,
@@ -659,7 +785,10 @@ private class FakeSessionSummaryDao : SessionSummaryDao {
         since: String?,
         assistantId: String?,
         spaceId: String?,
-    ): List<SessionSummaryEntity> = emptyList()
+    ): List<SessionSummaryEntity> {
+        ranges += assistantId to spaceId
+        return emptyList()
+    }
     override suspend fun getDirty(): List<SessionSummaryEntity> = emptyList()
     override suspend fun markProcessed(sessionId: String, now: String) {}
     override suspend fun deleteAll() {}
@@ -669,9 +798,15 @@ private class FakeSessionSummaryDao : SessionSummaryDao {
     override suspend fun deleteByAssistant(assistantId: String): Int = 0
     override suspend fun assistantIdsForSpace(spaceId: String): List<String> = emptyList()
     override suspend fun migrateSpace(sourceSpaceId: String, targetSpaceId: String): Int = 0
-    override suspend fun revisionOf(sessionId: String): Long? = null
+    override suspend fun revisionOf(sessionId: String): Long? = rows[sessionId]?.summaryRevision
     override suspend fun bumpRevisionIfCurrent(sessionId: String, expectedRevision: Long, sourceFingerprint: String): Int = 0
-    override suspend fun markProcessedIfCurrent(sessionId: String, expectedRevision: Long, now: String): Int = 0
+    override suspend fun markProcessedIfCurrent(sessionId: String, expectedRevision: Long, now: String): Int {
+        if (rejectProcessed) return 0
+        val row = rows[sessionId] ?: return 0
+        if (row.summaryRevision != expectedRevision) return 0
+        val processed = row.copy(snapshot = row.summary, snapshotAt = now, factReplacementRequired = false)
+        return if (rows.replace(sessionId, row, processed)) 1 else 0
+    }
     override suspend fun markBranchChanged(sessionId: String, retainedMessageCount: Int): Int = 0
 }
 
@@ -718,8 +853,17 @@ private class FakeDailyStateDao : DailyStateDao {
 }
 
 /** Fake [MemoryLlmClient]: 记录调用次数,返回空串(被吞错时也不影响流程)。 */
-private class FakeMemoryLlmClient : MemoryLlmClient {
+private class FakeMemoryLlmClient : MemoryLlmClient, RollingSummaryModelRoute {
     @Volatile var callTextCount: Int = 0
+
+    @Volatile var useRollingResponses = false
+
+    @Volatile var lastRollingInput = ""
+    val rollingCalls = AtomicInteger()
+    val extractionCalls = AtomicInteger()
+    var beforeRollingResponse: suspend (Int) -> Unit = {}
+
+    override suspend fun rollingSummaryModelIdentity(model: Model?): String? = "configured-test-model".takeIf { useRollingResponses }
 
     /**
      * 非 null 时 callText 挂在这里，且不响应取消 —— 用来制造「stop 仍卡在等后台任务」的窗口。
@@ -736,6 +880,19 @@ private class FakeMemoryLlmClient : MemoryLlmClient {
         timeoutMs: Long,
     ): String {
         callTextCount++
+        if (useRollingResponses) {
+            if (systemPrompt == RollingSummaryPrompt.buildSystemPrompt()) {
+                val count = rollingCalls.incrementAndGet()
+                lastRollingInput = userContent
+                beforeRollingResponse(count)
+                RollingSummaryRouteCapture.record(rollingSummaryModelIdentity(model))
+                return "### 重要事实\n- 喜欢热茶\n### 事情经过\n- 用户说喜欢热茶"
+            }
+            if (systemPrompt == FactExtractionPrompt.buildSystemPrompt()) {
+                extractionCalls.incrementAndGet()
+                return "[]"
+            }
+        }
         // 返回空串让 MemoryCompiler 走 "result 为空 → SKIPPED" 分支
         // 这样 doCompileTodayAndAssemble/doDaily 都能快速完成
         hangGate?.let { gate -> withContext(NonCancellable) { gate.await() } }

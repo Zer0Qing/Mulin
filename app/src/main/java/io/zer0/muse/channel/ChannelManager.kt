@@ -3,8 +3,8 @@ package io.zer0.muse.channel
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.R
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +27,12 @@ class ChannelManager internal constructor(
     private val inboxJournal: ChannelInboxJournal = ChannelInbox.journal,
     private val nowMillis: () -> Long = System::currentTimeMillis,
     private val botAvailable: suspend (String) -> Boolean = { true },
-    private val mediaTransport: suspend (ChannelConfig, OutboundMedia.LocalFile, ManualMediaDestination, suspend () -> Boolean) -> Result<Unit> =
+    private val mediaTransport: suspend (
+        ChannelConfig,
+        OutboundMedia.LocalFile,
+        ManualMediaDestination,
+        suspend () -> Boolean,
+    ) -> Result<Unit> =
         MediaSender::sendReply,
 ) {
 
@@ -60,12 +65,15 @@ class ChannelManager internal constructor(
         }
     }
 
+    internal val configReadFailed: Boolean get() = store.readFailed
+
     /** 新增/更新配置并持久化。 */
     suspend fun upsert(config: ChannelConfig) {
-        writeConfig(config, expectedRouteId = null)
+        check(writeConfig(config, expectedRouteId = null)) { "Channel configuration could not be saved" }
     }
 
     internal suspend fun connectNew(draft: ChannelConfig): ChannelValidationResult {
+        if (store.readFailed) return bindingError(R.string.channel_settings_read_failed)
         if (!canUseOwner(draft.assistantId)) return bindingError(R.string.channel_owner_unavailable)
         val result = checkBinding(draft)
         if (!result.ok) return result
@@ -92,6 +100,7 @@ class ChannelManager internal constructor(
             it.id == config.id && it.replyRouteId == config.replyRouteId && it.replyPolicyVersion == config.replyPolicyVersion
         }
             ?: return bindingError(R.string.channel_reply_route_changed)
+        if (config.platform != previous.platform) return bindingError(R.string.channel_reply_route_changed)
         val changed = !config.hasCredentialsOf(previous)
         if (config.assistantId != previous.assistantId && !canUseOwner(config.assistantId)) {
             return bindingError(R.string.channel_owner_unavailable)
@@ -111,7 +120,7 @@ class ChannelManager internal constructor(
                 return@withLock bindingError(R.string.channel_account_already_connected)
             }
             val edited = config.copy(
-                botDisplayName = result.botName,
+                botDisplayName = if (config.credentials.isComplete()) result.botName else "",
                 accountDisconnected = if (changed) !config.credentials.isComplete() else previous.accountDisconnected,
             ).withReplyRouteFrom(previous, nowMillis())
             if (!preserveManualTakeover(previous, edited)) return@withLock bindingError(R.string.channel_binding_save_failed)
@@ -149,11 +158,13 @@ class ChannelManager internal constructor(
 
     internal suspend fun setEnabled(original: ChannelConfig, enabled: Boolean): ChannelValidationResult = mutex.withLock {
         val current = _channels.value
-        val active = current.firstOrNull { it.id == original.id && it.replyRouteId == original.replyRouteId && it.assistantId == original.assistantId }
+        val active = current.firstOrNull {
+            it.id == original.id && it.replyRouteId == original.replyRouteId && it.assistantId == original.assistantId
+        }
             ?: return@withLock bindingError(R.string.channel_reply_route_changed)
         if (enabled && !canUseOwner(active.assistantId)) return@withLock bindingError(R.string.channel_owner_unavailable)
         if (enabled && active.accountDisconnected) return@withLock bindingError(R.string.channel_binding_incomplete)
-        if (enabled && current.any { it.id != active.id && it.enabled && it.hasAccountOf(active) }) {
+        if (enabled && current.any { it.id != active.id && it.enabled && !it.accountDisconnected && it.hasAccountOf(active) }) {
             return@withLock bindingError(R.string.channel_account_already_connected)
         }
         val updated = active.copy(enabled = enabled).withReplyRouteFrom(active)
@@ -162,62 +173,58 @@ class ChannelManager internal constructor(
 
     internal suspend fun canUseOwner(botId: String): Boolean = botId.isNotBlank() && botAvailable(botId)
 
-    private fun preserveManualTakeover(previous: ChannelConfig, next: ChannelConfig): Boolean =
-        try {
-            if (previous.replyScope != next.replyScope && previous.hasAccountOf(next)) {
-                ChannelContactMetaStore.attach(appContext)
-                ChannelContactMetaStore.copyManualTakeover(previous.replyScope, next.replyScope, nowMillis())
-            }
-            true
-        } catch (error: Exception) {
-            Logger.w(TAG, "Could not preserve channel takeover state (${error.javaClass.simpleName})")
-            false
+    private fun preserveManualTakeover(previous: ChannelConfig, next: ChannelConfig): Boolean = try {
+        if (previous.replyScope != next.replyScope && previous.hasAccountOf(next)) {
+            ChannelContactMetaStore.attach(appContext)
+            ChannelContactMetaStore.copyManualTakeover(previous.replyScope, next.replyScope, nowMillis())
         }
+        true
+    } catch (error: Exception) {
+        Logger.w(TAG, "Could not preserve channel takeover state (${error.javaClass.simpleName})")
+        false
+    }
 
-    private suspend fun checkBinding(config: ChannelConfig): ChannelValidationResult =
-        try {
-            if (!config.credentials.isComplete()) {
-                bindingError(R.string.channel_binding_incomplete)
-            } else {
-                (bindingValidator?.invoke(config) ?: validateStructured(config)).let {
-                    if (it.ok) it else bindingError(R.string.channel_binding_rejected)
-                }
+    private suspend fun checkBinding(config: ChannelConfig): ChannelValidationResult = try {
+        if (!config.credentials.isComplete()) {
+            bindingError(R.string.channel_binding_incomplete)
+        } else {
+            (bindingValidator?.invoke(config) ?: validateStructured(config)).let {
+                if (it.ok) it else bindingError(R.string.channel_binding_rejected)
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            Logger.w(TAG, "Connection check failed (${error.javaClass.simpleName})")
-            bindingError(R.string.channel_binding_rejected)
         }
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Logger.w(TAG, "Connection check failed (${error.javaClass.simpleName})")
+        bindingError(R.string.channel_binding_rejected)
+    }
 
-    private suspend fun storeBinding(updated: List<ChannelConfig>, result: ChannelValidationResult): ChannelValidationResult =
-        try {
-            store.save(updated)
-            _channels.value = updated
-            result
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            Logger.w(TAG, "Channel binding save failed (${error.javaClass.simpleName})")
-            bindingError(R.string.channel_binding_save_failed)
-        }
+    private suspend fun storeBinding(updated: List<ChannelConfig>, result: ChannelValidationResult): ChannelValidationResult = try {
+        store.save(updated)
+        _channels.value = updated
+        result
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Logger.w(TAG, "Channel binding save failed (${error.javaClass.simpleName})")
+        bindingError(R.string.channel_binding_save_failed)
+    }
 
     private fun bindingError(message: Int): ChannelValidationResult =
         ChannelValidationResult(ok = false, errorDetail = appContext.getString(message))
 
-    internal suspend fun upsertIfRouteCurrent(config: ChannelConfig): Boolean =
-        writeConfig(config, expectedRouteId = config.replyRouteId)
+    internal suspend fun upsertIfRouteCurrent(config: ChannelConfig): Boolean = writeConfig(config, expectedRouteId = config.replyRouteId)
 
     private suspend fun writeConfig(config: ChannelConfig, expectedRouteId: String?): Boolean = mutex.withLock {
         val previous = _channels.value.firstOrNull { it.id == config.id }
         if (expectedRouteId != null &&
             (previous == null || previous.replyRouteId != expectedRouteId || previous.replyPolicyVersion != config.replyPolicyVersion)
-        ) return@withLock false
+        ) {
+            return@withLock false
+        }
         val recorded = config.withReplyRouteFrom(previous, nowMillis())
         val updated = _channels.value.filterNot { it.id == config.id } + recorded
-        store.save(updated)
-        _channels.value = updated
-        true
+        storeBinding(updated, ChannelValidationResult(ok = true)).ok
     }
 
     /** 删除配置并清理运行时状态与联系人元数据。 */
@@ -231,6 +238,44 @@ class ChannelManager internal constructor(
         }
         ChannelRuntimeRegistry.remove(id)
         ChannelContactMetaStore.removeForChannel(removedScope ?: id)
+    }
+
+    internal suspend fun acknowledgeConversation(
+        channelId: String,
+        replyRouteId: String,
+        assistantId: String,
+        from: String,
+        position: ChannelReadPosition,
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val config = _channels.value.firstOrNull { it.id == channelId }
+            if (configReadFailed || config?.conversationRouteOwner(replyRouteId) != assistantId || !canUseOwner(assistantId)
+            ) {
+                return@withLock false
+            }
+            ChannelConversationStore.acknowledgeRead(channelReplyScope(channelId, replyRouteId), from, position)
+        }
+    }
+
+    internal suspend fun setConversationTakeover(
+        route: ManualMediaRoute,
+        assistantId: String,
+        paused: Boolean,
+    ): ChannelValidationResult = withContext(Dispatchers.IO) {
+        deliveryLock(route.channelId, route.target).withLock {
+            mutex.withLock configLock@{
+                val config = _channels.value.firstOrNull { it.id == route.channelId }
+                if (configReadFailed || config == null || !config.acceptsReplyRoute(route.replyRouteId, automatic = true) ||
+                    config.assistantId != assistantId || !canUseOwner(assistantId) || !ChannelPolicy.allows(config, route.target)
+                ) {
+                    return@configLock bindingError(R.string.channel_reply_route_changed)
+                }
+                if (!ChannelContactMetaStore.setAiPaused(config.replyScope, route.target, paused)) {
+                    return@configLock bindingError(R.string.channel_binding_save_failed)
+                }
+                ChannelValidationResult(ok = true)
+            }
+        }
     }
 
     /**
@@ -271,10 +316,16 @@ class ChannelManager internal constructor(
             options.expectedReplyPolicyVersion != null && options.expectedReplyPolicyVersion != config?.replyPolicyVersion ->
                 ChannelSendResult(false, appContext.getString(R.string.channel_reply_route_changed), replyRouteChanged = true)
             config == null -> ChannelSendResult(false, "渠道不存在: $channelId")
-            config.accountDisconnected -> ChannelSendResult(false, appContext.getString(R.string.channel_account_disconnected), permanent = true)
+            config.accountDisconnected -> ChannelSendResult(
+                false,
+                appContext.getString(R.string.channel_account_disconnected),
+                permanent = true,
+            )
             !config.enabled -> ChannelSendResult(false, "渠道已停用: ${config.name.ifBlank { channelId }}")
-            !canUseOwner(config.assistantId) -> ChannelSendResult(false, appContext.getString(R.string.channel_owner_unavailable), permanent = true)
-            options.automaticReply && ChannelContactMetaStore.isAiPaused(config.replyScope, sendTarget(config, options.targetOverride)) ->
+            !canUseOwner(
+                config.assistantId,
+            ) -> ChannelSendResult(false, appContext.getString(R.string.channel_owner_unavailable), permanent = true)
+            options.automaticReply && takeoverBlocksDelivery(config, options) ->
                 ChannelSendResult(false, appContext.getString(R.string.channel_chat_takeover_paused), permanent = true)
             (options.automaticReply || options.manualReply) && config.platform == ChannelPlatform.QQ &&
                 (options.sourceEventIdOverride.isNullOrBlank() || options.sourceEventSequenceOverride != 1) ->
@@ -301,6 +352,10 @@ class ChannelManager internal constructor(
                 ChannelSendResult(false, ChannelPolicy.blockReason(config, sendTarget(config, options.targetOverride)))
             _channels.value.none { it == config } ->
                 ChannelSendResult(false, appContext.getString(R.string.channel_reply_route_changed), replyRouteChanged = true)
+            options.requireTakeover && needsTakeover(config, sendTarget(config, options.targetOverride)) ->
+                mediaError(R.string.ui107_channels_takeover_required)
+            options.pauseBeforeSend && !ChannelContactMetaStore.setAiPaused(config.replyScope, sendTarget(config, options.targetOverride), true) ->
+                mediaError(R.string.channel_binding_save_failed)
             else -> sender.sendText(
                 config,
                 text,
@@ -326,6 +381,20 @@ class ChannelManager internal constructor(
             )
         }
         return result
+    }
+
+    private fun needsTakeover(config: ChannelConfig, target: String): Boolean =
+        config.autoReply && ChannelContactMetaStore.get(config.replyScope, target)?.aiPaused != true
+
+    private fun takeoverBlocksDelivery(config: ChannelConfig, options: ChannelSendOptions): Boolean {
+        val target = sendTarget(config, options.targetOverride)
+        if (ChannelContactMetaStore.allowsPauseReceipt(config.replyScope, target, options.pauseReceiptId)) return false
+        val receivedAt = options.automaticInboundReceivedAt
+        return if (receivedAt == null) {
+            ChannelContactMetaStore.isAiPaused(config.replyScope, target)
+        } else {
+            ChannelContactMetaStore.blocksAutomaticReply(config.replyScope, target, receivedAt)
+        }
     }
 
     internal suspend fun sendWorkflowFile(
@@ -385,6 +454,7 @@ class ChannelManager internal constructor(
          * 配置向导的欢迎语不是接管，显式传 false，避免新渠道刚建好就被暂停。
          */
         pauseAutoReply: Boolean = true,
+        requireTakeover: Boolean = false,
     ): ChannelSendResult {
         if (localImagePath.isNotBlank()) {
             val route = expectedReplyRouteId ?: _channels.value.firstOrNull { it.id == channelId }?.replyRouteId
@@ -394,6 +464,7 @@ class ChannelManager internal constructor(
                 UUID.randomUUID().toString(),
                 text,
                 OutboundMedia.LocalFile(MediaKind.IMAGE, localImagePath, File(localImagePath).name, "image/jpeg"),
+                requireTakeover = requireTakeover,
             )
         }
         val cleanedText = text.trim()
@@ -414,7 +485,6 @@ class ChannelManager internal constructor(
         if (target.isNotEmpty() && !ChannelPolicy.allows(config, target)) {
             return ChannelSendResult(false, ChannelPolicy.blockReason(config, target))
         }
-        if (target.isNotBlank() && pauseAutoReply) ChannelContactMetaStore.setAiPaused(config.replyScope, target, true)
         val qqSource = if (config.platform == ChannelPlatform.QQ) {
             inboxJournal.reserveQqManualReply(config, target)
                 ?: return ChannelSendResult(false, appContext.getString(R.string.channel_reply_source_unavailable))
@@ -435,6 +505,8 @@ class ChannelManager internal constructor(
                 contextTokenOverride = replyToken,
                 expectedReplyRouteId = config.replyRouteId,
                 manualReply = true,
+                pauseBeforeSend = pauseAutoReply && target.isNotBlank(),
+                requireTakeover = requireTakeover,
                 sourceEventIdOverride = (qqSource ?: inboxJournal.latestAnchoredMessage(config, target))?.anchor?.messageId,
                 sourceEventSequenceOverride = qqSource?.let { 1 },
                 replyDeadlineMillis = qqSource?.let(ChannelReplyWindow::deadline),
@@ -479,9 +551,10 @@ class ChannelManager internal constructor(
         id: String,
         text: String = "",
         attachment: OutboundMedia.LocalFile? = null,
+        requireTakeover: Boolean = false,
     ): ChannelSendResult = deliveryLock(route.channelId, route.target).withLock {
         try {
-            sendManualMediaLocked(route, id, text, attachment)
+            sendManualMediaLocked(route, id, text, attachment, requireTakeover)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -498,6 +571,7 @@ class ChannelManager internal constructor(
         id: String,
         text: String,
         attachment: OutboundMedia.LocalFile?,
+        requireTakeover: Boolean,
     ): ChannelSendResult {
         val generation = io.zer0.common.ProcessWriteGate.generation
         val config = _channels.value.firstOrNull { it.id == route.channelId }
@@ -510,6 +584,7 @@ class ChannelManager internal constructor(
                 canUseOwner(live.assistantId) && route.target.isNotBlank() && ChannelPolicy.allows(live, route.target)
         }
         if (!current()) return mediaError(R.string.channel_reply_route_changed)
+        if (requireTakeover && needsTakeover(config, route.target)) return mediaError(R.string.ui107_channels_takeover_required)
         val previous = manualMedia.load(route)
         var action = if (previous?.id == id) {
             previous
@@ -532,12 +607,17 @@ class ChannelManager internal constructor(
                     ?: WeClawContextCache.get(config.replyScope, route.target, messageId)
                     ?: return mediaError(R.string.channel_reply_source_unavailable)
                 protectWeClawReplyContextToken(token)
-            } else ""
+            } else {
+                ""
+            }
             val copied = manualMedia.copyAttachment(attachment, id, config.platform.manualMediaLimit(attachment.kind))
                 ?: return mediaError(R.string.channel_manual_media_pick_failed)
             ManualMediaAction(
                 id, config.assistantId, config.replyPolicyVersion, messageId, ChannelReplyWindow.deadline(source),
-                safeChannelFileName(attachment.fileName).ifBlank { "attachment" }, attachment.mimeType, attachment.kind.name, copied.name, text.trim(),
+                safeChannelFileName(
+                    attachment.fileName,
+                ).ifBlank { "attachment" },
+                attachment.mimeType, attachment.kind.name, copied.name, text.trim(),
                 encryptedContext = encryptedContext,
             ).also { manualMedia.save(route, it) }
         }
@@ -556,8 +636,9 @@ class ChannelManager internal constructor(
         val replyContext = if (config.platform == ChannelPlatform.WECLAW) {
             restoreWeClawReplyContextToken(action.encryptedContext)
                 ?: return mediaError(R.string.channel_reply_source_unavailable)
-        } else null
-        ChannelContactMetaStore.setAiPaused(config.replyScope, route.target, true)
+        } else {
+            null
+        }
         if (action.stage == ManualMediaStage.ATTACHMENT_READY) {
             val file = manualMedia.attachment(action)
             if (file == null) {
@@ -568,10 +649,15 @@ class ChannelManager internal constructor(
             if (!config.platform.acceptsManualMedia(local.kind, local.mimeType) || file.length() !in 1..config.platform.manualMediaLimit(local.kind)) {
                 return mediaError(R.string.channel_manual_media_pick_failed)
             }
+            if (!ChannelContactMetaStore.setAiPaused(config.replyScope, route.target, true)) {
+                return mediaError(R.string.channel_binding_save_failed)
+            }
             val ready = action
             manualMedia.save(route, ready.copy(stage = ManualMediaStage.ATTACHMENT_SENDING))
             val result = mediaTransport(
-                config, local, ManualMediaDestination(route.target, ready.sourceMessageId, ready.id, replyContext),
+                config,
+                local,
+                ManualMediaDestination(route.target, ready.sourceMessageId, ready.id, replyContext),
             ) { current() && nowMillis() < ready.deadline }
             result.exceptionOrNull()?.let { error ->
                 if (error is CancellationException) throw error
@@ -579,11 +665,14 @@ class ChannelManager internal constructor(
                 if (error.isUncertainChannelDelivery()) return mediaError(R.string.channel_manual_media_unknown, unknown = true)
                 val blocked = http?.status in setOf(400, 401, 403, 404, 410, 422) || error is ChannelWorkflowFileRouteChanged || error is WeClawSessionExpired
                 val retry = http?.takeIf { it.status == 429 }?.let { nowMillis() + (it.retryAfterMillis ?: 5_000) } ?: 0L
-                manualMedia.save(route, ready.copy(
-                    stage = if (blocked) ManualMediaStage.BLOCKED else ManualMediaStage.ATTACHMENT_READY,
-                    retryAfter = retry,
-                    encryptedContext = ready.encryptedContext.takeUnless { blocked }.orEmpty(),
-                ))
+                manualMedia.save(
+                    route,
+                    ready.copy(
+                        stage = if (blocked) ManualMediaStage.BLOCKED else ManualMediaStage.ATTACHMENT_READY,
+                        retryAfter = retry,
+                        encryptedContext = ready.encryptedContext.takeUnless { blocked }.orEmpty(),
+                    ),
+                )
                 return mediaError(R.string.channel_manual_media_attachment_failed)
             }
             action = ready.copy(
@@ -603,7 +692,8 @@ class ChannelManager internal constructor(
         }
         manualMedia.save(route, action.copy(stage = ManualMediaStage.TEXT_SENDING))
         val sent = sendSerializedText(
-            config.id, action.text,
+            config.id,
+            action.text,
             ChannelSendOptions(
                 targetOverride = route.target,
                 sourceEventIdOverride = action.sourceMessageId,
@@ -611,16 +701,20 @@ class ChannelManager internal constructor(
                 expectedReplyRouteId = route.replyRouteId,
                 expectedReplyPolicyVersion = action.policyVersion,
                 manualReply = true,
+                pauseBeforeSend = true,
                 replyDeadlineMillis = action.deadline,
             ),
         )
         if (sent.deliveryUncertain) return mediaError(R.string.channel_manual_media_unknown, unknown = true)
         if (!sent.ok) {
-            manualMedia.save(route, action.copy(
-                stage = if (sent.permanent || sent.replyRouteChanged) ManualMediaStage.BLOCKED else ManualMediaStage.TEXT_READY,
-                retryAfter = sent.retryAfterMillis?.let { nowMillis() + it } ?: 0,
-                encryptedContext = action.encryptedContext.takeUnless { sent.permanent || sent.replyRouteChanged }.orEmpty(),
-            ))
+            manualMedia.save(
+                route,
+                action.copy(
+                    stage = if (sent.permanent || sent.replyRouteChanged) ManualMediaStage.BLOCKED else ManualMediaStage.TEXT_READY,
+                    retryAfter = sent.retryAfterMillis?.let { nowMillis() + it } ?: 0,
+                    encryptedContext = action.encryptedContext.takeUnless { sent.permanent || sent.replyRouteChanged }.orEmpty(),
+                ),
+            )
             return mediaError(R.string.channel_manual_media_partial)
         }
         val completed = action.copy(stage = ManualMediaStage.DONE, encryptedContext = "")
@@ -639,7 +733,8 @@ class ChannelManager internal constructor(
         }
         if (action.stage == ManualMediaStage.DONE && action.text.isNotBlank() && !action.textHistorySaved) {
             ChannelConversationStore.appendTurn(
-                channelReplyScope(route.channelId, route.replyRouteId), route.target,
+                channelReplyScope(route.channelId, route.replyRouteId),
+                route.target,
                 ChannelConversationStore.Turn(role = "assistant", text = action.text, source = "manual", dispatchId = "${action.id}-text"),
             )
             updated = updated.copy(textHistorySaved = true, text = "")
@@ -651,7 +746,8 @@ class ChannelManager internal constructor(
     private fun recordManualAttachment(route: ManualMediaRoute, action: ManualMediaAction) {
         val file = manualMedia.attachment(action)
         ChannelConversationStore.appendTurn(
-            channelReplyScope(route.channelId, route.replyRouteId), route.target,
+            channelReplyScope(route.channelId, route.replyRouteId),
+            route.target,
             ChannelConversationStore.Turn(
                 role = "assistant",
                 text = if (file == null) action.name else "",
@@ -749,7 +845,11 @@ internal data class ChannelSendOptions(
     val expectedReplyPolicyVersion: String? = null,
     val automaticReply: Boolean = false,
     val manualReply: Boolean = false,
+    val pauseBeforeSend: Boolean = false,
+    val pauseReceiptId: String = "",
     val replyDeadlineMillis: Long? = null,
+    val automaticInboundReceivedAt: Long? = null,
+    val requireTakeover: Boolean = false,
 )
 
 private fun ChannelConfig.hasCredentialsOf(previous: ChannelConfig): Boolean =
@@ -820,6 +920,12 @@ private fun ChannelConfig.replyPolicy(): ChannelConfig = copy(
     createdAt = 0L,
 )
 
+internal fun ChannelConfig.conversationRouteOwner(routeId: String): String? =
+    if (replyRouteId == routeId) assistantId else historicalReplyRoutes.firstOrNull { it.routeId == routeId }?.botId
+
+internal fun ChannelConfig.canViewConversationRoute(routeId: String): Boolean =
+    conversationRouteOwner(routeId) == assistantId && (replyRouteId == routeId || assistantId.isNotBlank())
+
 internal fun ChannelConfig?.acceptsReplyRoute(routeId: String, automatic: Boolean): Boolean =
     this != null && hasActiveBinding && (!automatic || autoReply) && replyRouteId == routeId
 
@@ -854,10 +960,13 @@ internal fun channelDeliveryObject(body: String): kotlinx.serialization.json.Jso
 internal fun Throwable.isUncertainChannelDelivery(): Boolean {
     val chain = generateSequence(this) { it.cause }.take(8).toList()
     if (chain.any { it is ChannelTokenRequestFailed || it is ChannelWorkflowFilePreparationFailed }) return false
-    if (chain.any { it is java.net.ConnectException || it is java.net.UnknownHostException ||
-            it is javax.net.ssl.SSLHandshakeException
+    if (chain.any {
+            it is java.net.ConnectException || it is java.net.UnknownHostException ||
+                it is javax.net.ssl.SSLHandshakeException
         }
-    ) return false
+    ) {
+        return false
+    }
     return chain.any {
         val status = (it as? ChannelHttpFailure)?.status
             ?: it.message?.takeIf { message -> message.startsWith("HTTP ") }?.drop(5)?.take(3)?.toIntOrNull()

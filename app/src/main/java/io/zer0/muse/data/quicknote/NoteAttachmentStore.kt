@@ -2,7 +2,10 @@ package io.zer0.muse.data.quicknote
 
 import android.content.Context
 import android.net.Uri
+import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import java.io.File
 import java.util.UUID
 
@@ -40,18 +43,23 @@ class NoteAttachmentStore(private val context: Context) {
         val ext = guessExtension(uri)
         val target = File(dir, "img_${UUID.randomUUID()}$ext")
         val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
-        input.use { stream ->
-            target.outputStream().use { output -> stream.copyTo(output) }
-        }
-        // 0 字节说明读取被拒或源为空，不能当成导入成功
-        if (target.length() <= 0L) {
-            target.delete()
-            return@runCatching null
-        }
-        Uri.fromFile(target).toString()
+        copyAttachment(input, target)
     }.onFailure { t ->
-        Logger.w(TAG, "笔记附件导入失败: ${t.message}")
+        Logger.w(TAG, "笔记附件导入失败: ${t.javaClass.simpleName}")
     }.getOrNull()
+
+    internal fun copyAttachment(input: java.io.InputStream, target: File): String {
+        var complete = false
+        try {
+            input.use { stream ->
+                target.outputStream().use { output -> stream.copyTo(output) }
+            }
+            check(target.length() > 0L)
+            return Uri.fromFile(target).toString().also { complete = true }
+        } finally {
+            if (!complete && target.exists() && !target.delete()) Logger.w(TAG, "无法清理未写完的附件")
+        }
+    }
 
     /**
      * 删除一个附件文件。
@@ -60,21 +68,14 @@ class NoteAttachmentStore(private val context: Context) {
      * 污染，不校验就会变成任意文件删除。
      */
     fun delete(uriString: String): Boolean = runCatching {
-        val path = Uri.parse(uriString).path ?: return@runCatching false
-        val file = File(path)
-        if (file.parentFile?.absolutePath != dir.absolutePath) {
-            Logger.w(TAG, "拒绝删除笔记目录之外的附件: ${file.name}")
-            return@runCatching false
-        }
-        file.delete()
+        val file = managedFile(uriString) ?: return@runCatching false
+        !file.exists() || file.delete()
     }.onFailure { t ->
         Logger.w(TAG, "删除笔记附件失败: ${t.message}")
     }.getOrDefault(false)
 
     /** 按清单回收文件（笔记被永久删除 / 回收站清空时调用）。 */
-    fun deleteAll(uriStrings: List<String>) {
-        uriStrings.forEach { delete(it) }
-    }
+    fun deleteAll(uriStrings: List<String>): List<String> = uriStrings.distinct().filterNot { delete(it) }
 
     private fun guessExtension(uri: Uri): String {
         val name = uri.lastPathSegment.orEmpty()
@@ -93,7 +94,9 @@ class NoteAttachmentStore(private val context: Context) {
     }
 
     /** 校验某个路径是否确实是本存储管理的附件。 */
-    fun isManaged(uriString: String): Boolean = uriString.contains("/$DIR_NAME/")
+    private fun managedFile(uriString: String): File? {
+        return io.zer0.muse.data.managedFileFromUri(dir, uriString)?.takeIf { it.name.startsWith("img_") }
+    }
 
     companion object {
         private const val TAG = "NoteAttachmentStore"
@@ -101,3 +104,8 @@ class NoteAttachmentStore(private val context: Context) {
         private val ALLOWED_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp")
     }
 }
+
+internal fun decodeNoteAttachments(json: String): List<String> =
+    if (json.isBlank()) emptyList() else AppJson.decodeFromString<List<String>>(json)
+
+internal fun encodeNoteAttachments(paths: List<String>): String = if (paths.isEmpty()) "" else AppJson.encodeToString(paths)

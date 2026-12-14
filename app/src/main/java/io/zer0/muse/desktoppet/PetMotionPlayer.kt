@@ -1,10 +1,10 @@
 package io.zer0.muse.desktoppet
 
-import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 internal enum class PetPose { STAND, BLINK, WAVE_IN, WAVE_OUT, LISTEN, IDEA, STRETCH, TIPTOE }
 

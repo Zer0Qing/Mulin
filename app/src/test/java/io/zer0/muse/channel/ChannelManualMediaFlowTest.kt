@@ -235,9 +235,17 @@ class ChannelManualMediaFlowTest {
 
     private suspend fun connect(manager: ChannelManager, platform: ChannelPlatform): ChannelConfig {
         val secret = if (platform == ChannelPlatform.TELEGRAM) "123:fixture" else "fixture"
-        assertTrue(manager.connectNew(ChannelConfig(
-            "attachment-route", platform, assistantId = "owner-a", appId = "synthetic", appSecret = secret,
-        )).ok)
+        assertTrue(
+            manager.connectNew(
+                ChannelConfig(
+                    "attachment-route",
+                    platform,
+                    assistantId = "owner-a",
+                    appId = "synthetic",
+                    appSecret = secret,
+                ),
+            ).ok,
+        )
         return manager.channels.value.single()
     }
 
@@ -253,7 +261,10 @@ class ChannelManualMediaFlowTest {
     private suspend fun record(config: ChannelConfig, peer: String, id: String, contextToken: String = "", deadline: Long? = null) {
         now += 1
         val source = ChannelInbox.Source(
-            config.platform.name, peer, config.id, id,
+            config.platform.name,
+            peer,
+            config.id,
+            id,
             replyRouteId = config.replyRouteId,
             replyPolicyVersion = config.replyPolicyVersion,
             anchor = ChannelMessageAnchor(id, platformTimeMillis = now, expiresAtMillis = deadline),

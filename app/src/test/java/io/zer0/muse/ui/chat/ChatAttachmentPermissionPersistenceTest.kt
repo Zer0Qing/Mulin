@@ -103,17 +103,25 @@ class ChatAttachmentPermissionPersistenceTest {
     @Test
     fun `video removal clears only its attached frames after another image was removed`() {
         val firstVideo = PendingDocument(
-            name = "first.mp4", content = "first", charCount = 5, persistWithDraft = true,
+            name = "first.mp4",
+            content = "first",
+            charCount = 5,
+            persistWithDraft = true,
             videoFrames = listOf(PendingVideoFrame(1, Hashing.sha256Hex("frame-a"))),
         )
         val secondVideo = PendingDocument(
-            name = "second.mp4", content = "second", charCount = 6, persistWithDraft = true,
+            name = "second.mp4",
+            content = "second",
+            charCount = 6,
+            persistWithDraft = true,
             videoFrames = listOf(PendingVideoFrame(2, Hashing.sha256Hex("frame-b"))),
         )
-        val input = ChatUiState(inputState = ChatInputState(
-            pendingImages = listOf("first image", "frame-a", "frame-b", "another image"),
-            pendingDocuments = listOf(firstVideo, secondVideo),
-        ))
+        val input = ChatUiState(
+            inputState = ChatInputState(
+                pendingImages = listOf("first image", "frame-a", "frame-b", "another image"),
+                pendingDocuments = listOf(firstVideo, secondVideo),
+            ),
+        )
 
         val shifted = input.withoutPendingImages(setOf(0))
         val remaining = shifted.withoutPendingDocument(shifted.pendingDocuments.first())

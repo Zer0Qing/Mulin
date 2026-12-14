@@ -34,8 +34,11 @@ internal class MaterialSyncWorker(context: Context, params: WorkerParameters) : 
 
         fun schedule(context: Context) {
             val manager = WorkManager.getInstance(context)
-            manager.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
-                PeriodicWorkRequestBuilder<MaterialSyncWorker>(15, TimeUnit.MINUTES).build())
+            manager.enqueueUniquePeriodicWork(
+                PERIODIC,
+                ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<MaterialSyncWorker>(15, TimeUnit.MINUTES).build(),
+            )
             manager.enqueueUniqueWork(IMMEDIATE, ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<MaterialSyncWorker>().build())
         }
     }

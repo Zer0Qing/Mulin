@@ -2,6 +2,7 @@ package io.zer0.muse.miniphone.ui.checkup
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,12 +14,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -27,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.miniphone.R
@@ -117,7 +124,7 @@ private fun CheckupStartPanel(characters: List<MpCharacter>, onStart: (String, M
     var intensity by remember { mutableStateOf(MpCheckupIntensity.STANDARD) }
     val colors = MiniPhoneTheme.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             characters.forEach { character ->
                 CheckupChip(
                     label = character.name,
@@ -127,7 +134,7 @@ private fun CheckupStartPanel(characters: List<MpCharacter>, onStart: (String, M
             }
         }
         Spacer(Modifier.size(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CheckupChip(
                 stringResource(R.string.mp_checkup_out),
                 direction == MpCheckupDirection.OUTGOING,
@@ -140,7 +147,7 @@ private fun CheckupStartPanel(characters: List<MpCharacter>, onStart: (String, M
             ) { direction = MpCheckupDirection.INCOMING }
         }
         Spacer(Modifier.size(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CheckupChip(
                 stringResource(R.string.mp_checkup_light),
                 intensity == MpCheckupIntensity.LIGHT,
@@ -162,7 +169,7 @@ private fun CheckupStartPanel(characters: List<MpCharacter>, onStart: (String, M
             text = stringResource(R.string.mp_checkup_start),
             style = MiniPhoneTheme.typography.body.copy(color = colors.accent),
             modifier = Modifier.clip(CircleShape)
-                .clickable(enabled = selected != null) { selected?.let { onStart(it, direction, intensity) } }
+                .clickable(enabled = characters.any { it.id == selected }) { selected?.let { onStart(it, direction, intensity) } }
                 .padding(horizontal = 12.dp, vertical = 8.dp)
                 .testTag(MiniPhoneCheckupTags.START),
         )
@@ -177,7 +184,7 @@ private fun CheckupChip(label: String, active: Boolean, tag: String, onClick: ()
         style = MiniPhoneTheme.typography.caption.copy(
             color = if (active) colors.accent else colors.textSecondary,
         ),
-        modifier = Modifier.clip(CircleShape).clickable(onClick = onClick)
+        modifier = Modifier.clip(CircleShape).selectable(active, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp).testTag(tag),
     )
 }
@@ -190,6 +197,22 @@ private fun CheckupCaseRow(
     onDelete: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.mp_case_delete_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete(case.id)
+                }, modifier = Modifier.testTag("mp-confirm-case-delete")) { Text(stringResource(R.string.mp_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.mp_cancel)) }
+            },
+        )
+    }
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
     val statusLabel = when (case.status) {
@@ -218,6 +241,11 @@ private fun CheckupCaseRow(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
             CheckupChip(
                 stringResource(R.string.mp_checkup_evidence),
+                active = expanded,
+                tag = "mp-evidence-${case.id}",
+            ) { expanded = !expanded }
+            CheckupChip(
+                stringResource(R.string.mp_case_analyze),
                 active = false,
                 tag = MiniPhoneCheckupTags.interpret(case.id),
             ) { onInterpret(case.id) }
@@ -225,7 +253,7 @@ private fun CheckupCaseRow(
                 stringResource(R.string.mp_memo_delete),
                 active = false,
                 tag = MiniPhoneCheckupTags.delete(case.id),
-            ) { onDelete(case.id) }
+            ) { confirmDelete = true }
         }
         if (expanded) CheckupEvidenceList(case.id, evidenceFor)
     }

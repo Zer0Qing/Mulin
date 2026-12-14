@@ -41,8 +41,11 @@ class DownloadRouteProbeTest {
             concurrent += 1
             peak = maxOf(peak, concurrent)
             try {
-                if (index == 2) delay(100)
-                else delay(10_000)
+                if (index == 2) {
+                    delay(100)
+                } else {
+                    delay(10_000)
+                }
                 1
             } finally {
                 concurrent -= 1

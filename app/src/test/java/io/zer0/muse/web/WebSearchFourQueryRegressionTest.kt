@@ -46,6 +46,7 @@ class WebSearchFourQueryRegressionTest {
         server.enqueue(response("github python", "https://github.com/example/python"))
 
         val config = WebSearchConfig(
+            enabled = true,
             providerName = "SearXNG",
             endpoint = server.url("/").toString().trimEnd('/'),
         )

@@ -225,4 +225,20 @@ class BackgroundWakeDiagnosticsTest {
         assertTrue(text.contains("collection=unavailable"))
         assertFalse(text.contains("/data/private/account"))
     }
+
+    @Test
+    fun unreadableBatteryPolicyAndSchedulingRemainUnknown() {
+        val diagnostics = WakeDiagnostics(
+            entries = emptyList(),
+            backgroundWorkEnabled = null,
+            batteryOptimizationExempt = null,
+            exportedAtMillis = 0L,
+            appVersion = "test",
+            androidVersion = "test",
+            device = "test",
+        )
+        val text = BackgroundWakeDiagnostics.formatSnapshot(diagnostics)
+        assertTrue(text.contains("background_work_enabled=unknown"))
+        assertTrue(text.contains("battery_optimization_exempt=unknown"))
+    }
 }

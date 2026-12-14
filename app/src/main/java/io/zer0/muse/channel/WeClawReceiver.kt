@@ -169,14 +169,20 @@ class WeClawReceiver(
             PollCursor(
                 channelId = config.id,
                 buffer = loadBuffer(
-                    config.id, fingerprint,
+                    config.id,
+                    fingerprint,
                     legacyFingerprint = if (config.apiBaseUrl.isBlank()) weClawSecretFingerprint(config.appSecret) else "",
                 ),
                 secretFingerprint = fingerprint,
             )
         }
         return try {
-            val updates = WeClawClient.getUpdates(config.appSecret, cursor.buffer, config.weClawBaseUrl, cursor.pollTimeoutMillis).getOrThrow()
+            val updates = WeClawClient.getUpdates(
+                config.appSecret,
+                cursor.buffer,
+                config.weClawBaseUrl,
+                cursor.pollTimeoutMillis,
+            ).getOrThrow()
             val live = channelManager.channels.value.firstOrNull { it.id == config.id && it.acceptsReplyRoute(config.replyRouteId, automatic = false) }
                 ?: return cursor
             ChannelRuntimeRegistry.markConnected(config.id, platform, config.botDisplayName)
@@ -247,8 +253,7 @@ class WeClawReceiver(
         AtomicFileStore.writeText(cursorCheckpoint(channelId), AppJson.encodeToString(PersistedCursor.serializer(), saved))
     }
 
-    private fun cursorCheckpoint(channelId: String): File =
-        File(context.filesDir, "channel_weclaw_cursor_${channelDigest(channelId)}.json")
+    private fun cursorCheckpoint(channelId: String): File = File(context.filesDir, "channel_weclaw_cursor_${channelDigest(channelId)}.json")
 
     private fun cursorFile(channelId: String): File {
         val digest = channelDigest(channelId)

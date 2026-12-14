@@ -1,6 +1,7 @@
 package io.zer0.muse.desktoppet
 
 import android.app.AppOpsManager
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -75,12 +76,27 @@ class DesktopPetService : Service() {
         screenOn = power.isInteractive
         appOps.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, permissionListener)
         displays.registerDisplayListener(displayListener, handler)
-        ContextCompat.registerReceiver(this, screenListener, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-            addAction(Intent.ACTION_USER_PRESENT)
-        }, ContextCompat.RECEIVER_NOT_EXPORTED)
-        scope.launch { settings.state.collect { refresh() } }
+        ContextCompat.registerReceiver(
+            this,
+            screenListener,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        scope.launch {
+            var nameRes = settings.state.value.appearance.nameRes
+            settings.state.collect { state ->
+                val nextNameRes = state.appearance.nameRes
+                refresh()
+                if (foreground && nameRes != nextNameRes) {
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification())
+                }
+                nameRes = nextNameRes
+            }
+        }
         scope.launch {
             val repository = GlobalContext.getOrNull()?.getOrNull<AssistantRepository>()
             repository?.observeById(AssistantRepository.BUILT_IN_ASSISTANT_ID)?.collect { assistant ->
@@ -121,9 +137,16 @@ class DesktopPetService : Service() {
                     startForeground(NOTIFICATION_ID, notice)
                 }
                 foreground = true
-                activeOrStarting.value = true
+                serviceState.value = StartState.RUNNING
             } catch (exception: RuntimeException) {
-                onWindowFailure(exception)
+                val restoring = intent == null || intent.action == ACTION_RESTORE
+                if (restoring && temporarilyDenied(exception) && Settings.canDrawOverlays(this)) {
+                    Logger.w("DesktopPet", "System deferred desktop pet restore", exception)
+                    serviceState.value = StartState.DEFERRED
+                    stopSelf(startId)
+                } else {
+                    onWindowFailure(exception)
+                }
                 return START_NOT_STICKY
             }
         }
@@ -181,12 +204,13 @@ class DesktopPetService : Service() {
 
     private fun onWindowFailure(exception: RuntimeException) {
         Logger.w("DesktopPet", "Could not display the desktop pet", exception)
-        disableAndStop()
+        disableAndStop(StartState.FAILED)
     }
 
-    private fun disableAndStop() {
+    private fun disableAndStop(nextState: StartState = StartState.IDLE) {
         releaseWindow()
         settings.update { it.copy(enabled = false) }
+        serviceState.value = nextState
         stopSelf()
     }
 
@@ -194,21 +218,28 @@ class DesktopPetService : Service() {
         window?.close()
         window = null
         if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
+        if (foreground) serviceState.value = StartState.IDLE
         foreground = false
-        activeOrStarting.value = false
     }
 
     private fun notification(): Notification {
         val strings = withAppLanguage(language)
         val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, strings.getString(R.string.desktop_pet_title), NotificationManager.IMPORTANCE_LOW))
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, strings.getString(R.string.desktop_pet_title), NotificationManager.IMPORTANCE_LOW),
+        )
         val stop = PendingIntent.getService(
-            this, NOTIFICATION_ID, Intent(this, DesktopPetService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+            this,
+            NOTIFICATION_ID,
+            Intent(this, DesktopPetService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.mulin_icon_morning_dew_monochrome)
             .setContentTitle(strings.getString(R.string.desktop_pet_title))
-            .setContentText(strings.getString(R.string.desktop_pet_notification, strings.getString(R.string.assistant_repo_default_name)))
+            .setContentText(
+                strings.getString(R.string.desktop_pet_notification, strings.getString(settings.state.value.appearance.nameRes)),
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
@@ -228,38 +259,57 @@ class DesktopPetService : Service() {
 
     override fun onBind(intent: Intent?) = null
 
+    internal enum class StartState { IDLE, STARTING, RUNNING, DEFERRED, FAILED }
+
     companion object {
         private const val CHANNEL = "desktop_pet"
         private const val NOTIFICATION_ID = 2702
         private const val ACTION_STOP = "io.zer0.muse.action.STOP_DESKTOP_PET"
-        private val activeOrStarting = MutableStateFlow(false)
-        internal val isActive = activeOrStarting.asStateFlow()
+        private const val ACTION_RESTORE = "io.zer0.muse.action.RESTORE_DESKTOP_PET"
+        private val serviceState = MutableStateFlow(StartState.IDLE)
+        internal val startState = serviceState.asStateFlow()
 
         internal fun enable(context: Context): Boolean {
             if (!Settings.canDrawOverlays(context)) return false
-            val settings = DesktopPetSettings.get(context)
-            settings.update { it.copy(enabled = true) }
-            return try {
-                val requested = context.startForegroundService(Intent(context, DesktopPetService::class.java)) != null
-                activeOrStarting.value = requested
-                if (!requested) settings.update { it.copy(enabled = false) }
-                requested
-            } catch (exception: RuntimeException) {
-                Logger.w("DesktopPet", "Could not start the desktop pet service", exception)
-                activeOrStarting.value = false
-                settings.update { it.copy(enabled = false) }
-                false
-            }
+            DesktopPetSettings.get(context).update { it.copy(enabled = true) }
+            return requestStart(context, restoring = false)
         }
 
         internal fun restoreIfEnabled(context: Context) {
-            if (activeOrStarting.value || !DesktopPetSettings.get(context).state.value.enabled) return
-            if (Settings.canDrawOverlays(context)) enable(context) else disable(context)
+            if (!DesktopPetSettings.get(context).state.value.enabled) return
+            if (Settings.canDrawOverlays(context)) requestStart(context, restoring = true) else disable(context)
         }
 
+        private fun requestStart(context: Context, restoring: Boolean): Boolean {
+            when (val current = serviceState.value) {
+                StartState.STARTING, StartState.RUNNING -> return true
+                StartState.IDLE, StartState.DEFERRED, StartState.FAILED -> {
+                    if (!serviceState.compareAndSet(current, StartState.STARTING)) return true
+                }
+            }
+            val intent = Intent(context, DesktopPetService::class.java)
+            if (restoring) intent.action = ACTION_RESTORE
+            try {
+                if (context.startForegroundService(intent) != null) return true
+            } catch (exception: RuntimeException) {
+                Logger.w("DesktopPet", "Could not start the desktop pet service", exception)
+                if (restoring && temporarilyDenied(exception) && Settings.canDrawOverlays(context)) {
+                    serviceState.compareAndSet(StartState.STARTING, StartState.DEFERRED)
+                    return false
+                }
+            }
+            if (serviceState.compareAndSet(StartState.STARTING, StartState.FAILED)) {
+                DesktopPetSettings.get(context).update { it.copy(enabled = false) }
+            }
+            return false
+        }
+
+        private fun temporarilyDenied(error: RuntimeException): Boolean =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && error is ForegroundServiceStartNotAllowedException
+
         internal fun disable(context: Context) {
-            activeOrStarting.value = false
             DesktopPetSettings.get(context).update { it.copy(enabled = false) }
+            serviceState.value = StartState.IDLE
             context.stopService(Intent(context, DesktopPetService::class.java))
         }
     }

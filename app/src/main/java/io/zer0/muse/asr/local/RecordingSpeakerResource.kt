@@ -8,8 +8,6 @@ import io.zer0.muse.runtime.RuntimeDownloader
 import io.zer0.muse.runtime.RuntimeManifest
 import io.zer0.muse.runtime.RuntimeVersion
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
-import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -24,6 +22,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 
 internal object RecordingSpeakerResource {
     private const val TAG = "RecordingSpeaker"
@@ -111,12 +111,7 @@ internal object RecordingSpeakerResource {
     }
 
     @Synchronized
-    private fun startOperation(
-        context: Context,
-        initial: Operation,
-        failure: Operation,
-        action: suspend (File) -> Unit,
-    ) {
+    private fun startOperation(context: Context, initial: Operation, failure: Operation, action: suspend (File) -> Unit) {
         if (job != null) return
         val appContext = context.applicationContext
         setOperation(initial)
@@ -149,7 +144,9 @@ internal object RecordingSpeakerResource {
     private fun publishProgress(progress: RuntimeDownloadProgress) {
         val operation = when (progress.phase) {
             RuntimeDownloadProgress.Phase.DOWNLOADING -> Operation.Downloading(
-                progress.downloadedBytes.coerceIn(0L, BYTES), progress.sourceIndex, progress.speedBytesPerSecond,
+                progress.downloadedBytes.coerceIn(0L, BYTES),
+                progress.sourceIndex,
+                progress.speedBytesPerSecond,
             )
             RuntimeDownloadProgress.Phase.VERIFYING, RuntimeDownloadProgress.Phase.COMPLETED -> Operation.Verifying
         }

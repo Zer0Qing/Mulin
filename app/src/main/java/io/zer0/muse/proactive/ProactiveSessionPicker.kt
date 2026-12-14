@@ -5,6 +5,7 @@ import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.proactive.ProactiveContextLoader.SessionPick
 import io.zer0.muse.proactive.ProactiveContextLoader.SessionSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
 /**
@@ -22,6 +23,8 @@ import kotlinx.coroutines.flow.first
  */
 class ProactiveSessionPicker(private val runtime: ProactiveRuntime) {
 
+    private data class AgentTarget(val existing: SessionPick? = null, val canCreate: Boolean = false)
+
     private companion object {
         /** 日志里把「距最后活动」折算成分钟的除数。 */
         private const val MINUTE_MS = 60_000L
@@ -33,7 +36,7 @@ class ProactiveSessionPicker(private val runtime: ProactiveRuntime) {
      * 目标行为:在哪儿聊完,就由哪儿发。按优先级取第一个可用:
      *  1. 复用或新建该助手的 Agent 会话（日常问候默认归属 Agent）
      *  2. 若用户显式允许普通对话，再考虑最近活跃/当前查看的普通会话
-     *  3. 普通对话被单会话静音时跳过；Agent 静音时也不得绕回普通对话
+     *  3. 跳过静音的会话，已有 Agent 会话时不另外创建来替代它。
      *
      * 四级全空返回 null,由上层当作「没有可用会话」跳过本轮。
      */
@@ -42,14 +45,15 @@ class ProactiveSessionPicker(private val runtime: ProactiveRuntime) {
         val config = runCatching { runtime.settings.proactiveMessageConfigFlow.first() }.getOrDefault(
             io.zer0.muse.data.ProactiveMessageConfig(),
         )
-        val agentPick = if (config.agentSessionEnabled) pickExistingAgent(assistant) else null
+        val agentTarget = if (config.agentSessionEnabled) findAgentTarget(assistant) else AgentTarget()
+        val agentPick = agentTarget.existing
         val plainPick = if (config.allowPlainChatSession) pickPlainSession(assistant) else null
         val pick = when {
             plainPick != null && agentPick != null ->
                 if (plainPick.lastActivityAt >= agentPick.lastActivityAt) plainPick else agentPick
             agentPick != null -> agentPick
             plainPick != null -> plainPick
-            config.agentSessionEnabled -> createAgentSession(assistant)
+            agentTarget.canCreate -> createAgentSession(assistant)
             else -> null
         }
         return pick?.let { logPick(assistant, it, now) }
@@ -63,9 +67,11 @@ class ProactiveSessionPicker(private val runtime: ProactiveRuntime) {
         val config =
             runCatching { runtime.settings.proactiveMessageConfigFlow.first() }
                 .getOrDefault(proactiveConfigOnReadFailure())
+        val agentTarget = if (config.agentSessionEnabled) findAgentTarget(assistant) else AgentTarget()
+        if (config.agentSessionEnabled && agentTarget.existing == null && !agentTarget.canCreate) return null
         return ProactiveManualTestRoute.resolve(
             config = config,
-            existingAgentSession = { pickExistingAgent(assistant) },
+            existingAgentSession = { agentTarget.existing },
             createAgentSession = {
                 createAgentSession(assistant)
                     ?: error("无法创建 Agent 会话")
@@ -79,15 +85,14 @@ class ProactiveSessionPicker(private val runtime: ProactiveRuntime) {
         ?: pickRecentAny(assistant, agentAllowed = false)
         ?: pickViewed(assistant, agentAllowed = false)
 
-    private suspend fun isMuted(sessionId: String): Boolean =
-        runCatching { runtime.proactiveSessionPreferences.isMuted(sessionId) }.getOrDefault(false)
+    private suspend fun isAllowed(sessionId: String): Boolean = runtime.proactiveSessionAccess(sessionId) == ProactiveSessionAccess.ALLOWED
 
     /** 1) 用户最后说话的**普通**会话（Agent Tab 不算：那是独立界面，在那里说话不代表消息该出现在 Agent 页）。 */
     private suspend fun pickRecentChat(assistant: AssistantEntity): SessionPick? {
         val session = runCatching {
             runtime.sessions.getRecentChatByAssistant(assistant.id)
         }.getOrNull() ?: return null
-        if (session.isAgentSession || isMuted(session.id)) return null
+        if (session.isAgentSession || !isAllowed(session.id)) return null
         return SessionPick(session.id, SessionSource.RECENT_ACTIVE, session.updatedAt)
     }
 
@@ -96,7 +101,7 @@ class ProactiveSessionPicker(private val runtime: ProactiveRuntime) {
         val session = runCatching {
             runtime.sessions.getRecentActiveByAssistant(assistant.id)
         }.getOrNull() ?: return null
-        if ((!agentAllowed && session.isAgentSession) || isMuted(session.id)) return null
+        if ((!agentAllowed && session.isAgentSession) || !isAllowed(session.id)) return null
         return SessionPick(session.id, SessionSource.RECENT_ANY, session.updatedAt)
     }
 
@@ -107,20 +112,23 @@ class ProactiveSessionPicker(private val runtime: ProactiveRuntime) {
             ?.let { id -> runCatching { runtime.sessions.getSessionById(id) }.getOrNull() }
             ?.takeIf { it.isWritableForProactive(assistant.id) }
             ?.takeIf { agentAllowed || !it.isAgentSession }
-            ?.takeIf { !isMuted(it.id) }
+            ?.takeIf { isAllowed(it.id) }
             ?: return null
         return SessionPick(session.id, SessionSource.VIEWED, session.updatedAt)
     }
 
     /** 3) 复用该助手已有的 Agent 会话（用户主动清空过才需要新建）。 */
-    private suspend fun pickExistingAgent(assistant: AssistantEntity): SessionPick? {
-        val session = runCatching {
+    private suspend fun findAgentTarget(assistant: AssistantEntity): AgentTarget {
+        val session = try {
             runtime.sessions.getRecentAgentByAssistant(assistant.id, 1).firstOrNull()
-        }.getOrNull()
-            ?.takeIf { it.deletedAt == null && !it.archived }
-            ?.takeIf { !isMuted(it.id) }
-            ?: return null
-        return SessionPick(session.id, SessionSource.EXISTING_AGENT, session.updatedAt)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "主动消息会话读取失败 (${error.javaClass.simpleName})")
+            return AgentTarget()
+        } ?: return AgentTarget(canCreate = true)
+        if (!isAllowed(session.id)) return AgentTarget()
+        return AgentTarget(existing = SessionPick(session.id, SessionSource.EXISTING_AGENT, session.updatedAt))
     }
 
     /** 4) 最后兜底：一个可用会话都没有，建一个新的 Agent 会话。 */

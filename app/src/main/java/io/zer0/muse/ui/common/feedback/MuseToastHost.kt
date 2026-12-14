@@ -18,11 +18,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.ui.graphics.Color
 import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseElevation
@@ -94,7 +94,7 @@ fun MuseToastHost() {
                 color = if (glassConfig.enabled) Color.Transparent else MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f),
                 shadowElevation = if (glassConfig.enabled) MuseElevation.none else MuseElevation.modal,
                 // M-MTH3: liveRegion = Polite, toast 文本变化时 TalkBack 自动朗读,
-                // 对标原生 Toast 的无障碍朗读行为(不打断用户当前操作,空闲时朗读)。
+                // 以非打断方式提示更新，避免抢占当前读屏播报。
                 modifier = Modifier
                     .padding(horizontal = MusePaddings.largeGap)
                     .then(toastGlassMod)

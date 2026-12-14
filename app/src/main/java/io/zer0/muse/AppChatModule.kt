@@ -3,11 +3,6 @@ package io.zer0.muse
 import android.content.Context
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
-import io.zer0.muse.devicecontext.AndroidDeviceContextConsent
-import io.zer0.muse.devicecontext.AndroidDeviceContextSource
-import io.zer0.muse.devicecontext.DeviceContextStore
-import io.zer0.muse.devicecontext.DEVICE_CONTEXT_PREFERENCES
-import io.zer0.muse.devicecontext.markDeviceContextReply
 import io.zer0.muse.conversation.core.ConversationWindowReader
 import io.zer0.muse.conversation.runtime.ConversationSessionController
 import io.zer0.muse.conversation.ui.ConversationPageModel
@@ -18,6 +13,11 @@ import io.zer0.muse.data.conversation.RoomConversationStore
 import io.zer0.muse.data.conversation.RoomConversationWindowSource
 import io.zer0.muse.data.conversation.RoomSubmitCommandPort
 import io.zer0.muse.data.conversation.SelectionSnapshotResolver
+import io.zer0.muse.devicecontext.AndroidDeviceContextConsent
+import io.zer0.muse.devicecontext.AndroidDeviceContextSource
+import io.zer0.muse.devicecontext.DEVICE_CONTEXT_PREFERENCES
+import io.zer0.muse.devicecontext.DeviceContextStore
+import io.zer0.muse.devicecontext.markDeviceContextReply
 import io.zer0.muse.ui.chat.ChatViewModel
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModel

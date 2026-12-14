@@ -5,29 +5,30 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.widget.Toast
+import io.zer0.common.Logger
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.intent.ShareIntentHandler
-import io.zer0.common.Logger
 import java.text.Collator
 
 internal const val ACTION_PET_CHAT = "io.zer0.muse.action.DESKTOP_PET_CHAT"
 internal const val ACTION_PET_DEFAULT_CHAT = "io.zer0.muse.action.DESKTOP_PET_DEFAULT_CHAT"
 internal const val ACTION_PET_INBOX = "io.zer0.muse.action.DESKTOP_PET_INBOX"
+internal const val ACTION_PET_SEARCH = "io.zer0.muse.action.DESKTOP_PET_SEARCH"
 internal const val ACTION_PET_BRIEFING = "io.zer0.muse.action.DESKTOP_PET_BRIEFING"
 internal const val ACTION_PET_WORKSPACE = "io.zer0.muse.action.DESKTOP_PET_WORKSPACE"
 internal const val ACTION_PET_SCHEDULED_TASKS = "io.zer0.muse.action.DESKTOP_PET_SCHEDULED_TASKS"
 
 internal data class PetLauncherTarget(val component: ComponentName, val label: String)
 
-internal fun PetAction.label(context: Context, builtInName: String?): String =
-    if (this == PetAction.XIAOLING) {
-        context.getString(titleRes, builtInName ?: context.getString(R.string.desktop_pet_built_in_assistant))
-    } else {
-        context.getString(titleRes)
-    }
+internal fun PetAction.label(context: Context, builtInName: String?): String = if (this == PetAction.XIAOLING) {
+    context.getString(titleRes, builtInName ?: context.getString(R.string.desktop_pet_built_in_assistant))
+} else {
+    context.getString(titleRes)
+}
 
 internal fun AssistantEntity.petChatName(): String? = name.takeIf(String::isNotBlank)
 
@@ -51,23 +52,29 @@ internal fun Context.petLauncherTargets(): List<PetLauncherTarget> {
 private fun Context.hasLauncherPermission(permission: String?): Boolean =
     permission == null || checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-internal fun petActionIntent(context: Context, action: PetAction, target: ComponentName? = null): Intent? =
-    when (action) {
-        PetAction.XIAOLING -> Intent(ACTION_PET_CHAT, null, context, MainActivity::class.java)
-        PetAction.NEW_CHAT -> Intent(ACTION_PET_DEFAULT_CHAT, null, context, MainActivity::class.java)
-        PetAction.QUICK_NOTES -> Intent(ShareIntentHandler.ACTION_QUICK_NOTES, null, context, MainActivity::class.java)
-        PetAction.INBOX -> Intent(ACTION_PET_INBOX, null, context, MainActivity::class.java)
-        PetAction.BRIEFING -> Intent(ACTION_PET_BRIEFING, null, context, MainActivity::class.java)
-        PetAction.WORKSPACE -> Intent(ACTION_PET_WORKSPACE, null, context, MainActivity::class.java)
-        PetAction.SCHEDULED_TASKS -> Intent(ACTION_PET_SCHEDULED_TASKS, null, context, MainActivity::class.java)
-        PetAction.APP -> target?.takeIf(context::isAvailableLauncherTarget)?.let { component ->
-            launcherIntent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        }
-        PetAction.GREET -> null
-    }?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ?.apply {
-            if (action != PetAction.APP) addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        }
+internal fun petActionIntent(context: Context, action: PetAction, target: ComponentName? = null): Intent? = when (action) {
+    PetAction.XIAOLING -> Intent(ACTION_PET_CHAT, null, context, MainActivity::class.java)
+    PetAction.NEW_CHAT -> Intent(ACTION_PET_DEFAULT_CHAT, null, context, MainActivity::class.java)
+    PetAction.QUICK_NOTES -> Intent(ShareIntentHandler.ACTION_QUICK_NOTES, null, context, MainActivity::class.java)
+    PetAction.INBOX -> Intent(ACTION_PET_INBOX, null, context, MainActivity::class.java)
+    PetAction.SEARCH -> Intent(ACTION_PET_SEARCH, null, context, MainActivity::class.java)
+    PetAction.ASSISTANT_MANAGEMENT -> Intent(
+        Intent.ACTION_VIEW,
+        Uri.parse("muse://assistants"),
+        context,
+        MainActivity::class.java,
+    )
+    PetAction.BRIEFING -> Intent(ACTION_PET_BRIEFING, null, context, MainActivity::class.java)
+    PetAction.WORKSPACE -> Intent(ACTION_PET_WORKSPACE, null, context, MainActivity::class.java)
+    PetAction.SCHEDULED_TASKS -> Intent(ACTION_PET_SCHEDULED_TASKS, null, context, MainActivity::class.java)
+    PetAction.APP -> target?.takeIf(context::isAvailableLauncherTarget)?.let { component ->
+        launcherIntent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+    }
+    PetAction.GREET -> null
+}?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    ?.apply {
+        if (action != PetAction.APP) addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    }
 
 private fun Context.isAvailableLauncherTarget(target: ComponentName): Boolean {
     if (target.packageName == packageName) return false

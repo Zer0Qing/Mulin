@@ -12,7 +12,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import io.zer0.common.Logger
-import java.io.FileOutputStream
+import java.io.File
 import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
@@ -104,13 +104,6 @@ open class MuseAccessibilityService : AccessibilityService() {
             }
         }
 
-        @Volatile
-        private var volumeDownAbortHandler: (() -> Unit)? = null
-
-        /** 前台自动化运行时注册音量下键急停回调，结束后必须置 null 释放监听。 */
-        fun setVolumeDownAbortHandler(handler: (() -> Unit)?) {
-            volumeDownAbortHandler = handler
-        }
     }
 
     /** 最近一次窗口状态变化事件的包名/类名(用于 getCurrentActivityName)。 */
@@ -154,16 +147,9 @@ open class MuseAccessibilityService : AccessibilityService() {
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
-        val handler = volumeDownAbortHandler
-        if (handler != null &&
-            event != null &&
-            event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
-            event.action == KeyEvent.ACTION_DOWN
-        ) {
-            Logger.i(TAG, "捕获音量下键急停信号，触发自动化中断")
-            runCatching { handler() }
-            return true
-        }
+        if (event?.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN &&
+            event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && VolumeAbort.press()
+        ) return true
         return super.onKeyEvent(event)
     }
 
@@ -266,7 +252,7 @@ open class MuseAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, duration.coerceAtLeast(50L))
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        return awaitGesture(gesture)
+        return awaitGesture(gesture, stroke.duration)
     }
 
     fun findFocusedNodeId(): String {
@@ -320,7 +306,7 @@ open class MuseAccessibilityService : AccessibilityService() {
     fun takeScreenshot(path: String, format: String): Boolean = if (path.isBlank() || !canTakeScreenshot()) {
         false
     } else {
-        FileOutputStream(path).use { takeScreenshot(it, format) }
+        saveCapture(File(path)) { takeScreenshot(it, format) }
     }
 
     fun takeScreenshot(output: OutputStream, format: String): Boolean {
@@ -413,7 +399,7 @@ open class MuseAccessibilityService : AccessibilityService() {
     }
 
     /** 同步等待手势分发结果(CountDownLatch + 超时)。 */
-    private fun awaitGesture(gesture: GestureDescription): Boolean {
+    private fun awaitGesture(gesture: GestureDescription, durationMillis: Long = 0L): Boolean {
         check(Looper.myLooper() != Looper.getMainLooper()) { "awaitGesture must not run on main thread" }
         val latch = CountDownLatch(1)
         var result = false
@@ -432,7 +418,7 @@ open class MuseAccessibilityService : AccessibilityService() {
             null,
         )
         if (!dispatched) return false
-        check(latch.await(GESTURE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) { "Accessibility gesture result was not confirmed" }
+        awaitDispatchedGesture(latch, GESTURE_TIMEOUT_MS + durationMillis)
         return result
     }
 

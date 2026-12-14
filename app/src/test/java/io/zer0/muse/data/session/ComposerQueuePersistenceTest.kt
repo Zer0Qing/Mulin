@@ -10,9 +10,13 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.ui.chat.PendingDocument
 import io.zer0.muse.ui.chat.PendingMessage
+import io.zer0.muse.ui.chat.SavedTextBubble
+import io.zer0.muse.ui.chat.asUserBubbleParts
+import io.zer0.muse.ui.chat.assembleQueuedChatTurn
+import io.zer0.muse.ui.chat.outgoingBody
+import io.zer0.muse.ui.chat.sentUserBubbles
 import io.zer0.muse.ui.chat.toPendingComposerMessage
 import io.zer0.muse.ui.chat.toStoredQueueEntry
-import java.util.Base64
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,6 +27,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -46,8 +51,98 @@ class ComposerQueuePersistenceTest {
     }
 
     private fun repository(database: MuseDb) = SessionRepository(
-        database.sessionDao(), database.messageDao(), database, context, MessageImageStore(folder.root.resolve("images")),
+        database.sessionDao(),
+        database.messageDao(),
+        database,
+        context,
+        MessageImageStore(folder.root.resolve("images")),
     )
+
+    @Test
+    fun agentTextClaimAndInputEventCommitTogetherWithoutAffectingTheEditor() = runBlocking {
+        val path = folder.root.resolve("agent-text.db").absolutePath
+        val generation = ProcessWriteGate.generation
+        val drafts = listOf(SavedTextBubble("First"), SavedTextBubble("Second"))
+        val sent = UIMessage(role = MessageRole.USER, content = drafts.outgoingBody(), userBubbles = drafts.asUserBubbleParts())
+        val oldFts = MessageFtsRuntime.useFts5
+        MessageFtsRuntime.useFts5 = false
+        try {
+            withDatabase(path) { database ->
+                val sessions = repository(database)
+                database.sessionDao().insert(SessionEntity("A", "Agent A", 1, 1, assistantId = "bot-a", isAgentSession = true))
+                database.sessionDao().insert(SessionEntity("B", "Agent B", 1, 1, assistantId = "bot-b", isAgentSession = true))
+                sessions.saveInputDraft("A", "Initial editor")
+                assertFalse(sessions.saveAgentTextDrafts("A", "bot-a", generation, emptyList(), drafts, "stale editor"))
+                assertTrue(sessions.saveAgentTextDrafts("A", "bot-a", generation, emptyList(), drafts, "Initial editor"))
+                assertEquals("", sessions.readComposerDraft("A"))
+                assertTrue(sessions.getComposerQueue("A").isEmpty())
+                assertTrue(sessions.getPendingOutbox("A").isEmpty())
+            }
+            withDatabase(path) { database ->
+                val sessions = repository(database)
+                val claim = AgentTextDraftClaim("bot-a", generation, drafts)
+                assertEquals(drafts, sessions.readAgentTextDrafts("A"))
+                assertTrue(sessions.readAgentTextDrafts("B").isEmpty())
+                sessions.saveInputDraft("A", "Separate editor")
+                assertEquals(null, sessions.commitAgentInput("B", sent, null, claim) { error("Wrong session") })
+                assertTrue(
+                    runCatching {
+                        sessions.commitAgentInput("A", sent, null, claim) { error("Event write failed") }
+                    }.isFailure,
+                )
+                assertEquals(drafts, sessions.readAgentTextDrafts("A"))
+                assertFalse(sessions.messageExists("A", sent.id.toString()))
+                var accepted = 0
+                assertEquals(emptySet<String>(), sessions.commitAgentInput("A", sent, null, claim) { accepted++ })
+                assertEquals(null, sessions.commitAgentInput("A", sent.copy(id = kotlin.uuid.Uuid.random()), null, claim) { accepted++ })
+                assertEquals(1, accepted)
+                assertEquals("Separate editor", sessions.readComposerDraft("A"))
+                assertEquals(drafts.map { it.text }, sessions.getRecentMessages("A", 10).single().userBubbles.map { it.content })
+                assertTrue(sessions.readAgentTextDrafts("A").isEmpty())
+            }
+        } finally {
+            MessageFtsRuntime.useFts5 = oldFts
+        }
+    }
+
+    @Test
+    fun drawingConsumesOnlyTheSubmittedRevisionAndReopensWithItsReply() = runBlocking {
+        val path = folder.root.resolve("drawing.db").absolutePath
+        val generation = ProcessWriteGate.generation
+        val user = UIMessage(role = MessageRole.USER, content = "draw")
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "image", parentGroupId = user.id.toString())
+        val oldFts = MessageFtsRuntime.useFts5
+        MessageFtsRuntime.useFts5 = false
+        try {
+            withDatabase(path) { database ->
+                val repository = repository(database)
+                database.sessionDao().insert(SessionEntity("A", "Drawing", 1, 1))
+                database.sessionDao().insert(SessionEntity("B", "Other", 1, 1))
+                assertTrue(
+                    runCatching {
+                        repository.saveComposerDraft("missing", listOf("copy")) { "invalid" }
+                    }.isFailure,
+                )
+                repository.saveInputDraft("A", "submitted")
+                repository.submitDrawing("A", user, "submitted", generation)
+                assertEquals("", repository.readComposerDraft("A"))
+                repository.saveInputDraft("B", "newer")
+                repository.submitDrawing("B", UIMessage(role = MessageRole.USER, content = "old"), "older", generation)
+                repository.saveDrawingReply("A", user.id.toString(), reply, generation)
+                assertTrue(runCatching { repository.saveDrawingReply("B", user.id.toString(), reply, generation) }.isFailure)
+            }
+            withDatabase(path) { database ->
+                val repository = repository(database)
+                assertEquals("", repository.readComposerDraft("A"))
+                assertEquals("newer", repository.readComposerDraft("B"))
+                assertTrue(repository.messageExists("A", user.id.toString()))
+                assertTrue(repository.messageExists("A", reply.id.toString()))
+                assertFalse(repository.messageExists("B", reply.id.toString()))
+            }
+        } finally {
+            MessageFtsRuntime.useFts5 = oldFts
+        }
+    }
 
     @Test
     fun queuedAttachmentsAndReplySurviveReopeningWithoutSending() = runBlocking {
@@ -63,7 +158,11 @@ class ComposerQueuePersistenceTest {
             val repository = repository(database)
             repository.saveInputDraft("draft-chat", "Original draft")
             repository.saveComposerQueueChange(
-                "draft-chat", generation, emptyList(), queued.toStoredQueueEntry(repository), "",
+                "draft-chat",
+                generation,
+                emptyList(),
+                queued.toStoredQueueEntry(repository),
+                "",
             )
             repository.saveInputDraft("draft-chat", "New draft")
         }
@@ -111,6 +210,93 @@ class ComposerQueuePersistenceTest {
                 assertTrue(repository.appendQueuedMessages("chat", listOf(message), generation).isEmpty())
                 assertEquals(listOf(queued.id), repository.getRecentMessages("chat", 10).map { it.id })
                 assertEquals("Keep editing", repository.readComposerDraft("chat"))
+            }
+        } finally {
+            MessageFtsRuntime.useFts5 = oldFts
+        }
+    }
+
+    @Test
+    fun groupClaimRollsBackAsAUnitAndReopensWithOrderedMediaAndQuotes() = runBlocking {
+        val path = folder.root.resolve("group.db").absolutePath
+        val generation = ProcessWriteGate.generation
+        val imageOne = Base64.getEncoder().encodeToString(ByteArray(2_500) { 1 })
+        val imageTwo = Base64.getEncoder().encodeToString(ByteArray(2_500) { 2 })
+        val imageThree = Base64.getEncoder().encodeToString(ByteArray(2_500) { 3 })
+        val source = UIMessage(role = MessageRole.ASSISTANT, content = "Original quote")
+        val document = PendingDocument("second.txt", "Second attachment", 17, persistWithDraft = true)
+        val first = PendingMessage("First", listOf(imageOne, imageTwo), "chat", autoSteer = false)
+        val second = PendingMessage(
+            "Second",
+            listOf(imageThree),
+            "chat",
+            source,
+            "Excerpt",
+            listOf(document),
+            autoSteer = false,
+        )
+        val other = PendingMessage("Different chat", sessionId = "other", autoSteer = false)
+        val turn = assembleQueuedChatTurn(listOf(first, second))
+        val user = UIMessage(
+            id = first.id,
+            role = MessageRole.USER,
+            content = turn.text,
+            imageBase64List = turn.images,
+            attachments = turn.attachments,
+            userBubbles = turn.bubbles,
+        )
+        val oldFts = MessageFtsRuntime.useFts5
+        MessageFtsRuntime.useFts5 = false
+        try {
+            withDatabase(path) { database ->
+                val repository = repository(database)
+                database.sessionDao().insert(SessionEntity("chat", "Chat", 1, 1))
+                database.sessionDao().insert(SessionEntity("other", "Other", 1, 1))
+                val rows = listOf(first, second).map { it.toStoredQueueEntry(repository) }
+                val foreign = other.toStoredQueueEntry(repository)
+                repository.saveComposerQueueChange("chat", generation, emptyList(), draft = "", queued = rows)
+                repository.saveComposerQueueChange("other", generation, emptyList(), foreign, "")
+                repository.saveInputDraft("chat", "Unconfirmed input")
+                val submitted = rows.first().copy(id = "one-submission", assistantMessageId = "reply", queueOrder = null)
+                val ids = rows.map { it.id }
+                assertTrue(
+                    runCatching {
+                        repository.acceptOutbox(submitted, generation, queuedIds = listOf(ids.first(), foreign.id))
+                    }.isFailure,
+                )
+                assertEquals(rows, repository.getComposerQueue("chat"))
+                assertTrue(repository.getPendingOutbox().isEmpty())
+
+                repository.acceptOutbox(submitted, generation, queuedIds = ids)
+                assertEquals(listOf(submitted), repository.getPendingOutbox("chat"))
+                assertTrue(repository.getComposerQueue("chat").isEmpty())
+                assertTrue(repository.returnOutboxToQueue(rows, submitted.id, generation))
+                assertEquals(rows, repository.getComposerQueue("chat"))
+                repository.acceptOutbox(submitted, generation, queuedIds = ids)
+                assertTrue(
+                    runCatching {
+                        repository.acceptOutbox(submitted.copy(id = "duplicate"), generation, queuedIds = ids)
+                    }.isFailure,
+                )
+                assertEquals(user, repository.applyOutboxUserMessage(submitted.id, "chat", user, generation))
+                repository.settleStoppedOutbox(submitted.id, "chat", user, generation)
+            }
+            withDatabase(path) { database ->
+                val repository = repository(database)
+                assertTrue(repository.getPendingOutbox().isEmpty())
+                assertTrue(repository.getComposerQueue("chat").isEmpty())
+                assertEquals(listOf(other.id.toString()), repository.getComposerQueue("other").map { it.id })
+                assertEquals("Unconfirmed input", repository.readComposerDraft("chat"))
+                val stored = repository.getRecentMessages("chat", 10).single()
+                val bubbles = stored.sentUserBubbles()
+                assertEquals(first.id, stored.id)
+                assertEquals("First", bubbles.first().body)
+                assertEquals(listOf(imageOne, imageTwo), bubbles.first().images)
+                assertTrue(bubbles.first().attachments.isEmpty())
+                assertEquals(listOf(imageThree), bubbles.last().images)
+                assertEquals(listOf(document.name), bubbles.last().attachments.map { it.name })
+                assertEquals(source.id.toString(), bubbles.last().replyToMessageId)
+                assertEquals("Excerpt", bubbles.last().quote)
             }
         } finally {
             MessageFtsRuntime.useFts5 = oldFts

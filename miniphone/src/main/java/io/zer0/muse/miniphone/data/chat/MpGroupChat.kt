@@ -1,6 +1,7 @@
 package io.zer0.muse.miniphone.data.chat
 
 import androidx.room.withTransaction
+import io.zer0.common.takeGraphemes
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.dao.MpMessageDao
 import io.zer0.muse.miniphone.data.db.dao.MpThreadDao
@@ -20,7 +21,7 @@ internal const val MIN_GROUP_MEMBERS_AFTER_REMOVE: Int = 1
  *
  * 全空时返回空串,由调用方当成「不许保存」—— 没有名字的群在列表里没法认。
  */
-internal fun normalizeGroupTitle(raw: String): String = raw.trim().take(GROUP_TITLE_MAX_LENGTH)
+internal fun normalizeGroupTitle(raw: String): String = raw.trim().takeGraphemes(GROUP_TITLE_MAX_LENGTH).trimEnd()
 
 /** 一个群至少要有两个角色:一个人不成群,那本来就该走私信。 */
 internal const val MIN_GROUP_MEMBERS: Int = 2
@@ -203,14 +204,13 @@ class MpGroupChatStore(
         return true
     }
 
-    override suspend fun disbandGroup(threadId: String): Boolean {
-        if (groupThreadOrNull(threadId) == null) return false
-        db.withTransaction {
-            messageDao.deleteInThread(threadId)
-            memberDao.deleteInThread(threadId)
-            threadDao.delete(threadId)
-        }
-        return true
+    override suspend fun disbandGroup(threadId: String): Boolean = db.withTransaction {
+        if (groupThreadOrNull(threadId) == null) return@withTransaction false
+        db.offlineMessageDao().deleteByThread(threadId)
+        messageDao.deleteInThread(threadId)
+        memberDao.deleteInThread(threadId)
+        threadDao.delete(threadId)
+        true
     }
 
     /** 只有群会话能改、能加、能踢、能解散;私信走到这里一律当没这回事。 */

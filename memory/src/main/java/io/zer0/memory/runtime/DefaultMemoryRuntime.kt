@@ -37,7 +37,9 @@ class DefaultMemoryRuntime(
         val store = factDbProvider.getFactStore(normalized.assistantId)
         val tombstones = if (request.includeCompiled || request.includePinned || request.includeSessionSummary) {
             store.getTombstones(normalized.scope, normalized.spaceId)
-        } else emptyList()
+        } else {
+            emptyList()
+        }
         val lastDeletion = if (request.includeCompiled || request.includeSessionSummary) {
             store.latestScopedDeletion(normalized.scope, normalized.spaceId)?.let(java.time.Instant::parse)
         } else {
@@ -120,29 +122,28 @@ class DefaultMemoryRuntime(
         scope: MemoryScopeKey,
         pinnedContents: Set<String>,
         sources: MutableList<MemorySourceRevision>,
-    ): List<FactStore.Fact> =
-        if (request.includeFacts) {
-            store.getByScopeAndSpace(
-                scope.scope,
-                scope.spaceId,
-                includeSuppressed = request.includeSuppressed,
-            ).let { all ->
-                request.query?.takeIf { it.isNotBlank() }?.let { query ->
-                    all.filter { fact -> fact.fact.contains(query, ignoreCase = true) }
-                } ?: all
-            }.filterNot { it.fact.trim() in pinnedContents }.also { list ->
-                list.forEach { fact ->
-                    sources += MemorySourceRevision(
-                        kind = MemorySourceKind.FACT,
-                        key = fact.id.toString(),
-                        revision = 0,
-                        fingerprint = "",
-                    )
-                }
+    ): List<FactStore.Fact> = if (request.includeFacts) {
+        store.getByScopeAndSpace(
+            scope.scope,
+            scope.spaceId,
+            includeSuppressed = request.includeSuppressed,
+        ).let { all ->
+            request.query?.takeIf { it.isNotBlank() }?.let { query ->
+                all.filter { fact -> fact.fact.contains(query, ignoreCase = true) }
+            } ?: all
+        }.filterNot { it.fact.trim() in pinnedContents }.also { list ->
+            list.forEach { fact ->
+                sources += MemorySourceRevision(
+                    kind = MemorySourceKind.FACT,
+                    key = fact.id.toString(),
+                    revision = 0,
+                    fingerprint = "",
+                )
             }
-        } else {
-            emptyList()
         }
+    } else {
+        emptyList()
+    }
 
     private suspend fun readPinned(store: FactStore, scope: MemoryScopeKey, includeGlobal: Boolean): List<PinnedMemoryStore.PinnedEntry> {
         val factPins = store.getPinned(scope.scope, scope.spaceId).mapNotNull { fact ->
@@ -184,9 +185,9 @@ class DefaultMemoryRuntime(
         val rows = compiler.readScopedSectionRows(scope.scope, scope.spaceId)
             .filter { it.updatedAt.after(lastDeletion) }
             .map { row ->
-            val content = FactStore.filterTombstonedLines(row.content, tombstones)
-            if (content == row.content) row else row.copy(content = content, fingerprint = Hashing.sha256Hex(content))
-        }
+                val content = FactStore.filterTombstonedLines(row.content, tombstones)
+                if (content == row.content) row else row.copy(content = content, fingerprint = Hashing.sha256Hex(content))
+            }
         val sections = MemoryCompiledProjection.visibleSections(
             rows,
             includeNonReady = request.includeNonReadyCompiled,

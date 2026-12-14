@@ -189,8 +189,14 @@ class SpeechProviderResolverTest {
         assertEquals(SpeechProviderResolver.REASON_MODEL_CAPABILITY, incorrectPlayback.fallbackReason)
         val incorrectAsr = SpeechProviderResolver.resolveAsr(asr(follow = true, modelId = "tts"), listOf(withSpeech))
         assertEquals(SpeechProviderResolver.REASON_MODEL_CAPABILITY, incorrectAsr.fallbackReason)
-        assertEquals(SpeechEndpointSource.PROVIDER, SpeechProviderResolver.resolveAsr(asr(true, modelId = "asr"), listOf(withSpeech)).source)
-        assertEquals(SpeechEndpointSource.PROVIDER, SpeechProviderResolver.resolveMedia(media(true, modelId = "tts"), listOf(withSpeech)).source)
+        assertEquals(
+            SpeechEndpointSource.PROVIDER,
+            SpeechProviderResolver.resolveAsr(asr(true, modelId = "asr"), listOf(withSpeech)).source,
+        )
+        assertEquals(
+            SpeechEndpointSource.PROVIDER,
+            SpeechProviderResolver.resolveMedia(media(true, modelId = "tts"), listOf(withSpeech)).source,
+        )
     }
 
     @Test

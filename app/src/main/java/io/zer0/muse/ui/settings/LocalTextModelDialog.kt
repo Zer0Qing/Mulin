@@ -4,8 +4,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.text.format.Formatter
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
@@ -20,7 +24,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
@@ -36,11 +45,14 @@ import io.zer0.muse.localmodel.LocalTextTimings
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
+import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
-import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
-import io.zer0.muse.ui.common.state.MuseProgressBar
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +62,7 @@ import kotlinx.coroutines.withContext
 
 private data class LocalTextRequest(val prompt: String, val backend: LocalTextBackend, val benchmark: Boolean)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun LocalTextModelDialog(
     onDismiss: () -> Unit,
@@ -142,6 +155,12 @@ internal fun LocalTextModelDialog(
         ),
     )
 
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val dismissKeyboard = {
+        keyboard?.hide()
+        focus.clearFocus()
+    }
     val close = {
         generationJob?.cancel()
         onDismiss()
@@ -151,134 +170,222 @@ internal fun LocalTextModelDialog(
         title = stringResource(R.string.local_text_title),
         onDismissRequest = close,
     ) {
-        Text(store.DISPLAY_NAME, style = MaterialTheme.typography.titleLarge)
-        Text(stringResource(R.string.local_text_capability), style = MaterialTheme.typography.bodyMedium)
-        error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-
-        when (val snapshot = state) {
-            LocalTextModelStatus.Checking -> Text(stringResource(R.string.local_text_checking))
-            is LocalTextModelStatus.Ready -> {
-                Text(
-                    stringResource(R.string.local_text_storage, Formatter.formatShortFileSize(context, snapshot.bytes)),
-                )
-                if (nnapiSupported == true) {
-                    Column(Modifier.selectableGroup()) {
-                        LocalTextBackend.entries.forEach { option ->
-                            val label = if (option == LocalTextBackend.CPU) R.string.local_text_cpu else R.string.local_text_nnapi
-                            AppearanceChoiceRow(stringResource(label), selected = backend == option, enabled = !working && !removing) {
-                                backend = option
-                            }
-                        }
-                    }
-                } else if (nnapiSupported == false) {
-                    Text(stringResource(R.string.local_text_cpu_available))
-                }
-                MuseTextField(
-                    value = prompt,
-                    onValueChange = { prompt = it.take(LocalTextInference.MAX_PROMPT_CHARS) },
-                    label = { Text(stringResource(R.string.local_text_prompt)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !working && !removing,
-                    minLines = 2,
-                    maxLines = 6,
-                )
-                if (working) {
-                    val label = when {
-                        stopped -> R.string.local_text_stopping
-                        reply.isEmpty() -> R.string.local_text_preparing
-                        else -> R.string.local_text_generating
-                    }
-                    Text(stringResource(label))
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.local_text_stop),
-                        onClick = {
-                            stopped = true
-                            generationJob?.cancel()
-                        },
-                        enabled = !stopped,
-                        variant = IosCapsuleButtonVariant.Secondary,
+        val snapshot = state
+        CardGroup {
+            content {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                ) {
+                    Ui106ProviderSectionTitle(store.DISPLAY_NAME)
+                    Text(
+                        stringResource(R.string.local_text_capability),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                } else {
-                    if (stopped) Text(stringResource(R.string.local_text_stopped))
-                    if (error == R.string.local_text_nnapi_failed) {
-                        lastRequest?.let { request ->
-                            MuseCapsuleButton(
-                                text = stringResource(R.string.local_text_retry_cpu),
-                                onClick = {
-                                    backend = LocalTextBackend.CPU
-                                    generate(request.copy(backend = LocalTextBackend.CPU))
-                                },
-                                enabled = !removing,
-                                variant = IosCapsuleButtonVariant.Secondary,
+                    val verifying = snapshot is LocalTextModelStatus.Downloading && snapshot.verifying
+                    val feedback = rememberSettingsFeedback(snapshot::class to verifying)
+                    val activeFeedback = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.primary)
+                    val failureFeedback = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.error)
+                    when (snapshot) {
+                        LocalTextModelStatus.Checking -> {
+                            SettingsProgressStatus(stringResource(R.string.local_text_checking), activeFeedback)
+                        }
+                        is LocalTextModelStatus.Ready -> Ui106ProviderReadout(
+                            stringResource(R.string.local_text_storage, Formatter.formatShortFileSize(context, snapshot.bytes)),
+                            MuseIcons.check,
+                            modifier = activeFeedback,
+                        )
+                        LocalTextModelStatus.PreparingDownload -> {
+                            SettingsProgressStatus(stringResource(R.string.local_text_preparing_download), activeFeedback)
+                            PauseModelDownload(store::pause)
+                        }
+                        is LocalTextModelStatus.Downloading -> {
+                            if (verifying) {
+                                SettingsProgressStatus(
+                                    stringResource(
+                                        R.string.local_text_verifying,
+                                        Formatter.formatShortFileSize(context, snapshot.bytes),
+                                        Formatter.formatShortFileSize(context, store.TOTAL_BYTES),
+                                    ),
+                                    activeFeedback,
+                                )
+                            } else {
+                                Ui106ProviderReadout(
+                                    stringResource(
+                                        R.string.local_text_progress,
+                                        Formatter.formatShortFileSize(context, snapshot.bytes),
+                                        Formatter.formatShortFileSize(context, store.TOTAL_BYTES),
+                                    ),
+                                    MuseIcons.activity,
+                                    modifier = activeFeedback,
+                                    announceChanges = false,
+                                )
+                                SettingsDownloadProgress((snapshot.bytes.toDouble() / store.TOTAL_BYTES).toFloat())
+                            }
+                            PauseModelDownload(store::pause)
+                        }
+                        LocalTextModelStatus.Pausing -> {
+                            SettingsProgressStatus(stringResource(R.string.local_text_pausing), activeFeedback)
+                        }
+                        LocalTextModelStatus.Removing -> {
+                            SettingsProgressStatus(stringResource(R.string.local_text_removing), activeFeedback)
+                        }
+                        is LocalTextModelStatus.NeedsSpace -> {
+                            Ui106ProviderReadout(
+                                stringResource(R.string.local_text_space, Formatter.formatShortFileSize(context, snapshot.bytes)),
+                                MuseIcons.activity,
+                                modifier = failureFeedback,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            LocalTextDownloadActions(
+                                savedBytes = snapshot.savedBytes,
+                                removing = removing,
+                                download = { download(snapshot.savedBytes) },
+                                remove = { showRemove = true },
                             )
                         }
+                        is LocalTextModelStatus.Failed -> {
+                            Ui106ProviderReadout(
+                                stringResource(R.string.local_text_download_failed),
+                                MuseIcons.activity,
+                                modifier = failureFeedback,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            LocalTextDownloadActions(
+                                savedBytes = snapshot.savedBytes,
+                                removing = removing,
+                                download = { download(snapshot.savedBytes) },
+                                remove = { showRemove = true },
+                            )
+                        }
+                        is LocalTextModelStatus.Missing ->
+                            LocalTextDownloadActions(
+                                savedBytes = snapshot.savedBytes,
+                                removing = removing,
+                                download = { download(snapshot.savedBytes) },
+                                remove = { showRemove = true },
+                            )
                     }
+                }
+            }
+        }
+
+        error?.let {
+            Text(
+                stringResource(it),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        if (snapshot is LocalTextModelStatus.Ready) {
+            if (nnapiSupported == true) {
+                Column(Modifier.selectableGroup()) {
+                    LocalTextBackend.entries.forEach { option ->
+                        val label = if (option == LocalTextBackend.CPU) R.string.local_text_cpu else R.string.local_text_nnapi
+                        AppearanceChoiceRow(stringResource(label), selected = backend == option, enabled = !working && !removing) {
+                            backend = option
+                        }
+                    }
+                }
+            } else if (nnapiSupported == false) {
+                Text(stringResource(R.string.local_text_cpu_available))
+            }
+            MuseTextField(
+                value = prompt,
+                onValueChange = { prompt = it.take(LocalTextInference.MAX_PROMPT_CHARS) },
+                label = { Text(stringResource(R.string.local_text_prompt)) },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !working && !removing,
+                minLines = 2,
+                maxLines = 6,
+            )
+            if (working) {
+                val label = when {
+                    stopped -> R.string.local_text_stopping
+                    reply.isEmpty() -> R.string.local_text_preparing
+                    else -> R.string.local_text_generating
+                }
+                Ui106ProviderReadout(stringResource(label), MuseIcons.activity)
+                MuseCapsuleButton(
+                    text = stringResource(R.string.local_text_stop),
+                    onClick = {
+                        stopped = true
+                        generationJob?.cancel()
+                    },
+                    enabled = !stopped,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    size = MuseButtonSize.Compact,
+                    fillWidth = false,
+                    labelMaxLines = 3,
+                )
+            } else {
+                if (stopped) Ui106ProviderReadout(stringResource(R.string.local_text_stopped), MuseIcons.activity)
+                if (error == R.string.local_text_nnapi_failed) {
+                    lastRequest?.let { request ->
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.local_text_retry_cpu),
+                            onClick = {
+                                dismissKeyboard()
+                                backend = LocalTextBackend.CPU
+                                generate(request.copy(backend = LocalTextBackend.CPU))
+                            },
+                            enabled = !removing,
+                            variant = IosCapsuleButtonVariant.Secondary,
+                            size = MuseButtonSize.Compact,
+                            fillWidth = false,
+                            labelMaxLines = 3,
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
                     MuseCapsuleButton(
                         text = stringResource(R.string.local_text_generate),
-                        onClick = { generate(benchmark = false) },
+                        onClick = {
+                            dismissKeyboard()
+                            generate(benchmark = false)
+                        },
                         enabled = prompt.isNotBlank() && !removing,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                        labelMaxLines = 3,
                     )
                     MuseCapsuleButton(
                         text = stringResource(R.string.local_text_benchmark),
-                        onClick = { generate(benchmark = true) },
+                        onClick = {
+                            dismissKeyboard()
+                            generate(benchmark = true)
+                        },
                         enabled = !removing,
-                        variant = IosCapsuleButtonVariant.Secondary,
+                        variant = IosCapsuleButtonVariant.Text,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                        labelMaxLines = 3,
                     )
                 }
-                if (showingBenchmark) {
-                    Text(LocalTextInference.BENCHMARK_PROMPT, style = MaterialTheme.typography.labelMedium)
-                }
-                if (reply.isNotBlank()) {
-                    SelectionContainer { Text(reply, style = MaterialTheme.typography.bodyLarge) }
-                }
-                timings?.let { result ->
-                    measuredBackend?.let { LocalTextTimingReadout(it, result) }
-                }
-                MuseCapsuleButton(
-                    text = stringResource(R.string.local_text_remove),
-                    onClick = { showRemove = true },
-                    enabled = !working && !removing,
-                    variant = IosCapsuleButtonVariant.Text,
-                )
             }
-            LocalTextModelStatus.PreparingDownload -> {
-                Text(stringResource(R.string.local_text_preparing_download))
-                MuseIndeterminateProgressBar()
-                PauseModelDownload(store::pause)
+            if (showingBenchmark) {
+                Text(LocalTextInference.BENCHMARK_PROMPT, style = MaterialTheme.typography.labelMedium)
             }
-            is LocalTextModelStatus.Downloading -> {
-                Text(
-                    stringResource(
-                        if (snapshot.verifying) R.string.local_text_verifying else R.string.local_text_progress,
-                        Formatter.formatShortFileSize(context, snapshot.bytes),
-                        Formatter.formatShortFileSize(context, store.TOTAL_BYTES),
-                    ),
-                )
-                if (snapshot.verifying) MuseIndeterminateProgressBar()
-                else MuseProgressBar((snapshot.bytes.toDouble() / store.TOTAL_BYTES).toFloat())
-                PauseModelDownload(store::pause)
+            if (reply.isNotBlank()) {
+                SelectionContainer { Text(reply, style = MaterialTheme.typography.bodyLarge) }
             }
-            LocalTextModelStatus.Pausing -> {
-                Text(stringResource(R.string.local_text_pausing))
-                MuseIndeterminateProgressBar()
+            timings?.let { result ->
+                measuredBackend?.let { LocalTextTimingReadout(it, result) }
             }
-            LocalTextModelStatus.Removing -> {
-                Text(stringResource(R.string.local_text_removing))
-                MuseIndeterminateProgressBar()
-            }
-            is LocalTextModelStatus.NeedsSpace -> {
-                Text(
-                    stringResource(R.string.local_text_space, Formatter.formatShortFileSize(context, snapshot.bytes)),
-                    color = MaterialTheme.colorScheme.error,
-                )
-                LocalTextDownloadActions(snapshot.savedBytes, removing, { download(snapshot.savedBytes) }) { showRemove = true }
-            }
-            is LocalTextModelStatus.Failed -> {
-                Text(stringResource(R.string.local_text_download_failed), color = MaterialTheme.colorScheme.error)
-                LocalTextDownloadActions(snapshot.savedBytes, removing, { download(snapshot.savedBytes) }) { showRemove = true }
-            }
-            is LocalTextModelStatus.Missing ->
-                LocalTextDownloadActions(snapshot.savedBytes, removing, { download(snapshot.savedBytes) }) { showRemove = true }
+            MuseCapsuleButton(
+                text = stringResource(R.string.local_text_remove),
+                onClick = { showRemove = true },
+                enabled = !working && !removing,
+                variant = IosCapsuleButtonVariant.Text,
+                size = MuseButtonSize.Compact,
+                fillWidth = false,
+                labelMaxLines = 3,
+                destructive = true,
+            )
         }
     }
 
@@ -287,10 +394,12 @@ internal fun LocalTextModelDialog(
             title = stringResource(R.string.local_text_download_confirm),
             onDismissRequest = { showMetered = false },
             content = {
-                Text(stringResource(
-                    R.string.local_text_metered,
-                    Formatter.formatShortFileSize(context, store.TOTAL_BYTES),
-                ))
+                Text(
+                    stringResource(
+                        R.string.local_text_metered,
+                        Formatter.formatShortFileSize(context, store.TOTAL_BYTES),
+                    ),
+                )
             },
             confirmText = stringResource(R.string.local_text_download_confirm),
             onConfirm = {
@@ -338,28 +447,49 @@ private fun PauseModelDownload(onPause: () -> Unit) {
         text = stringResource(R.string.local_text_pause_download),
         onClick = onPause,
         variant = IosCapsuleButtonVariant.Secondary,
+        size = MuseButtonSize.Compact,
+        fillWidth = false,
+        labelMaxLines = 3,
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LocalTextDownloadActions(savedBytes: Long, removing: Boolean, download: () -> Unit, remove: () -> Unit) {
     val context = LocalContext.current
-    if (savedBytes > 0L) Text(stringResource(R.string.local_text_storage, Formatter.formatShortFileSize(context, savedBytes)))
-    MuseCapsuleButton(
-        text = stringResource(
-            if (savedBytes > 0L) R.string.local_text_resume else R.string.local_text_download,
-            Formatter.formatShortFileSize(context, LocalTextModelStore.TOTAL_BYTES),
-        ),
-        onClick = download,
-        enabled = !removing,
-    )
     if (savedBytes > 0L) {
-        MuseCapsuleButton(
-            text = stringResource(R.string.local_text_remove),
-            onClick = remove,
-            enabled = !removing,
-            variant = IosCapsuleButtonVariant.Text,
+        Ui106ProviderReadout(
+            stringResource(R.string.local_text_storage, Formatter.formatShortFileSize(context, savedBytes)),
+            MuseIcons.atom,
         )
+    }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+    ) {
+        MuseCapsuleButton(
+            text = stringResource(
+                if (savedBytes > 0L) R.string.local_text_resume else R.string.local_text_download,
+                Formatter.formatShortFileSize(context, LocalTextModelStore.TOTAL_BYTES),
+            ),
+            onClick = download,
+            enabled = !removing,
+            size = MuseButtonSize.Compact,
+            fillWidth = false,
+            labelMaxLines = 3,
+        )
+        if (savedBytes > 0L) {
+            MuseCapsuleButton(
+                text = stringResource(R.string.local_text_remove),
+                onClick = remove,
+                enabled = !removing,
+                variant = IosCapsuleButtonVariant.Text,
+                destructive = true,
+                size = MuseButtonSize.Compact,
+                fillWidth = false,
+                labelMaxLines = 3,
+            )
+        }
     }
 }
 

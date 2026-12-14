@@ -45,7 +45,13 @@ fun MusePageScaffold(
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val glassConfig = LocalLiquidGlass.current
-    val autoBackdrop = if (enableAutoBackdrop && contentBackdrop == null && !LocalInsideBackdropRecorder.current) rememberGlassBackdrop(glassConfig) else null
+    val autoBackdrop = if (enableAutoBackdrop && contentBackdrop == null && !LocalInsideBackdropRecorder.current) {
+        rememberGlassBackdrop(
+            glassConfig,
+        )
+    } else {
+        null
+    }
     val effectiveBackdrop = contentBackdrop ?: autoBackdrop
     val resolvedChromeBackdrop = chromeBackdrop ?: effectiveBackdrop ?: LocalLayerBackdrop.current
 

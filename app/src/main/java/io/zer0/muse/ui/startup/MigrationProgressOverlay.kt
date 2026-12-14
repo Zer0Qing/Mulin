@@ -52,11 +52,7 @@ internal fun migrationFailureHint(error: Exception): Int {
 }
 
 @Composable
-fun MigrationProgressOverlay(
-    onRetry: (() -> Unit)?,
-    @StringRes failureHint: Int? = null,
-    retrying: Boolean = false,
-) {
+fun MigrationProgressOverlay(onRetry: (() -> Unit)?, @StringRes failureHint: Int? = null, retrying: Boolean = false) {
     val progress by MigrationProgressBus.progress.collectAsStateWithLifecycle()
     val showFailure = failureHint != null || (!retrying && progress.phase == MigrationPhase.FAILED)
     val upgrading = progress.phase == MigrationPhase.RUNNING
@@ -104,11 +100,7 @@ fun MigrationProgressOverlay(
 }
 
 @Composable
-private fun MigrationFailure(
-    progress: MigrationProgress,
-    @StringRes failureHint: Int?,
-    onRetry: (() -> Unit)?,
-) {
+private fun MigrationFailure(progress: MigrationProgress, @StringRes failureHint: Int?, onRetry: (() -> Unit)?) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val title = stringResource(R.string.migration_failure_title)
@@ -127,7 +119,11 @@ private fun MigrationFailure(
         }
     }
     val copyLabel = stringResource(R.string.migration_copy_diagnostics)
-    Surface(shape = MuseShapes.large, color = colors.errorContainer, contentColor = readableTextColor(colors.onErrorContainer, colors.errorContainer)) {
+    Surface(
+        shape = MuseShapes.large,
+        color = colors.errorContainer,
+        contentColor = readableTextColor(colors.onErrorContainer, colors.errorContainer),
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(MuseSpacing.lg),
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),

@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.plugin
 
-import io.zer0.muse.ui.common.state.MuseProgressBar
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +31,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginUiTree
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings

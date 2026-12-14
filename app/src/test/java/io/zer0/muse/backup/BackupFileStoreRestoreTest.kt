@@ -8,6 +8,16 @@ import org.junit.Test
 class BackupFileStoreRestoreTest {
 
     @Test
+    fun missingFilesAreLimitedToSupportedPathsAndNeverOverridePresentContent() {
+        val pins = "pinned_memory/pinned.md"
+        val stores = mapOf(STORE_INVENTORY to "$pins\ncard_data.json\n../outside", "card_data.json" to "")
+        val allowed = setOf(pins, "card_data.json", "later.json")
+        assertEquals(setOf(pins), missingBackupStores(stores, allowed, false))
+        assertEquals(emptySet<String>(), missingBackupStores(emptyMap(), allowed, false))
+        assertEquals(setOf(pins), missingBackupStores(emptyMap(), allowed, true))
+    }
+
+    @Test
     fun `file store restore propagates a write failure to trigger rollback`() {
         val written = mutableListOf<String>()
 

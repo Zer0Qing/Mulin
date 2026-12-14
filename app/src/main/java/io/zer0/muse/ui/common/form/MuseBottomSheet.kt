@@ -2,18 +2,8 @@
 
 package io.zer0.muse.ui.common.form
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.MutableTransitionState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.EnterTransition
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -27,7 +17,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -40,27 +29,39 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import io.zer0.muse.R
+import io.zer0.muse.ui.common.feedback.MuseOverlayWindowExit
+import io.zer0.muse.ui.common.feedback.rememberMuseModalOpenness
 import io.zer0.muse.ui.common.surface.LocalMuseCompactList
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
 import io.zer0.muse.ui.common.surface.museModalScrim
-import androidx.compose.ui.graphics.Color
 import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -69,12 +70,7 @@ import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSheetSizes
-import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.glassSurfaceModifier
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 internal val LocalMuseSheetDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
 
@@ -125,9 +121,11 @@ internal fun sheetSettleDecision(
  * 遮罩单独裁掉导航栏；面板底色铺至屏幕底，内容留出手势区和键盘。
  * Material3 的内置全屏 scrim 无法单独排除导航栏，因此在这里使用受控外壳。
  *
- * F3.2 跟手拖拽：把手垂直拖动实时平移面板（上越界橡胶带阻尼），
- * 释放后由 [sheetSettleDecision] 决定回弹（BOUNCY 弹簧）或滑出关闭；
- * 滑出路径改由 offset 动画完成，exit 过渡只留淡出残边，避免两段位移叠加。
+ * 把手拖动和系统返回只更新表面位移，关闭立即交给调用方。
+ *
+ * @param canDismiss 是否可预览返回。脏表单可关闭预览，同时让关闭请求到达确认流程。
+ * @param paneTitle 面板名称，沿用可见标题或打开面板的控件名称。
+ * @param canRequestDismiss 当前是否接收关闭请求。
  */
 @Composable
 fun MuseBottomSheet(
@@ -142,49 +140,29 @@ fun MuseBottomSheet(
     footerContent: (@Composable ColumnScope.() -> Unit)? = null,
     dismissRequested: Boolean = false,
     returnToBottom: Boolean = false,
+    paneTitle: String? = null,
+    canRequestDismiss: () -> Boolean = { true },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)
-    val latestCanDismiss by rememberUpdatedState(canDismiss)
-    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
-    val sheetScope = rememberCoroutineScope()
-    val dragOffsetY = remember { Animatable(0f) }
-    val reducedMotion = MuseMotion.isReducedMotion()
-    LaunchedEffect(dismissRequested) {
-        if (dismissRequested) {
-            visible.targetState = false
-            snapshotFlow { visible.isIdle && !visible.currentState }.first { it }
-            latestOnDismiss()
-        }
+    if (dismissRequested) {
+        // 先移除独立窗口的输入和焦点，调用方可在同一帧确认关闭。
+        LaunchedEffect(Unit) { latestOnDismiss() }
+        return
     }
-    LaunchedEffect(reducedMotion) {
-        if (reducedMotion) dragOffsetY.snapTo(0f)
-    }
-    val dismiss: () -> Unit = {
-        if (latestCanDismiss()) {
-            visible.targetState = false
-        } else {
-            latestOnDismiss()
-            sheetScope.launch {
-                dragOffsetY.animateTo(
-                    0f,
-                    MuseMotion.springSpec(MuseSpringTier.BOUNCY),
-                )
+    val latestCanRequestDismiss by rememberUpdatedState(canRequestDismiss)
+    val requestDismiss = remember {
+        {
+            if (latestCanRequestDismiss()) {
+                latestOnDismiss()
+                true
+            } else {
+                false
             }
         }
     }
-    LaunchedEffect(visible.isIdle, visible.currentState, visible.targetState, dismissRequested) {
-        if (!dismissRequested && visible.isIdle && !visible.currentState && !visible.targetState) {
-            latestOnDismiss()
-            // 兜底防线：若调用方拦截退出、保留了 MuseBottomSheet（例如弹二次确认框），
-            // 不能留下已退隐的透明全屏 Dialog 吞掉全部触控；稍后将面板恢复可见。
-            delay(160L)
-            dragOffsetY.snapTo(0f)
-            visible.targetState = true
-        }
-    }
     Dialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = { requestDismiss() },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
@@ -192,170 +170,107 @@ fun MuseBottomSheet(
         ),
     ) {
         MuseDialogWindowEffect(forceFullScreen = true)
+        MuseOverlayWindowExit(animate = securePolicy != SecureFlagPolicy.SecureOn)
+        val reduced = MuseMotion.isReducedMotion()
+        val openness by rememberMuseModalOpenness(
+            enterDuration = MuseAnimation.NAV_VERTICAL_ENTER_MS,
+            backEnabled = true,
+            onBack = { requestDismiss() },
+            canPreviewBack = { latestCanRequestDismiss() && canDismiss() },
+        )
+        val dismissLabel = if (paneTitle.isNullOrBlank()) null else stringResource(R.string.muse_bottom_sheet_dismiss)
+        val dismissalSemantics = Modifier.semantics {
+            if (dismissLabel != null && latestCanRequestDismiss()) {
+                contentDescription = dismissLabel
+                role = Role.Button
+                onClick(label = dismissLabel, action = requestDismiss)
+                dismiss(label = dismissLabel, action = requestDismiss)
+            }
+        }
+        val dragOffset = remember { mutableFloatStateOf(0f) }
         val density = LocalDensity.current
         val bottomInset = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         Box(Modifier.fillMaxSize()) {
-            AnimatedVisibility(
-                visibleState = visible,
-                enter = fadeIn(MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS)),
-                exit = fadeOut(MuseMotion.tween(MuseAnimation.FAST_MS)),
-            ) {
-                Box(
-                    Modifier.fillMaxSize().museModalScrim().clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = dismiss,
-                    ).testTag("muse-sheet-scrim"),
-                )
-            }
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = if (reduced) 1f else openness }
+                    .museModalScrim()
+                    .pointerInput(requestDismiss) { detectTapGestures { requestDismiss() } }
+                    .testTag("muse-sheet-scrim")
+                    .semantics { hideFromAccessibility() },
+            )
             BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
                 val sheetMaxHeight = calculateBottomSheetHeight(maxHeight, maxHeightFraction, bottomInset) + bottomInset
-                val slideOutPx = with(density) { sheetMaxHeight.toPx() }
-                val leaveSurface = fadeOut(MuseMotion.tween(MuseAnimation.FAST_MS))
-                AnimatedVisibility(
-                    visibleState = visible,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    enter = if (reducedMotion) EnterTransition.None else
-                        slideInVertically(animationSpec = MuseMotion.springSpec(MuseSpringTier.STEADY)) { it },
-                    exit = if (returnToBottom && !reducedMotion && dragOffsetY.value < slideOutPx) {
-                        slideOutVertically(animationSpec = MuseMotion.springSpec(MuseSpringTier.STEADY)) { it } + leaveSurface
-                    } else {
-                        leaveSurface
-                    },
-                ) {
-                    val glassConfig = LocalLiquidGlass.current
-                    val sheetGlassMod = if (glassConfig.enabled) {
-                        glassSurfaceModifier(
-                            shape = BottomSheetSurfaceShape,
-                            surfaceColor = MaterialTheme.colorScheme.surface,
-                            config = glassConfig,
-                            backdrop = null,
-                            role = GlassRole.COMPOSER,
-                        )
-                    } else {
-                        Modifier
-                    }
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = sheetMaxHeight)
-                            .offset { IntOffset(0, dragOffsetY.value.roundToInt()) }
-                            .then(sheetGlassMod)
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
+                val travelFraction = if (returnToBottom) MuseAnimation.SLIDE_FRACTION_NAV_PAGE else MuseAnimation.SLIDE_FRACTION_NAV_UNDER
+                val glassConfig = LocalLiquidGlass.current
+                val sheetGlassMod = if (glassConfig.enabled) {
+                    glassSurfaceModifier(
                         shape = BottomSheetSurfaceShape,
-                        color = if (glassConfig.enabled) Color.Transparent else MaterialTheme.colorScheme.surface,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        tonalElevation = MuseElevation.none,
-                    ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            val dragThresholdPx = with(density) { (MuseSheetSizes.dragDismissThreshold * 2.25f).toPx() }
-                            val rubberCapPx = with(density) { MuseSheetSizes.rubberBandMax.toPx() }
-                            Box(
-                                if (reducedMotion) Modifier else Modifier.pointerInput(dragThresholdPx, slideOutPx) {
-                                    // 速度用最小可靠实现手工采样（EMA）：不依赖跨版本
-                                    // 位置漂移的速度追踪器类，语义与阈值判定同为纯边界。
-                                    var lastSampleTime = 0L
-                                    var lastSampleY = 0f
-                                    var velocityY = 0f
-                                    detectVerticalDragGestures(
-                                        onDragStart = {
-                                            lastSampleTime = 0L
-                                            lastSampleY = 0f
-                                            velocityY = 0f
-                                        },
-                                        onDragEnd = {
-                                            val decision = sheetSettleDecision(
-                                                dragPx = dragOffsetY.value,
-                                                velocityPxPerSec = velocityY,
-                                                dismissThresholdPx = dragThresholdPx,
-                                                flingVelocityPxPerSec = 1200f,
-                                            )
-                                            when (decision) {
-                                                SheetSettleTarget.DISMISS -> {
-                                                    if (latestCanDismiss()) {
-                                                        sheetScope.launch {
-                                                            // 校验通过后再弹簧滑到屏幕外（exit 只剩淡出，不叠加两段位移）。
-                                                            dragOffsetY.animateTo(
-                                                                slideOutPx,
-                                                                MuseMotion.springSpec(MuseSpringTier.STEADY),
-                                                            )
-                                                            visible.targetState = false
-                                                        }
-                                                    } else {
-                                                        latestOnDismiss()
-                                                        sheetScope.launch {
-                                                            dragOffsetY.animateTo(
-                                                                0f,
-                                                                MuseMotion.springSpec(MuseSpringTier.BOUNCY),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                SheetSettleTarget.SETTLE -> sheetScope.launch {
-                                                    dragOffsetY.animateTo(
-                                                        0f,
-                                                        MuseMotion.springSpec(MuseSpringTier.BOUNCY),
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            sheetScope.launch {
-                                                dragOffsetY.animateTo(0f, MuseMotion.springSpec(MuseSpringTier.BOUNCY))
-                                            }
-                                        },
-                                    ) { change, amount ->
-                                        change.consume()
-                                        // 采样两帧间 dY/dt，指数平滑（α=0.5）抑制单帧噪声。
-                                        val now = change.uptimeMillis
-                                        val dy = change.position.y - lastSampleY
-                                        if (lastSampleTime > 0L && now > lastSampleTime) {
-                                            val instant = dy * 1000f / (now - lastSampleTime)
-                                            velocityY = if (velocityY == 0f) instant else (velocityY + instant) * 0.5f
-                                        }
-                                        lastSampleTime = now
-                                        lastSampleY = change.position.y
-                                        val raw = dragOffsetY.value + amount
-                                        // 上越界橡胶带：四分之阻力 + 24dp 封顶。
-                                        val target = if (raw < 0f) {
-                                            (raw * 0.25f).coerceAtLeast(-rubberCapPx)
-                                        } else {
-                                            raw
-                                        }
-                                        sheetScope.launch { dragOffsetY.snapTo(target) }
-                                    }
-                                },
-                            ) { SheetHandle() }
-                            CompositionLocalProvider(
-                                LocalMuseCompactList provides true,
-                                LocalMuseSheetDismiss provides dismiss,
-                            ) {
-                                if (headerContent != null) {
-                                    Column(
-                                        Modifier.fillMaxWidth()
-                                            .padding(horizontal = horizontalPadding),
-                                    ) {
-                                        headerContent()
-                                    }
-                                }
-                                val bodyScroll = if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier
-                                val bodyInsets = if (footerContent == null) Modifier.navigationBarsPadding() else Modifier
+                        surfaceColor = MaterialTheme.colorScheme.surface,
+                        config = glassConfig,
+                        backdrop = null,
+                        role = GlassRole.COMPOSER,
+                    )
+                } else {
+                    Modifier
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = sheetMaxHeight)
+                        .align(Alignment.BottomCenter)
+                        .semantics {
+                            if (!paneTitle.isNullOrBlank()) {
+                                this.paneTitle = paneTitle
+                            }
+                        }
+                        .graphicsLayer {
+                            if (!reduced) {
+                                translationY = (1f - openness) * size.height * travelFraction +
+                                    dragOffset.floatValue.coerceAtMost(size.height)
+                            }
+                        }
+                        .then(sheetGlassMod),
+                    shape = BottomSheetSurfaceShape,
+                    color = if (glassConfig.enabled) Color.Transparent else MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = MuseElevation.none,
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Box(
+                            Modifier.testTag("muse-sheet-handle")
+                                .then(dismissalSemantics)
+                                .museBottomSheetDrag(dragOffset, onDismiss = { requestDismiss() }),
+                        ) { SheetHandle() }
+                        CompositionLocalProvider(
+                            LocalMuseCompactList provides true,
+                            LocalMuseSheetDismiss provides { requestDismiss() },
+                        ) {
+                            if (headerContent != null) {
                                 Column(
-                                    Modifier.fillMaxWidth().weight(1f, fill = false)
-                                        .then(bodyInsets)
-                                        .then(bodyScroll)
-                                        .padding(horizontal = horizontalPadding, vertical = MusePaddings.contentGap),
+                                    Modifier.fillMaxWidth()
+                                        .padding(horizontal = horizontalPadding),
                                 ) {
-                                    content()
-                                    if (bottomContentSpacing > 0.dp) Spacer(Modifier.height(bottomContentSpacing))
+                                    headerContent()
                                 }
-                                if (footerContent != null) {
-                                    Column(
-                                        Modifier.fillMaxWidth().navigationBarsPadding()
-                                            .padding(horizontal = horizontalPadding, vertical = MusePaddings.contentGap),
-                                        content = footerContent,
-                                    )
-                                }
+                            }
+                            val bodyScroll = if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                            val bodyInsets = if (footerContent == null) Modifier.navigationBarsPadding() else Modifier
+                            Column(
+                                Modifier.fillMaxWidth().weight(1f, fill = false)
+                                    .then(bodyInsets)
+                                    .then(bodyScroll)
+                                    .padding(horizontal = horizontalPadding, vertical = MusePaddings.contentGap),
+                            ) {
+                                content()
+                                if (bottomContentSpacing > 0.dp) Spacer(Modifier.height(bottomContentSpacing))
+                            }
+                            if (footerContent != null) {
+                                Column(
+                                    Modifier.fillMaxWidth().navigationBarsPadding()
+                                        .padding(horizontal = horizontalPadding, vertical = MusePaddings.contentGap),
+                                    content = footerContent,
+                                )
                             }
                         }
                     }

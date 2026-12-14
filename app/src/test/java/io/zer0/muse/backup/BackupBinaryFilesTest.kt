@@ -113,6 +113,41 @@ class BackupBinaryFilesTest {
     private fun tempRoot(): File = Files.createTempDirectory("muse-binary-backup").toFile()
 
     @Test
+    fun exportedSnapshotRestoresEmptyPinsAndSpaceIdsButOmitsExpiredTrash() = runBlocking {
+        val recent = io.zer0.muse.data.session.SessionEntity(
+            id = "retained",
+            title = "retained",
+            createdAt = 1,
+            updatedAt = 1,
+            deletedAt = System.currentTimeMillis(),
+        )
+        museDb.sessionDao().insert(recent)
+        museDb.sessionDao().insert(recent.copy(id = "expired-session", deletedAt = 1))
+        museDb.messageDao().upsert(
+            io.zer0.muse.data.session.MessageEntity(
+                id = "expired-message",
+                sessionId = "expired-session",
+                role = "USER",
+                content = "hidden-marker",
+                createdAt = 1,
+            ),
+        )
+        val space = io.zer0.memory.space.MemorySpaceEntity("custom", "Work", createdAt = "2026-01-01T00:00:00")
+        factDb.memorySpaceDao().upsert(space)
+        val pin = File(context.filesDir, "pinned_memory/pinned.md")
+        pin.delete()
+        val exported = exportNdJsonLines()
+        assertTrue(exported.none { "expired-session" in it || "hidden-marker" in it })
+        assertTrue(exported.any { "retained" in it })
+        factDb.memorySpaceDao().deleteById(space.id)
+        pin.parentFile?.mkdirs()
+        pin.writeText("target only")
+        invokeNdJsonRecovery(service, exported.asSequence())
+        assertFalse(pin.exists())
+        assertEquals(space, factDb.memorySpaceDao().getById(space.id))
+    }
+
+    @Test
     fun `note attachment and avatar bytes round trip unchanged`() = runBlocking {
         val source = tempRoot()
         try {
@@ -525,9 +560,14 @@ class BackupBinaryFilesTest {
 
     @Test
     fun `full export and clean restore retain restricted session scopes`() = runBlocking {
-        museDb.sessionDao().insert(io.zer0.muse.data.session.SessionEntity(
-            id = "restricted", title = "Fixture", createdAt = 1L, updatedAt = 1L,
-        ))
+        museDb.sessionDao().insert(
+            io.zer0.muse.data.session.SessionEntity(
+                id = "restricted",
+                title = "Fixture",
+                createdAt = 1L,
+                updatedAt = 1L,
+            ),
+        )
         val rules = io.zer0.muse.workspace.WorkspaceSessionBindingStore(context)
         rules.replaceScope("restricted", emptySet())
         val exported = exportNdJsonLines()
@@ -546,6 +586,7 @@ class BackupBinaryFilesTest {
         coEvery { settings.exportSettingsSnapshot(any()) } returns emptyMap()
         every { settings.cloudBackupConfigFlow } returns flowOf(CloudBackupConfig())
         val sessionRepository = mockk<SessionRepository>(relaxed = true)
+        every { sessionRepository.trashRetentionCutoff() } answers { System.currentTimeMillis() - 7L * 86_400_000 }
         coEvery { sessionRepository.rebuildFtsIndex() } just Runs
         return BackupService(
             db = museDb,

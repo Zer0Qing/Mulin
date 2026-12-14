@@ -113,14 +113,13 @@ class WorldBookRepository(
             .sortedWith(compareByDescending<WorldBookKeywordHit> { it.entry.priority }.thenBy { it.entry.name })
     }
 
-    private fun firstMatchingKeyword(entry: WorldBookEntryEntity, keywords: List<String>, text: String): String? =
-        if (text.isBlank()) {
-            null
-        } else {
-            keywords.firstOrNull { keyword ->
-                keyword.isNotBlank() && matchKeyword(text, keyword, entry.caseSensitive, entry.isRegex, entry.wholeWord)
-            }
+    private fun firstMatchingKeyword(entry: WorldBookEntryEntity, keywords: List<String>, text: String): String? = if (text.isBlank()) {
+        null
+    } else {
+        keywords.firstOrNull { keyword ->
+            keyword.isNotBlank() && matchKeyword(text, keyword, entry.caseSensitive, entry.isRegex, entry.wholeWord)
         }
+    }
 
     /**
      * 关键词匹配核心逻辑。
@@ -220,12 +219,17 @@ class WorldBookRepository(
                 val escaped = UNESCAPED_REGEX_DELIMITER.replace(key) { it.value.dropLast(1) + "\\/" }
                 "/$escaped/$flags"
             }
-        } else keys
+        } else {
+            keys
+        }
         put("key", JsonArray(exportedKeys.map(::JsonPrimitive)))
         if (entry.isRegex) {
-            put("extensions", buildJsonObject {
-                put("museRegexKeys", JsonArray(keys.map(::JsonPrimitive)))
-            })
+            put(
+                "extensions",
+                buildJsonObject {
+                    put("museRegexKeys", JsonArray(keys.map(::JsonPrimitive)))
+                },
+            )
         }
         put("keysecondary", JsonArray(emptyList()))
         put("comment", entry.name)
@@ -301,7 +305,9 @@ class WorldBookRepository(
                         if (flags.isEmpty()) source else "(?$flags:$source)"
                     }
                 }
-            } else rawKeys
+            } else {
+                rawKeys
+            }
             val isRegex = museKeys != null || hasExternalRegex
             if (isRegex) keys.forEach { Regex(it) }
             val scanDepth = (obj["scanDepth"] as? JsonPrimitive)?.intOrNull ?: 3

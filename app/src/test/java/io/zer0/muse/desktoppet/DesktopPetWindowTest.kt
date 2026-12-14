@@ -14,6 +14,7 @@ import android.widget.Button
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -98,8 +99,12 @@ class DesktopPetWindowTest {
         val windows = mutableListOf<View>()
         val system = context.getSystemService(WindowManager::class.java)
         val manager = object : WindowManager by system {
-            override fun addView(view: View, params: ViewGroup.LayoutParams) { windows.add(view) }
-            override fun removeViewImmediate(view: View) { windows.remove(view) }
+            override fun addView(view: View, params: ViewGroup.LayoutParams) {
+                windows.add(view)
+            }
+            override fun removeViewImmediate(view: View) {
+                windows.remove(view)
+            }
         }
         val launched = mutableListOf<PetAction>()
         val window = DesktopPetWindow(context, manager, { launched.add(it) }, {}, { throw it })
@@ -131,6 +136,36 @@ class DesktopPetWindowTest {
             button.performClick()
             assertEquals(listOf(PetAction.XIAOLING), launched)
             assertEquals(listOf(pet), windows)
+        } finally {
+            window.close()
+        }
+    }
+
+    @Test
+    fun changingTheLiveCharacterKeepsTheWindowAndUpdatesItsDescription() {
+        val windows = mutableListOf<View>()
+        val system = context.getSystemService(WindowManager::class.java)
+        val manager = object : WindowManager by system {
+            override fun addView(view: View, params: ViewGroup.LayoutParams) {
+                windows.add(view)
+            }
+            override fun removeViewImmediate(view: View) {
+                windows.remove(view)
+            }
+        }
+        val window = DesktopPetWindow(context, manager, {}, {}, { throw it })
+        try {
+            val state = DesktopPetState(sizeDp = 120, placement = PetPlacement(false, 0.25f))
+            window.show(state, context)
+            val pet = windows.filterIsInstance<DesktopPetView>().single()
+            assertEquals(state.appearance.description(context.resources), pet.contentDescription)
+            val xiaomu = checkNotNull(pet.drawable)
+
+            val other = state.copy(appearance = PetAppearance(BuiltInPet.XIAOLING))
+            window.show(other, context)
+            assertEquals(pet, windows.single())
+            assertEquals(other.appearance.description(context.resources), pet.contentDescription)
+            assertNotSame(xiaomu, checkNotNull(pet.drawable))
         } finally {
             window.close()
         }

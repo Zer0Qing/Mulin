@@ -106,8 +106,8 @@ fun QuickActionsSettingsPage(onBack: () -> Unit) {
                         trailingContent = {
                             QuickActionOptions(
                                 action = action,
-                                    onMoveUp = { update { it.moveQuickAction(action, -1) } }.takeIf { index > 0 },
-                                    onMoveDown = { update { it.moveQuickAction(action, 1) } }.takeIf { index < actions.lastIndex },
+                                onMoveUp = { update { it.moveQuickAction(action, -1) } }.takeIf { index > 0 },
+                                onMoveDown = { update { it.moveQuickAction(action, 1) } }.takeIf { index < actions.lastIndex },
                                 onRemove = { update { it.removeQuickAction(action) } },
                             )
                         },
@@ -199,12 +199,11 @@ private fun QuickActionLabel(action: QuickAction) {
     Text(text = stringResource(action.labelRes), maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
-private fun checklistShortcutHint(action: QuickAction): (@Composable () -> Unit)? =
-    if (action == QuickAction.CHECKLIST) {
-        { Text(stringResource(R.string.artifact_checklist_shortcut_hint)) }
-    } else {
-        null
-    }
+private fun checklistShortcutHint(action: QuickAction): (@Composable () -> Unit)? = if (action == QuickAction.CHECKLIST) {
+    { Text(stringResource(R.string.artifact_checklist_shortcut_hint)) }
+} else {
+    null
+}
 
 @Composable
 private fun QuickActionIcon(action: QuickAction) {

@@ -2,7 +2,7 @@ package io.zer0.muse.ui.chat
 
 import android.content.Context
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isFocused
@@ -18,7 +19,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,13 +27,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
+import io.zer0.muse.data.quickmsg.QuickMessageEntity
+import io.zer0.muse.data.quickmsg.QuickMessageRepository
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,6 +45,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ReplySourceDeviceTest {
@@ -90,8 +93,16 @@ class ReplySourceDeviceTest {
             compose.runOnIdle { viewModel.switchSession(taskId) }
             awaitMessage(taskId, newer)
             compose.onNodeWithContentDescription(context.getString(R.string.chat_regenerate_cd)).assertDoesNotExist()
-            compose.onNodeWithContentDescription(context.getString(R.string.branch_previous)).performClick()
+            val versionPosition = context.getString(R.string.ux89_wall_version_position, 2, 2)
+            compose.onNodeWithContentDescription(versionPosition).performClick()
+            val versionSheet = hasAnyAncestor(isDialog())
+            compose.onNode(hasText(first.content) and versionSheet).assertIsDisplayed()
+            compose.onNode(hasText(context.getString(R.string.ui107_chat_current_version)) and versionSheet).assertIsDisplayed()
+            compose.onNode(
+                hasText(context.getString(R.string.ui107_chat_version_number, 1)) and hasClickAction() and versionSheet,
+            ).performClick()
             awaitMessage(taskId, first)
+            compose.onNodeWithContentDescription(context.getString(R.string.branch_next)).assertIsDisplayed()
 
             compose.runOnIdle { viewModel.setAgentMode(true, agentId) }
             awaitMessage(agentId, agentOpening)
@@ -113,12 +124,77 @@ class ReplySourceDeviceTest {
         } finally {
             compose.runOnIdle {
                 viewModel.cancelMessageLocation()
-                if (before.isAgentMode) viewModel.setAgentMode(true, before.agentSessionId)
-                else before.currentSessionId?.let(viewModel::switchSession)
+                if (before.isAgentMode) {
+                    viewModel.setAgentMode(true, before.agentSessionId)
+                } else {
+                    before.currentSessionId?.let(viewModel::switchSession)
+                }
             }
             runBlocking {
                 database.sessionDao().deleteById(taskId)
                 database.sessionDao().deleteById(agentId)
+            }
+        }
+    }
+
+    @Test
+    fun quickMessageFromTheConversationMenuFillsOnlyItsDraftAndRemovalRevokesSelection() {
+        val koin = GlobalContext.get()
+        val database = koin.get<MuseDb>()
+        val shortcuts = koin.get<QuickMessageRepository>()
+        val viewModel = koin.get<ChatViewModel>()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val previous = viewModel.snapshot
+        val session = SessionEntity(UUID.randomUUID().toString(), "Quick message draft fixture", 1, 1)
+        val shortcut = QuickMessageEntity(
+            id = UUID.randomUUID().toString(),
+            name = "Quick message draft fixture",
+            content = "Revise: {{input}}",
+        )
+        try {
+            runBlocking {
+                database.sessionDao().insert(session)
+                shortcuts.upsert(shortcut)
+            }
+            compose.setContent { MuseTheme { ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) } }
+            compose.runOnIdle { viewModel.switchSession(session.id) }
+            compose.waitUntil(10_000) {
+                effectiveChatSessionId(viewModel.snapshot) == session.id && !viewModel.snapshot.isSwitchingSession &&
+                    viewModel.snapshot.sessions.any { it.id == session.id } &&
+                    viewModel.snapshot.quickMessages.any { it.id == shortcut.id }
+            }
+            compose.runOnIdle { viewModel.updateInput("Keep these words") }
+            compose.onNodeWithContentDescription(context.getString(R.string.chat_top_menu_cd)).performClick()
+            compose.tapChatSheetAction(context.getString(R.string.quick_msg_screen_title))
+            val dialog = hasAnyAncestor(isDialog())
+            val row = hasTestTag("quick-message-${shortcut.id}") and dialog
+            val list = hasScrollToIndexAction() and dialog
+            compose.waitUntil(10_000) { compose.onAllNodes(list).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(list).performScrollToNode(row)
+            val fill = hasText(context.getString(R.string.ui107_chat_quick_fill)) and hasClickAction() and hasAnyAncestor(row)
+            compose.onNode(fill, useUnmergedTree = true).performClick()
+            compose.waitUntil(5_000) { viewModel.snapshot.input == "Revise: Keep these words" }
+            assertTrue(viewModel.messages.value.isEmpty())
+
+            runBlocking { shortcuts.delete(shortcut.id) }
+            compose.waitUntil(5_000) { viewModel.snapshot.quickMessages.none { it.id == shortcut.id } }
+            val recipient = requireNotNull(viewModel.composerRecipient())
+            val applied = runBlocking(Dispatchers.Main.immediate) {
+                viewModel.insertCurrentQuickMessage(shortcut, recipient) { error("Deleted shortcut requested the clipboard") }
+            }
+            assertFalse(applied)
+            assertEquals("Revise: Keep these words", viewModel.snapshot.input)
+        } finally {
+            compose.runOnIdle {
+                if (previous.isAgentMode) {
+                    viewModel.setAgentMode(true, previous.agentSessionId)
+                } else {
+                    previous.currentSessionId?.let(viewModel::switchSession)
+                }
+            }
+            runBlocking {
+                shortcuts.delete(shortcut.id)
+                database.sessionDao().deleteById(session.id)
             }
         }
     }
@@ -143,20 +219,25 @@ class ReplySourceDeviceTest {
                 else -> "History row $index"
             }
             MessageEntity(
-                id = UUID.randomUUID().toString(), sessionId = session.id,
+                id = UUID.randomUUID().toString(),
+                sessionId = session.id,
                 role = if (index % 2 == 0) MessageRole.USER.name else MessageRole.ASSISTANT.name,
-                content = text, createdAt = index.toLong() + 1, seq = index.toLong() + 1,
+                content = text,
+                createdAt = index.toLong() + 1,
+                seq = index.toLong() + 1,
             )
         }
         val recentSource = history[157]
         val olderSource = history[1]
         val linked = UIMessage(
-            role = MessageRole.USER, content = buildQuotedContent(repeated, "Follow up on the exact original"),
+            role = MessageRole.USER,
+            content = buildQuotedContent(repeated, "Follow up on the exact original"),
             replyToMessageId = recentSource.id,
         )
         val olderExcerpt = "An excerpt from older history"
         val olderReply = UIMessage(
-            role = MessageRole.USER, content = buildQuotedContent(olderExcerpt, "Follow up on older history"),
+            role = MessageRole.USER,
+            content = buildQuotedContent(olderExcerpt, "Follow up on older history"),
             replyToMessageId = olderSource.id,
         )
         val legacy = UIMessage(role = MessageRole.USER, content = buildQuotedContent("Old quotation", "Legacy follow up"))
@@ -169,11 +250,17 @@ class ReplySourceDeviceTest {
             repository.appendMessage(session.id, linked)
         }
         try {
-            compose.setContent { MuseTheme { ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) } }
+            val showChat = mutableStateOf(false)
+            compose.setContent {
+                MuseTheme { if (showChat.value) ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) }
+            }
             compose.runOnIdle { viewModel.switchSession(session.id) }
             compose.waitUntil(10_000) {
-                effectiveChatSessionId(viewModel.snapshot) == session.id && viewModel.messages.value.any { it.id == linked.id }
+                effectiveChatSessionId(viewModel.snapshot) == session.id && !viewModel.snapshot.isSwitchingSession &&
+                    viewModel.messages.value.any { it.id == linked.id }
             }
+            // Mount at the restored position. An empty list would request earlier pages before the quote is tapped.
+            compose.runOnIdle { showChat.value = true }
             assertEquals(recentSource.id, viewModel.messages.value.first { it.id == linked.id }.replyToMessageId)
             assertNull(viewModel.messages.value.first { it.id == legacy.id }.replyToMessageId)
             assertFalse(viewModel.messages.value.any { it.id.toString() == olderSource.id })
@@ -186,7 +273,7 @@ class ReplySourceDeviceTest {
                 if (expectedUnloadedSource != null) {
                     assertFalse(viewModel.messages.value.any { it.id.toString() == expectedUnloadedSource.id })
                 }
-                compose.onNode(link).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+                compose.onNode(link).assertIsDisplayed().performClick()
             }
 
             clickReplySource(linked, repeated)
@@ -211,7 +298,9 @@ class ReplySourceDeviceTest {
             assertEquals(draft, viewModel.snapshot.input)
 
             compose.runOnIdle { viewModel.switchSession(otherSession.id) }
-            compose.waitUntil(10_000) { effectiveChatSessionId(viewModel.snapshot) == otherSession.id && !viewModel.snapshot.isSwitchingSession }
+            compose.waitUntil(
+                10_000,
+            ) { effectiveChatSessionId(viewModel.snapshot) == otherSession.id && !viewModel.snapshot.isSwitchingSession }
             compose.runOnIdle { viewModel.openMessageFromSearch(session.id, olderSource.id, "older message") }
             compose.waitUntil(10_000) { compose.onAllNodes(targetBody).fetchSemanticsNodes().isNotEmpty() }
             assertEquals(session.id, effectiveChatSessionId(viewModel.snapshot))
@@ -220,9 +309,11 @@ class ReplySourceDeviceTest {
 
             val menu = hasContentDescription(context.getString(R.string.chat_top_menu_cd))
             compose.onNode(menu).performClick()
-            compose.onNodeWithText(context.getString(R.string.chat_more_find)).performClick()
+            compose.tapChatSheetAction(context.getString(R.string.chat_more_find))
             compose.onNodeWithText(context.getString(R.string.chat_find_placeholder)).performTouchInput { click() }
-            compose.onNode(hasSetTextAction() and isFocused()).performTextInput("Complete older message")
+            val focusedInput = hasSetTextAction() and isFocused()
+            compose.waitUntil(5_000) { compose.onAllNodes(focusedInput).fetchSemanticsNodes().size == 1 }
+            compose.onNode(focusedInput).performTextInput("Complete older message")
             val countLabel = context.getString(R.string.chat_find_count, 1, 1)
             compose.waitUntil(10_000) { compose.onAllNodes(hasText(countLabel) and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
             assertNull(viewModel.messageLocation.value)

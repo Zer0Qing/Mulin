@@ -7,7 +7,6 @@ import io.zer0.muse.miniphone.data.db.entity.MpRpEndingEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRpSaveEntity
 import io.zer0.muse.miniphone.data.db.entity.MpRpScriptEntity
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -68,7 +67,8 @@ internal data class MpRoleplayState(
             .apply {
                 branch?.let {
                     put(
-                        KEY_BRANCH, JSONObject().put(KEY_PARENT_SAVE_ID, it.parentSaveId)
+                        KEY_BRANCH,
+                        JSONObject().put(KEY_PARENT_SAVE_ID, it.parentSaveId)
                             .put(KEY_PARENT_TITLE, it.parentTitle).put(KEY_TURN, it.turn),
                     )
                 }
@@ -152,30 +152,29 @@ internal class MpRoleplayStore(
     }
 
     /** 修改既有剧本；空白内容不会把旧正文抹掉。 */
-    suspend fun updateScript(scriptId: String, title: String, body: String): Boolean {
-        val existing = db.rpScriptDao().get(scriptId) ?: return false
+    suspend fun updateScript(scriptId: String, title: String, body: String): Boolean = db.withTransaction {
+        val existing = db.rpScriptDao().get(scriptId) ?: return@withTransaction false
         val cleanTitle = title.trim()
         val cleanBody = body.trim()
-        if (cleanTitle.isEmpty() || cleanBody.isEmpty()) return false
+        if (cleanTitle.isEmpty() || cleanBody.isEmpty()) return@withTransaction false
         db.rpScriptDao().insert(existing.copy(title = cleanTitle, body = cleanBody, updatedAt = now()))
-        return true
+        return@withTransaction true
     }
 
     /** 删除剧本时连带它的每一次进度与所有结局，不留下无主存档。 */
-    suspend fun deleteScript(scriptId: String) {
-        val endings = db.rpEndingDao().observeByScript(scriptId).first()
-        db.withTransaction {
-            endings.forEach { ending -> db.rpEndingDao().deleteBySave(ending.saveId) }
-            db.rpSaveDao().deleteByScript(scriptId)
-            db.rpScriptDao().delete(scriptId)
-        }
+    suspend fun deleteScript(expected: MpRpScriptEntity): Boolean = db.withTransaction {
+        if (db.rpScriptDao().get(expected.id) != expected) return@withTransaction false
+        db.rpEndingDao().deleteByScript(expected.id)
+        db.rpSaveDao().deleteByScript(expected.id)
+        db.rpScriptDao().delete(expected.id)
+        true
     }
 
     /** 在某剧本下开一局；标题留空时沿用剧本标题，局面从剧本正文起步。 */
-    suspend fun startRun(scriptId: String, characterId: String, title: String = ""): String? {
-        val script = db.rpScriptDao().get(scriptId) ?: return null
+    suspend fun startRun(scriptId: String, characterId: String, title: String = ""): String? = db.withTransaction {
+        val script = db.rpScriptDao().get(scriptId) ?: return@withTransaction null
         val cleanCharacterId = characterId.trim()
-        if (cleanCharacterId.isEmpty()) return null
+        if (cleanCharacterId.isEmpty()) return@withTransaction null
         val id = newId()
         val state = MpRoleplayState(characterId = cleanCharacterId, opening = script.body)
         db.rpSaveDao().insert(
@@ -188,14 +187,16 @@ internal class MpRoleplayStore(
                 updatedAt = now(),
             ),
         )
-        return id
+        return@withTransaction id
     }
 
     suspend fun fork(saveId: String, throughTurn: Int, title: String): String? = db.withTransaction {
         val context = roleplayContext(saveId) ?: return@withTransaction null
         if (throughTurn !in 0..context.save.turn ||
             (throughTurn > 0 && context.state.turns.none { it.turn == throughTurn })
-        ) return@withTransaction null
+        ) {
+            return@withTransaction null
+        }
         val branch = MpRoleplayBranch(context.save.id, context.save.title, throughTurn)
         val state = context.state.copy(turns = context.state.turns.filter { it.turn <= throughTurn }, branch = branch)
         val id = newId()
@@ -223,7 +224,7 @@ internal class MpRoleplayStore(
             turns = context.state.turns + MpRoleplayTurn(turn, cleanAction, roll, narrative.trim()),
         )
         return db.withTransaction {
-            if (db.rpSaveDao().get(saveId) != context.save) return@withTransaction false
+            if (db.rpSaveDao().get(saveId) != context.save || db.rpScriptDao().get(context.script.id) != context.script) return@withTransaction false
             db.rpSaveDao().insert(context.save.copy(stateJson = state.toJson(), turn = turn, updatedAt = now()))
             true
         }
@@ -236,7 +237,7 @@ internal class MpRoleplayStore(
         if (generated.isNullOrBlank()) return null
         val text = generated.trim()
         return db.withTransaction {
-            if (db.rpSaveDao().get(saveId) != context.save) return@withTransaction null
+            if (db.rpSaveDao().get(saveId) != context.save || db.rpScriptDao().get(context.script.id) != context.script) return@withTransaction null
             val endingId = db.rpEndingDao().forSave(saveId)?.id ?: newId()
             db.rpEndingDao().deleteBySave(saveId)
             db.rpEndingDao().insert(
@@ -254,11 +255,11 @@ internal class MpRoleplayStore(
     }
 
     /** 删除一次存档及其唯一结局，剧本本身保留。 */
-    suspend fun deleteSave(saveId: String) {
-        db.withTransaction {
-            db.rpEndingDao().deleteBySave(saveId)
-            db.rpSaveDao().delete(saveId)
-        }
+    suspend fun deleteSave(expected: MpRpSaveEntity): Boolean = db.withTransaction {
+        if (db.rpSaveDao().get(expected.id) != expected) return@withTransaction false
+        db.rpEndingDao().deleteByScriptAndSave(expected.scriptId, expected.id)
+        db.rpSaveDao().delete(expected.id)
+        true
     }
 
     private suspend fun roleplayContext(saveId: String): MpRoleplayContext? {

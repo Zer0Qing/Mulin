@@ -64,7 +64,7 @@ class CardDataStoreSpaceWriter(private val store: CardDataStore) : SpaceCardData
 
     override suspend fun write(cardId: String, jsonText: String) {
         withContext(Dispatchers.IO) {
-            store.put(cardId, jsonText)
+            if (!store.put(cardId, jsonText)) throw java.io.IOException("Card data write failed")
         }
     }
 
@@ -126,12 +126,14 @@ class AgentSpaceEngine(
 
     fun observePinnedSpaces(): Flow<List<CardEntity>> = dao.observePinnedSpaces()
 
+    fun observePin(cardId: String, source: String?, svg: Boolean, code: String): Flow<Boolean> =
+        dao.observePin(cardId, source, svg, code.trim())
+
     /**
      * 把一段对话消息里的 show_card 卡片钉入 Spaces。
      *
      * [messageId] 是 show_card 的卡片身份（也就是承载它的消息 id），[code] 是 HTML/SVG 源码。
-     * 同一消息里可能有多张卡片：优先按源码匹配已有行，匹配不到且只有一张时才复用它，
-     * 避免同一张卡被重复钉入，也避免多卡消息里把第二张卡错误合并到第一张上。
+     * 只有来源、语言和源码都相同才可复用，避免第二张卡替换第一张的内容和状态。
      * 钉入后的数据以 CardEntity.id 为 key 写入 [CardDataStore]，Spaces 渲染侧按该 id 订阅。
      *
      * 返回落库后的卡片；标题/源码为空或参数不合法时返回 null。
@@ -147,6 +149,7 @@ class AgentSpaceEngine(
         category: String = "",
         refreshIntervalMinutes: Int = 0,
         refreshPrompt: String = "",
+        sourceCardId: String = messageId,
     ): CardEntity? {
         val safeMessageId = messageId.trim()
         val safeCode = code.trim()
@@ -156,7 +159,9 @@ class AgentSpaceEngine(
         }
         val safeTitle = title.trim().ifBlank { deriveSpaceTitle(safeCode, isSvg) }
         val template = CardTemplate.fromMarker(safeCode)
-        val validData = if (template == null) dataJson else {
+        val validData = if (template == null) {
+            dataJson
+        } else {
             StructuredCard.supportedData(template, dataJson, safeTitle)?.boundData(template) ?: return null
         }
         val receipt = ShowCardTool.execute(
@@ -167,36 +172,42 @@ class AgentSpaceEngine(
             Logger.w(TAG, "pin rejected: " + receipt)
             return null
         }
-        val ts = clock()
-        val candidates = dao.getByOriginMessageId(safeMessageId)
-        val existing = candidates.firstOrNull { it.code == safeCode }
-            ?: candidates.singleOrNull()
-        val prepared = existing?.copy(
-            title = safeTitle,
-            code = safeCode,
-            isSvg = isSvg,
-            dataJson = validData?.takeIf { it.isNotBlank() } ?: existing.dataJson,
-            originSessionId = originSessionId ?: existing.originSessionId,
-            updatedAt = ts,
-        ) ?: CardEntity(
-            id = UUID.randomUUID().toString(),
-            originSessionId = originSessionId,
-            originMessageId = safeMessageId,
-            title = safeTitle,
-            code = safeCode,
-            isSvg = isSvg,
-            dataJson = validData?.takeIf { it.isNotBlank() },
-            createdAt = ts,
-            updatedAt = ts,
-        )
-        return applyPin(
-            card = prepared,
-            category = category,
-            refreshIntervalMinutes = refreshIntervalMinutes,
-            refreshPrompt = refreshPrompt,
-            sourceCardId = safeMessageId,
-            explicitData = validData,
-        )
+        return commitMutex.withLock {
+            val ts = clock()
+            val candidates = dao.getByOriginMessageId(safeMessageId)
+            val existing = candidates.firstOrNull { it.code.trim() == safeCode && it.isSvg == isSvg }
+            val prior = existing?.let { dataWriter.read(it.id) ?: it.dataJson }
+            val explicit = validData?.takeIf { it.isNotBlank() }
+            // 重新钉入时优先保留上次操作的状态。已钉入的显式更新仍可替换绑定数据。
+            val seed = (if (existing?.spacePinned == false) prior ?: explicit else explicit ?: prior)
+                ?: dataWriter.read(sourceCardId)
+            val prepared = existing?.copy(
+                title = safeTitle,
+                code = safeCode,
+                isSvg = isSvg,
+                dataJson = seed,
+                originSessionId = originSessionId ?: existing.originSessionId,
+                updatedAt = ts,
+            ) ?: CardEntity(
+                id = UUID.randomUUID().toString(),
+                originSessionId = originSessionId,
+                originMessageId = safeMessageId,
+                title = safeTitle,
+                code = safeCode,
+                isSvg = isSvg,
+                dataJson = seed,
+                createdAt = ts,
+                updatedAt = ts,
+            )
+            applyPinLocked(
+                card = prepared,
+                category = category,
+                refreshIntervalMinutes = refreshIntervalMinutes,
+                refreshPrompt = refreshPrompt,
+                sourceCardId = sourceCardId,
+                explicitData = seed,
+            )
+        }
     }
 
     /** 把一条已有 [CardEntity] 钉入 Spaces（用于已经在卡片表里的卡）。 */
@@ -210,14 +221,16 @@ class AgentSpaceEngine(
             Logger.w(TAG, "pin rejected: blank card id")
             return null
         }
-        return applyPin(
-            card = card,
-            category = category,
-            refreshIntervalMinutes = refreshIntervalMinutes,
-            refreshPrompt = refreshPrompt,
-            sourceCardId = card.originMessageId,
-            explicitData = card.dataJson,
-        )
+        return commitMutex.withLock {
+            applyPinLocked(
+                card = card,
+                category = category,
+                refreshIntervalMinutes = refreshIntervalMinutes,
+                refreshPrompt = refreshPrompt,
+                sourceCardId = card.originMessageId,
+                explicitData = card.dataJson,
+            )
+        }
     }
 
     /** 取消钉入；卡片行与刷新配置保留，只是不再出现在 Spaces 列表。 */
@@ -301,14 +314,14 @@ class AgentSpaceEngine(
         loopJob = null
     }
 
-    private suspend fun applyPin(
+    private suspend fun applyPinLocked(
         card: CardEntity,
         category: String,
         refreshIntervalMinutes: Int,
         refreshPrompt: String,
         sourceCardId: String?,
         explicitData: String?,
-    ): CardEntity? = commitMutex.withLock {
+    ): CardEntity? {
         val ts = maxOf(clock(), card.updatedAt + 1L)
         val safeCategory = normalizeCategory(category.ifBlank { card.spaceCategory })
         val safeInterval = normalizeInterval(refreshIntervalMinutes)
@@ -333,7 +346,7 @@ class AgentSpaceEngine(
         if (!seed.isNullOrBlank()) {
             dataWriter.write(stored.id, seed)
         }
-        stored
+        return stored
     }
 
     @Suppress("ReturnCount") // 每种失败路径都在同一处记录明确原因；压成单一出口会把原因降级成状态字符串
@@ -382,8 +395,11 @@ class AgentSpaceEngine(
             }
             val normalized = normalizeRefreshJson(raw)
             val template = CardTemplate.fromMarker(current.code)
-            val json = if (template == null) normalized
-                else StructuredCard.supportedData(template, normalized, current.title)?.boundData(template)
+            val json = if (template == null) {
+                normalized
+            } else {
+                StructuredCard.supportedData(template, normalized, current.title)?.boundData(template)
+            }
             if (json == null) {
                 Logger.w(TAG, "space refresh rejected invalid json: " + current.id)
                 scheduleRetry(current.id, at, REASON_INVALID_JSON)
@@ -635,8 +651,11 @@ class LlmSpaceCardRefresher(
         appendLine("</card_source>")
         if (template == CardTemplate.CHECKLIST) {
             appendLine(
-                if (isZh) "清单中同一项保留原 id；新增项使用新 id。不要输出勾选状态。"
-                else "Keep the ID of each existing checklist item. Use new IDs for new items. Omit completion state.",
+                if (isZh) {
+                    "清单中同一项保留原 id；新增项使用新 id。不要输出勾选状态。"
+                } else {
+                    "Keep the ID of each existing checklist item. Use new IDs for new items. Omit completion state."
+                },
             )
         }
         append(if (isZh) FINAL_INSTRUCTION_ZH else FINAL_INSTRUCTION_EN)

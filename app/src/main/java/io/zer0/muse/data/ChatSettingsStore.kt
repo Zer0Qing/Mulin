@@ -138,7 +138,16 @@ class ChatSettingsStore(private val context: Context) {
             backupIfCorrupt(raw)
             val current = decodeChatPreferences(prefs)
             prefs[KEY_REPLY_METADATA_INITIALIZED] = true
-            prefs[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(ChatPreferences.serializer(), block(current))
+            val updated = block(current)
+            val saved = if (updated.agentShowThinking != current.agentShowThinking) {
+                updated.withAgentThinkingVisibility(updated.agentShowThinking)
+            } else {
+                updated
+            }
+            prefs[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(
+                ChatPreferences.serializer(),
+                saved.withoutRetiredReasoningShortcut(),
+            )
         }
     }
 
@@ -172,7 +181,10 @@ class ChatSettingsStore(private val context: Context) {
     @Deprecated("改用 updateChatPreferences(block) 做原子函数式更新，避免整份回写覆盖并发修改")
     suspend fun saveChatPreferences(prefs: ChatPreferences) {
         store.edit {
-            it[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(ChatPreferences.serializer(), prefs)
+            it[KEY_CHAT_PREFERENCES] = AppJson.encodeToString(
+                ChatPreferences.serializer(),
+                prefs.withoutRetiredReasoningShortcut(),
+            )
             it[KEY_REPLY_METADATA_INITIALIZED] = true
         }
     }
@@ -220,7 +232,7 @@ class ChatSettingsStore(private val context: Context) {
         val legacy = prefs[KEY_REPLY_METADATA_INITIALIZED] != true && (
             !value.isNullOrBlank() || prefs[KEY_LEGACY_ONBOARDING_SHOWN] == true ||
                 prefs[KEY_CARD_OUTPUT_ON_MIGRATED] == true
-        )
+            )
         return decodeChatDisplayPreferences(value, legacy)
     }
 
@@ -263,6 +275,18 @@ internal fun decodeChatDisplayPreferences(value: String?, legacy: Boolean): Chat
         val preferences = AppJson.decodeFromJsonElement(ChatPreferences.serializer(), root)
         preferences.copy(
             showModelName = if ("showModelName" in root) preferences.showModelName else legacy,
+            // Older encoders wrote the enabled default even when the switch was never used.
+            agentShowThinking = preferences.agentThinkingVisibilityChosen && preferences.agentShowThinking,
         )
-    }.getOrElse { defaults }
+    }.getOrElse { defaults }.withoutRetiredReasoningShortcut()
+}
+
+private fun ChatPreferences.withoutRetiredReasoningShortcut(): ChatPreferences {
+    val retained = quickActionOrder.filterNot { it == "reasoning" }
+    if (retained.size == quickActionOrder.size) return this
+    return copy(
+        quickActionOrder = retained,
+        // A nonempty legacy order was custom even before the explicit flag was introduced.
+        quickActionOrderCustomized = quickActionOrderCustomized || retained.isEmpty(),
+    )
 }

@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -13,6 +11,7 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.web.WebSearchProviderCatalog
+import io.zer0.muse.web.selectProvider
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import org.koin.compose.koinInject
@@ -29,12 +28,14 @@ fun SettingsWebSearchProviderDetailPage(providerKey: String, onBack: () -> Unit)
     val settings: SettingsRepository = koinInject()
     val webSearchClient: OkHttpClient = koinInject(qualifier = named("webSearch"))
     val scope = rememberCoroutineScope()
+    val saveFailure = stringResource(R.string.common_save_failed)
     val loaded by settings.webSearchConfigFlow.collectAsStateWithLifecycle(initialValue = null)
     val selectedProviderKey = WebSearchProviderCatalog.canonicalKey(providerKey)
     val isAuto = selectedProviderKey == "Auto"
+    val title = ui106SearchProviderLabel(selectedProviderKey)
     val config = loaded
     if (config == null) {
-        SettingsSubPageScaffold(title = selectedProviderKey, onBack = onBack) {
+        SettingsSubPageScaffold(title = title, onBack = onBack) {
             item { io.zer0.muse.ui.common.state.MuseLoadingState() }
         }
         return
@@ -44,21 +45,17 @@ fun SettingsWebSearchProviderDetailPage(providerKey: String, onBack: () -> Unit)
 
     val currentProvider: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
         item(key = "provider_current_group") {
-            CardGroup(title = { Text(stringResource(R.string.settings_web_search_provider_selection)) }) {
+            CardGroup {
                 switchItem(
                     key = "provider_set_current",
                     title = stringResource(R.string.settings_web_search_provider_set_current),
-                    subtitle = stringResource(
-                        R.string.settings_web_search_provider_set_current_subtitle,
-                        selectedProviderKey,
-                    ),
                     checked = isCurrent,
                     onCheckedChange = { checked ->
                         if (checked || isCurrent) {
                             scope.launch {
-                                settings.saveWebSearchConfig(
-                                    config.copy(providerName = if (checked) selectedProviderKey else "Auto"),
-                                )
+                                settings.saveSearchChange(saveFailure) {
+                                    it.selectProvider(if (checked) selectedProviderKey else "Auto")
+                                }
                             }
                         }
                     },
@@ -81,23 +78,13 @@ fun SettingsWebSearchProviderDetailPage(providerKey: String, onBack: () -> Unit)
         return
     }
 
-    SettingsSubPageScaffold(title = selectedProviderKey, onBack = onBack) {
+    SettingsSubPageScaffold(title = title, onBack = onBack) {
         currentProvider()
         if (isAuto) {
             item(key = "provider_auto_desc") {
-                CardGroup {
-                    item(
-                        key = "provider_auto_desc_row",
-                        headlineContent = {
-                            Text(
-                                text = stringResource(R.string.settings_web_search_provider_auto_desc),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                    )
-                }
+                Ui106SearchModelFootnote(stringResource(R.string.settings_web_search_provider_auto_desc))
             }
+            item(key = "provider_auto_order") { Ui106WebSearchOrderControl(config, settings) }
         }
     }
 }

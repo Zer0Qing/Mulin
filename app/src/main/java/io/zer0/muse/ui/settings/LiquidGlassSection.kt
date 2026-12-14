@@ -1,10 +1,7 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.theme.LocalMuseThemeId
-import androidx.compose.foundation.background
 import androidx.compose.animation.animateContentSize
-import androidx.compose.ui.unit.IntSize
-import io.zer0.muse.ui.theme.MuseAnimation
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
@@ -43,11 +41,12 @@ import io.zer0.muse.ui.common.settings.SettingsSegmentedRow
 import io.zer0.muse.ui.common.settings.SettingsSliderRow
 import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.GlassIsland
 import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LiquidGlassConfig
 import io.zer0.muse.ui.theme.LocalLayerBackdrop
+import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseGlassPreviewSizes
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
@@ -68,9 +67,11 @@ internal fun glassStatusLabel(mode: String): Int = when (LiquidGlassConfig.modeF
     else -> R.string.settings_glass_off
 }
 
-internal fun glassEffectiveStatusLabel(config: LiquidGlassConfig): Int =
-    if (config.effectiveMode == LiquidGlassConfig.MODE_OFF) R.string.settings_glass_status_off
-    else glassStatusLabel(config.effectiveMode)
+internal fun glassEffectiveStatusLabel(config: LiquidGlassConfig): Int = if (config.effectiveMode == LiquidGlassConfig.MODE_OFF) {
+    R.string.settings_glass_status_off
+} else {
+    glassStatusLabel(config.effectiveMode)
+}
 
 @Composable
 internal fun LiquidGlassSection(settings: SettingsRepository) {
@@ -103,12 +104,7 @@ internal fun LiquidGlassSection(settings: SettingsRepository) {
                 modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
-                ThemePaletteReveal(
-                    palette = MaterialTheme.colorScheme,
-                    originInWindow = LocalThemePreviewSelection.current?.originFor(LocalMuseThemeId.current),
-                ) { palette ->
-                    MaterialTheme(colorScheme = palette) { GlassPreview(glass) }
-                }
+                GlassPreview(glass, modifier = Modifier.themePreviewFeedback(mode = glass.mode))
                 SettingsSegmentedRow(
                     title = stringResource(R.string.settings_glass_style),
                     options = glassModes.map { stringResource(glassStatusLabel(it)) },
@@ -200,12 +196,7 @@ internal fun LiquidGlassSection(settings: SettingsRepository) {
 }
 
 @Composable
-private fun GlassTuningSlider(
-    title: String,
-    value: Int,
-    onChange: (Int) -> Unit,
-    onFinish: () -> Unit,
-) {
+private fun GlassTuningSlider(title: String, value: Int, onChange: (Int) -> Unit, onFinish: () -> Unit) {
     SettingsSliderRow(
         title = title,
         value = value.toFloat(),
@@ -218,7 +209,7 @@ private fun GlassTuningSlider(
 }
 
 @Composable
-private fun GlassPreview(glass: LiquidGlassConfig) {
+private fun GlassPreview(glass: LiquidGlassConfig, modifier: Modifier) {
     val backdrop = rememberGlassBackdrop(glass)
     val colors = MaterialTheme.colorScheme
     val field = Brush.linearGradient(
@@ -239,7 +230,8 @@ private fun GlassPreview(glass: LiquidGlassConfig) {
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = MuseGlassPreviewSizes.minHeight)
-            .clip(MuseShapes.large),
+            .clip(MuseShapes.large)
+            .then(modifier),
     ) {
         // 预览底图特意铺设高对比色带与拟真聊天气泡，确保在通透/柔雾两档拖动不透明度与模糊时能直观感知透射与折射变化。
         Box(
@@ -273,8 +265,16 @@ private fun GlassPreview(glass: LiquidGlassConfig) {
                     .padding(MuseSpacing.md),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
-                    Box(Modifier.fillMaxWidth(0.86f).height(MuseSpacing.xs).background(colors.onSurface.copy(alpha = 0.34f), MuseShapes.pill))
-                    Box(Modifier.fillMaxWidth(0.58f).height(MuseSpacing.xs).background(colors.onSurface.copy(alpha = 0.24f), MuseShapes.pill))
+                    Box(
+                        Modifier.fillMaxWidth(
+                            0.86f,
+                        ).height(MuseSpacing.xs).background(colors.onSurface.copy(alpha = 0.34f), MuseShapes.pill),
+                    )
+                    Box(
+                        Modifier.fillMaxWidth(
+                            0.58f,
+                        ).height(MuseSpacing.xs).background(colors.onSurface.copy(alpha = 0.24f), MuseShapes.pill),
+                    )
                 }
             }
         }

@@ -1,10 +1,5 @@
 package io.zer0.muse.devicecontext
 
-import java.time.Clock
-import java.time.Duration
-import java.time.Instant
-import java.time.ZoneId
-import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -13,6 +8,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 class DeviceContextStoreTest {
     private val clock = AdjustableClock(Instant.parse("2026-12-11T00:00:00Z"))
@@ -77,8 +77,11 @@ class DeviceContextStoreTest {
         source.read = { day, _ ->
             val start = maxOf(day.start, sleepStart)
             val end = minOf(day.end, sleepEnd)
-            if (end > start) mapOf(HealthField.SLEEP to value(Duration.between(start, end).toMinutes()))
-            else emptyMap()
+            if (end > start) {
+                mapOf(HealthField.SLEEP to value(Duration.between(start, end).toMinutes()))
+            } else {
+                emptyMap()
+            }
         }
         store.setHealthEnabled(true)
         assertEquals("2026-12-11 (Asia/Singapore) sleep session duration: 360 min", store.requestFacts())
@@ -119,11 +122,13 @@ class DeviceContextStoreTest {
         source.read = { _, _ -> mapOf(HealthField.STEPS to value(900)) }
         store.setHealthEnabled(true)
         var marked = false
-        assertNull(store.requestFacts {
-            marked = true
-            source.access = HealthAccess(true)
-            true
-        })
+        assertNull(
+            store.requestFacts {
+                marked = true
+                source.access = HealthAccess(true)
+                true
+            },
+        )
         assertTrue(marked)
         assertNull(store.requestFacts())
         assertNull(store.state.value.health)
@@ -150,8 +155,12 @@ class DeviceContextStoreTest {
     private class FakeConsent : DeviceContextConsent {
         override var cityEnabled = false
         override var healthEnabled = false
-        override fun saveCityEnabled(enabled: Boolean) { cityEnabled = enabled }
-        override fun saveHealthEnabled(enabled: Boolean) { healthEnabled = enabled }
+        override fun saveCityEnabled(enabled: Boolean) {
+            cityEnabled = enabled
+        }
+        override fun saveHealthEnabled(enabled: Boolean) {
+            healthEnabled = enabled
+        }
     }
 
     private class FakeSource : DeviceContextSource {

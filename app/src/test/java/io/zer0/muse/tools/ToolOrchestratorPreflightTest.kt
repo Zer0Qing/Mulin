@@ -28,6 +28,9 @@ import kotlin.uuid.Uuid
 class ToolOrchestratorPreflightTest {
 
     @get:Rule
+    val checkpoint = ToolCheckpointRule()
+
+    @get:Rule
     val tempFolder = TemporaryFolder()
 
     private lateinit var registry: ToolRegistry
@@ -111,8 +114,7 @@ class ToolOrchestratorPreflightTest {
                 return ToolApprovalState.Approved()
             }
 
-            override suspend fun availableDeviceChannels(): Set<ToolRequirements.Channel> =
-                setOf(ToolRequirements.Channel.ACCESSIBILITY)
+            override suspend fun availableDeviceChannels(): Set<ToolRequirements.Channel> = setOf(ToolRequirements.Channel.ACCESSIBILITY)
 
             override suspend fun automationEnabled(): Boolean = false
 

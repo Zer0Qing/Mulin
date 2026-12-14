@@ -11,10 +11,7 @@ internal object ConfigBundleTestData {
     const val SKILL_ID = "skill-stable-1"
     const val PLUGIN_ID = "sample.plugin"
 
-    fun persona(
-        name: String = "小满",
-        systemPrompt: String = "温和、就事论事",
-    ): PersonaCard = PersonaCard(
+    fun persona(name: String = "小满", systemPrompt: String = "温和、就事论事"): PersonaCard = PersonaCard(
         name = name,
         summary = "一个用于测试的人设",
         systemPrompt = systemPrompt,
@@ -46,11 +43,7 @@ internal object ConfigBundleTestData {
         assistantId = assistantId,
     )
 
-    fun assistant(
-        id: String = ASSISTANT_ID,
-        name: String = "小满",
-        systemPrompt: String = "温和、就事论事",
-    ): AssistantEntity = AssistantEntity(
+    fun assistant(id: String = ASSISTANT_ID, name: String = "小满", systemPrompt: String = "温和、就事论事"): AssistantEntity = AssistantEntity(
         id = id,
         name = name,
         systemPrompt = systemPrompt,
@@ -59,11 +52,7 @@ internal object ConfigBundleTestData {
         tagsJson = "[\"陪伴\"]",
     )
 
-    fun skill(
-        id: String = SKILL_ID,
-        name: String = "灯塔检索",
-        implementationKotlin: String = "read_file",
-    ): SkillEntity = SkillEntity(
+    fun skill(id: String = SKILL_ID, name: String = "灯塔检索", implementationKotlin: String = "read_file"): SkillEntity = SkillEntity(
         id = id,
         name = name,
         description = "测试技能",

@@ -2,6 +2,7 @@ package io.zer0.muse.web
 
 import io.zer0.common.AppDispatchers
 import io.zer0.common.Logger
+import io.zer0.muse.tools.BotGoalSearchDispatch
 import io.zer0.common.resultOf
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.util.stripHtmlSimple
@@ -63,7 +64,7 @@ class BaiduProvider(
                 parseResults(response.body.string(), maxResults)
             }
         }.onError { msg, t ->
-            if (t is SearchProviderFailure) throw t
+            if (t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w(name, "search error: $msg", t)
         }
             .getOrNull()
@@ -97,6 +98,7 @@ class BaiduProvider(
 class SearXNGProvider(
     private val client: OkHttpClient,
     private val endpoint: String = WebSearchProviderCatalog.defaultEndpoint("SearXNG")!!,
+    private val region: WebSearchRegion = WebSearchRegion.DEFAULT,
 ) : WebSearchService {
     override val name: String = "SearXNG"
 
@@ -110,9 +112,9 @@ class SearXNGProvider(
     ) {
         // H-WS1: 用 resultOf 替代 runCatching,避免吞 CancellationException
         resultOf {
-            // 语言不再写死 zh-CN：中文查询用 zh-CN，其余留空让引擎按查询自己判断。
-            // 写死中文会让英文资料与专有名词被严重限流（用户看到的就是「搜不到」）。
-            val langParam = if (query.any { it in '㐀'..'鿿' }) "&language=zh-CN" else ""
+            // 服务默认保留历史中文查询提示，其余查询由实例自行判断。
+            val language = region.searxngLanguage ?: "zh-CN".takeIf { query.any { it in '㐀'..'鿿' } }
+            val langParam = language?.let { "&language=$it" }.orEmpty()
             val timeParam = dateRange.toTimeRangeWord()?.let { "&time_range=$it" }.orEmpty()
             val url = "$endpoint/search?q=${java.net.URLEncoder.encode(query, "UTF-8")}" +
                 "&format=json&categories=general$langParam$timeParam"
@@ -135,8 +137,7 @@ class SearXNGProvider(
                 parseResults(body, maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("SearXNG", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -223,8 +224,7 @@ class TavilyProvider(
                 parseResults(body, maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Tavily", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -321,14 +321,23 @@ class AutoWebSearchService(
             return emptyList()
         }
 
-        val attempts = mutableListOf<String>()
+        val attempts = kotlin.coroutines.coroutineContext[SearchAttemptLog]?.attempts ?: mutableListOf<WebSearchAttempt>()
+        val goalDispatch = kotlin.coroutines.coroutineContext[BotGoalSearchDispatch]
 
         for (provider in chain) {
             val providerName = provider.name
+            val started = System.currentTimeMillis()
+            fun record(status: WebSearchAttemptStatus, count: Int = 0, reason: String? = null) {
+                attempts += WebSearchAttempt(providerName, status, count, System.currentTimeMillis() - started, reason)
+            }
             try {
                 // 单 provider 限速预检查
                 if (!SearchRateLimiter.await(providerName)) {
-                    attempts.add("$providerName: rate-limited")
+                    record(WebSearchAttemptStatus.RATE_LIMITED)
+                    continue
+                }
+                if (goalDispatch != null && !goalDispatch.allow(provider, currentConfig)) {
+                    record(WebSearchAttemptStatus.BLOCKED)
                     continue
                 }
                 val results = if (options.isEmpty()) {
@@ -337,16 +346,18 @@ class AutoWebSearchService(
                     provider.searchWithOptions(query, maxResults, options)
                 }
                 if (results.isEmpty()) {
-                    attempts.add("$providerName: empty")
+                    record(WebSearchAttemptStatus.EMPTY)
                     continue
                 }
                 if (isLikelyLowQualityResults(query, results)) {
-                    attempts.add("$providerName: low-quality")
+                    record(WebSearchAttemptStatus.BLOCKED, results.size, "low-quality")
                     continue
                 }
-                attempts.add("$providerName: ok(${results.size})")
+                record(WebSearchAttemptStatus.SUCCESS, results.size)
                 Logger.i("AutoWebSearch", "query='$query' attempts=$attempts")
                 return normalizeResults(query, results, maxResults)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: SearchRateLimitException) {
                 // 该家配了 Key 池时，429 把当前 Key 降优先级；下一次建链（含本轮后续查询）
                 // 会由 resolveProviderKey → KeyRoulette.pick 拿到另一把。
@@ -359,9 +370,10 @@ class AutoWebSearchService(
                             WebSearchKeyRoulette.pickNext(entry.id, pool, current)
                         }
                     }
-                attempts.add("$providerName: rate-limit")
+                record(WebSearchAttemptStatus.RATE_LIMITED)
             } catch (e: Exception) {
-                attempts.add("$providerName: error(${e.message})")
+                val reason = if (e is SearchProviderFailure) "HTTP ${e.httpCode}" else e.javaClass.simpleName
+                record(WebSearchAttemptStatus.FAILED, reason = reason)
                 Logger.w("AutoWebSearch", "$providerName failed", e)
             }
         }
@@ -502,6 +514,10 @@ class CompositeWebSearchService(
         searchInternal(query, maxResults, options)
 
     private suspend fun searchInternal(query: String, maxResults: Int, options: Map<String, String>): List<WebSearchResult> {
+        val (active, currentConfig) = synchronized(this) {
+            if (!config.enabled || config.mode == WebSearchMode.OFF) return emptyList()
+            delegate to config
+        }
         // 限速预检查：退避期内直接抛 SearchRateLimitException，不发起请求，避免反复撞 429/402 被封禁
         if (!SearchRateLimiter.await(name)) {
             throw SearchRateLimitException(
@@ -509,10 +525,14 @@ class CompositeWebSearchService(
                 retryAfterMs = SearchRateLimiter.getRetryAfterMs(name),
             )
         }
+        val goalDispatch = kotlin.coroutines.coroutineContext[BotGoalSearchDispatch]
+        if (goalDispatch != null && active !is AutoWebSearchService && !goalDispatch.allow(active, currentConfig)) {
+            return emptyList()
+        }
         return if (options.isEmpty()) {
-            delegate.search(query, maxResults)
+            active.search(query, maxResults)
         } else {
-            delegate.searchWithOptions(query, maxResults, options)
+            active.searchWithOptions(query, maxResults, options)
         }
     }
 
@@ -536,7 +556,8 @@ class CompositeWebSearchService(
             return when (providerName) {
                 // v1.135: Auto 多引擎 fallback
                 "Auto" -> AutoWebSearchService(client, cfg)
-                "Bing" -> BingProvider(client)
+                "Bing" -> BingProvider(client, cfg.searchRegion("Bing"))
+                "Baidu" -> BaiduProvider(client)
                 "Jina" -> JinaProvider(
                     client,
                     resolveProviderKey(cfg, "Jina"),
@@ -554,7 +575,11 @@ class CompositeWebSearchService(
                     } else {
                         SearXNGProvider(client, resolveProviderEndpoint(cfg, providerName, "SearXNG"))
                     }
-                "SearXNG" -> SearXNGProvider(client, resolveProviderEndpoint(cfg, "SearXNG"))
+                "SearXNG" -> SearXNGProvider(
+                    client,
+                    resolveProviderEndpoint(cfg, "SearXNG"),
+                    cfg.searchRegion("SearXNG"),
+                )
                 "Tavily" -> TavilyProvider(
                     client,
                     resolveProviderKey(cfg, "Tavily"),
@@ -570,17 +595,22 @@ class CompositeWebSearchService(
                 "DeepSeek" ->
                     GenericSearchProvider(
                         client,
-                        DEEPSEEK_SEARCH_ENGINE.copy(apiKey = resolveProviderKey(cfg, "DeepSeek")),
+                        DEEPSEEK_SEARCH_ENGINE.copy(
+                            apiKey = resolveProviderKey(cfg, "DeepSeek"),
+                            endpoint = resolveProviderEndpoint(cfg, "DeepSeek"),
+                        ),
                     )
                 "Brave" -> BraveSearchProvider(
                     client,
                     resolveProviderKey(cfg, "Brave"),
                     resolveProviderEndpoint(cfg, "Brave"),
+                    cfg.searchRegion("Brave"),
                 )
                 "Serper" -> SerperSearchProvider(
                     client,
                     resolveProviderKey(cfg, "Serper"),
                     resolveProviderEndpoint(cfg, "Serper"),
+                    cfg.searchRegion("Serper"),
                 )
                 "Bocha" -> BochaSearchProvider(
                     client,
@@ -603,6 +633,7 @@ class CompositeWebSearchService(
                     client,
                     resolveProviderKey(cfg, "Perplexity"),
                     resolveProviderEndpoint(cfg, "Perplexity"),
+                    cfg.perplexityModel(),
                 )
                 // 默认用 Bing HTTP(免费,无需 API key)
                 else -> BingProvider(client)
@@ -632,18 +663,23 @@ class CompositeWebSearchService(
  */
 class BingProvider(
     private val client: OkHttpClient,
+    private val region: WebSearchRegion = WebSearchRegion.DEFAULT,
 ) : WebSearchService {
     override val name: String = "Bing"
 
-    /** 使用中国区入口的 HTTP HTML 搜索；不启动 Android WebView。 */
+    /** 区域设置同时作用于站点、市场参数与语言请求头。 */
     override suspend fun search(query: String, maxResults: Int): List<WebSearchResult> = withContext(AppDispatchers.io) {
         resultOf {
             val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-            val url = "https://cn.bing.com/search?q=$encoded&mkt=zh-CN&setlang=zh-CN"
+            val english = region == WebSearchRegion.ENGLISH
+            val host = if (english) "www.bing.com" else "cn.bing.com"
+            val market = if (english) "en-US" else "zh-CN"
+            val locale = if (english) "en-US,en;q=0.9" else "zh-CN,zh;q=0.9"
+            val url = "https://$host/search?q=$encoded&mkt=$market&setlang=$market"
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36")
-                .header("Accept-Language", "zh-CN,zh;q=0.9")
+                .header("Accept-Language", locale)
                 .header("Accept", "text/html,application/xhtml+xml")
                 .get()
                 .build()
@@ -658,7 +694,7 @@ class BingProvider(
                 parseHttpResults(response.body.string(), maxResults)
             }
         }.onError { msg, t ->
-            if (t is SearchProviderFailure) throw t
+            if (t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w(name, "HTTP search error: $msg", t)
         }
             .getOrNull()
@@ -721,14 +757,18 @@ class JinaProvider(
                 client.executeAsync(req).use { resp ->
                     SearchRateLimiter.assertNotRateLimited(name, resp)
                     if (!resp.isSuccessful) {
-                        Logger.w("Jina", "search failed: ${resp.searchDiagnostic()} endpoint=$endpoint")
+                        if (endpoint == endpoints.last()) throw SearchProviderFailure(name, resp.code, "")
                         emptyList()
                     } else {
                         parseResults(resp.body.string(), maxResults)
                     }
                 }
             }.onError { _, t ->
-                if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+                if (t is SearchRateLimitException || t is SearchProviderFailure ||
+                    (t is java.io.IOException && endpoint == endpoints.last())
+                ) {
+                    throw t
+                }
                 Logger.w("Jina", "search error endpoint=$endpoint", t)
             }.getOrNull().orEmpty()
             if (result.isNotEmpty()) return@withContext result
@@ -801,8 +841,7 @@ class ZhipuSearchProvider(
                 parseResults(resp.body.string(), maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Zhipu", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -837,6 +876,7 @@ class BraveSearchProvider(
     private val client: OkHttpClient,
     private val apiKey: String,
     private val endpoint: String = WebSearchProviderCatalog.defaultEndpoint("Brave")!!,
+    private val region: WebSearchRegion = WebSearchRegion.DEFAULT,
 ) : WebSearchService {
     override val name: String = "Brave"
 
@@ -860,8 +900,9 @@ class BraveSearchProvider(
                 "past_year" -> "py"
                 else -> null
             }?.let { "&freshness=$it" }.orEmpty()
+            val searchLanguage = region.braveLanguage?.let { "&search_lang=$it" }.orEmpty()
             val url = "$endpoint/web/search?q=" +
-                java.net.URLEncoder.encode(query, "UTF-8") + "&count=$maxResults$freshness"
+                java.net.URLEncoder.encode(query, "UTF-8") + "&count=$maxResults$freshness$searchLanguage"
             val req = Request.Builder().url(url)
                 .header("Accept", "application/json")
                 .header("X-Subscription-Token", apiKey)
@@ -879,8 +920,7 @@ class BraveSearchProvider(
                 parseResults(resp.body.string(), maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Brave", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -917,6 +957,7 @@ class SerperSearchProvider(
     private val client: OkHttpClient,
     private val apiKey: String,
     private val endpoint: String = WebSearchProviderCatalog.defaultEndpoint("Serper")!!,
+    private val region: WebSearchRegion = WebSearchRegion.DEFAULT,
 ) : WebSearchService {
     override val name: String = "Serper"
 
@@ -944,6 +985,10 @@ class SerperSearchProvider(
                 put("q", kotlinx.serialization.json.JsonPrimitive(query))
                 put("num", kotlinx.serialization.json.JsonPrimitive(maxResults))
                 tbs?.let { put("tbs", kotlinx.serialization.json.JsonPrimitive(it)) }
+                region.serperLocale?.let { (country, language) ->
+                    put("gl", kotlinx.serialization.json.JsonPrimitive(country))
+                    put("hl", kotlinx.serialization.json.JsonPrimitive(language))
+                }
             }.toString()
             val req = Request.Builder().url("$endpoint/search")
                 .header("Content-Type", "application/json")
@@ -963,8 +1008,7 @@ class SerperSearchProvider(
                 parseResults(resp.body.string(), maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Serper", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -1032,8 +1076,7 @@ class BochaSearchProvider(
                 parseResults(resp.body.string(), maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Bocha", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -1103,8 +1146,7 @@ class MetasoSearchProvider(
                 parseResults(resp.body.string(), maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Metaso", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -1205,8 +1247,7 @@ class ExaSearchProvider(
                 parseResults(resp.body.string(), maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Exa", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -1283,8 +1324,7 @@ class FirecrawlProvider(
                 }
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Firecrawl", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -1310,7 +1350,8 @@ class FirecrawlProvider(
 class PerplexitySearchProvider(
     private val client: OkHttpClient,
     private val apiKey: String,
-    private val endpoint: String = WebSearchProviderCatalog.defaultEndpoint("Perplexity")!!,
+    private val endpoint: String = WebSearchProviderCatalog.defaultEndpoint("Perplexity")!!, // 目录固定提供该地址
+    private val model: String = "sonar-pro",
 ) : WebSearchService {
     override val name: String = "Perplexity"
 
@@ -1337,7 +1378,7 @@ class PerplexitySearchProvider(
                 else -> null
             }
             val payload = kotlinx.serialization.json.buildJsonObject {
-                put("model", kotlinx.serialization.json.JsonPrimitive("sonar-pro"))
+                put("model", kotlinx.serialization.json.JsonPrimitive(model.trim().ifBlank { "sonar-pro" }))
                 put(
                     "messages",
                     kotlinx.serialization.json.JsonArray(
@@ -1372,8 +1413,7 @@ class PerplexitySearchProvider(
                 parseResults(resp.body.string(), maxResults)
             }
         }.onError { _, t ->
-            // 限速异常向上抛，供 UI 给用户友好提示；其余异常照旧吞掉返回空列表
-            if (t is SearchRateLimitException || t is SearchProviderFailure) throw t
+            if (t is SearchRateLimitException || t is SearchProviderFailure || t is java.io.IOException) throw t
             Logger.w("Perplexity", "search error", t)
         }.getOrNull() ?: emptyList()
     }
@@ -1439,6 +1479,7 @@ internal data class WebSearchProbeResult(
     val reason: WebSearchProbeReason = WebSearchProbeReason.OK,
     /** 只承载底层自带的信息（服务端/网络原文），不是我自己编的句子。 */
     val detail: String? = null,
+    val hits: List<WebSearchResult> = emptyList(),
 )
 
 /** 探测失败的原因分类：界面要能对每一类给出不同的可读说明。 */
@@ -1471,7 +1512,12 @@ internal const val PROBE_MAX_RESULTS = 1
 internal fun verifyConfigFor(cfg: WebSearchConfig, providerKey: String, apiKeyDraft: String): WebSearchConfig {
     val key = apiKeyDraft.trim()
     if (key.isEmpty()) return cfg
-    return cfg.copy(apiKeys = cfg.apiKeys + (providerKey to key))
+    val existing = cfg.providerEntry(providerKey) ?: WebSearchProviderEntry(
+        id = providerKey,
+        type = providerKey,
+        customUrl = resolveConfiguredProviderEndpoint(cfg, providerKey).orEmpty(),
+    )
+    return cfg.withProvider(existing.copy(apiKeys = listOf(key)))
 }
 
 /**
@@ -1486,11 +1532,17 @@ internal suspend fun probeSearchProvider(
     cfg: WebSearchConfig,
     providerKey: String,
     apiKeyDraft: String,
+    query: String = PROBE_QUERY,
+    maxResults: Int = PROBE_MAX_RESULTS,
 ): WebSearchProbeResult {
     val effective = verifyConfigFor(cfg, providerKey, apiKeyDraft)
-    val service: WebSearchService? = if (providerKey.startsWith("custom:")) {
+    val service: WebSearchService? = if (effective.providerEntry(providerKey)?.enabled == false) {
+        null
+    } else if (providerKey.startsWith("custom:") || providerKey.startsWith("engine:")) {
         val name = providerKey.removePrefix("custom:")
-        effective.customEngines.firstOrNull { it.name == name }
+        effective.customEngines.firstOrNull { engine ->
+            engine.enabled && (engine.orderKey == providerKey || (providerKey.startsWith("custom:") && engine.name == name))
+        }
             ?.let { GenericSearchProvider(client, it) }
     } else {
         AUTO_CHAIN_BUILDERS[providerKey]?.invoke(client, effective, { key -> resolveProviderKey(effective, key) })
@@ -1507,7 +1559,7 @@ internal suspend fun probeSearchProvider(
         )
     }
     val started = System.currentTimeMillis()
-    val attempt = runCatching { service.search(PROBE_QUERY, PROBE_MAX_RESULTS) }
+    val attempt = runCatching { service.search(query, maxResults).take(maxResults) }
     val elapsed = System.currentTimeMillis() - started
     return attempt.fold(
         onSuccess = { found ->
@@ -1517,6 +1569,7 @@ internal suspend fun probeSearchProvider(
                 results = found.size,
                 elapsedMs = elapsed,
                 reason = if (found.isEmpty()) WebSearchProbeReason.EMPTY else WebSearchProbeReason.OK,
+                hits = found,
             )
         },
         onFailure = { cause ->
@@ -1547,11 +1600,8 @@ internal val AUTO_CHAIN_PROVIDER_KEYS: List<String> = WebSearchProviderCatalog.c
  */
 internal fun resolveProviderKey(cfg: WebSearchConfig, provider: String): String {
     val canonicalProvider = WebSearchProviderCatalog.canonicalKey(provider)
-    val entry = cfg.providerEntries
-        .firstOrNull {
-            it.enabled && WebSearchProviderCatalog.canonicalKey(it.type)
-                .equals(canonicalProvider, ignoreCase = true)
-        }
+    val entry = cfg.providerEntry(canonicalProvider)
+    if (entry != null && !entry.enabled) return ""
     val poolKeys = entry?.apiKeys.orEmpty().filter { it.isNotBlank() }
     if (poolKeys.isNotEmpty()) {
         // 走轮换器：429 后 pickNext 会把当前 Key 加入软黑名单，下一次建链时这里自动拿到另一把。
@@ -1576,11 +1626,7 @@ internal fun resolveConfiguredProviderEndpoint(cfg: WebSearchConfig, provider: S
     // 普通内置供应商的地址由目录托管；旧配置里的 customUrl/endpoint 不能绕过这个契约。
     // 只有明确支持自定义地址的类型才读取用户端点，避免 UI 只读而执行层仍走旧地址。
     if (!WebSearchProviderCatalog.supportsCustomUrl(canonicalProvider)) return null
-    val entryEndpoint = cfg.providerEntries
-        .firstOrNull {
-            it.enabled && WebSearchProviderCatalog.canonicalKey(it.type)
-                .equals(canonicalProvider, ignoreCase = true)
-        }
+    val entryEndpoint = cfg.providerEntry(canonicalProvider)?.takeIf { it.enabled }
         ?.customUrl
         ?.trim()
         ?.takeIf { it.isNotBlank() }
@@ -1609,7 +1655,7 @@ internal fun buildSearchChain(client: OkHttpClient, cfg: WebSearchConfig): List<
     // 这是他自己配的检索服务，比任何内置抓取都更贴近需求；停用的引擎保留配置但不进链路。
     cfg.customEngines
         .filter { it.enabled && it.endpoint.isNotBlank() }
-        .forEach { engine -> chain.add(customSearchOrderKey(engine.name) to GenericSearchProvider(client, engine)) }
+        .forEach { engine -> chain.add(engine.orderKey to GenericSearchProvider(client, engine)) }
 
     // 用户配置的搜索 API 优先于免费抓取。
     // v3: 先读 providerEntries 里该家的 Key 池首把；旧配置（未迁移/只在 UI 里改了旧字段）
@@ -1625,7 +1671,7 @@ internal fun buildSearchChain(client: OkHttpClient, cfg: WebSearchConfig): List<
     }
 
     // 用户顺序作用于整条链（含自定义引擎与免费抓取）：谁家的 API 更稳、更快，用户比硬编码清楚。
-    val ordered = orderWebSearchChain(chain, cfg.providerOrder).map { it.second }
+    val ordered = orderWebSearchChain(chain, cfg.resolvedSearchOrder()).map { it.second }
     // 允许高级用户关闭自动 fallback；默认开启，普通用户无需配置即可使用整条免费链。
     // 关掉时取的是"用户排第一的那个"，不再是硬编码的第一位。
     return if (cfg.fallbackEnabled) ordered else ordered.take(1)
@@ -1653,18 +1699,18 @@ internal val AUTO_CHAIN_BUILDERS: Map<
     },
     "Perplexity" to { client, cfg, keyFor ->
         keyFor("Perplexity").takeIf { it.isNotBlank() }?.let {
-            PerplexitySearchProvider(client, it, resolveProviderEndpoint(cfg, "Perplexity"))
+            PerplexitySearchProvider(client, it, resolveProviderEndpoint(cfg, "Perplexity"), cfg.perplexityModel())
         }
     },
     "Brave" to { client, cfg, keyFor ->
         keyFor("Brave").takeIf {
             it.isNotBlank()
-        }?.let { BraveSearchProvider(client, it, resolveProviderEndpoint(cfg, "Brave")) }
+        }?.let { BraveSearchProvider(client, it, resolveProviderEndpoint(cfg, "Brave"), cfg.searchRegion("Brave")) }
     },
     "Serper" to { client, cfg, keyFor ->
         keyFor("Serper").takeIf {
             it.isNotBlank()
-        }?.let { SerperSearchProvider(client, it, resolveProviderEndpoint(cfg, "Serper")) }
+        }?.let { SerperSearchProvider(client, it, resolveProviderEndpoint(cfg, "Serper"), cfg.searchRegion("Serper")) }
     },
     "Zhipu" to { client, cfg, keyFor ->
         keyFor("Zhipu").takeIf {
@@ -1709,14 +1755,13 @@ internal val AUTO_CHAIN_BUILDERS: Map<
     },
     // 自托管 SearXNG 属于用户自己的搜索服务，优先于公共免费抓取。
     "SearXNG" to { client, cfg, _ ->
-        resolveConfiguredProviderEndpoint(cfg, "SearXNG")?.let { SearXNGProvider(client, it) }
+        resolveConfiguredProviderEndpoint(cfg, "SearXNG")?.let {
+            SearXNGProvider(client, it, cfg.searchRegion("SearXNG"))
+        }
     },
     "Custom API" to { client, cfg, _ ->
         val selected = WebSearchProviderCatalog.canonicalKey(cfg.providerName)
-        val hasEntry = cfg.providerEntries.any {
-            it.enabled && WebSearchProviderCatalog.canonicalKey(it.type)
-                .equals("Custom API", ignoreCase = true)
-        }
+        val hasEntry = cfg.providerEntry("Custom API")?.enabled == true
         if ((selected.equals("Custom API", ignoreCase = true) || hasEntry) &&
             resolveProviderKey(cfg, "Custom API").isNotBlank()
         ) {
@@ -1730,7 +1775,7 @@ internal val AUTO_CHAIN_BUILDERS: Map<
         }
     },
     // 最后才走免费 HTTP 抓取。这里不启动 Android WebView，也不使用手机浏览器内核。
-    "Bing" to { client, _, _ -> BingProvider(client) },
+    "Bing" to { client, cfg, _ -> BingProvider(client, cfg.searchRegion("Bing")) },
     "Baidu" to { client, _, _ -> BaiduProvider(client) },
 )
 

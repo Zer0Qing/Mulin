@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_automation_cloud_vision_disclosure">클라우드 비전 모델을 사용하면 화면 이미지와 화면 요약이 모델 제공업체에 전송될 수 있습니다.</string>
+    <string name="standalone_accessibility_service_name">Mulin 접근성 서비스(독립 버전)</string>
+</resources>

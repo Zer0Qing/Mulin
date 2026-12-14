@@ -11,49 +11,67 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.viewinterop.AndroidView
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.terminal.TerminalChatTarget
+import io.zer0.muse.terminal.TerminalReceipt
+import io.zer0.muse.terminal.TerminalSendPreview
 import io.zer0.muse.terminal.TerminalSessionManager
 import io.zer0.muse.terminal.TerminalSessionStore
+import io.zer0.muse.terminal.TerminalWriteResult
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
+import io.zer0.muse.ui.common.navigation.MuseTopBar
+import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseShapes
+import java.util.ArrayDeque
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.util.ArrayDeque
+import kotlinx.coroutines.withContext
 
 private const val TAG = "TerminalScreen"
 
@@ -70,19 +88,31 @@ private const val TERMINAL_PROBES_ENABLED = false
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
-fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
+internal fun TerminalScreen(
+    onBack: () -> Unit,
+    chatTarget: () -> TerminalChatTarget?,
+    onSendToAi: (TerminalChatTarget, String) -> Boolean,
+) {
     val context = LocalContext.current
-    val sendFailed = stringResource(R.string.voice_conversation_send_failed)
+    val resources = LocalResources.current
+    val probeResources by rememberUpdatedState(resources)
+    val notSent = stringResource(R.string.runtime_terminal_input_not_sent)
+    val sendUnconfirmed = stringResource(R.string.runtime_terminal_input_unconfirmed)
     val session = remember { TerminalSessionStore.get(context) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val scope = rememberCoroutineScope()
     val terminalState by session.state.collectAsState()
 
     var input by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    // M5c: 手动「把这轮发给 AI」用的最近命令与输出尾巴。
-    var lastCommand by remember { mutableStateOf("") }
-    val recentOutput = remember { StringBuilder() }
+    var inputRevision by remember { mutableLongStateOf(0L) }
+    var pendingSend by remember { mutableStateOf<TerminalReceipt?>(null) }
+    val sending = pendingSend?.generation == terminalState.generation
+    val collecting = remember { AtomicReference<TerminalReceipt?>(null) }
+    var shareable by remember { mutableStateOf<TerminalReceipt?>(null) }
+    fun clearReceipt() {
+        collecting.set(null)
+        shareable = null
+    }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var webReady by remember { mutableStateOf(false) }
     // 未就绪时的输出先入队,ready 后一次性冲刷(主线程访问,无并发问题)
@@ -121,11 +151,8 @@ fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
     DisposableEffect(Unit) {
         session.setListener(
             TerminalSessionManager.Listener { generation, bytes ->
-                mainHandler.post {
-                    if (session.state.value.generation != generation) return@post
-                    if (recentOutput.length < 16_000) recentOutput.append(String(bytes, Charsets.UTF_8))
-                    pushToTerminal(bytes, generation)
-                }
+                collecting.get()?.takeIf { it.generation == generation }?.append(bytes)
+                pushToTerminal(bytes, generation)
             },
         )
         // v2.2.1: ensureStarted 含进程启动/文件 IO,移到 IO 线程执行(消除 StrictMode 主线程告警)
@@ -140,93 +167,130 @@ fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
     }
     LaunchedEffect(terminalState) {
         terminalState.exitCode?.let { code ->
-            recentOutput.append("\n[exit=$code]\n")
+            collecting.get()?.takeIf { it.generation == terminalState.generation }
+                ?.append("\n[exit=$code]\n".toByteArray())
             pushText("\r\n" + context.getString(R.string.terminal_session_exited, code) + "\r\n")
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
-        // ── 顶栏 ─────────────────────────────────────────────
-        Row(
-            modifier =
-            Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .statusBarsPadding()
-                .padding(horizontal = MusePaddings.tightGap, vertical = MusePaddings.tightGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MuseTopBarIconButton(
-                icon = MuseIcons.arrowLeft,
-                contentDescription = stringResource(R.string.terminal_back_cd),
-                onClick = onBack,
-                tint = MaterialTheme.colorScheme.onSurface,
-                solid = false,
-            )
-            Icon(
-                imageVector = MuseIcons.terminal,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(MusePaddings.contentGap))
-            Text(
-                text = stringResource(R.string.terminal_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            MuseTopBarIconButton(
-                icon = MuseIcons.trash,
-                contentDescription = stringResource(R.string.terminal_clear_cd),
-                onClick = {
-                    webViewRef?.evaluateJavascript("window.MuseTerm && window.MuseTerm.clearTerm();", null)
-                },
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                solid = false,
-            )
-            if (onSendToAi != null && lastCommand.isNotBlank()) {
-                MuseTopBarIconButton(
-                    icon = MuseIcons.share,
-                    contentDescription = stringResource(R.string.terminal_send_to_ai_cd),
-                    onClick = {
-                        val outputTail = recentOutput.toString().takeLast(4_000)
-                        onSendToAi(
-                            "【终端回执】\n命令：$lastCommand\n输出（末尾）：\n$outputTail",
-                        )
-                    },
-                    tint = MaterialTheme.colorScheme.primary,
-                    solid = false,
-                )
-            }
-            MuseTopBarIconButton(
-                icon = MuseIcons.refresh,
-                contentDescription = stringResource(R.string.terminal_restart_cd),
-                onClick = {
-                    scope.launch {
-                        kotlinx.coroutines.withContext(Dispatchers.IO) { session.restart() }
-                        if (session.state.value.running) {
-                            pushText("\r\n" + context.getString(R.string.terminal_session_restarted) + "\r\n")
-                        }
-                    }
-                },
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                solid = false,
-            )
-            if (terminalState.isPty) {
-                MuseTopBarIconButton(
-                    icon = MuseIcons.power,
-                    contentDescription = stringResource(R.string.terminal_interrupt_cd),
-                    onClick = { session.sendInterrupt() },
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    solid = false,
-                )
+    var showActions by remember { mutableStateOf(false) }
+    var restarting by remember { mutableStateOf(false) }
+    var webFailed by remember { mutableStateOf(false) }
+    val moreLabel = stringResource(R.string.agent_screen_more_actions)
+
+    fun restart() {
+        if (restarting) return
+        restarting = true
+        clearReceipt()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { session.restart() }
+                if (session.state.value.running) {
+                    pushText("\r\n" + context.getString(R.string.terminal_session_restarted) + "\r\n")
+                }
+            } finally {
+                restarting = false
             }
         }
+    }
 
-        // ── 终端画面(xterm.js) ───────────────────────────────
+    fun interrupt() {
+        if (!session.sendInterrupt()) {
+            Toast.makeText(context, R.string.runtime_terminal_interrupt_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun sendCommand() {
+        val current = session.state.value
+        if (restarting || !current.running || current.generation != terminalState.generation ||
+            pendingSend?.generation == current.generation || input.isBlank()
+        ) {
+            return
+        }
+        val draft = input
+        val revision = inputRevision
+        val generation = current.generation
+        val isPty = current.isPty
+        val candidate = TerminalReceipt(generation, draft, chatTarget()?.origin)
+        shareable = null
+        collecting.set(candidate)
+        val receipt = session.write(generation, draft + "\n")
+        pendingSend = candidate
+        scope.launch {
+            val result = receipt?.await() ?: TerminalWriteResult.NOT_WRITTEN
+            if (pendingSend !== candidate) return@launch
+            pendingSend = null
+            if (session.state.value.generation != generation) {
+                collecting.compareAndSet(candidate, null)
+                return@launch
+            }
+            when (result) {
+                TerminalWriteResult.WRITTEN -> {
+                    if (inputRevision == revision) input = ""
+                    if (collecting.get() === candidate) {
+                        shareable = candidate
+                        if (!isPty) pushToTerminal("❯ $draft\r\n".toByteArray(), generation)
+                    }
+                }
+                TerminalWriteResult.NOT_WRITTEN, TerminalWriteResult.UNCONFIRMED -> {
+                    collecting.compareAndSet(candidate, null)
+                    val message = if (result == TerminalWriteResult.NOT_WRITTEN) notSent else sendUnconfirmed
+                    pushToTerminal("\r\n$message\r\n".toByteArray(), generation)
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        MuseTopBar(
+            title = stringResource(R.string.terminal_title),
+            onBack = onBack,
+            actions = {
+                if (terminalState.isPty && terminalState.running) {
+                    MuseTactileButton(
+                        icon = MuseIcons.power,
+                        contentDescription = stringResource(R.string.terminal_interrupt_cd),
+                        onClick = ::interrupt,
+                    )
+                } else if (terminalState.exitCode != null) {
+                    MuseTactileButton(
+                        icon = MuseIcons.refresh,
+                        contentDescription = stringResource(R.string.terminal_restart_cd),
+                        onClick = ::restart,
+                        enabled = !restarting,
+                    )
+                }
+                MuseTactileButton(
+                    icon = MuseIcons.moreHorizontal,
+                    contentDescription = moreLabel,
+                    onClick = { showActions = true },
+                )
+            },
+        )
+        val exitCode = terminalState.exitCode
+        val status = when {
+            restarting -> stringResource(R.string.ui106_system_terminal_restarting)
+            webFailed -> stringResource(R.string.ui106_system_terminal_output_failed)
+            exitCode != null -> stringResource(R.string.ui106_system_terminal_stopped, exitCode)
+            terminalState.running && webReady -> stringResource(R.string.ui106_system_terminal_running)
+            terminalState.running -> stringResource(R.string.ui106_system_terminal_output_loading)
+            else -> stringResource(R.string.ui106_system_terminal_starting)
+        }
+        Text(
+            text = status,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (exitCode != null || webFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tightGap)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+
+        val outputBackground = MaterialTheme.colorScheme.surface.toArgb()
         AndroidView(
             factory = { ctx ->
                 WebView(ctx).apply {
@@ -234,7 +298,7 @@ fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
                     settings.allowFileAccess = true
                     settings.domStorageEnabled = true
                     isVerticalScrollBarEnabled = false
-                    setBackgroundColor(android.graphics.Color.parseColor("#101014"))
+                    setBackgroundColor(outputBackground)
                     // 首次布局/尺寸变化时重算终端行列(fit 在加载时可能测到 0 高度,导致 rows=1)
                     addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                         val changed =
@@ -254,6 +318,7 @@ fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
                             }
 
                             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                if (request?.isForMainFrame == true) webFailed = true
                                 Logger.w(TAG, "WebView 加载错误: ${error?.errorCode} ${error?.description} ${request?.url}")
                             }
                         }
@@ -273,6 +338,7 @@ fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
                             @JavascriptInterface
                             fun onReady() {
                                 mainHandler.post {
+                                    webFailed = false
                                     webReady = true
                                     Logger.i(TAG, "WebView onReady 到达:pending=${pendingJs.size}")
                                     val wv = webViewRef
@@ -283,8 +349,8 @@ fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
                                         }
                                         if (TERMINAL_PROBES_ENABLED) {
                                             runProbe(wv, "onReady")
-                                            val after3 = context.getString(R.string.terminal_probe_after_seconds, 3)
-                                            val after8 = context.getString(R.string.terminal_probe_after_seconds, 8)
+                                            val after3 = probeResources.getString(R.string.terminal_probe_after_seconds, 3)
+                                            val after8 = probeResources.getString(R.string.terminal_probe_after_seconds, 8)
                                             mainHandler.postDelayed({ webViewRef?.let { runProbe(it, after3) } }, 3000)
                                             mainHandler.postDelayed({ webViewRef?.let { runProbe(it, after8) } }, 8000)
                                         }
@@ -308,68 +374,81 @@ fun TerminalScreen(onBack: () -> Unit, onSendToAi: ((String) -> Unit)? = null) {
                 .weight(1f),
         )
 
-        // ── 输入行 ───────────────────────────────────────────
-        Row(
-            modifier =
-            Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = MusePaddings.screen)
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(
-                text = "❯",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Spacer(Modifier.width(MusePaddings.contentGap))
-            BasicTextField(
-                value = input,
-                onValueChange = { input = it },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1f),
-                decorationBox = { inner ->
-                    if (input.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.terminal_input_hint),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    inner()
-                },
-            )
-            MuseTopBarIconButton(
-                icon = MuseIcons.send,
-                contentDescription = stringResource(R.string.terminal_send_cd),
-                enabled = terminalState.running && !sending && input.isNotBlank(),
-                onClick = {
-                    val draft = input
-                    val generation = terminalState.generation
-                    val isPty = terminalState.isPty
-                    val receipt = session.write(generation, draft + "\n")
-                    sending = true
-                    if (receipt != null) recentOutput.clear()
-                    scope.launch {
-                        val delivered = receipt?.await() == true
-                        sending = false
-                        if (delivered) {
-                            if (input == draft) input = ""
-                            if (session.state.value.generation == generation) {
-                                lastCommand = draft
-                                if (!isPty) pushText("❯ $draft\r\n")
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.labelVerticalGap),
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = MuseShapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    val hint = stringResource(R.string.terminal_input_hint)
+                    BasicTextField(
+                        value = input,
+                        onValueChange = {
+                            input = it
+                            inputRevision++
+                        },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontFamily = MuseMonoFontFamily,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendCommand() }),
+                        modifier = Modifier.semantics { contentDescription = hint },
+                        decorationBox = { inner ->
+                            Box(
+                                modifier = Modifier.fillMaxWidth()
+                                    .heightIn(min = MusePaddings.touchTarget)
+                                    .padding(horizontal = MusePaddings.inputPadding),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (input.isEmpty()) {
+                                    Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                inner()
                             }
-                        } else {
-                            pushText("\r\n$sendFailed\r\n")
-                        }
-                    }
-                },
-                tint = MaterialTheme.colorScheme.primary,
-                solid = false,
-            )
+                        },
+                    )
+                }
+                MuseTactileButton(
+                    icon = MuseIcons.send,
+                    contentDescription = stringResource(
+                        if (sending) R.string.ui106_system_terminal_sending else R.string.terminal_send_cd,
+                    ),
+                    enabled = terminalState.running && !restarting && !sending && input.isNotBlank(),
+                    onClick = ::sendCommand,
+                )
+            }
         }
     }
+
+    var showWorkspaceOutput by remember { mutableStateOf(false) }
+    if (showWorkspaceOutput) TerminalWorkspaceOutput { showWorkspaceOutput = false }
+
+    TerminalActions(
+        showActions = showActions,
+        onDismissActions = { showActions = false },
+        canPreview = shareable?.generation == terminalState.generation && !restarting && !sending,
+        capturePreview = {
+            val receipt = shareable?.takeIf { collecting.get() === it && !restarting }
+            TerminalSendPreview.capture(receipt, session.state.value.generation, chatTarget())
+        },
+        onSendToAi = onSendToAi,
+        onWorkspaceOutput = { showWorkspaceOutput = true },
+        onClear = {
+            clearReceipt()
+            webViewRef?.evaluateJavascript("window.MuseTerm && window.MuseTerm.clearTerm();", null)
+        },
+        onRestart = if (restarting) null else ::restart,
+    )
 }

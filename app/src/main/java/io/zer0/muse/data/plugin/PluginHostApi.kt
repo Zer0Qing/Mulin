@@ -254,10 +254,14 @@ class PluginHostApi(
     ): SkillBridge.HandleResult {
         val outcome = bridge.gate(toolName, "plugin:$pluginId:${System.nanoTime()}", argumentsJson)
         if (!outcome.allowed) return SkillBridge.HandleResult.Failure(outcome.reason)
+        coroutineContext[ToolPkgToolApproval]?.recheck?.invoke()
         return withContext(PluginToolCallMarker(pluginId)) {
             runCatching { bridge.execute(toolName, argumentsJson) }.fold(
                 onSuccess = { SkillBridge.HandleResult.Output(it) },
-                onFailure = { SkillBridge.HandleResult.Failure("tool_invoke 执行失败: ${it.message}") },
+                onFailure = {
+                    if (it is kotlinx.coroutines.CancellationException) throw it
+                    SkillBridge.HandleResult.Failure("tool_invoke 执行失败: ${it.message}")
+                },
             )
         }
     }

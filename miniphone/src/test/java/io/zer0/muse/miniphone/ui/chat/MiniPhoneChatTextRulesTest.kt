@@ -115,6 +115,9 @@ class MiniPhoneChatTextRulesTest {
         assertEquals("A", initialOf("alice"))
         assertEquals("A", initialOf("   alice"))
         assertEquals("自", initialOf("自嘲熊"))
+        assertEquals("𠮷", initialOf("𠮷田"))
+        assertEquals("E\u0301", initialOf("e\u0301mile"))
+        assertEquals("👨‍👩‍👧‍👦", initialOf("  👨‍👩‍👧‍👦家庭"))
         assertEquals("?", initialOf(""))
         assertEquals("?", initialOf("   "))
     }

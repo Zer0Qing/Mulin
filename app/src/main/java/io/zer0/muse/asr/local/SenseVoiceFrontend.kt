@@ -32,6 +32,7 @@ internal object SenseVoiceFrontend {
 
     /** Mel 三角滤波器组缓存：同参数下只算一次（构建成本约 80×257 次三角函数）。 */
     private data class MelBanks(val sampleRate: Int, val fftSize: Int, val weights: Array<DoubleArray>)
+
     @Volatile private var cachedBanks: MelBanks? = null
 
     /**

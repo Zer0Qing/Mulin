@@ -53,6 +53,30 @@ class ChannelPolicyTest {
     }
 
     @Test
+    fun contactActionsDoNotReuseInactiveOrOppositeLists() {
+        for (mode in listOf(ChannelPolicy.MODE_OPEN, ChannelPolicy.MODE_DENYLIST)) {
+            val allowed = ChannelPolicy.updateContact(config(mode, listOf("stale")), "a", allow = true)
+            val muted = ChannelPolicy.updateContact(allowed, "b", allow = false)
+            assertEquals(ChannelPolicy.MODE_ALLOWLIST, muted.policyMode)
+            assertTrue(ChannelPolicy.allows(muted, "a"))
+            assertFalse(ChannelPolicy.allows(muted, "b"))
+            assertFalse(ChannelPolicy.allows(muted, "stale"))
+            assertFalse(ChannelPolicy.allows(muted, "third"))
+            assertFalse(muted.contextAccess("a", false, "assistant").knowledge)
+        }
+        val deny = ChannelPolicy.updateContact(config("open", listOf("stale")), "group", allow = false)
+        assertTrue(ChannelPolicy.allows(deny, "stale"))
+        assertFalse(ChannelPolicy.allows(deny, "group#topic:1"))
+        val allow = ChannelPolicy.updateContact(config("open"), "group", allow = true)
+        assertTrue(ChannelPolicy.allows(allow, "group#topic:1"))
+        assertFalse(ChannelPolicy.allows(ChannelPolicy.updateContact(allow, "group#topic:1", false), "group#topic:1"))
+        val topics = config("allowlist", listOf("group#topic:1", "group#topic:2"))
+        val muted = ChannelPolicy.updateContact(topics, "group#topic:1", false)
+        assertFalse(ChannelPolicy.allows(muted, "group#topic:1"))
+        assertTrue(ChannelPolicy.allows(muted, "group#topic:2"))
+    }
+
+    @Test
     fun `名单录入规范化`() {
         val targets = ChannelPolicy.normalizeTargets(" a ,\nb,,  \na\n")
         assertEquals(listOf("a", "b"), targets)

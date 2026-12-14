@@ -58,6 +58,13 @@ internal fun PluginInstallApprovalCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            preview.marketInstalledVersion?.let { version ->
+                Text(
+                    text = stringResource(R.string.plugin_market_installed_version, version),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             if (preview.description.isNotBlank()) {
                 Text(preview.description, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -95,8 +102,11 @@ internal fun PluginInstallApprovalCard(
             }
             MuseCapsuleButton(
                 text = stringResource(
-                    if (preview.requiresPublisherTrust) R.string.muse_plugins_install_trust_publisher_action
-                    else R.string.muse_plugins_install_confirm_action,
+                    if (preview.requiresPublisherTrust) {
+                        R.string.muse_plugins_install_trust_publisher_action
+                    } else {
+                        R.string.muse_plugins_install_confirm_action
+                    },
                 ),
                 onClick = onApprove,
             )

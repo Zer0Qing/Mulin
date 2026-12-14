@@ -119,6 +119,12 @@ interface CardEntityDao {
     @Query("SELECT * FROM card_entities WHERE spacePinned = 1 ORDER BY createdAt ASC, id ASC")
     fun observePinnedSpaces(): Flow<List<CardEntity>>
 
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM card_entities WHERE spacePinned = 1 AND " +
+            "(id = :cardId OR (originMessageId = :source AND isSvg = :svg AND code = :code)))",
+    )
+    fun observePin(cardId: String, source: String?, svg: Boolean, code: String): Flow<Boolean>
+
     /**
      * 全量（备份导出用）。
      *
@@ -133,6 +139,12 @@ interface CardEntityDao {
 
     @Upsert
     suspend fun upsert(card: CardEntity)
+
+    @Query(
+        "UPDATE card_entities SET dataJson = :data, updatedAt = :updatedAt " +
+            "WHERE id = :id AND updatedAt = :expected",
+    )
+    suspend fun updateStateIfCurrent(id: String, data: String, updatedAt: Long, expected: Long): Int
 
     /**
      * 批量写入（备份恢复用），冲突即替换。

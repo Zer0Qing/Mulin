@@ -50,8 +50,13 @@ class ProactiveBacklogRepositoryTest {
         val dao = db.proactiveBacklogDao()
         dao.insertIfAbsent(
             ProactiveBacklogDispatchEntity(
-                dispatchId = "future", thoughtId = day.id, assistantId = ASSISTANT, sessionId = SESSION,
-                nextAttemptAt = now + 5_000, createdAt = now, updatedAt = now,
+                dispatchId = "future",
+                thoughtId = day.id,
+                assistantId = ASSISTANT,
+                sessionId = SESSION,
+                nextAttemptAt = now + 5_000,
+                createdAt = now,
+                updatedAt = now,
             ),
         )
         dao.insertIfAbsent(
@@ -65,7 +70,12 @@ class ProactiveBacklogRepositoryTest {
         assertEquals(BacklogDispatchState.EXPIRED, dao.getById("future")?.state)
         assertEquals(BacklogDispatchState.EXPIRED, dao.getById("claimed")?.state)
         assertEquals(2, repository.reconcile(now, ASSISTANT, SESSION))
-        assertEquals(setOf(followUp.id, messageMilestone.id), dao.getAll().filter { it.state == BacklogDispatchState.READY }.map { it.thoughtId }.toSet())
+        assertEquals(
+            setOf(followUp.id, messageMilestone.id),
+            dao.getAll().filter {
+                it.state == BacklogDispatchState.READY
+            }.map { it.thoughtId }.toSet(),
+        )
     }
 
     @Test

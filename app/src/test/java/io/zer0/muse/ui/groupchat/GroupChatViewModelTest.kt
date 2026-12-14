@@ -30,9 +30,11 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
@@ -104,8 +106,22 @@ class GroupChatViewModelTest {
         testScheduler.advanceUntilIdle()
     }
 
-    private fun GroupChatEntity.asListEntry() =
-        GroupChatListEntry(id, name, memberIdsJson, pinned, createdAt, null)
+    private fun GroupChatEntity.asListEntry() = GroupChatListEntry(id, name, memberIdsJson, pinned, createdAt, null)
+
+    private val firstHistoryLimit = GroupChatRepository.INITIAL_PAGE_SIZE + 1
+    private val olderHistoryLimit = firstHistoryLimit + GroupChatRepository.LOAD_MORE_PAGE_SIZE
+
+    private fun historyRows(chatId: String, count: Int): List<GroupChatMessageEntity> =
+        List(count) { index -> msg("m" + index.toString().padStart(3, '0'), chatId, "Message $index", 1L) }
+
+    private fun observeHistory(chatId: String, rows: List<GroupChatMessageEntity>): MutableStateFlow<List<GroupChatMessageEntity>> {
+        val history = MutableStateFlow(rows)
+        every { repository.getPagedMessages(chatId, any()) } answers {
+            val limit = secondArg<Int>()
+            history.map { it.takeLast(limit) }
+        }
+        return history
+    }
 
     @Before
     fun setup() {
@@ -172,37 +188,79 @@ class GroupChatViewModelTest {
         assertFalse(viewModel.activeList.value.loading)
     }
 
-    /** loadMoreHistory 分页:首屏 N 条 → 上滑加载更早历史,条数增加且无重复插入。 */
     @Test
-    fun `loadMoreHistory prepends older messages without duplicates`() {
+    fun `loaded older history stays live and expands without duplicates`() {
         val chatId = "chat2"
-        every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(chat("chat2", "群二").asListEntry()))
-        every { repository.observeChat(any()) } returns MutableStateFlow<GroupChatEntity?>(null)
-
-        coEvery { repository.countMessages(chatId) } returns 5
-        // 首屏：最近 4 条(时间升序 ts=1..4),total=5 故 hasMoreHistory=true
-        val recent = (1L..4L).map { msg("m$it", chatId, "body$it", it) }
-        coEvery { repository.getRecentMessagesPaged(chatId, any()) } returns recent
-        // 更早 2 条(ts 0、1),远少于页大小 → 加载后 hasMoreHistory 归 false
-        val older = listOf(
-            msg("m-1", chatId, "older-1", 0L),
-            msg("m0", chatId, "older0", 1L),
-        )
-        coEvery { repository.getOlderMessages(chatId, any(), any(), any()) } returns older
+        val rows = historyRows(chatId, firstHistoryLimit + 1)
+        val history = observeHistory(chatId, rows)
 
         buildViewModel()
         viewModel.selectChat(chatId)
-        testScheduler.advanceUntilIdle()
-        assertEquals(4, viewModel.state.value.currentMessages.size)
+        testScheduler.runCurrent()
+        assertEquals(rows.drop(2), viewModel.state.value.currentMessages)
         assertTrue(viewModel.state.value.hasMoreHistory)
 
         viewModel.loadMoreHistory()
-        testScheduler.advanceUntilIdle()
+        testScheduler.runCurrent()
 
-        val messages = viewModel.state.value.currentMessages
-        assertEquals(6, messages.size)
-        assertEquals(messages.size, messages.map { it.id }.toSet().size) // 无重复插入
+        assertEquals(rows, viewModel.state.value.currentMessages)
         assertEquals(2, viewModel.state.value.lastHistoryLoadCount)
+        assertFalse(viewModel.state.value.hasMoreHistory)
+
+        val newer = msg("new", chatId, "A new message", 2L)
+        history.value = (rows - rows[0]) + newer
+        testScheduler.runCurrent()
+        assertEquals(rows.drop(1) + newer, viewModel.state.value.currentMessages)
+    }
+
+    @Test
+    fun `partial and empty history remove deleted source and recovery status`() {
+        val source = msg("source", "a", "Original", 1).copy(senderType = "user")
+        val recovery = msg("recovery", "a", "Recovery", 2).copy(replyToId = source.id, messageType = "missing_reply")
+        val newer = msg("newer", "a", "Newer message", 3)
+        val history = observeHistory("a", listOf(source, recovery, newer))
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        viewModel.startSelection(recovery.id)
+
+        history.value = listOf(newer)
+        testScheduler.runCurrent()
+        assertEquals(listOf(newer), viewModel.state.value.currentMessages)
+        assertTrue(viewModel.state.value.selectedMessageIds.isEmpty())
+
+        history.value = emptyList()
+        testScheduler.runCurrent()
+        assertTrue(viewModel.state.value.currentMessages.isEmpty())
+        assertTrue(viewModel.state.value.historyReady)
+        assertFalse(viewModel.state.value.hasMoreHistory)
+
+        history.value = listOf(newer)
+        testScheduler.runCurrent()
+        assertEquals(listOf(newer), viewModel.state.value.currentMessages)
+        coVerify(exactly = 0) { repository.getRecentMessagesPaged(any(), any()) }
+    }
+
+    @Test
+    fun `full history distinguishes deleted rows from displaced rows at the same timestamp`() {
+        val rows = historyRows("a", firstHistoryLimit + 4)
+        val initial = rows.take(firstHistoryLimit)
+        val history = observeHistory("a", initial)
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        assertEquals(initial.drop(1), viewModel.state.value.currentMessages)
+
+        val deleted = listOf(rows[1], rows[15])
+        history.value = rows - deleted
+        testScheduler.runCurrent()
+        assertEquals(rows.drop(1) - deleted, viewModel.state.value.currentMessages)
+        assertTrue(viewModel.state.value.hasMoreHistory)
+        verify(exactly = 1) { repository.getPagedMessages("a", olderHistoryLimit) }
+
+        history.value = listOf(rows.first())
+        testScheduler.runCurrent()
+        assertEquals(listOf(rows.first()), viewModel.state.value.currentMessages)
         assertFalse(viewModel.state.value.hasMoreHistory)
     }
 
@@ -211,14 +269,15 @@ class GroupChatViewModelTest {
         val first = msg("outdated", "a", "Old window", 1)
         val refreshed = msg("current", "a", "Current window", 2)
         var aRequests = 0
-        coEvery { repository.countMessages("a") } returns 1
-        coEvery { repository.getRecentMessagesPaged("a", any()) } coAnswers {
+        every { repository.getPagedMessages("a", firstHistoryLimit) } answers {
             aRequests += 1
             if (aRequests == 1) {
-                withContext(NonCancellable) { delay(1_000) }
-                listOf(first)
+                flow {
+                    withContext(NonCancellable) { delay(1_000) }
+                    emit(listOf(first))
+                }
             } else {
-                listOf(refreshed)
+                MutableStateFlow(listOf(refreshed))
             }
         }
         buildViewModel()
@@ -236,15 +295,13 @@ class GroupChatViewModelTest {
 
     @Test
     fun `switching groups discards a delayed older page`() {
-        val messageA = msg("a-latest", "a", "A latest", 2)
+        val historyA = historyRows("a", firstHistoryLimit)
         val messageB = msg("b-latest", "b", "B latest", 3)
-        coEvery { repository.countMessages("a") } returns 2
-        coEvery { repository.countMessages("b") } returns 1
-        coEvery { repository.getRecentMessagesPaged("a", any()) } returns listOf(messageA)
-        coEvery { repository.getRecentMessagesPaged("b", any()) } returns listOf(messageB)
-        coEvery { repository.getOlderMessages("a", any(), any(), any()) } coAnswers {
+        observeHistory("a", historyA)
+        observeHistory("b", listOf(messageB))
+        every { repository.getPagedMessages("a", olderHistoryLimit) } returns flow {
             withContext(NonCancellable) { delay(1_000) }
-            listOf(msg("a-older", "a", "A older", 1))
+            emit(historyA)
         }
         buildViewModel()
         viewModel.selectChat("a")
@@ -264,11 +321,11 @@ class GroupChatViewModelTest {
 
     @Test
     fun `failed older request leaves its earlier page available for retry`() {
-        val recent = msg("recent", "a", "A recent", 2)
-        val older = msg("older", "a", "A older", 1)
-        coEvery { repository.countMessages("a") } returns 2
-        coEvery { repository.getRecentMessagesPaged("a", any()) } returns listOf(recent)
-        coEvery { repository.getOlderMessages("a", 2, "recent", any()) } throws java.io.IOException("Read failed")
+        val rows = historyRows("a", firstHistoryLimit)
+        observeHistory("a", rows)
+        every { repository.getPagedMessages("a", olderHistoryLimit) } returns flow {
+            throw java.io.IOException("Read failed")
+        }
         buildViewModel()
         viewModel.selectChat("a")
         testScheduler.runCurrent()
@@ -278,13 +335,13 @@ class GroupChatViewModelTest {
         assertTrue(viewModel.state.value.hasMoreHistory)
         assertTrue(viewModel.state.value.historyLoadFailed)
         assertFalse(viewModel.state.value.isLoadingMore)
-        assertEquals(listOf(recent), viewModel.state.value.currentMessages)
+        assertEquals(rows.drop(1), viewModel.state.value.currentMessages)
 
-        coEvery { repository.getOlderMessages("a", 2, "recent", any()) } returns listOf(older)
+        every { repository.getPagedMessages("a", olderHistoryLimit) } returns MutableStateFlow(rows)
         viewModel.loadMoreHistory()
         testScheduler.runCurrent()
 
-        assertEquals(listOf(older, recent), viewModel.state.value.currentMessages)
+        assertEquals(rows, viewModel.state.value.currentMessages)
         assertFalse(viewModel.state.value.historyLoadFailed)
         assertFalse(viewModel.state.value.hasMoreHistory)
     }
@@ -297,10 +354,7 @@ class GroupChatViewModelTest {
         every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(chat2.asListEntry(), chat3.asListEntry()))
         every { repository.observeChat(any()) } returns MutableStateFlow<GroupChatEntity?>(null)
 
-        coEvery { repository.countMessages("chat2") } returns 2
-        coEvery { repository.getRecentMessagesPaged("chat2", any()) } returns
-            listOf(msg("a", "chat2", "hi", 100L), msg("b", "chat2", "yo", 200L))
-        coEvery { repository.countMessages("chat3") } returns 0
+        observeHistory("chat2", listOf(msg("a", "chat2", "hi", 100L), msg("b", "chat2", "yo", 200L)))
 
         buildViewModel()
         viewModel.selectChat("chat2")
@@ -422,6 +476,48 @@ class GroupChatViewModelTest {
     }
 
     @Test
+    fun `distinct files queue in selection order while repeated URIs are skipped`() {
+        val firstUri = Uri.parse("content://documents/first")
+        val secondUri = Uri.parse("content://documents/second")
+        val first = FileAttachment("First.txt", "text/plain", storageId = "first")
+        val second = FileAttachment("Second.txt", "text/plain", storageId = "second")
+        val firstImport = CompletableDeferred<FileAttachment>()
+        val secondImport = CompletableDeferred<FileAttachment>()
+        coEvery { repository.importAttachment("a", firstUri, any()) } coAnswers { firstImport.await() }
+        coEvery { repository.importAttachment("a", secondUri, any()) } coAnswers { secondImport.await() }
+        coEvery { scheduler.submitUserMessage("a", "Group draft", emptyList(), listOf(first, second), any(), any()) } returns true
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.runCurrent()
+        val recipient = checkNotNull(viewModel.visualAttachmentRecipient("a"))
+        viewModel.updateInput("a", "Group draft")
+
+        viewModel.addSelectedFile(recipient, firstUri)
+        viewModel.addSelectedFile(recipient, secondUri)
+        viewModel.addSelectedFile(recipient, secondUri)
+        testScheduler.runCurrent()
+        coVerify(exactly = 1) { repository.importAttachment("a", firstUri, any()) }
+        coVerify(exactly = 0) { repository.importAttachment("a", secondUri, any()) }
+
+        firstImport.complete(first)
+        testScheduler.runCurrent()
+        assertTrue(viewModel.state.value.readingAttachment)
+        assertEquals(listOf(first), viewModel.state.value.pendingFileAttachments)
+        assertFalse(viewModel.sendMessage("a"))
+
+        secondImport.complete(second)
+        testScheduler.runCurrent()
+        assertFalse(viewModel.state.value.readingAttachment)
+        assertEquals(listOf(first, second), viewModel.state.value.pendingFileAttachments)
+        assertTrue(viewModel.sendMessage("a"))
+        assertFalse(viewModel.sendMessage("a"))
+        testScheduler.advanceUntilIdle()
+        coVerify(exactly = 1) { repository.importAttachment("a", firstUri, any()) }
+        coVerify(exactly = 1) { repository.importAttachment("a", secondUri, any()) }
+        coVerify(exactly = 1) { scheduler.submitUserMessage("a", "Group draft", emptyList(), listOf(first, second), any(), any()) }
+    }
+
+    @Test
     fun `attachments from an old picker are discarded across group switches`() {
         val uri = Uri.parse("content://documents/report")
         val file = FileAttachment("Report.txt", "text/plain", storageId = "report")
@@ -508,6 +604,36 @@ class GroupChatViewModelTest {
         assertEquals(listOf(file), viewModel.state.value.pendingFileAttachments)
         assertFalse(viewModel.state.value.sendFailed)
         coVerify(exactly = 1) { scheduler.submitUserMessage("a", "Confirm card", emptyList(), emptyList(), any(), any()) }
+    }
+
+    @Test
+    fun `a spoken turn preserves the group draft and cannot cross a group switch`() {
+        val file = FileAttachment("Report.txt", "text/plain", storageId = "report")
+        every { repository.observeChat("a") } returns MutableStateFlow(chat("a", "Group A"))
+        every { repository.observeChat("b") } returns MutableStateFlow(chat("b", "Group B"))
+        coEvery { scheduler.submitUserMessage("a", "Spoken message", emptyList(), emptyList(), any(), any()) } returns true
+        buildViewModel()
+        viewModel.selectChat("a")
+        testScheduler.advanceUntilIdle()
+        composer.update("a") { it.copy(text = "Unsent text", images = listOf("draft-image"), files = listOf(file)) }
+        val recipient = checkNotNull(viewModel.composerSpeechRecipient("a"))
+
+        assertTrue(viewModel.sendComposerSpeech("a", recipient, " Spoken message "))
+        testScheduler.advanceUntilIdle()
+        assertEquals("Unsent text", viewModel.state.value.inputText)
+        assertEquals(listOf("draft-image"), viewModel.state.value.pendingImages)
+        assertEquals(listOf(file), viewModel.state.value.pendingFileAttachments)
+        coVerify(exactly = 1) { scheduler.submitUserMessage("a", "Spoken message", emptyList(), emptyList(), any(), any()) }
+
+        val abandoned = checkNotNull(viewModel.composerSpeechRecipient("a"))
+        viewModel.selectChat("b")
+        testScheduler.advanceUntilIdle()
+        assertFalse(viewModel.sendComposerSpeech("a", abandoned, "Late transcript"))
+        assertFalse(viewModel.sendComposerSpeech("b", abandoned, "Late transcript"))
+        viewModel.selectChat("a")
+        testScheduler.advanceUntilIdle()
+        assertFalse(viewModel.sendComposerSpeech("a", abandoned, "Late transcript"))
+        coVerify(exactly = 0) { scheduler.submitUserMessage(any(), "Late transcript", any(), any(), any(), any()) }
     }
 
     @Test

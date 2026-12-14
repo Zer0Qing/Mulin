@@ -22,19 +22,35 @@ internal interface AcpReceipt {
 
 @Serializable
 internal enum class AcpSessionState {
-    @SerialName("connecting") CONNECTING,
-    @SerialName("ready") READY,
-    @SerialName("failed") FAILED,
-    @SerialName("closed") CLOSED,
+    @SerialName("connecting")
+    CONNECTING,
+
+    @SerialName("ready")
+    READY,
+
+    @SerialName("failed")
+    FAILED,
+
+    @SerialName("closed")
+    CLOSED,
 }
 
 @Serializable
 internal enum class AcpTurnState {
-    @SerialName("running") RUNNING,
-    @SerialName("cancelling") CANCELLING,
-    @SerialName("completed") COMPLETED,
-    @SerialName("cancelled") CANCELLED,
-    @SerialName("failed") FAILED,
+    @SerialName("running")
+    RUNNING,
+
+    @SerialName("cancelling")
+    CANCELLING,
+
+    @SerialName("completed")
+    COMPLETED,
+
+    @SerialName("cancelled")
+    CANCELLED,
+
+    @SerialName("failed")
+    FAILED,
     ;
 
     val terminal: Boolean get() = this == COMPLETED || this == CANCELLED || this == FAILED
@@ -177,11 +193,7 @@ internal class AcpConsoleService(
         throw MuseNodeException(MuseNodeError.NODE_NOT_CONFIGURED, "ACP_PAIRING_CHANGED", "Compute node pairing changed")
     }
 
-    private suspend fun storeTerminal(
-        scope: AcpConversationScope,
-        journal: AcpConsoleJournal,
-        result: AcpTurnReceipt,
-    ): AcpTurnReceipt {
+    private suspend fun storeTerminal(scope: AcpConversationScope, journal: AcpConsoleJournal, result: AcpTurnReceipt): AcpTurnReceipt {
         if (result.state.terminal) save(scope, journal.copy(result = result))
         return result
     }

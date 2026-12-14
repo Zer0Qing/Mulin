@@ -1,10 +1,6 @@
 package io.zer0.muse.ui.runtime
 
 import android.text.format.Formatter
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,10 +15,9 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.R
 import io.zer0.muse.runtime.RuntimeInstaller
-import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
-import io.zer0.muse.ui.common.state.MuseProgressBar
-import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.settings.SettingsDownloadProgress
+import io.zer0.muse.ui.settings.rememberSettingsFeedback
+import io.zer0.muse.ui.settings.settingsFeedback
 import java.text.NumberFormat
 
 @Composable
@@ -40,7 +35,7 @@ internal fun RuntimeInstallProgress(progress: RuntimeInstaller.Progress?, showRo
         val fraction = (progress.downloaded.toDouble() / progress.total).coerceIn(0.0, 1.0)
         val locale = LocalConfiguration.current.locales[0]
         val percent = remember(locale) { NumberFormat.getPercentInstance(locale) }
-        MuseProgressBar(fraction.toFloat(), Modifier.fillMaxWidth())
+        SettingsDownloadProgress(fraction.toFloat(), Modifier.fillMaxWidth())
         Text(
             percent.format(fraction),
             style = MaterialTheme.typography.labelMedium,
@@ -57,29 +52,18 @@ internal fun RuntimeInstallProgress(progress: RuntimeInstaller.Progress?, showRo
             )
         }
     } else if (progress != RuntimeInstaller.Progress.Done) {
-        MuseIndeterminateProgressBar()
+        SettingsDownloadProgress(progress = null)
     }
 }
 
 @Composable
 internal fun ResourceActivityStage(label: Int) {
-    val reduced = MuseMotion.isReducedMotion()
-    AnimatedContent(
-        targetState = label,
-        transitionSpec = {
-            if (reduced) {
-                EnterTransition.None togetherWith ExitTransition.None
-            } else {
-                MuseMotion.fadeEnter(MuseAnimation.FAST_MS) togetherWith MuseMotion.fadeExit(MuseAnimation.FAST_MS)
-            }
-        },
-        label = "resource stage",
-    ) { stage ->
-        Text(
-            stringResource(stage),
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
+    val feedback = rememberSettingsFeedback(label)
+    Text(
+        stringResource(label),
+        modifier = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.primary)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
 }

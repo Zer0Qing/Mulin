@@ -11,9 +11,9 @@ import io.zer0.muse.data.assistant.AssistantRegex
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.transformer.RegexRulePreview
 import io.zer0.muse.transformer.RegexTransformer
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.uuid.Uuid
 
 internal data class ChatRegexSource(val id: Uuid, val role: MessageRole, val content: String, val hasSeparateQuote: Boolean) {
     constructor(message: UIMessage) : this(message.id, message.role, message.content, message.quotedContent != null)
@@ -32,12 +32,18 @@ internal fun rememberChatRegexDisplay(
     val results = remember(sessionId, assistant?.id, rulesJson) { mutableStateMapOf<ChatRegexSource, String>() }
     val checked = remember(sessionId, assistant?.id, rulesJson) { mutableSetOf<ChatRegexSource>() }
     val sources = remember(messages, streamingMessageId) {
-        messages.mapNotNull { message ->
-            if (message.id == streamingMessageId || message.content.isEmpty() || message.content.length > RegexRulePreview.MAX_DISPLAY_CHARS) return@mapNotNull null
-            when (message.role) {
-                MessageRole.USER, MessageRole.ASSISTANT -> ChatRegexSource(message)
-                MessageRole.SYSTEM, MessageRole.TOOL -> null
+        messages.flatMap { message ->
+            if (message.id == streamingMessageId) return@flatMap emptyList()
+            val candidates = when (message.role) {
+                MessageRole.USER -> if (message.hasUserBubbleText()) {
+                    message.userBubbles.map { ChatRegexSource(message.id, message.role, it.content, false) }
+                } else {
+                    listOf(ChatRegexSource(message))
+                }
+                MessageRole.ASSISTANT -> listOf(ChatRegexSource(message))
+                MessageRole.SYSTEM, MessageRole.TOOL -> emptyList()
             }
+            candidates.filter { it.content.isNotEmpty() && it.content.length <= RegexRulePreview.MAX_DISPLAY_CHARS }
         }
     }
     LaunchedEffect(sources, sessionId, assistant?.id, rulesJson) {
@@ -56,8 +62,17 @@ internal fun rememberChatRegexDisplay(
     return results
 }
 
-internal fun Map<ChatRegexSource, String>.bodyOf(message: UIMessage): String? =
-    if (isEmpty()) null else get(ChatRegexSource(message))
+internal fun Map<ChatRegexSource, String>.bodyOf(message: UIMessage): String? = if (isEmpty()) null else get(ChatRegexSource(message))
+
+internal fun Map<ChatRegexSource, String>.userBubbleBodiesOf(message: UIMessage): Map<String, String> {
+    if (isEmpty() || message.userBubbles.isEmpty()) return emptyMap()
+    return buildMap {
+        for (bubble in message.userBubbles) {
+            val source = ChatRegexSource(message.id, message.role, bubble.content, false)
+            this@userBubbleBodiesOf[source]?.let { put(bubble.content, it) }
+        }
+    }
+}
 
 internal suspend fun replacementDisplayBody(source: ChatRegexSource, rules: List<AssistantRegex>): String? {
     val scope = when (source.role) {

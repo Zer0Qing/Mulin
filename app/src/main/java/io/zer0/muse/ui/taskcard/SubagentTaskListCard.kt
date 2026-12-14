@@ -1,11 +1,7 @@
 package io.zer0.muse.ui.taskcard
 
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.theme.MuseSpacing
-import androidx.compose.foundation.BorderStroke
-import io.zer0.muse.ui.common.surface.MuseDivider
-import io.zer0.muse.ui.theme.MuseIconSizes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,9 +35,13 @@ import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.tiny
 import org.koin.compose.koinInject
 
@@ -79,59 +79,64 @@ fun SubagentTaskListCard(
     // 空列表时不渲染(避免无意义的空卡片噪声)
     if (activeThreads.isEmpty() && pendingTasks.isEmpty()) return
 
-    var expanded by remember { mutableStateOf(false) }
-    var selectedThread by remember { mutableStateOf<Pair<String, String>?>(null) }
-    // 任务总数:线程数与待处理任务数的较大值(两者通常一致,取较大值兜底解耦场景)
-    val totalCount = maxOf(activeThreads.size, pendingTasks.size)
+    val session = pendingTasks.firstOrNull()?.parentSessionId ?: activeThreads.firstOrNull()?.parentSessionId
+    var expanded by remember(session) { mutableStateOf(false) }
+    var selectedThread by remember(session) { mutableStateOf<Pair<String, String>?>(null) }
+    val totalCount = io.zer0.muse.ui.chat.SubagentActivity(activeThreads, pendingTasks).count
 
     ExecutionCardSurface(modifier = modifier.padding(vertical = 4.dp)) {
-            SubagentCardHeader(
-                activeThreads = activeThreads,
-                pendingTasks = pendingTasks,
-                totalCount = totalCount,
-                expanded = expanded,
-                onToggle = { expanded = !expanded },
-            )
+        SubagentCardHeader(
+            activeThreads = activeThreads,
+            pendingTasks = pendingTasks,
+            totalCount = totalCount,
+            expanded = expanded,
+            onToggle = { expanded = !expanded },
+        )
 
-            AnimatedVisibility(
-                visible = expanded,
-                enter = MuseMotion.expandFadeEnter(),
-                exit = MuseMotion.expandFadeExit(),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
-                    MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        AnimatedVisibility(
+            visible = expanded,
+            enter = MuseMotion.expandFadeEnter(),
+            exit = MuseMotion.expandFadeExit(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
-                    // 渲染待处理任务(PENDING) —— 这些是尚未完成的延迟任务,显示进度 + 取消按钮
-                    pendingTasks.forEach { task ->
-                        SubagentTaskRow(
-                            label = task.label,
-                            summary = task.taskSummary,
-                            status = task.status,
-                            taskId = task.taskId,
-                            assistantId = activeThreads.firstOrNull { it.threadId == task.threadId }?.assistantId,
-                            onCancel = onCancel,
-                            onClick = task.threadId?.let { threadId ->
-                                { selectedThread = threadId to (activeThreads.firstOrNull { it.threadId == threadId }?.assistantId ?: "") }
-                            },
-                        )
-                    }
-
-                    // 渲染活跃线程中没有对应 PENDING 任务的(理论上少见,兜底展示)
-                    // 通过 taskId 匹配过滤掉已展示的线程
-                    OrphanThreadRows(
-                        activeThreads = activeThreads,
-                        pendingTasks = pendingTasks,
-                        onSelect = { thread -> selectedThread = thread.threadId to thread.assistantId },
-                        onCloseThread = onCloseThread,
+                // 渲染待处理任务(PENDING) —— 这些是尚未完成的延迟任务,显示进度 + 取消按钮
+                pendingTasks.forEach { task ->
+                    SubagentTaskRow(
+                        label = task.label,
+                        summary = task.taskSummary,
+                        status = task.status,
+                        taskId = task.taskId,
+                        assistantId = activeThreads.firstOrNull { it.threadId == task.threadId }?.assistantId,
+                        onCancel = onCancel,
+                        onClick = task.threadId?.let { threadId ->
+                            { selectedThread = threadId to (activeThreads.firstOrNull { it.threadId == threadId }?.assistantId ?: "") }
+                        },
                     )
-                    // 注:此前的 "pendingTasks 与 activeThreads 均为空" 空态分支已被移除 —
-                    // 函数开头两列表均为空时直接 return,该分支恒不可达(死代码)。
                 }
+
+                // 渲染活跃线程中没有对应 PENDING 任务的(理论上少见,兜底展示)
+                OrphanThreadRows(
+                    activeThreads = activeThreads,
+                    pendingTasks = pendingTasks,
+                    onSelect = { thread -> selectedThread = thread.threadId to thread.assistantId },
+                    onCloseThread = onCloseThread,
+                )
+                // 注:此前的 "pendingTasks 与 activeThreads 均为空" 空态分支已被移除 —
+                // 函数开头两列表均为空时直接 return,该分支恒不可达(死代码)。
             }
+        }
     }
 
-    selectedThread?.let { (threadId, assistantId) ->
+    selectedThread?.takeIf { (threadId, _) ->
+        !session.isNullOrBlank() && (
+            pendingTasks.any { it.threadId == threadId && it.parentSessionId == session } ||
+                activeThreads.any { it.threadId == threadId && it.parentSessionId == session }
+            )
+    }?.let { (threadId, assistantId) ->
         SubagentTaskDetailSheet(
+            parentSessionId = session.orEmpty(),
             threadId = threadId,
             assistantId = assistantId,
             onDismiss = { selectedThread = null },
@@ -140,20 +145,26 @@ fun SubagentTaskListCard(
 }
 
 @Composable
-internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDismiss: () -> Unit) {
+internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, parentSessionId: String, onDismiss: () -> Unit) {
+    val threads: SubagentThreadStore = koinInject()
     val sessionStore: SubagentSessionStore = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
     val assistant = assistants.firstOrNull { it.id == assistantId }
-    var messages by remember(threadId) { mutableStateOf<List<io.zer0.ai.core.UIMessage>>(emptyList()) }
-    var loading by remember(threadId) { mutableStateOf(true) }
+    var history by remember(parentSessionId, threadId) { mutableStateOf<SubagentSessionStore.History?>(null) }
+    val messages = history?.messages.orEmpty()
+    val loading = history == null
 
-    LaunchedEffect(threadId) {
-        loading = true
-        messages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { sessionStore.load(threadId, maxContextTokens = 200_000) }.getOrDefault(emptyList())
-        }
-        loading = false
+    LaunchedEffect(parentSessionId, threadId) {
+        history = io.zer0.common.resultOf {
+            val entry = threads.getThread(threadId)
+            check(
+                parentSessionId.isNotBlank() && entry != null && entry.parentSessionId == parentSessionId &&
+                    (assistantId.isBlank() || entry.assistantId == assistantId),
+            )
+            sessionStore.loadHistory(threadId, maxContextTokens = 200_000)
+        }.onError { _, cause -> io.zer0.common.Logger.w("SubagentHistory", "无法读取子会话", cause) }
+            .getOrNull() ?: SubagentSessionStore.History(emptyList(), true)
     }
 
     io.zer0.muse.ui.common.form.MuseBottomSheet(
@@ -197,6 +208,9 @@ internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDi
                 }
             }
             MuseDivider(startIndent = 0.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            if (history?.incomplete == true) {
+                Text(stringResource(R.string.bot_thread_history_incomplete), color = MaterialTheme.colorScheme.error)
+            }
             when {
                 loading -> {
                     Row(
@@ -209,7 +223,7 @@ internal fun SubagentTaskDetailSheet(threadId: String, assistantId: String, onDi
                         Text(stringResource(R.string.subagent_task_detail_loading), style = MaterialTheme.typography.bodyMedium)
                     }
                 }
-                messages.isEmpty() -> {
+                messages.isEmpty() && history?.incomplete != true -> {
                     Text(
                         stringResource(R.string.subagent_task_detail_empty),
                         style = MaterialTheme.typography.bodyMedium,

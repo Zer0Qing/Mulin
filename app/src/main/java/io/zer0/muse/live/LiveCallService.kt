@@ -41,7 +41,9 @@ internal class LiveCallService : Service() {
         val action = intent?.action
         when (action) {
             START -> if (call != null && call.background.value == LiveBackground.STARTING) {
-                if (LiveCalls.visible && notificationsAllowed(this)) promote(call) else {
+                if (LiveCalls.visible && notificationsAllowed(this)) {
+                    promote(call)
+                } else {
                     call.backgroundDenied()
                     stopSelf(startId)
                 }
@@ -89,7 +91,10 @@ internal class LiveCallService : Service() {
             .setData(android.net.Uri.fromParts("mulin-live", call.id, null))
         val content = PendingIntent.getActivity(this, 0, open, PENDING_FLAGS)
         fun action(name: String, request: Int) = PendingIntent.getService(
-            this, request, serviceIntent(this, call.id, name), PENDING_FLAGS,
+            this,
+            request,
+            serviceIntent(this, call.id, name),
+            PENDING_FLAGS,
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
@@ -102,10 +107,12 @@ internal class LiveCallService : Service() {
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setStyle(NotificationCompat.CallStyle.forOngoingCall(
-                Person.Builder().setName(text.getString(R.string.live_call_notification_title)).build(),
-                action(END, 2),
-            ))
+            .setStyle(
+                NotificationCompat.CallStyle.forOngoingCall(
+                    Person.Builder().setName(text.getString(R.string.live_call_notification_title)).build(),
+                    action(END, 2),
+                ),
+            )
             .addAction(
                 0,
                 text.getString(if (muted) R.string.live_unmute else R.string.live_mute),
@@ -147,7 +154,9 @@ internal class LiveCallService : Service() {
         fun notificationsAllowed(context: Context): Boolean {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) return false
+            ) {
+                return false
+            }
             val manager = context.getSystemService(NotificationManager::class.java) ?: return false
             return NotificationManagerCompat.from(context).areNotificationsEnabled() &&
                 manager.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
@@ -156,9 +165,15 @@ internal class LiveCallService : Service() {
         fun start(context: Context, call: String): Boolean = try {
             val manager = checkNotNull(context.getSystemService(NotificationManager::class.java))
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, localized(context).getString(R.string.live_call_notification_title), NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(
+                    CHANNEL,
+                    localized(context).getString(R.string.live_call_notification_title),
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
             )
-            if (!notificationsAllowed(context)) false else {
+            if (!notificationsAllowed(context)) {
+                false
+            } else {
                 ContextCompat.startForegroundService(context, serviceIntent(context, call, START)) != null
             }
         } catch (error: RuntimeException) {

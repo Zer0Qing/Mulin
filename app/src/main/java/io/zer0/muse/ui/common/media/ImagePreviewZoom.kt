@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import io.zer0.muse.R
 import io.zer0.muse.ui.chat.SmartImage
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseMotion
@@ -72,12 +72,7 @@ private fun Offset.clampPan(limits: Offset) = Offset(
 private fun Offset.zoomAround(anchor: Offset, scaleChange: Float) = anchor + (this - anchor) * scaleChange
 
 @Composable
-internal fun ZoomableImage(
-    model: String,
-    contentDescription: String,
-    onSingleTap: () -> Unit,
-    onPreviewError: () -> Unit,
-) {
+internal fun ZoomableImage(model: String, contentDescription: String, onSingleTap: () -> Unit, onPreviewError: () -> Unit) {
     var attempt by remember(model) { mutableIntStateOf(0) }
     var intrinsic by remember(model, attempt) { mutableStateOf<IntSize?>(null) }
     var failed by remember(model, attempt) { mutableStateOf(false) }

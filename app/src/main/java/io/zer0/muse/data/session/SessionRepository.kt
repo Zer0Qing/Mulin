@@ -1,10 +1,6 @@
 package io.zer0.muse.data.session
 
-import io.zer0.muse.data.chat.delegationReceiptAnchor
-import io.zer0.muse.tools.DelegationOrigin
-
 import android.content.Context
-import kotlinx.coroutines.ensureActive
 import androidx.room.withTransaction
 import io.zer0.ai.core.CallReceipt
 import io.zer0.ai.core.MessageRole
@@ -15,16 +11,18 @@ import io.zer0.common.ErrorMessage
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
-import io.zer0.muse.data.agentdm.recordLocalUserDelivery
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AssistantReaction
 import io.zer0.muse.data.agentbot.BotAnnotationService
+import io.zer0.muse.data.agentdm.recordLocalUserDelivery
+import io.zer0.muse.data.assistant.ProactiveDeliveryChannel
 import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.chat.ChatMessageAddress
 import io.zer0.muse.data.chat.ConversationTree
-import io.zer0.muse.data.chat.planChatMessageDeletion
-import io.zer0.muse.data.chat.pendingChatMessageAddresses
+import io.zer0.muse.data.chat.delegationReceiptAnchor
 import io.zer0.muse.data.chat.orderConversationMessages
+import io.zer0.muse.data.chat.pendingChatMessageAddresses
+import io.zer0.muse.data.chat.planChatMessageDeletion
 import io.zer0.muse.data.chat.rewrite.ConversationEventDraft
 import io.zer0.muse.data.chat.rewrite.ConversationEventType
 import io.zer0.muse.data.chat.rewrite.ConversationProjector
@@ -32,8 +30,10 @@ import io.zer0.muse.data.chat.rewrite.ConversationRebuildFlagStore
 import io.zer0.muse.data.chat.rewrite.MessageCommitRequest
 import io.zer0.muse.data.chat.rewrite.MessageCommitResult
 import io.zer0.muse.data.schedule.PendingMessage
+import io.zer0.muse.data.schedule.PendingMessageManager
 import io.zer0.muse.data.schedule.ScheduledMessageDelivery
 import io.zer0.muse.session.TurnPhase
+import io.zer0.muse.tools.DelegationOrigin
 import io.zer0.muse.tools.SessionPermissionStore
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.transformer.MoodSkinParser
@@ -42,6 +42,7 @@ import io.zer0.muse.widget.MuseWidgetRefresher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -111,11 +113,13 @@ class SessionRepository(
      * 提交后立即执行，确保"历史已改"与"摘要不可用"在同一次调用里先后落地。
      */
     private val contextCheckpointInvalidator: io.zer0.muse.data.memory.ContextCheckpointInvalidator? = null,
+    private val pendingMessages: PendingMessageManager? = null,
 ) {
 
     private val json = AppJson
     private val messageFtsDao: MessageFtsDao get() = database.messageFtsDao()
     private val regeneratedReplyRecoveryLock = Mutex()
+
     @Volatile private var regeneratedReplyRecoveryFinished = false
     private val urlListSerializer = ListSerializer(String.serializer())
 
@@ -233,16 +237,14 @@ class SessionRepository(
 
     internal fun observePromptInjectionMode(sessionId: String): Flow<String?> = sessionDao.observePromptInjectionMode(sessionId)
 
-    internal suspend fun getPromptInjectionMode(sessionId: String): String =
-        sessionDao.getPromptInjectionMode(sessionId) ?: "default"
+    internal suspend fun getPromptInjectionMode(sessionId: String): String = sessionDao.getPromptInjectionMode(sessionId) ?: "default"
 
-    internal suspend fun setPromptInjectionMode(sessionId: String, mode: String, generation: Long): Boolean =
-        database.withTransaction {
-            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
-            val changed = sessionDao.setPromptInjectionMode(sessionId, mode) > 0
-            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-            changed
-        }
+    internal suspend fun setPromptInjectionMode(sessionId: String, mode: String, generation: Long): Boolean = database.withTransaction {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
+        val changed = sessionDao.setPromptInjectionMode(sessionId, mode) > 0
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        changed
+    }
 
     /**
      * v2.5.3 (P3-2): 写入会话级配置快照。仅在首次生成时拍摄一次（已有快照则不覆盖）。
@@ -322,11 +324,10 @@ class SessionRepository(
     internal suspend fun getTaskConversation(id: String): SessionEntity? =
         getSearchConversation(id)?.takeIf { !it.archived && !it.isAgentSession }
 
-    internal suspend fun getSearchConversation(id: String, messageId: String? = null): SessionEntity? =
-        sessionDao.getById(id)?.takeIf {
-            it.deletedAt == null && !it.isMiniPhone && !it.externalA2aSession && it.folderId != CARD_FAVORITE_SESSION_MARKER &&
-                (messageId == null || messageDao.existsInSession(id, messageId))
-        }
+    internal suspend fun getSearchConversation(id: String, messageId: String? = null): SessionEntity? = sessionDao.getById(id)?.takeIf {
+        it.deletedAt == null && !it.isMiniPhone && !it.externalA2aSession && it.folderId != CARD_FAVORITE_SESSION_MARKER &&
+            (messageId == null || messageDao.existsInSession(id, messageId))
+    }
 
     private fun SessionEntity.isLocalArchivedConversation(): Boolean =
         archived && deletedAt == null && !isMiniPhone && !externalA2aSession && folderId != CARD_FAVORITE_SESSION_MARKER
@@ -334,6 +335,7 @@ class SessionRepository(
     /** v0.45: 切换会话归档状态。 */
     suspend fun setArchived(sessionId: String, archived: Boolean) {
         sessionDao.setArchived(sessionId, archived)
+        MuseWidgetRefresher.refreshChatWidget(context)
     }
 
     /** B7-03: 更新会话已读位置。 */
@@ -365,22 +367,23 @@ class SessionRepository(
      * 否则应用重启时恢复任务可能再次向已删除会话写入消息。
      */
     suspend fun softDeleteSession(id: String) {
-        if (isCardFavoriteContainer(id)) {
-            Logger.w(TAG, "拒绝软删卡片收藏容器: 会连带清空收藏夹 [sessionId=$id]")
-            return
-        }
+        val generation = ProcessWriteGate.generation
         val now = System.currentTimeMillis()
         val changed = withContext(Dispatchers.IO) {
             database.withTransaction {
+                if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation || isCardFavoriteContainer(id)) {
+                    return@withTransaction false
+                }
                 if (sessionDao.softDelete(id, now) == 0) return@withTransaction false
                 refreshFolderSessionCount(sessionDao.getById(id)?.folderId)
                 database.messageOutboxDao().deleteBySession(id)
                 database.generationCheckpointDao().deleteBySession(id)
+                check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation)
                 // 搜索按 deletedAt 过滤，会话与索引保留至永久删除以支持恢复。
                 true
             }
         }
-        if (!changed) return
+        if (!changed || ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return
         MuseWidgetRefresher.refreshChatWidget(context)
         // 记忆侧同样清 —— 用户预期是“删了就没了”:即使 7 天内从“最近删除”里恢复会话,
         // 摘要与事实也不会回来(恢复只还原消息,不重建记忆)。
@@ -422,16 +425,25 @@ class SessionRepository(
     }
 
     /** v2.0: 观察 7 天内软删除的会话。 */
-    fun observeDeletedSessions(): Flow<List<SessionEntity>> {
-        return sessionDao.observeDeleted(trashRetentionCutoff()).map { sessions ->
-            sessions.filterNot { it.folderId == CARD_FAVORITE_SESSION_MARKER }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeDeletedSessions(): Flow<List<SessionEntity>> =
+        sessionDao.observeDeleted(trashRetentionCutoff()).transformLatest { sessions ->
+            // 即使数据库没有发生写入，跨过保留期时也要撤下不可恢复的条目。
+            var visible = sessions.filterNot { it.folderId == CARD_FAVORITE_SESSION_MARKER }
+            while (true) {
+                val cutoff = trashRetentionCutoff()
+                visible = visible.filter { row -> row.deletedAt?.let { it >= cutoff } == true }
+                emit(visible)
+                val oldest = visible.mapNotNull { it.deletedAt }.minOrNull() ?: break
+                kotlinx.coroutines.delay((oldest - cutoff + 1).coerceIn(1L, TRASH_RETENTION_MS))
+            }
         }
-    }
 
     /** v2.0: 永久过期清理(7 天前的软删除会话)。 */
-    suspend fun purgeOldDeletedSessions() {
+    suspend fun purgeOldDeletedSessions() = purgeOldDeletedSessions(trashRetentionCutoff())
+
+    internal suspend fun purgeOldDeletedSessions(cutoff: Long) {
         withContext(Dispatchers.IO) {
-            val cutoff = trashRetentionCutoff()
             val generation = ProcessWriteGate.generation
             for (id in sessionDao.listIdsDeletedBefore(cutoff)) {
                 if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) break
@@ -442,33 +454,75 @@ class SessionRepository(
         }
     }
 
-    private fun trashRetentionCutoff(): Long = System.currentTimeMillis() - TRASH_RETENTION_MS
+    internal fun trashRetentionCutoff(): Long = System.currentTimeMillis() - TRASH_RETENTION_MS
 
-    /**
-     * v2.0: 清空全部会话(硬删除,替代原 deleteAll 用于数据管理页)。
-     *
-     * **返回被删掉的会话 id 列表**：调用方还得拿这些 id 去清会话级残留
-     * （对话树快照、附件索引、待办、工具装载——见 `SessionArtifactCleanup`）。
-     * 以前这里返回 Unit，那些残留在批量路径上就没人能清了：仓库层不该认识 UI 单例，
-     * 但"哪些会话没了"这件事只有这里知道。
-     */
-    suspend fun hardDeleteAllSessions(): List<String> = withContext(Dispatchers.IO) {
-        val (allSessionIds, messageIds) = database.withTransaction {
-            val sessionIds = sessionDao.listAllIds()
-            val deletedMessageIds = messageDao.getAllMessageIds()
-            syncFtsClear()
-            sessionDao.deleteAll()
-            sessionIds to deletedMessageIds
+    internal data class DeletionReport(val sessionIds: List<String>, val failures: Int)
+
+    private val deletionLock = Mutex()
+    private var cleanupGeneration = -1L
+    private val unfinishedCleanup = mutableMapOf<String, List<String>>()
+
+    suspend fun hardDeleteAllSessions(): List<String> = clearConversations { 0 }.sessionIds
+
+    // 仅在同一恢复代次内重试，避免清除同 ID 的恢复数据。
+    internal suspend fun clearConversations(purgeArtifacts: suspend (List<String>) -> Int): DeletionReport =
+        withContext(Dispatchers.IO + NonCancellable) {
+            val generation = ProcessWriteGate.generation
+            deletionLock.withLock {
+                fun current() = !ProcessWriteGate.restoring && generation == ProcessWriteGate.generation
+                val deleted = database.withTransaction {
+                    check(current())
+                    val cleanup = io.zer0.muse.data.agentbot.AgentBotDataCleanup(database)
+                    val folders = mutableSetOf<String>()
+                    val ids = sessionDao.conversationIdsForDeletion()
+                    val messages = ids.associateWith { id ->
+                        sessionDao.getById(id)?.folderId?.let(folders::add)
+                        val messageIds = messageDao.getMessageIdsBySessionId(id)
+                        syncFtsDeleteBySession(id)
+                        cleanup.deleteSessionRowsInCurrentTransaction(id)
+                        check(sessionDao.deleteSessionRow(id) == 1)
+                        messageIds
+                    }
+                    folders.forEach { refreshFolderSessionCount(it) }
+                    check(current())
+                    messages
+                }
+                if (generation != cleanupGeneration) unfinishedCleanup.clear()
+                cleanupGeneration = generation
+                unfinishedCleanup.putAll(deleted)
+                val ids = unfinishedCleanup.keys.toList()
+                var failures = 0
+                suspend fun step(block: suspend () -> Unit) {
+                    if (!current()) {
+                        failures++
+                        return
+                    }
+                    resultOf { block() }.onError { _, cause ->
+                        failures++
+                        Logger.w(TAG, "Conversation cleanup incomplete", cause)
+                    }
+                }
+                if (ids.isNotEmpty()) {
+                    step { MuseWidgetRefresher.refreshChatWidget(context) }
+                    val targets = ids.toSet()
+                    step { pendingMessages?.cancelForSessions(targets, generation) }
+                    step { visionCache?.clearSessions(targets) }
+                    step { sessionPermissionStore?.clearModes(targets) }
+                    step { failures += cleanSessionMemory(ids) }
+                    ids.forEach { id ->
+                        step {
+                            unfinishedCleanup.getValue(id).forEach { messageId ->
+                                if (!messageImageStore.deleteMessageFiles(messageId)) failures++
+                            }
+                        }
+                    }
+                    step { failures += purgeArtifacts(ids) }
+                }
+                step { auditLogger?.log(category = "user_action", action = "delete_all_sessions") }
+                if (failures == 0) unfinishedCleanup.clear()
+                DeletionReport(ids, failures)
+            }
         }
-        if (allSessionIds.isNotEmpty()) MuseWidgetRefresher.refreshChatWidget(context)
-        deleteMessageImages(messageIds)
-        cleanSessionMemory(allSessionIds)
-        auditLogger?.log(
-            category = "user_action",
-            action = "delete_all_sessions",
-        )
-        allSessionIds
-    }
 
     /** 观察会话总数(统计面板用)。 */
     fun observeSessionCount(): Flow<Int> = sessionDao.observeCount()
@@ -477,10 +531,10 @@ class SessionRepository(
     fun observeMessageCount(): Flow<Int> = messageDao.observeCount()
 
     /** v2.0: 一次性获取会话总数。 */
-    suspend fun getSessionCount(): Int = sessionDao.count()
+    suspend fun getSessionCount(): Int = sessionDao.countConversations()
 
     /** v2.0: 一次性获取消息总数。 */
-    suspend fun getTotalMessageCount(): Int = messageDao.countMessages()
+    suspend fun getTotalMessageCount(): Int = sessionDao.countConversationMessages()
 
     /**
      * 2026-11-20(P2-3):尝试复用一条空会话,避免每次进对话页都多出一条「新会话」。
@@ -520,27 +574,33 @@ class SessionRepository(
         return id
     }
 
-    internal suspend fun openBriefingConversation(
-        sessionId: String,
-        assistantId: String,
-        title: String,
-        message: UIMessage,
-    ): Boolean = withDatabaseRecovery("openBriefingConversation") {
-        database.withTransaction {
-            if (ProcessWriteGate.restoring || database.assistantDao().getById(assistantId)?.enabled != true) {
-                return@withTransaction false
-            }
-            val existing = sessionDao.getById(sessionId)
-            if (existing != null) {
-                return@withTransaction existing.deletedAt == null && existing.assistantId == assistantId
-            }
-            val now = message.createdAt
-            sessionDao.insert(SessionEntity(sessionId, title, now, now, assistantId = assistantId))
-            appendMessageInternal(sessionId, message)
-            sessionDao.updateLastReadMessage(sessionId, message.id.toString(), 1)
-            true
+    internal suspend fun <T> importConversations(block: suspend () -> T): T {
+        val generation = ProcessWriteGate.generation
+        return database.withTransaction {
+            check(!ProcessWriteGate.restoring)
+            val result = block()
+            check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation)
+            result
         }
     }
+
+    internal suspend fun openBriefingConversation(sessionId: String, assistantId: String, title: String, message: UIMessage): Boolean =
+        withDatabaseRecovery("openBriefingConversation") {
+            database.withTransaction {
+                if (ProcessWriteGate.restoring || database.assistantDao().getById(assistantId)?.enabled != true) {
+                    return@withTransaction false
+                }
+                val existing = sessionDao.getById(sessionId)
+                if (existing != null) {
+                    return@withTransaction existing.deletedAt == null && existing.assistantId == assistantId
+                }
+                val now = message.createdAt
+                sessionDao.insert(SessionEntity(sessionId, title, now, now, assistantId = assistantId))
+                appendMessageInternal(sessionId, message)
+                sessionDao.updateLastReadMessage(sessionId, message.id.toString(), 1)
+                true
+            }
+        }
 
     /** v1.28: 创建 Agent Tab 专用会话(独立于任务会话,不在任务列表显示)。 */
     suspend fun createAgentSession(assistantId: String = "default"): String {
@@ -594,13 +654,18 @@ class SessionRepository(
         val messages = projectMessagesForRead(window.reversed())
         if (!sessionDao.canReadAgentChatHistory(assistantId, sessionId) || ProcessWriteGate.restoring ||
             ProcessWriteGate.generation != generation
-        ) return@withContext null
+        ) {
+            return@withContext null
+        }
         MessageHistoryPage(messages, older)
     }
 
     private suspend fun readHistoryWindow(sessionId: String, before: MessageHistoryCursor?, limit: Int): List<MessageEntity> =
-        if (before == null) messageDao.getRecentBySession(sessionId, limit)
-        else messageDao.getOlderHistoryWindow(sessionId, before.sequence, before.createdAt, before.messageId, limit)
+        if (before == null) {
+            messageDao.getRecentBySession(sessionId, limit)
+        } else {
+            messageDao.getOlderHistoryWindow(sessionId, before.sequence, before.createdAt, before.messageId, limit)
+        }
 
     internal suspend fun readChatHistoryPage(
         sessionId: String,
@@ -653,8 +718,11 @@ class SessionRepository(
             if (branch != null) {
                 val index = branch.indexOfFirst { it.id == cursor.messageId }
                 if (index < 0) return@withTransaction MessageContextPage(emptyList(), null, null)
-                return@withTransaction if (earlier) readProjectedContext(branch, (index - 24).coerceAtLeast(0), index)
-                else readProjectedContext(branch, index + 1, index + 25)
+                return@withTransaction if (earlier) {
+                    readProjectedContext(branch, (index - 24).coerceAtLeast(0), index)
+                } else {
+                    readProjectedContext(branch, index + 1, index + 25)
+                }
             }
             val window = if (earlier) readHistoryWindow(sessionId, cursor, 25) else readNewerHistoryWindow(sessionId, cursor, 25)
             val trimmed = window.take(24)
@@ -676,9 +744,7 @@ class SessionRepository(
         return tree.selectMessageVersion(id)?.displayMessages.orEmpty().mapNotNull { byId[it.id.toString()] }
     }
 
-    private suspend fun readProjectedContext(
-        projected: List<MessageEntity>, start: Int, requestedEnd: Int,
-    ): MessageContextPage {
+    private suspend fun readProjectedContext(projected: List<MessageEntity>, start: Int, requestedEnd: Int): MessageContextPage {
         val end = requestedEnd.coerceAtMost(projected.size)
         val rows = projected.subList(start, end)
         return MessageContextPage(
@@ -714,23 +780,22 @@ class SessionRepository(
     suspend fun getRecentChatByAssistant(assistantId: String): SessionEntity? = sessionDao.getRecentChatByAssistant(assistantId)
 
     /** v1.0.72: 设置会话"不参考记忆"标志。 */
-    suspend fun setSessionIgnoreMemory(sessionId: String, ignore: Boolean): Boolean =
-        withContext(Dispatchers.IO) {
-            resultOf {
-                io.zer0.memory.runtime.ConversationMemoryAuthorization.changeSession(sessionId) { sessionDao.setIgnoreMemory(sessionId, ignore) }
-            }
-                .onError { msg, t -> Logger.w(TAG, "setSessionIgnoreMemory 失败: $msg", t) }
-                .getOrNull() == 1
+    suspend fun setSessionIgnoreMemory(sessionId: String, ignore: Boolean): Boolean = withContext(Dispatchers.IO) {
+        resultOf {
+            io.zer0.memory.runtime.ConversationMemoryAuthorization.changeSession(sessionId) { sessionDao.setIgnoreMemory(sessionId, ignore) }
         }
+            .onError { msg, t -> Logger.w(TAG, "setSessionIgnoreMemory 失败: $msg", t) }
+            .getOrNull() == 1
+    }
 
     /**
-     * v1.58: 从源会话的某条消息处分叉,创建新会话并复制到该消息为止的全部历史。
+     * 从源会话的锚点复制可见分支，保留必要的关联记录。
      *
      * - 复用源会话的 assistantId / folderId
      * - 消息重新生成 id(避免主键冲突),保留原 createdAt 顺序
      * - 标题改为"分叉自 {源标题}"
      *
-     * @return 新会话 id;源会话或锚点消息不存在时返回 null。
+     * @return 新会话 id。源会话、锚点或可复制的祖先路径不可用时返回 null。
      */
     suspend fun forkSession(sourceSessionId: String, untilMessageId: String): String? {
         // H-SESS1: 跨表(sessions + messages + messages_fts)复制,用事务包裹,
@@ -739,6 +804,14 @@ class SessionRepository(
             database.withTransaction {
                 val sourceSession = sessionDao.getById(sourceSessionId) ?: return@withTransaction null
                 val anchor = messageDao.getById(sourceSessionId, untilMessageId) ?: return@withTransaction null
+                val anchorOrder = if (anchor.commitSeq > 0) anchor.commitSeq else anchor.seq
+                val prefix = messageDao.getUpToBySession(
+                    sessionId = sourceSessionId,
+                    untilOrder = anchorOrder,
+                    untilCreatedAt = anchor.createdAt,
+                    untilMessageId = anchor.id,
+                )
+                val messages = selectSessionForkMessages(prefix, anchor.id) ?: return@withTransaction null
                 val newId = Uuid.random().toString()
                 val now = System.currentTimeMillis()
                 sessionDao.insert(
@@ -758,29 +831,30 @@ class SessionRepository(
                     ),
                 )
                 sessionDao.incrementChildCount(sourceSessionId)
-                // 复制到锚点为止的全部消息(含锚点),完整重映射消息、父消息和变体组引用。
-                // 不走 UIMessage 转换，避免丢失附件、工具轮、收藏、反应和旧变体字段。
-                val anchorOrder = if (anchor.commitSeq > 0) anchor.commitSeq else anchor.seq
-                val messages =
-                    messageDao.getUpToBySession(
-                        sessionId = sourceSessionId,
-                        untilOrder = anchorOrder,
-                        untilCreatedAt = anchor.createdAt,
-                        untilMessageId = anchor.id,
-                    )
+                // Copy original rows so the projection cannot drop attachment or tool payload fields.
                 val messageIdMap = messages.associate { it.id to Uuid.random().toString() }
-                val groupIdMap = messages.mapNotNull { it.variantGroupId }.distinct().associateWith { Uuid.random().toString() }
-                val parentGroupIdMap = messages.mapNotNull { it.parentGroupId }.distinct().associateWith { Uuid.random().toString() }
+                // A parent may reference a message UUID or a variant group. Preserve aliases across both namespaces.
+                val groupIdMap = messages.mapNotNull { it.variantGroupId }.distinct().associateWith {
+                    messageIdMap[it] ?: Uuid.random().toString()
+                }
                 val remapped = messages.mapIndexed { index, msg ->
+                    val id = messageIdMap.getValue(msg.id)
                     msg.copy(
-                        id = messageIdMap.getValue(msg.id),
+                        id = id,
                         sessionId = newId,
                         seq = index.toLong() + 1,
                         commitSeq = index.toLong() + 1,
                         parentMessageId = msg.parentMessageId?.let(messageIdMap::get),
                         replyToMessageId = msg.replyToMessageId?.let(messageIdMap::get),
-                        variantGroupId = msg.variantGroupId?.let(groupIdMap::get),
-                        parentGroupId = msg.parentGroupId?.let(parentGroupIdMap::get),
+                        translationSourceId = msg.translationSourceId?.let(messageIdMap::get),
+                        variantGroupId = if (msg.variantGroupId == io.zer0.muse.data.chat.delegationReceiptGroupId(msg.id)) {
+                            io.zer0.muse.data.chat.delegationReceiptGroupId(id)
+                        } else {
+                            msg.variantGroupId?.let(groupIdMap::get)
+                        },
+                        parentGroupId = msg.parentGroupId?.let { messageIdMap[it] ?: groupIdMap[it] },
+                        variantIndex = 0,
+                        variantCount = 1,
                         // §11-11: 副本不继承收藏位（收藏是"这条我要留着"的意图，不是内容属性）。
                         deletedAt = null, favorite = false, favoriteTag = null,
                     )
@@ -795,23 +869,21 @@ class SessionRepository(
                     }
                 }
                 sessionDao.setMessageCount(newId, remapped.size)
-                val last = remapped.lastOrNull()
-                if (last != null) {
-                    sessionDao.updatePreviewOnly(
-                        id = newId,
-                        preview = previewText(last.content, last.id.toString()),
-                        now = now,
-                    )
-                    database.sessionBranchHeadDao().upsert(
-                        SessionBranchHeadEntity(
-                            sessionId = newId,
-                            headMessageId = last.id,
-                            nextCommitSeq = remapped.size.toLong() + 1,
-                            projectionVersion = 1,
-                            updatedAt = now,
-                        ),
-                    )
-                }
+                val copiedAnchor = remapped.first { it.id == messageIdMap.getValue(anchor.id) }
+                sessionDao.updatePreviewOnly(
+                    id = newId,
+                    preview = previewText(copiedAnchor.content, copiedAnchor.id),
+                    now = now,
+                )
+                database.sessionBranchHeadDao().upsert(
+                    SessionBranchHeadEntity(
+                        sessionId = newId,
+                        headMessageId = copiedAnchor.id,
+                        nextCommitSeq = remapped.size.toLong() + 1,
+                        projectionVersion = 1,
+                        updatedAt = now,
+                    ),
+                )
                 newId
             }
         }
@@ -823,8 +895,11 @@ class SessionRepository(
             if (!io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(session.lastMessagePreview)) return@sessionRow session
             val recent = messageDao.getRecentBySession(session.id, 8)
             val visible = withoutRetiredMilestoneMessages(recent)
-            if (visible.size == recent.size) session
-            else session.copy(lastMessagePreview = visible.firstOrNull()?.let { previewText(it.content, it.id) }.orEmpty())
+            if (visible.size == recent.size) {
+                session
+            } else {
+                session.copy(lastMessagePreview = visible.firstOrNull()?.let { previewText(it.content, it.id) }.orEmpty())
+            }
         }
     }
 
@@ -833,69 +908,72 @@ class SessionRepository(
         deleteSessionPermanently(id)
     }
 
-    suspend fun deleteRecentlyDeletedSession(id: String, expectedDeletedAt: Long? = null): Boolean =
+    suspend fun deleteRecentlyDeletedSession(id: String, expectedDeletedAt: Long? = null, expectedAssistantId: String? = null): Boolean =
         deleteSessionPermanently(id) { row ->
-            row.deletedAt != null && (expectedDeletedAt == null || expectedDeletedAt == row.deletedAt)
+            row.deletedAt != null &&
+                (expectedDeletedAt == null || expectedDeletedAt == row.deletedAt) &&
+                (expectedAssistantId == null || expectedAssistantId == row.assistantId)
         }
 
     private suspend fun deleteSessionPermanently(
         id: String,
         generation: Long = ProcessWriteGate.generation,
         canDelete: (SessionEntity) -> Boolean = { true },
-    ): Boolean =
-        withContext(Dispatchers.IO) {
-            val (deletedSession, messageIds) = database.withTransaction {
-                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction null
-                val session = sessionDao.getById(id) ?: return@withTransaction null
-                if (!canDelete(session)) return@withTransaction null
-                val folderId = session.folderId
-                if (folderId == CARD_FAVORITE_SESSION_MARKER) {
-                    Logger.w(TAG, "拒绝删除卡片收藏容器 [sessionId=$id]")
-                    return@withTransaction null
-                }
-                val deletedMessageIds = messageDao.getMessageIdsBySessionId(id)
-                // FTS4 按消息 ID 清理索引，必须先于消息级联删除。
-                syncFtsDeleteBySession(id)
-                io.zer0.muse.data.agentbot.AgentBotDataCleanup(database)
-                    .deleteSessionRowsInCurrentTransaction(id)
-                check(sessionDao.deleteSessionRow(id) == 1)
-                refreshFolderSessionCount(folderId)
-                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-                session to deletedMessageIds
-            } ?: return@withContext false
-            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withContext true
-            if (deletedSession.deletedAt == null && messageIds.isNotEmpty()) MuseWidgetRefresher.refreshChatWidget(context)
-            deleteMessageImages(messageIds)
-            // 记忆侧同步清理:会话行删了但摘要/事实还在,记忆页的记忆轴就还在显示它的卡片
-            cleanSessionMemory(listOf(id))
-            // v1.135-A: 清理该会话的视觉辅助缓存 sidecar,避免孤儿文件
-            // i18n 示范改造点 1:原硬编码中文 "清理视觉缓存失败: $id" 改为
-            // ErrorMessage.StorageError.IoError + sessionId 作为日志 metadata。
-            // Locale 无关,toLogString() 输出 "[ERR:storage_io_error] Local storage read/write failed"
-            resultOf { visionCache?.clearSession(id) }
-                .onError { _, t ->
-                    Logger.w(
-                        TAG,
-                        "${ErrorMessage.StorageError.IoError.toLogString()} [sessionId=$id]",
-                        t,
-                    )
-                }
-            // P3: 清理该会话的权限模式设置
-            // i18n 示范改造点 2:原硬编码中文 "清理会话权限模式失败: $id" 改为
-            // ErrorMessage.StorageError.IoError,与上条同 code 不同 metadata 区分场景。
-            resultOf { sessionPermissionStore?.clearMode(id) }
-                .onError { _, t ->
-                    Logger.w(
-                        TAG,
-                        "${ErrorMessage.StorageError.IoError.toLogString()} [sessionId=$id, scope=permission]",
-                        t,
-                    )
-                }
-            // P2-4: 审计日志 — 删除会话
-            resultOf { auditLogger?.log(category = "user_action", action = "delete_session", target = id) }
-                .onError { _, error -> Logger.w(TAG, "永久删除后写入审计记录失败", error) }
-            true
-        }
+    ): Boolean = withContext(Dispatchers.IO + NonCancellable) {
+        val (deletedSession, messageIds) = database.withTransaction {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction null
+            val session = sessionDao.getById(id) ?: return@withTransaction null
+            if (!canDelete(session)) return@withTransaction null
+            val folderId = session.folderId
+            if (folderId == CARD_FAVORITE_SESSION_MARKER) {
+                Logger.w(TAG, "拒绝删除卡片收藏容器 [sessionId=$id]")
+                return@withTransaction null
+            }
+            val deletedMessageIds = messageDao.getMessageIdsBySessionId(id)
+            // FTS4 按消息 ID 清理索引，必须先于消息级联删除。
+            syncFtsDeleteBySession(id)
+            io.zer0.muse.data.agentbot.AgentBotDataCleanup(database)
+                .deleteSessionRowsInCurrentTransaction(id)
+            check(sessionDao.deleteSessionRow(id) == 1)
+            refreshFolderSessionCount(folderId)
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            session to deletedMessageIds
+        } ?: return@withContext false
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withContext true
+        resultOf { pendingMessages?.cancelForSessions(setOf(id), generation) }
+            .onError { _, cause -> Logger.w(TAG, "Could not cancel scheduled messages after deletion", cause) }
+        if (deletedSession.deletedAt == null && messageIds.isNotEmpty()) MuseWidgetRefresher.refreshChatWidget(context)
+        deleteMessageImages(messageIds)
+        // 记忆侧同步清理:会话行删了但摘要/事实还在,记忆页的记忆轴就还在显示它的卡片
+        cleanSessionMemory(listOf(id))
+        // v1.135-A: 清理该会话的视觉辅助缓存 sidecar,避免孤儿文件
+        // i18n 示范改造点 1:原硬编码中文 "清理视觉缓存失败: $id" 改为
+        // ErrorMessage.StorageError.IoError + sessionId 作为日志 metadata。
+        // Locale 无关,toLogString() 输出 "[ERR:storage_io_error] Local storage read/write failed"
+        resultOf { visionCache?.clearSession(id) }
+            .onError { _, t ->
+                Logger.w(
+                    TAG,
+                    "${ErrorMessage.StorageError.IoError.toLogString()} [sessionId=$id]",
+                    t,
+                )
+            }
+        // P3: 清理该会话的权限模式设置
+        // i18n 示范改造点 2:原硬编码中文 "清理会话权限模式失败: $id" 改为
+        // ErrorMessage.StorageError.IoError,与上条同 code 不同 metadata 区分场景。
+        resultOf { sessionPermissionStore?.clearMode(id) }
+            .onError { _, t ->
+                Logger.w(
+                    TAG,
+                    "${ErrorMessage.StorageError.IoError.toLogString()} [sessionId=$id, scope=permission]",
+                    t,
+                )
+            }
+        // P2-4: 审计日志 — 删除会话
+        resultOf { auditLogger?.log(category = "user_action", action = "delete_session", target = id) }
+            .onError { _, error -> Logger.w(TAG, "永久删除后写入审计记录失败", error) }
+        true
+    }
 
     private suspend fun refreshFolderSessionCount(folderId: String?) {
         if (folderId != null) (folderDao ?: database.folderDao()).refreshSessionCount(folderId)
@@ -907,12 +985,13 @@ class SessionRepository(
      * 清理是收尾动作:它失败不该让已经把会话/消息删掉的删除流程抛错(那会让 UI 以为删除失败)。
      * 清理器内部已按步骤隔离失败,这里再包一层只是为了防御装配/取消以外的意外。
      */
-    private suspend fun cleanSessionMemory(sessionIds: Collection<String>) {
+    private suspend fun cleanSessionMemory(sessionIds: Collection<String>): Int {
         sessionIds.forEach { id -> io.zer0.memory.runtime.ConversationMemoryAuthorization.changeSession(id) { Unit } }
-        val cleanup = sessionMemoryCleanup ?: return
-        if (sessionIds.isEmpty()) return
-        resultOf { cleanup.cleanSessions(sessionIds) }
+        val cleanup = sessionMemoryCleanup ?: return 0
+        if (sessionIds.isEmpty()) return 0
+        return resultOf { cleanup.cleanSessions(sessionIds) }
             .onError { msg, t -> Logger.w(TAG, "清理会话记忆失败: $msg", t) }
+            .getOrNull() ?: 1
     }
 
     /** 重命名会话。 */
@@ -921,19 +1000,17 @@ class SessionRepository(
         sessionDao.updateTitle(id, title, System.currentTimeMillis())
     }
 
-    internal suspend fun renameTaskConversation(id: String, title: String): Boolean =
-        title.isNotBlank() && editTaskConversationList {
-            sessionDao.updateTaskTitle(id, title.trim(), System.currentTimeMillis()) == 1
-        }
+    internal suspend fun renameTaskConversation(id: String, title: String): Boolean = title.isNotBlank() && editTaskConversationList {
+        sessionDao.updateTaskTitle(id, title.trim(), System.currentTimeMillis()) == 1
+    }
 
     /** Phase 8.2: 切换会话绑定的 Assistant。 */
-    suspend fun setSessionAssistant(sessionId: String, assistantId: String, generation: Long): Boolean =
-        database.withTransaction {
-            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
-            val saved = sessionDao.setAssistantId(sessionId, assistantId) == 1
-            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-            saved
-        }
+    suspend fun setSessionAssistant(sessionId: String, assistantId: String, generation: Long): Boolean = database.withTransaction {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
+        val saved = sessionDao.setAssistantId(sessionId, assistantId) == 1
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        saved
+    }
 
     /** Phase 8.2: 切换会话置顶状态。 */
     suspend fun setSessionPinned(sessionId: String, pinned: Boolean): Boolean =
@@ -977,7 +1054,13 @@ class SessionRepository(
                 val updated = current.mapNotNull { message ->
                     val next = when (change) {
                         is MessageFavoriteChange.SetFavorite -> message.copy(favorite = change.value)
-                        is MessageFavoriteChange.SetTag -> if (message.favorite) message.copy(favoriteTag = change.tag) else return@mapNotNull null
+                        is MessageFavoriteChange.SetTag -> if (message.favorite) {
+                            message.copy(
+                                favoriteTag = change.tag,
+                            )
+                        } else {
+                            return@mapNotNull null
+                        }
                     }
                     if (next != message) {
                         when (change) {
@@ -1017,7 +1100,7 @@ class SessionRepository(
      * 收藏内容以独立快照消息存在这个容器里，容器一旦被删，FK 级联会清空整个收藏夹。
      * 删除入口不止归档页（会话管理工具、web 网关、最近删除都能删），所以护栏放在 repository。
      */
-    private suspend fun isCardFavoriteContainer(id: String): Boolean = sessionDao.getByFolderId(CARD_FAVORITE_SESSION_MARKER)?.id == id
+    private suspend fun isCardFavoriteContainer(id: String): Boolean = sessionDao.getById(id)?.folderId == CARD_FAVORITE_SESSION_MARKER
 
     /** 解析收藏消息所属的真实会话 ID；卡片收藏容器或已不存在的会话返回 null。 */
     suspend fun resolveSourceSessionIdForMessage(messageId: String): String? = resolveFavoriteMessageSource(messageId)?.sessionId
@@ -1034,8 +1117,10 @@ class SessionRepository(
         }
     }
 
-    suspend fun ensureCardFavoriteSession(): String = withContext(Dispatchers.IO) {
-        sessionDao.getByFolderId(CARD_FAVORITE_SESSION_MARKER)?.let { return@withContext it.id }
+    suspend fun ensureCardFavoriteSession(): String = database.withTransaction { ensureCardContainer() }
+
+    private suspend fun ensureCardContainer(): String {
+        sessionDao.getByFolderId(CARD_FAVORITE_SESSION_MARKER)?.let { return it.id }
         val id = Uuid.random().toString()
         val now = System.currentTimeMillis()
         sessionDao.insert(
@@ -1051,39 +1136,61 @@ class SessionRepository(
                 folderId = CARD_FAVORITE_SESSION_MARKER,
             ),
         )
-        id
+        return id
     }
 
-    /**
-     * v2.6.13: 把一张卡片收进收藏夹。
-     *
-     * 做法：在卡片收藏专用会话（[ensureCardFavoriteSession]）里落一条 `favorite = true` 的
-     * 助手消息，正文是包在围栏里的卡片源码。收藏页点开看到的是源码与预览摘要，
-     * 而“打开原卡”的能力由卡片本体的渲染路径提供，不需要额外存一份渲染结果。
-     *
-     * 幂等：同一张卡（同一 messageId）重复收藏不会产生第二条。
-     *
-     * @param cardId 卡片身份（消息 id）；用于判重与回显
-     * @param language 卡片语言（html/svg/…），决定围栏标记
-     * @param content 卡片源码
-     * @return true 表示本次真的新增了一条收藏；false 表示已存在
-     */
-    suspend fun favoriteCard(cardId: String, language: String, content: String): Boolean = withContext(Dispatchers.IO) {
+    /** 旧收藏按消息编号保存。只认正文一致的旧行，避免不同围栏互相覆盖或抹掉分组。 */
+    suspend fun favoriteCard(cardId: String, language: String, content: String): Boolean = database.withTransaction {
+        require(cardId.isNotBlank() && content.isNotBlank())
         val fence = language.lowercase().trim().ifBlank { "html" }
         val body = "```$fence\n$content\n```"
-        val sessionId = ensureCardFavoriteSession()
-        // 判重靠“消息 id 不变”：同一张卡（同一 messageId）重复收藏就是覆盖同一行，
-        // 不在正文里写标记 —— 收藏页展示的是正文，标记会跟着漏到用户眼前。
-        appendMessage(
+        val sessionId = ensureCardContainer()
+        val legacyId = cardFavoriteMessageId(cardId)
+        val legacy = messageDao.getById(sessionId, legacyId.toString())
+        val id = if (legacy?.content == body) legacyId else cardFavoriteMessageId("$cardId\u0000$body")
+        val previous = messageDao.getById(sessionId, id.toString())
+        if (previous != null && previous.deletedAt == null) {
+            check(previous.content == body)
+            if (!previous.favorite) messageDao.setFavorite(previous.id, true)
+            return@withTransaction !previous.favorite
+        }
+        appendMessageInternal(
             sessionId = sessionId,
-            message = UIMessage(
-                id = cardFavoriteMessageId(cardId),
-                role = MessageRole.ASSISTANT,
-                content = body,
-                favorite = true,
-            ),
+            message = UIMessage(id = id, role = MessageRole.ASSISTANT, content = body, favorite = true),
         )
         true
+    }
+
+    // 群消息与普通会话的表不同，收藏夹保存可独立阅读的公开正文副本。
+    internal suspend fun favoriteGroupText(
+        chatId: String,
+        texts: Map<String, String>,
+        generation: Long,
+        cardKey: String? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (texts.isEmpty() || texts.values.any { it.isBlank() }) return@withContext false
+        database.withTransaction {
+            if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@withTransaction false
+            for (ids in texts.keys.chunked(500)) {
+                if (database.groupChatMessageDao().countPublicMessages(chatId, ids) != ids.size) return@withTransaction false
+            }
+            val session = ensureCardFavoriteSession()
+            for ((sourceId, text) in texts) {
+                val id = cardFavoriteMessageId("group:$chatId:$sourceId:${cardKey.orEmpty()}")
+                val previous = messageDao.getByMessageId(id.toString())
+                check(previous == null || previous.sessionId == session)
+                if (previous != null && previous.deletedAt == null) {
+                    if (!previous.favorite) messageDao.setFavorite(previous.id, true)
+                    continue
+                }
+                appendMessageInternal(
+                    session,
+                    UIMessage(id = id, role = MessageRole.ASSISTANT, content = text, favorite = true),
+                )
+            }
+            check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation)
+            true
+        }
     }
 
     /** v1.104 U7: 观察所有已命名的收藏分组标签(去 NULL / 去重 / 升序)。 */
@@ -1099,64 +1206,61 @@ class SessionRepository(
     internal suspend fun deleteMessageFromSession(messageId: String, sessionId: String, generation: Long): Set<String>? =
         deleteMessageTree(messageId, sessionId, generation)
 
-    private suspend fun deleteMessageTree(
-        messageId: String,
-        sessionId: String? = null,
-        generation: Long? = null,
-    ): Set<String>? = withContext(Dispatchers.IO) {
-        val visited = mutableSetOf<String>()
-        val deleted = database.withTransaction {
-            if (generation != null && (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation)) return@withTransaction null
-            if (sessionId != null) {
-                val session = sessionDao.getById(sessionId) ?: return@withTransaction null
-                val root = messageDao.getById(sessionId, messageId) ?: return@withTransaction null
-                if (session.deletedAt != null || session.archived || root.deletedAt != null) return@withTransaction null
-            }
-            // Keep the subtree lookup and deletion in the same transaction, so new children cannot be orphaned.
-            val queue = ArrayDeque<String>()
-            queue.add(messageId)
-            while (queue.isNotEmpty()) {
-                val id = queue.removeFirst()
-                if (!visited.add(id)) continue
-                messageDao.getChildrenByParentId(id).filter { sessionId == null || it.sessionId == sessionId }
-                    .forEach { child -> queue.add(child.id) }
-            }
-            val removed = linkedMapOf<String, Pair<Long, String>>()
-            visited.forEach { id -> deleteMessageRow(id)?.let { removed[id] = it } }
-            if (generation != null) check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-            removed
-        } ?: return@withContext null
-        if (generation == null || (!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)) {
-            val deletedSessionId = deleted.values.firstOrNull()?.second
-            if (deletedSessionId != null) {
-                MuseWidgetRefresher.refreshChatWidget(context)
-                val firstAffectedSeq = deleted.values.minOf { it.first }
-                // 事务已提交：立即失效摘要；失败只记日志，删除本身不能被记忆侧拖垮。
-                resultOf {
-                    contextCheckpointInvalidator?.invalidateIfCovered(
-                        sessionId = deletedSessionId,
-                        firstAffectedSeq = firstAffectedSeq,
-                        reason = "message_deleted",
-                    )
-                }.onError { _, t -> Logger.w(TAG, "context checkpoint invalidation failed: ${t?.message ?: ""}") }
-            }
-            // v1.134 P1-2: 清理被删消息的图片文件,避免孤儿文件占用存储
-            // i18n 示范改造点 3:原硬编码英文 "deleteMessage images cleanup failed: ${...}"
-            // 改为 ErrorMessage.StorageError.IoError.toLogString(),消除裸字符串。
-            val imagesToRemove = if (sessionId == null) visited else deleted.keys
-            imagesToRemove.forEach { id ->
-                resultOf { messageImageStore.deleteByMessageId(id) }
-                    .onError { _, t ->
-                        Logger.w(
-                            TAG,
-                            "${ErrorMessage.StorageError.IoError.toLogString()} [messageId=$id, scope=images]",
-                            t,
+    private suspend fun deleteMessageTree(messageId: String, sessionId: String? = null, generation: Long? = null): Set<String>? =
+        withContext(Dispatchers.IO) {
+            val visited = mutableSetOf<String>()
+            val deleted = database.withTransaction {
+                if (generation != null && (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation)) return@withTransaction null
+                if (sessionId != null) {
+                    val session = sessionDao.getById(sessionId) ?: return@withTransaction null
+                    val root = messageDao.getById(sessionId, messageId) ?: return@withTransaction null
+                    if (session.deletedAt != null || session.archived || root.deletedAt != null) return@withTransaction null
+                }
+                // Keep the subtree lookup and deletion in the same transaction, so new children cannot be orphaned.
+                val queue = ArrayDeque<String>()
+                queue.add(messageId)
+                while (queue.isNotEmpty()) {
+                    val id = queue.removeFirst()
+                    if (!visited.add(id)) continue
+                    messageDao.getChildrenByParentId(id).filter { sessionId == null || it.sessionId == sessionId }
+                        .forEach { child -> queue.add(child.id) }
+                }
+                val removed = linkedMapOf<String, Pair<Long, String>>()
+                visited.forEach { id -> deleteMessageRow(id)?.let { removed[id] = it } }
+                if (generation != null) check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                removed
+            } ?: return@withContext null
+            if (generation == null || (!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)) {
+                val deletedSessionId = deleted.values.firstOrNull()?.second
+                if (deletedSessionId != null) {
+                    MuseWidgetRefresher.refreshChatWidget(context)
+                    val firstAffectedSeq = deleted.values.minOf { it.first }
+                    // 事务已提交：立即失效摘要；失败只记日志，删除本身不能被记忆侧拖垮。
+                    resultOf {
+                        contextCheckpointInvalidator?.invalidateIfCovered(
+                            sessionId = deletedSessionId,
+                            firstAffectedSeq = firstAffectedSeq,
+                            reason = "message_deleted",
                         )
-                    }
+                    }.onError { _, t -> Logger.w(TAG, "context checkpoint invalidation failed: ${t?.message ?: ""}") }
+                }
+                // v1.134 P1-2: 清理被删消息的图片文件,避免孤儿文件占用存储
+                // i18n 示范改造点 3:原硬编码英文 "deleteMessage images cleanup failed: ${...}"
+                // 改为 ErrorMessage.StorageError.IoError.toLogString(),消除裸字符串。
+                val imagesToRemove = if (sessionId == null) visited else deleted.keys
+                imagesToRemove.forEach { id ->
+                    resultOf { messageImageStore.deleteByMessageId(id) }
+                        .onError { _, t ->
+                            Logger.w(
+                                TAG,
+                                "${ErrorMessage.StorageError.IoError.toLogString()} [messageId=$id, scope=images]",
+                                t,
+                            )
+                        }
+                }
             }
+            deleted.keys.toSet()
         }
-        deleted.keys.toSet()
-    }
 
     private data class DeletedChatMessages(val committed: List<ChatMessageAddress>, val removedIds: Set<String>)
 
@@ -1207,9 +1311,16 @@ class SessionRepository(
                     checkpoints.deleteByAssistantMessageId(id)
                     checkpoints.deleteByUserMessageId(id)
                 }
+                // Only queued drafts are editable. Do not rewrite the body of an already submitted request.
+                outboxDao.getQueued(sessionId).forEach { entry ->
+                    val source = entry.replyToMessageId ?: return@forEach
+                    if (allHistory || source in removedIds) outboxDao.upsert(entry.withoutQueuedQuote())
+                }
                 if (allHistory) checkpoints.deleteBySession(sessionId)
                 if (allHistory || deleted.isNotEmpty() || materializedUsers > 0) {
-                    val previewId = if (uncommitted.isEmpty()) plan.previewId else {
+                    val previewId = if (uncommitted.isEmpty()) {
+                        plan.previewId
+                    } else {
                         val remaining = messageDao.getChatMessageAddresses(sessionId)
                         planChatMessageDeletion(remaining, emptySet(), false, previousTree).previewId
                     }
@@ -1299,7 +1410,9 @@ class SessionRepository(
             val replacement = messageDao.getById(sessionId, replacementId) ?: return@withTransaction null
             if (previous.role != MessageRole.ASSISTANT.name || previous.deletedAt != null ||
                 replacement.role != MessageRole.ASSISTANT.name || replacement.deletedAt != null
-            ) return@withTransaction null
+            ) {
+                return@withTransaction null
+            }
             // Replacing one completed reply cannot invalidate checkpoints for newer turns.
             val deleted = deleteMessageRow(previousId, clearLaterCheckpoints = false)
             check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
@@ -1343,13 +1456,10 @@ class SessionRepository(
         projectMessagesForRead(messageDao.getRecentBySession(sessionId, limit).reversed())
     }
 
-    internal suspend fun getRecentAgentContextMessages(
-        sessionId: String,
-        boundarySequence: Long,
-        limit: Int,
-    ): List<UIMessage> = withContext(Dispatchers.IO) {
-        projectMessagesForRead(messageDao.getRecentAgentContextMessages(sessionId, boundarySequence, limit).reversed())
-    }
+    internal suspend fun getRecentAgentContextMessages(sessionId: String, boundarySequence: Long, limit: Int): List<UIMessage> =
+        withContext(Dispatchers.IO) {
+            projectMessagesForRead(messageDao.getRecentAgentContextMessages(sessionId, boundarySequence, limit).reversed())
+        }
 
     /** 新对话链路读取当前窗口消息；按请求顺序返回，并复用完整 legacy 字段投影。 */
     suspend fun getMessagesForConversationWindow(messageIds: List<String>): List<UIMessage> = withContext(Dispatchers.IO) {
@@ -1379,6 +1489,19 @@ class SessionRepository(
     internal suspend fun getBriefingSourceCandidates(from: Long, until: Long): List<MessageEntity> =
         messageDao.getBriefingSourceCandidates(from, until)
 
+    internal suspend fun getBriefingTreeMessages(sessionId: String): List<UIMessage> =
+        messageDao.getBriefingTreeRows(sessionId).mapNotNull(DailyBriefingTreeRow::toTreeMessage)
+
+    internal suspend fun getBriefingFollowUp(id: String): io.zer0.muse.data.proactive.PendingThoughtEntity? =
+        database.pendingThoughtDao().getById(id)
+
+    internal fun observeBriefingSourceChanges(): Flow<Set<String>> =
+        database.invalidationTracker.createFlow("messages", "sessions", "assistants", "pending_thought")
+
+    internal val briefingImages by lazy {
+        io.zer0.muse.data.DailyBriefingImages(java.io.File(context.filesDir, "muse_images"))
+    }
+
     internal fun historyForModel(sessionId: String, messages: List<UIMessage>): List<UIMessage> {
         val briefingId = io.zer0.muse.data.briefingSeedId(sessionId)
         return messages.filterNot { message ->
@@ -1387,8 +1510,103 @@ class SessionRepository(
         }
     }
 
-    private fun isPrivateReply(messageId: String): Boolean =
-        io.zer0.muse.devicecontext.isDeviceContextReply(context, messageId)
+    /** Validates a paged summary against the durable history of a plain, linear conversation. */
+    internal suspend fun verifyPagedCheckpointSources(
+        checkpoint: io.zer0.memory.summary.ContextCheckpointEntity,
+        sourceIds: List<String>,
+        window: List<UIMessage>,
+        requireLatestWindow: Boolean = true,
+    ): Set<String>? = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val sessionId = checkpoint.sessionId
+            val session = sessionDao.getById(sessionId) ?: return@withTransaction null
+            if (session.deletedAt != null || session.ignoreMemory || session.isAgentSession || session.isMiniPhone ||
+                session.externalA2aSession || session.assistantId != checkpoint.assistantId ||
+                checkpoint.summary.isBlank() || checkpoint.sourceStartSeq != 1L || sourceIds.isEmpty() ||
+                messageDao.hasChatVariants(sessionId)
+            ) {
+                return@withTransaction null
+            }
+
+            val addresses = messageDao.getChatMessageAddresses(sessionId)
+            val firstWindowId = window.firstOrNull()?.id?.toString()
+            val windowStart = if (requireLatestWindow) addresses.size - window.size else addresses.indexOfFirst { it.id == firstWindowId }
+            val windowEnd = windowStart + window.size
+            if (windowStart <= 0 || window.firstOrNull()?.role != MessageRole.USER ||
+                window.lastOrNull()?.role != MessageRole.USER || windowEnd > addresses.size ||
+                !isLinearCheckpointHistory(addresses.subList(0, windowEnd))
+            ) {
+                return@withTransaction null
+            }
+
+            val prefix = addresses.take(sourceIds.size)
+            val boundary = prefix.lastOrNull() ?: return@withTransaction null
+            if (prefix.map { it.id } != sourceIds || boundary.id != checkpoint.lastCoveredMessageId ||
+                boundary.seq != checkpoint.coveredSeq || boundary.role != MessageRole.ASSISTANT.name ||
+                sourceIds.size > windowStart
+            ) {
+                return@withTransaction null
+            }
+
+            val matchesWindow = window.indices.all { index ->
+                val row = addresses[windowStart + index]
+                val message = window[index]
+                row.id == message.id.toString() && row.seq == message.seq && row.commitSeq == message.commitSeq &&
+                    row.role == message.role.name && message.toolCallInfo == null && message.toolCalls.isNullOrEmpty() &&
+                    message.toolCallId == null && message.callReceipt == null
+            }
+            if (!matchesWindow) return@withTransaction null
+
+            val briefingId = io.zer0.muse.data.briefingSeedId(sessionId)
+            val earlierIds = addresses.subList(0, windowStart).map { it.id }
+            val earlierRowsCanEnterModel = earlierIds.chunked(200).all { ids ->
+                val rows = messageDao.getByIds(ids)
+                rows.size == ids.size && rows.all { row ->
+                    row.sessionId == sessionId && row.deletedAt == null && row.toolCallInfoJson == null &&
+                        row.callReceiptJson == null && (
+                            row.role != MessageRole.ASSISTANT.name ||
+                                (row.id != briefingId && !isPrivateReply(row.id) && !MessageMarkers.isMissingVisibleReply(row.content))
+                            )
+                }
+            }
+            if (earlierRowsCanEnterModel) sourceIds.toSet() else null
+        }
+    }
+
+    private fun isLinearCheckpointHistory(rows: List<ChatMessageAddress>): Boolean {
+        val hasCommitOrder = rows.firstOrNull()?.commitSeq?.let { it > 0L } == true
+        val groups = HashSet<String>()
+        return rows.indices.all { index ->
+            val row = rows[index]
+            val previous = rows.getOrNull(index - 1)
+            val expectedRole = if (index % 2 == 0) MessageRole.USER else MessageRole.ASSISTANT
+            // A gap or ambiguous parent could hide an edited or deleted turn in the summarized prefix.
+            val hasStableOrder = row.seq == index + 1L && if (hasCommitOrder) {
+                row.commitSeq > (previous?.commitSeq ?: 0L)
+            } else {
+                row.commitSeq == 0L
+            }
+            val parent = previous?.id
+            hasStableOrder && row.role == expectedRole.name && row.variantIndex == 0 &&
+                groups.add(row.variantGroupId ?: row.id) &&
+                (row.parentMessageId == null || row.parentMessageId == parent) &&
+                (row.parentGroupId == null || row.parentGroupId == parent || row.parentGroupId == previous?.variantGroupId)
+        }
+    }
+
+    internal suspend fun visibleCheckpointSources(sessionId: String, assistantId: String, requiredIds: Set<String>): Set<String> =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val session = sessionDao.getById(sessionId)
+                if (session == null || session.deletedAt != null || session.ignoreMemory || session.assistantId != assistantId) {
+                    return@withTransaction emptySet()
+                }
+                val briefingId = io.zer0.muse.data.briefingSeedId(sessionId)
+                getVisibleMessageIds(sessionId, requiredIds).filterTo(mutableSetOf()) { it != briefingId && !isPrivateReply(it) }
+            }
+        }
+
+    private fun isPrivateReply(messageId: String): Boolean = io.zer0.muse.devicecontext.isDeviceContextReply(context, messageId)
 
     /**
      * v1.53-A1: 分页加载 — 取有效序列早于 beforeSeq 的 limit 条消息(升序)。
@@ -1416,7 +1634,7 @@ class SessionRepository(
      * 用 Flow.first() 拿一次性快照,不持续观察。
      */
     suspend fun getAllMessagesForBackfill(sessionId: String): List<UIMessage> = withContext(Dispatchers.IO) {
-        messageDao.observeBySession(sessionId).first().map { it.toUIMessage() }
+        messageDao.observeBySession(sessionId).first().filter { it.deletedAt == null }.map { it.toUIMessage() }
     }
 
     /**
@@ -1430,6 +1648,22 @@ class SessionRepository(
             .filter { it.deletedAt == null }
             .map { it.toUIMessage() }
     }
+
+    internal fun observeExportableSessions(): Flow<List<SessionEntity>> = sessionDao.observeAll().map { sessions ->
+        sessions.filter { it.deletedAt == null && !it.isMiniPhone && !it.externalA2aSession && it.folderId != CARD_FAVORITE_SESSION_MARKER }
+    }
+
+    internal suspend fun readSessionForExport(id: String, createdAt: Long): Pair<SessionEntity, List<UIMessage>>? =
+        withContext(Dispatchers.IO) {
+            val generation = ProcessWriteGate.generation
+            database.withTransaction {
+                if (ProcessWriteGate.restoring) return@withTransaction null
+                val session = getSearchConversation(id)?.takeIf { it.createdAt == createdAt } ?: return@withTransaction null
+                val messages = projectMessagesForRead(messageDao.getRecentBySession(id, Int.MAX_VALUE).asReversed())
+                if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@withTransaction null
+                session to messages
+            }
+        }
 
     internal suspend fun readMessagesForExport(sessionId: String): List<UIMessage> = withContext(Dispatchers.IO) {
         database.withTransaction {
@@ -1488,6 +1722,12 @@ class SessionRepository(
         }
     }
 
+    /** Persists an imported message within the caller's transaction. */
+    internal suspend fun appendImportedMessage(sessionId: String, message: UIMessage) {
+        check(database.inTransaction())
+        appendMessageInternal(sessionId, message, strictWrites = true)
+    }
+
     internal suspend fun appendForwardedText(
         sourceSessionId: String,
         sourceMessageId: Uuid,
@@ -1510,7 +1750,9 @@ class SessionRepository(
                 val source = messageDao.getById(sourceSessionId, sourceMessageId.toString())
                 if (sourceSession == null || sourceSession.deletedAt != null || source == null || source.deletedAt != null ||
                     source.toolCallInfoJson != null || (source.role != MessageRole.USER.name && source.role != MessageRole.ASSISTANT.name)
-                ) return@withTransaction ForwardMessageResult.SourceUnavailable
+                ) {
+                    return@withTransaction ForwardMessageResult.SourceUnavailable
+                }
                 appendMessageInternal(targetSessionId, message)
                 check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
                 ForwardMessageResult.Saved
@@ -1528,7 +1770,9 @@ class SessionRepository(
             database.withTransaction {
                 if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation ||
                     receipt.startedAt <= 0L || receipt.endedAt < receipt.startedAt
-                ) return@withTransaction null
+                ) {
+                    return@withTransaction null
+                }
                 val session = sessionDao.getById(sessionId)
                 if (session?.canStoreCallReceipt(assistantId) != true) return@withTransaction null
 
@@ -1566,32 +1810,36 @@ class SessionRepository(
             }
         }
 
-    internal suspend fun appendScheduledMessage(
-        pending: PendingMessage,
-        generation: Long,
-        now: Long,
-    ): ScheduledMessageDelivery = withDatabaseRecovery("appendScheduledMessage") {
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
-                    return@withTransaction ScheduledMessageDelivery.RETRY
+    internal suspend fun appendScheduledMessage(pending: PendingMessage, generation: Long, now: Long): ScheduledMessageDelivery =
+        withDatabaseRecovery("appendScheduledMessage") {
+            withContext(Dispatchers.IO) {
+                database.withTransaction {
+                    if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+                        return@withTransaction ScheduledMessageDelivery.RETRY
+                    }
+                    val session = sessionDao.getById(pending.sessionId)
+                    if (session == null || session.deletedAt != null) {
+                        return@withTransaction ScheduledMessageDelivery.SESSION_UNAVAILABLE
+                    }
+                    if (session.archived) return@withTransaction ScheduledMessageDelivery.RETRY
+                    val messageId = pending.deliveredMessageId
+                    if (messageDao.getByMessageId(messageId.toString()) == null) {
+                        appendMessageInternal(
+                            session.id,
+                            UIMessage(id = messageId, role = MessageRole.USER, content = pending.content, createdAt = now),
+                        )
+                    }
+                    check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                    ScheduledMessageDelivery.DELIVERED
                 }
-                val session = sessionDao.getById(pending.sessionId)
-                if (session == null || session.deletedAt != null) {
-                    return@withTransaction ScheduledMessageDelivery.SESSION_UNAVAILABLE
-                }
-                if (session.archived) return@withTransaction ScheduledMessageDelivery.RETRY
-                val messageId = pending.deliveredMessageId
-                if (messageDao.getByMessageId(messageId.toString()) == null) {
-                    appendMessageInternal(
-                        session.id,
-                        UIMessage(id = messageId, role = MessageRole.USER, content = pending.content, createdAt = now),
-                    )
-                }
-                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-                ScheduledMessageDelivery.DELIVERED
             }
         }
+
+    internal suspend fun getProactiveInboxContent(assistantId: String, sessionId: String, messageId: String): String? {
+        if (!messageId.startsWith("proactive-inbox:")) return null
+        return database.agentMessageDao().observeUserInboxMessage("local-user:$messageId").first()
+            ?.takeIf { it.fromAgentId == assistantId && it.originSessionId == sessionId }
+            ?.content
     }
 
     internal suspend fun appendProactiveUserDelivery(
@@ -1600,16 +1848,47 @@ class SessionRepository(
         assistantId: String,
         assistantName: String,
         commitAdditionalRows: suspend (messageId: String) -> Unit,
-    ): String? = appendMessageWithTransaction(sessionId, message) { messageId ->
-        commitAdditionalRows(messageId)
-        database.recordLocalUserDelivery(
-            assistantId = assistantId,
-            originSessionId = sessionId,
-            messageId = messageId,
-            content = message.content,
-            createdAt = message.createdAt,
-            senderName = assistantName,
-        )
+    ): String? = appendProactiveUserDelivery(
+        sessionId, message, assistantId, assistantName, ProactiveDeliveryChannel.BOTH, commitAdditionalRows,
+    )
+
+    internal suspend fun appendProactiveUserDelivery(
+        sessionId: String,
+        message: UIMessage,
+        assistantId: String,
+        assistantName: String,
+        channel: ProactiveDeliveryChannel,
+        commitAdditionalRows: suspend (messageId: String) -> Unit,
+    ): String? {
+        val generation = ProcessWriteGate.generation
+        suspend fun commit(messageId: String) {
+            val origin = checkNotNull(sessionDao.getById(sessionId))
+            check(origin.assistantId == assistantId && origin.deletedAt == null && !origin.archived)
+            commitAdditionalRows(messageId)
+            if (channel != ProactiveDeliveryChannel.CONVERSATION) {
+                database.recordLocalUserDelivery(
+                    assistantId = assistantId,
+                    originSessionId = sessionId,
+                    messageId = messageId,
+                    content = message.content,
+                    createdAt = message.createdAt,
+                    senderName = assistantName,
+                )
+            }
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        }
+        if (channel != ProactiveDeliveryChannel.INBOX) {
+            return appendMessageWithTransaction(sessionId, message) { commit(it) }
+        }
+        return withDatabaseRecovery("appendProactiveUserDelivery") {
+            withContext(Dispatchers.IO) {
+                database.withTransaction {
+                    val messageId = "proactive-inbox:${message.id}"
+                    commit(messageId)
+                    messageId
+                }
+            }
+        }
     }
 
     /** 主动消息的结果账必须和会话消息、FTS 及计数投影一起提交。 */
@@ -1635,35 +1914,33 @@ class SessionRepository(
         }
     }
 
-    internal suspend fun appendAnchoredDelegationReceipt(
-        message: UIMessage,
-        origin: DelegationOrigin,
-        generation: Long,
-    ): Boolean = withDatabaseRecovery("appendAnchoredDelegationReceipt") {
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
-                val session = sessionDao.getById(origin.sessionId) ?: return@withTransaction false
-                if (session.deletedAt != null || (origin.assistantId != null && session.assistantId != origin.assistantId)) {
-                    return@withTransaction false
+    internal suspend fun appendAnchoredDelegationReceipt(message: UIMessage, origin: DelegationOrigin, generation: Long): Boolean =
+        withDatabaseRecovery("appendAnchoredDelegationReceipt") {
+            withContext(Dispatchers.IO) {
+                database.withTransaction {
+                    if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
+                    val session = sessionDao.getById(origin.sessionId) ?: return@withTransaction false
+                    if (session.deletedAt != null || (origin.assistantId != null && session.assistantId != origin.assistantId)) {
+                        return@withTransaction false
+                    }
+                    val anchor = messageDao.getById(origin.sessionId, origin.anchorMessageId) ?: return@withTransaction false
+                    if (anchor.deletedAt != null || message.delegationReceiptAnchor != anchor.id) return@withTransaction false
+                    val receipt = messageDao.getByMessageId(message.id.toString())
+                    if (receipt != null) {
+                        return@withTransaction receipt.sessionId == session.id && receipt.parentMessageId == anchor.id
+                    }
+                    appendMessageInternal(session.id, message, updateTimeline = false)
+                    check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                    true
                 }
-                val anchor = messageDao.getById(origin.sessionId, origin.anchorMessageId) ?: return@withTransaction false
-                if (anchor.deletedAt != null || message.delegationReceiptAnchor != anchor.id) return@withTransaction false
-                val receipt = messageDao.getByMessageId(message.id.toString())
-                if (receipt != null) {
-                    return@withTransaction receipt.sessionId == session.id && receipt.parentMessageId == anchor.id
-                }
-                appendMessageInternal(session.id, message, updateTimeline = false)
-                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-                true
             }
         }
-    }
 
     internal suspend fun commitAgentInput(
         sessionId: String,
         message: UIMessage,
         replacedMessageId: String?,
+        textDraftClaim: AgentTextDraftClaim? = null,
         appendEvent: suspend () -> Unit,
     ): Set<String>? = withDatabaseRecovery("commitAgentInput") {
         withContext(Dispatchers.IO) {
@@ -1675,6 +1952,20 @@ class SessionRepository(
                     val session = sessionDao.getById(sessionId)
                     if (session == null || session.deletedAt != null) return@withTransaction false
                     if (messageDao.getByMessageId(messageId) != null) return@withTransaction false
+                    if (textDraftClaim != null) {
+                        if (session.archived || session.assistantId != textDraftClaim.botId ||
+                            ProcessWriteGate.restoring || ProcessWriteGate.generation != textDraftClaim.generation
+                        ) {
+                            return@withTransaction false
+                        }
+                        val dao = database.messageOutboxDao()
+                        val queueId = agentTextDraftRowId(sessionId)
+                        val drafts = dao.getById(queueId).agentTextDraftItems(sessionId)
+                        val ids = textDraftClaim.items.map { it.id }.toSet()
+                        if (ids.isEmpty() || drafts.filter { it.id in ids } != textDraftClaim.items) return@withTransaction false
+                        val remaining = drafts.filterNot { it.id in ids }
+                        if (remaining.isEmpty()) dao.deleteById(queueId) else dao.upsert(agentTextDraftRow(sessionId, remaining))
+                    }
                     if (replacedMessageId != null) {
                         val original = messageDao.getById(sessionId, replacedMessageId)
                         if (original?.role != MessageRole.USER.name) return@withTransaction false
@@ -1698,6 +1989,9 @@ class SessionRepository(
                     appendMessageInternal(sessionId, message, sequenceFloor = contextBoundary)
                     check(messageDao.getById(sessionId, messageId) != null) { "Agent input was not persisted" }
                     appendEvent()
+                    if (textDraftClaim != null) {
+                        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == textDraftClaim.generation)
+                    }
                     true
                 }
             } catch (error: Exception) {
@@ -1737,7 +2031,9 @@ class SessionRepository(
         database.withTransaction {
             if (request.expectedWriteGeneration != null &&
                 (ProcessWriteGate.restoring || ProcessWriteGate.generation != request.expectedWriteGeneration)
-            ) return@withTransaction MessageCommitResult.Rejected
+            ) {
+                return@withTransaction MessageCommitResult.Rejected
+            }
             val session = sessionDao.getById(request.sessionId)
                 ?: return@withTransaction MessageCommitResult.Rejected
             if (session.deletedAt != null) return@withTransaction MessageCommitResult.Rejected
@@ -1745,9 +2041,11 @@ class SessionRepository(
                 ?: return@withTransaction MessageCommitResult.Rejected
             if (turn.sessionId != request.sessionId) return@withTransaction MessageCommitResult.Rejected
             if (turn.finishedAt != null) return@withTransaction MessageCommitResult.AlreadyCommitted
+            val missingReply = request.message.content == MessageMarkers.NO_VISIBLE_REPLY
+            val terminalPhase = if (missingReply) "FAILED" else "COMPLETED"
             val finished = database.conversationTurnDao().finishIfOpen(
                 turnId = request.turnId,
-                phase = "COMPLETED",
+                phase = terminalPhase,
                 finishedAt = System.currentTimeMillis(),
             )
             if (finished != 1) return@withTransaction MessageCommitResult.AlreadyCommitted
@@ -1804,12 +2102,15 @@ class SessionRepository(
             val event = ConversationEventDraft(
                 sessionId = request.sessionId,
                 turnId = request.turnId,
-                type = ConversationEventType.TURN_FINISHED,
+                type = if (missingReply) ConversationEventType.TURN_FAILED else ConversationEventType.TURN_FINISHED,
                 streamId = turn.streamId,
                 generationSerial = turn.generationSerial,
-                payloadJson =
-                "{\"messageId\":\"${entity.id}\",\"contentLength\":${entity.content.length}," +
-                    "\"contentHash\":\"${io.zer0.muse.data.chat.rewrite.sha256(entity.content)}\"}",
+                payloadJson = if (missingReply) {
+                    "{\"messageId\":\"${entity.id}\",\"reason\":\"missing_visible_reply\"}"
+                } else {
+                    "{\"messageId\":\"${entity.id}\",\"contentLength\":${entity.content.length}," +
+                        "\"contentHash\":\"${io.zer0.muse.data.chat.rewrite.sha256(entity.content)}\"}"
+                },
             )
             request.editedQuestionId?.let {
                 database.messageOutboxDao().deleteEditedQuestion(request.sessionId, editedQuestionOutboxId(it))
@@ -1828,7 +2129,7 @@ class SessionRepository(
             database.generationCheckpointDao().deleteByUserMessageId(request.userMessageId)
             val committedTurn = database.conversationTurnDao().getById(request.turnId)
             val committedMessage = messageDao.getById(request.sessionId, entity.id)
-            check(committedTurn?.phase == "COMPLETED" && committedMessage?.id == entity.id) {
+            check(committedTurn?.phase == terminalPhase && committedMessage?.id == entity.id) {
                 "conversation commit did not become visible in the transaction"
             }
             MessageCommitResult.Committed
@@ -1845,6 +2146,30 @@ class SessionRepository(
         }
         true
     }
+
+    internal suspend fun submitDrawing(sessionId: String, user: UIMessage, submittedDraft: String?, generation: Long) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val session = checkNotNull(sessionDao.getById(sessionId))
+                check(session.deletedAt == null && !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                appendMessageInternal(sessionId, user)
+                if (submittedDraft != null && session.inputDraft == submittedDraft) {
+                    sessionDao.updateInputDraft(sessionId, "")
+                }
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            }
+        }
+
+    internal suspend fun saveDrawingReply(sessionId: String, userId: String, reply: UIMessage, generation: Long) =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                check(messageDao.getById(sessionId, userId) != null)
+                check(sessionDao.getById(sessionId)?.let { it.deletedAt == null } == true)
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                appendMessageInternal(sessionId, reply)
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            }
+        }
 
     internal suspend fun saveTaskerTurn(
         sessionId: String,
@@ -1874,12 +2199,11 @@ class SessionRepository(
         written && hasTaskerTurn(sessionId, user.id.toString(), assistant.id.toString())
     }
 
-    internal suspend fun hasTaskerTurn(sessionId: String, userId: String, assistantId: String): Boolean =
-        database.withTransaction {
-            val session = sessionDao.getById(sessionId)
-            session != null && session.deletedAt == null &&
-                messageDao.getById(sessionId, userId) != null && messageDao.getById(sessionId, assistantId) != null
-        }
+    internal suspend fun hasTaskerTurn(sessionId: String, userId: String, assistantId: String): Boolean = database.withTransaction {
+        val session = sessionDao.getById(sessionId)
+        session != null && session.deletedAt == null &&
+            messageDao.getById(sessionId, userId) != null && messageDao.getById(sessionId, assistantId) != null
+    }
 
     /**
      * appendMessage 的非事务版本,供已在事务内的调用方(如 [forkSession])复用,
@@ -1890,6 +2214,7 @@ class SessionRepository(
         message: UIMessage,
         updateTimeline: Boolean = true,
         sequenceFloor: Long = 0L,
+        strictWrites: Boolean = false,
     ): String {
         var entity = message.toEntity(sessionId)
         // v1.0.90 (S-5): 用户消息同样分配 seq — 此前 appendMessageInternal 直接 upsert,
@@ -1931,9 +2256,8 @@ class SessionRepository(
         // Phase 10.3: 同步 FTS 索引(toNgram 预处理中文 2-gram)
         // v1.63: 加前置 deleteFts 防御,避免未来误用 appendMessage 更新已存在 id 时 FTS 重复
         // i18n 示范改造点 4:原硬编码英文 "FTS insert failed: ..." 改为 ErrorMessage。
-        // 注:此处不上抛 ErrorMessage(FTS 是派生数据,失败可被 ensureFtsIndexConsistent 自愈),
-        // 仅用 ErrorMessage 标准化日志 code,便于跨模块统计 FTS 故障率。
-        resultOf {
+        // 导入需要整批提交，派生索引失败也要传给外层事务。
+        val indexed = resultOf {
             syncFtsDelete(entity.id)
             syncFtsInsert(entity.id, entity.content)
         }.onError { _, t ->
@@ -1943,14 +2267,16 @@ class SessionRepository(
                 t,
             )
         }
+        if (strictWrites) indexed.getOrThrow()
         if (existing == null && updateTimeline) {
             updateSessionPreview(sessionId, message)
         }
         // v1.107 冗余: 仅新消息递增 messageCount；恢复/重试同一 messageId 的 upsert
         // 不能重复计数，否则 outbox 恢复会让会话计数逐次膨胀。
         if (existing == null) {
-            resultOf { sessionDao.incrementMessageCount(sessionId, 1) }
+            val counted = resultOf { sessionDao.incrementMessageCount(sessionId, 1) }
                 .onError { _, t -> Logger.w(TAG, "incrementMessageCount failed: ${t?.message ?: ""}") }
+            if (strictWrites) counted.getOrThrow()
         }
         return entity.id
     }
@@ -1977,6 +2303,15 @@ class SessionRepository(
             eventDao.insert(entity) != -1L
         }
     }
+
+    internal suspend fun getToolRecoveryTurn(sessionId: String, turnId: String): ConversationTurnEntity? =
+        database.conversationTurnDao().getById(turnId)?.takeIf { it.sessionId == sessionId }
+
+    internal suspend fun getToolRecoveryReceipts(turn: ConversationTurnEntity): List<ToolRoundEntity> =
+        database.toolRoundDao().getByTurn(turn.turnId)
+
+    internal suspend fun hasCompletedToolRecoveryReply(sessionId: String, assistantId: String, since: Long): Boolean =
+        database.conversationTurnDao().hasCompletedReplySince(sessionId, assistantId, since)
 
     /** 写入或更新新链路的持久化回合状态。 */
     suspend fun upsertConversationTurn(turn: ConversationTurnEntity) {
@@ -2038,13 +2373,15 @@ class SessionRepository(
         generation: Long,
         submittedDraft: String? = null,
         fromQueue: Boolean = false,
+        queuedIds: List<String> = if (fromQueue) listOf(entity.userMessageId) else emptyList(),
     ) {
         database.withTransaction {
             check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
             val session = sessionDao.getById(entity.sessionId)
             check(session != null && session.deletedAt == null && !session.archived)
-            if (fromQueue) {
-                check(database.messageOutboxDao().deleteQueued(entity.sessionId, listOf(entity.userMessageId)) == 1)
+            if (queuedIds.isNotEmpty()) {
+                check(queuedIds.first() == entity.userMessageId)
+                check(database.messageOutboxDao().deleteQueued(entity.sessionId, queuedIds) == queuedIds.size)
             }
             insertOutbox(entity)
             if (submittedDraft != null && session.inputDraft == submittedDraft) {
@@ -2054,19 +2391,10 @@ class SessionRepository(
         }
     }
 
-    internal suspend fun applyOutboxUserMessage(
-        outboxId: String,
-        sessionId: String,
-        message: UIMessage,
-        generation: Long,
-    ): UIMessage? = storeOutboxUserMessage(outboxId, sessionId, message, generation, finishOnStop = false)
+    internal suspend fun applyOutboxUserMessage(outboxId: String, sessionId: String, message: UIMessage, generation: Long): UIMessage? =
+        storeOutboxUserMessage(outboxId, sessionId, message, generation, finishOnStop = false)
 
-    internal suspend fun settleStoppedOutbox(
-        outboxId: String,
-        sessionId: String,
-        message: UIMessage,
-        generation: Long,
-    ) {
+    internal suspend fun settleStoppedOutbox(outboxId: String, sessionId: String, message: UIMessage, generation: Long) {
         storeOutboxUserMessage(outboxId, sessionId, message, generation, finishOnStop = true)
     }
 
@@ -2114,27 +2442,32 @@ class SessionRepository(
         database.messageOutboxDao().deleteById(id)
     }
 
-    internal suspend fun returnOutboxToQueue(
-        queued: MessageOutboxEntity,
-        outboxId: String,
-        generation: Long,
-    ): Boolean = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
-            val session = sessionDao.getById(queued.sessionId) ?: return@withTransaction false
-            if (session.deletedAt != null || messageDao.getByMessageId(queued.userMessageId) != null) return@withTransaction false
-            val dao = database.messageOutboxDao()
-            val submitted = dao.getById(outboxId) ?: return@withTransaction false
-            if (submitted.queueOrder != null || submitted.sessionId != queued.sessionId ||
-                submitted.userMessageId != queued.userMessageId
-            ) return@withTransaction false
-            check(queued.queueOrder != null)
-            dao.deleteById(outboxId)
-            dao.upsert(queued)
-            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-            true
+    internal suspend fun returnOutboxToQueue(queued: MessageOutboxEntity, outboxId: String, generation: Long): Boolean =
+        returnOutboxToQueue(listOf(queued), outboxId, generation)
+
+    internal suspend fun returnOutboxToQueue(queued: List<MessageOutboxEntity>, outboxId: String, generation: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                val first = queued.first()
+                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
+                val session = sessionDao.getById(first.sessionId) ?: return@withTransaction false
+                if (session.deletedAt != null || session.archived || messageDao.getByMessageId(first.userMessageId) != null) {
+                    return@withTransaction false
+                }
+                val dao = database.messageOutboxDao()
+                val submitted = dao.getById(outboxId) ?: return@withTransaction false
+                if (submitted.queueOrder != null || submitted.sessionId != first.sessionId ||
+                    submitted.userMessageId != first.userMessageId
+                ) {
+                    return@withTransaction false
+                }
+                check(queued.all { it.queueOrder != null && it.sessionId == first.sessionId })
+                dao.deleteById(outboxId)
+                queued.forEach { dao.upsert(it) }
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                true
+            }
         }
-    }
 
     internal suspend fun saveComposerQueueChange(
         sessionId: String,
@@ -2142,6 +2475,14 @@ class SessionRepository(
         removeIds: List<String>,
         queued: MessageOutboxEntity?,
         draft: String?,
+    ) = saveComposerQueueChange(sessionId, generation, removeIds, draft, listOfNotNull(queued))
+
+    internal suspend fun saveComposerQueueChange(
+        sessionId: String,
+        generation: Long,
+        removeIds: List<String>,
+        draft: String?,
+        queued: List<MessageOutboxEntity>,
     ) = withContext(Dispatchers.IO) {
         database.withTransaction {
             check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
@@ -2149,9 +2490,9 @@ class SessionRepository(
             check(session != null && session.deletedAt == null && !session.archived)
             val dao = database.messageOutboxDao()
             if (removeIds.isNotEmpty()) check(dao.deleteQueued(sessionId, removeIds) == removeIds.size)
-            if (queued != null) {
-                check(queued.sessionId == sessionId && queued.queueOrder != null)
-                dao.upsert(queued)
+            queued.forEach { entry ->
+                check(entry.sessionId == sessionId && entry.queueOrder != null)
+                dao.upsert(entry)
             }
             if (draft != null) sessionDao.updateInputDraft(sessionId, draft)
             check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
@@ -2159,10 +2500,31 @@ class SessionRepository(
     }
 
     internal suspend fun getComposerQueue(sessionId: String): List<MessageOutboxEntity> =
-        database.messageOutboxDao().getQueued(sessionId)
+        database.messageOutboxDao().getQueued(sessionId).filterNot { it.id.startsWith(AGENT_TEXT_DRAFT_PREFIX) }
 
-    internal suspend fun isInComposerQueue(sessionId: String, id: String): Boolean =
-        database.messageOutboxDao().getById(id)?.let { it.sessionId == sessionId && it.queueOrder != null } == true
+    internal suspend fun readAgentTextDrafts(sessionId: String): List<io.zer0.muse.ui.chat.SavedTextBubble> =
+        database.messageOutboxDao().getById(agentTextDraftRowId(sessionId)).agentTextDraftItems(sessionId)
+
+    internal suspend fun saveAgentTextDrafts(
+        sessionId: String,
+        botId: String,
+        generation: Long,
+        expected: List<io.zer0.muse.ui.chat.SavedTextBubble>,
+        next: List<io.zer0.muse.ui.chat.SavedTextBubble>,
+        editorToClear: String? = null,
+    ): Boolean = database.withTransaction {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
+        val session = sessionDao.getById(sessionId) ?: return@withTransaction false
+        if (session.deletedAt != null || session.archived || session.assistantId != botId) return@withTransaction false
+        if (editorToClear != null && session.inputDraft != editorToClear) return@withTransaction false
+        val dao = database.messageOutboxDao()
+        val queueId = agentTextDraftRowId(sessionId)
+        if (dao.getById(queueId).agentTextDraftItems(sessionId) != expected) return@withTransaction false
+        if (next.isEmpty()) dao.deleteById(queueId) else dao.upsert(agentTextDraftRow(sessionId, next))
+        if (editorToClear != null) sessionDao.updateInputDraft(sessionId, "")
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        true
+    }
 
     internal suspend fun persistQueueImages(sessionId: String, images: List<String>): List<String> =
         withContext(Dispatchers.IO) { persistComposerImages(sessionId, images) }
@@ -2201,13 +2563,15 @@ class SessionRepository(
         messageImageStore.toBase64List(imageRefs.filter(messageImageStore::isOwnedImageReference)).filter(String::isNotEmpty)
     }
 
-    internal suspend fun saveComposerDraft(
-        sessionId: String,
-        images: List<String>,
-        buildDraft: (List<String>) -> String,
-    ) = withContext(Dispatchers.IO) {
-        sessionDao.updateInputDraft(sessionId, buildDraft(persistComposerImages(sessionId, images)))
-    }
+    internal suspend fun saveComposerDraft(sessionId: String, images: List<String>, buildDraft: (List<String>) -> String) =
+        withContext(Dispatchers.IO) {
+            val draft = buildDraft(persistComposerImages(sessionId, images))
+            database.withTransaction {
+                sessionDao.updateInputDraft(sessionId, draft)
+                val saved = checkNotNull(sessionDao.getById(sessionId))
+                check(saved.deletedAt == null && saved.inputDraft == draft)
+            }
+        }
 
     private fun persistComposerImages(sessionId: String, images: List<String>): List<String> =
         messageImageStore.toPersistable("draft-" + java.util.UUID.nameUUIDFromBytes(sessionId.encodeToByteArray()), images)
@@ -2362,13 +2726,61 @@ class SessionRepository(
                         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction
                         // The user may delete the message or its entire turn after the initial scan.
                         if (checkpoints.getByAssistantMessageId(checkpoint.assistantMessageId) != checkpoint) return@withTransaction
-                        restoreInterruptedCheckpoint(checkpoint)
-                        checkpoints.deleteByAssistantMessageId(checkpoint.assistantMessageId)
+                        if (isUnansweredReplyCheckpoint(checkpoint)) {
+                            checkpoints.upsert(checkpoint.copy(isRegeneratedReply = true))
+                        } else {
+                            restoreInterruptedCheckpoint(checkpoint)
+                            checkpoints.deleteByAssistantMessageId(checkpoint.assistantMessageId)
+                        }
                         check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
                     }
                 }.onError { _, error -> Logger.w(TAG, "Could not restore an interrupted generation", error) }
             }
         }
+    }
+
+    internal suspend fun getUnansweredReplyRetry(sessionId: String, questionId: String): GenerationCheckpointEntity? =
+        withContext(Dispatchers.IO) {
+            database.withTransaction {
+                database.generationCheckpointDao().getBySession(sessionId).lastOrNull {
+                    it.userMessageId == questionId && it.hasNoReplyProgress()
+                }?.takeIf { isUnansweredReplyCheckpoint(it) }
+            }
+        }
+
+    internal suspend fun settleUnansweredReplyCheckpoint(
+        sessionId: String,
+        replyId: String,
+        startedAt: Long,
+        generation: Long,
+        keepForRetry: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction
+            val checkpoints = database.generationCheckpointDao()
+            val entry = checkpoints.getByAssistantMessageId(replyId) ?: return@withTransaction
+            if (entry.sessionId != sessionId || entry.createdAt != startedAt || entry.isRegeneratedReply ||
+                !entry.hasNoReplyProgress() || messageDao.getByMessageId(replyId) != null
+            ) {
+                return@withTransaction
+            }
+            if (keepForRetry && isUnansweredReplyCheckpoint(entry)) {
+                checkpoints.upsert(entry.copy(isRegeneratedReply = true))
+            } else {
+                checkpoints.deleteByAssistantMessageId(replyId)
+            }
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        }
+    }
+
+    private suspend fun isUnansweredReplyCheckpoint(checkpoint: GenerationCheckpointEntity): Boolean {
+        if (!checkpoint.hasNoReplyProgress() || Uuid.parseOrNull(checkpoint.assistantMessageId) == null) return false
+        val sessionId = checkpoint.sessionId
+        val session = sessionDao.getById(sessionId) ?: return false
+        if (session.deletedAt != null || messageDao.getByMessageId(checkpoint.assistantMessageId) != null) return false
+        val last = messageDao.getRecentBySession(sessionId, 1).singleOrNull() ?: return false
+        return last.id == checkpoint.userMessageId && last.role == MessageRole.USER.name &&
+            !database.toolRoundDao().hasRoundsForReply(sessionId, checkpoint.assistantMessageId)
     }
 
     private suspend fun restoreInterruptedCheckpoint(checkpoint: GenerationCheckpointEntity) {
@@ -2416,7 +2828,9 @@ class SessionRepository(
                     if (!resultOf { recoverRegeneratedReply(checkpoint, generation) }
                             .onError { _, cause -> Logger.w(TAG, "Could not recover a regenerated reply", cause) }
                             .isSuccess
-                    ) return@withLock
+                    ) {
+                        return@withLock
+                    }
                 }
                 regeneratedReplyRecoveryFinished = !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
             }
@@ -2431,17 +2845,25 @@ class SessionRepository(
             if (database.generationCheckpointDao().getByAssistantMessageId(id) != checkpoint) return@withTransaction
             val session = sessionDao.getById(sessionId)
             val row = messageDao.getById(sessionId, id)
+            if (row == null && isUnansweredReplyCheckpoint(checkpoint)) return@withTransaction
             if (session != null && session.deletedAt == null && row != null && row.deletedAt == null &&
                 row.role == MessageRole.ASSISTANT.name
             ) {
                 val hasPendingTool = checkpoint.pendingToolCallId.isNotBlank()
-                val discarded = checkpoint.content.isBlank() && !hasPendingTool && discardEmptyReplyRow(row)
+                val discarded = checkpoint.hasNoReplyProgress() && discardEmptyReplyRow(row)
+                if (discarded && row.variantIndex == 0 && isUnansweredReplyCheckpoint(checkpoint)) {
+                    database.generationCheckpointDao().upsert(checkpoint)
+                    check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                    return@withTransaction
+                }
                 if (!discarded) {
                     val latest = if (row.content.length >= checkpoint.content.length) row.content else checkpoint.content
                     val detail = if (hasPendingTool && MessageMarkers.continuationPrefix(latest) == null) {
                         listOf(latest, context.getString(R.string.agent_checkpoint_tool_unknown))
                             .filter { it.isNotBlank() }.joinToString("\n\n")
-                    } else latest
+                    } else {
+                        latest
+                    }
                     val content = if (MessageMarkers.continuationPrefix(detail) == null) MessageMarkers.markInterrupted(detail) else detail
                     val recovered = row.copy(content = content, contentLength = content.length)
                     messageDao.upsert(recovered)
@@ -2554,15 +2976,11 @@ class SessionRepository(
         }
     }
 
-    internal suspend fun saveAutoDelegationMessages(
-        sessionId: String,
-        reply: UIMessage,
-        receipt: UIMessage,
-        generation: Long,
-    ) = database.withTransaction {
-        upsertMessage(sessionId, reply, expectedWriteGeneration = generation)
-        upsertMessage(sessionId, receipt, expectedWriteGeneration = generation)
-    }
+    internal suspend fun saveAutoDelegationMessages(sessionId: String, reply: UIMessage, receipt: UIMessage, generation: Long) =
+        database.withTransaction {
+            upsertMessage(sessionId, reply, expectedWriteGeneration = generation)
+            upsertMessage(sessionId, receipt, expectedWriteGeneration = generation)
+        }
 
     /** 截断会话:删除 createdAt >= fromCreatedAt 的消息(编辑/重生成用)。同步删 FTS 索引。 */
     suspend fun truncateFrom(sessionId: String, fromCreatedAt: Long) {
@@ -2650,10 +3068,6 @@ class SessionRepository(
         if (!MessageFtsRuntime.useFts5) messageFtsDao.deleteFtsBySessionAndCreatedAt(sessionId, fromCreatedAt)
     }
 
-    private suspend fun syncFtsClear() {
-        if (!MessageFtsRuntime.useFts5) messageFtsDao.clearFts()
-    }
-
     /**
      * v2.6.8: 写入 FTS4 ngram 索引。
      *
@@ -2668,8 +3082,16 @@ class SessionRepository(
         }
     }
 
-    private suspend fun searchFtsByMode(matchQuery: String): List<MessageSearchJoin> =
-        if (MessageFtsRuntime.useFts5) messageFtsDao.searchFts5(matchQuery) else messageFtsDao.searchFts(matchQuery)
+    private suspend fun searchFtsByMode(matchQuery: String, limit: Int = 50, owner: String? = null): List<MessageSearchJoin> =
+        if (MessageFtsRuntime.useFts5) {
+            messageFtsDao.searchFts5(
+                matchQuery,
+                limit,
+                owner,
+            )
+        } else {
+            messageFtsDao.searchFts(matchQuery, limit, owner)
+        }
 
     private suspend fun searchFtsByModeInSession(matchQuery: String, sessionId: String, limit: Int): List<MessageSearchJoin> =
         if (MessageFtsRuntime.useFts5) {
@@ -2747,27 +3169,30 @@ class SessionRepository(
      * 搜索核心实现:[searchMessages] 与 [searchMessageContentFlow] 共用的唯一入口,保证
      * 两条搜索链路的命中集合、排序与片段语义一致(避免 FTS / LIKE 两份实现漂移)。
      */
-    private suspend fun searchMessagesInternal(query: String): List<SearchResult> {
+    suspend fun searchRecallMessages(owner: String, query: String, limit: Int): List<SearchResult> =
+        withContext(Dispatchers.IO) { searchMessagesInternal(query, owner, limit.coerceIn(1, 20)) }
+
+    private suspend fun searchMessagesInternal(query: String, owner: String? = null, limit: Int = 50): List<SearchResult> {
         // 注意:流式 upsertMessage(skipFts=true)周期性落盘后 FTS 可能滞后,
         // 最终落盘(skipFts=false)或下次启动 ensureFtsIndexConsistent 会补齐。
         val trimmed = query.trim()
         if (trimmed.isBlank()) return emptyList()
 
         val joins: List<MessageSearchJoin> = if (shouldUseLikeFallback(trimmed)) {
-            searchLikeAndJoin(trimmed)
+            searchLikeAndJoin(trimmed, limit, owner)
         } else {
             // H-SESS1: FTS 查询异常时回退 LIKE;用 resultOf 正确重抛 CancellationException
             // i18n 示范改造点 5:原硬编码英文 "FTS search failed, fallback to LIKE: ..."
             // 改为 ErrorMessage.StorageError.IoError + raw message 作为补充 debug 信息。
             // FTS 失败已有 LIKE 兜底,不上抛 ErrorMessage,仅标准化日志 code 便于监控告警聚合。
-            when (val r = resultOf { searchFtsByMode(ftsMatchQuery(trimmed)) }) {
+            when (val r = resultOf { searchFtsByMode(ftsMatchQuery(trimmed), limit, owner) }) {
                 is io.zer0.common.Result.Success -> r.data
                 is io.zer0.common.Result.Error -> {
                     Logger.w(
                         TAG,
                         "${ErrorMessage.StorageError.IoError.toLogString()} [scope=fts_search, fallback=LIKE, raw=${r.message}]",
                     )
-                    searchLikeAndJoin(trimmed)
+                    searchLikeAndJoin(trimmed, limit, owner)
                 }
             }
         }
@@ -2813,8 +3238,8 @@ class SessionRepository(
      * B4-01:已消除原"逐条查 session 补标题"的 N+1;本路径仅在 [shouldUseLikeFallback]
      * 命中或 FTS 查询异常时触发,且有 LIMIT 上界,正常搜索几乎不落此分支。
      */
-    private suspend fun searchLikeAndJoin(query: String): List<MessageSearchJoin> =
-        messageDao.searchMessageContentLike(buildLikePattern(query), 50)
+    private suspend fun searchLikeAndJoin(query: String, limit: Int, owner: String?): List<MessageSearchJoin> =
+        messageDao.searchMessageContentLike(buildLikePattern(query), limit, owner)
 
     private suspend fun searchLikeAndJoinInSession(sessionId: String, query: String, limit: Int): List<MessageSearchJoin> =
         messageDao.searchMessageContentLikeInSession(sessionId, buildLikePattern(query), limit)
@@ -3109,7 +3534,12 @@ class SessionRepository(
     /** MessageEntity → UIMessage。 */
     private suspend fun MessageEntity.toUIMessage(): UIMessage {
         // B6-02: 历史消息清洗 — 兼容旧数据里尚未剥离的 <moodfx> 标签
-        val parsedMoodSkin = MoodSkinParser.extract(content, moodSkin)
+        val attachmentPayload = MessageAttachmentPayload.decode(attachmentsJson)
+        val parsedMoodSkin = if (role == MessageRole.USER.name && attachmentPayload.userBubbles.isNotEmpty()) {
+            moodSkin to content
+        } else {
+            MoodSkinParser.extract(content, moodSkin)
+        }
         val storedSignature = decodeReasoningSignature(thinkingSignature)
         return UIMessage(
             // Phase 8.5 修复: 非 UUID 格式的 id 不崩溃(数据导入/旧版本兼容),回退到随机 UUID
@@ -3170,7 +3600,8 @@ class SessionRepository(
             // v2.4.6: 译文映射往返(语言名 → 译文)
             translations = parseTranslations(translationsJson),
             // v2.6.13: 附件元数据往返。旧数据的该列为 "[]"，解析为空列表，行为与改动前一致。
-            attachments = parseAttachments(attachmentsJson),
+            attachments = attachmentPayload.attachments,
+            userBubbles = attachmentPayload.userBubbles,
             callReceipt = callReceiptJson?.decodeCallReceipt(),
         )
     }
@@ -3241,7 +3672,7 @@ class SessionRepository(
         translationsJson = encodeTranslations(translations),
         // v2.6.13: 附件元数据往返。此前该列一直写默认值 "[]"，
         // 于是消息里的附件只剩正文那行「已存入工作区」文本，重启后连文件名都拼不回来。
-        attachmentsJson = encodeAttachments(attachments),
+        attachmentsJson = MessageAttachmentPayload(attachments, userBubbles).encode(),
         callReceiptJson = callReceipt?.let { json.encodeToString(CallReceipt.serializer(), it) },
     )
 
@@ -3255,13 +3686,11 @@ class SessionRepository(
     suspend fun getMessageAsUiMessage(messageId: String): UIMessage? =
         withContext(Dispatchers.IO) { messageDao.getByMessageId(messageId)?.toUIMessage() }
 
-    internal suspend fun getMessageAsUiMessage(sessionId: String, messageId: String): UIMessage? =
-        withContext(Dispatchers.IO) {
-            messageDao.getById(sessionId, messageId)?.takeIf { it.deletedAt == null }?.toUIMessage()
-        }
+    internal suspend fun getMessageAsUiMessage(sessionId: String, messageId: String): UIMessage? = withContext(Dispatchers.IO) {
+        messageDao.getById(sessionId, messageId)?.takeIf { it.deletedAt == null }?.toUIMessage()
+    }
 
-    internal fun observeAssistantReactions(sessionId: String) =
-        database.botAnnotationDao().observeActiveBySession(sessionId)
+    internal fun observeAssistantReactions(sessionId: String) = database.botAnnotationDao().observeActiveBySession(sessionId)
 
     internal suspend fun recordAssistantReaction(
         sessionId: String,
@@ -3275,11 +3704,15 @@ class SessionRepository(
         val session = sessionDao.getById(sessionId) ?: return@withTransaction false
         if (session.deletedAt != null || session.isAgentSession || session.isMiniPhone || session.externalA2aSession ||
             session.assistantId != reaction.assistantId
-        ) return@withTransaction false
+        ) {
+            return@withTransaction false
+        }
         val target = messageDao.getById(sessionId, reaction.messageId) ?: return@withTransaction false
         if (target.deletedAt != null || target.role != MessageRole.USER.name ||
             BotAnnotationService.hashOf(target.content) != reaction.contentHash
-        ) return@withTransaction false
+        ) {
+            return@withTransaction false
+        }
         database.botAnnotationDao().upsert(reaction.toAnnotation(sessionId))
         check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation && ownsGeneration())
         true
@@ -3366,7 +3799,9 @@ class SessionRepository(
                     if (session.deletedAt != null || source.deletedAt != null || source.role != role ||
                         source.content != original.content || (source.variantGroupId ?: source.id) != group ||
                         messageDao.countActiveVariants(sessionId, group, role) != edited.variantIndex
-                    ) return@withTransaction false
+                    ) {
+                        return@withTransaction false
+                    }
 
                     val maxSeq = messageDao.getMaxSeq(sessionId)
                     messageDao.upsert(edited.toEntity(sessionId).copy(seq = maxSeq + 1))
@@ -3418,7 +3853,9 @@ class SessionRepository(
                         parent.deletedAt != null || parent.role != MessageRole.USER.name ||
                         source.content != original.content || (source.variantGroupId ?: source.id) != group ||
                         messageDao.countActiveVariants(sessionId, group, role) != edited.variantIndex
-                    ) return@withTransaction null
+                    ) {
+                        return@withTransaction null
+                    }
 
                     val seq = messageDao.getMaxSeq(sessionId) + 1
                     messageDao.upsert(edited.toEntity(sessionId).copy(seq = seq))
@@ -3456,9 +3893,12 @@ class SessionRepository(
         reply: UIMessage,
         generation: Long,
         startedAt: Long = System.currentTimeMillis(),
+        reuseFailedReply: Boolean = false,
+        failedReplyStartedAt: Long? = null,
     ): Boolean {
         recoverRegeneratedRepliesBeforeChatReads()
-        if (!regeneratedReplyRecoveryFinished) return false
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return false
+        check(regeneratedReplyRecoveryFinished) { "Could not recover previous reply versions" }
         return withDatabaseRecovery("prepareRegeneratedReply") {
             withContext(Dispatchers.IO) {
                 database.withTransaction {
@@ -3470,16 +3910,46 @@ class SessionRepository(
                     if (session.deletedAt != null || parent.deletedAt != null || parent.role != MessageRole.USER.name) {
                         return@withTransaction false
                     }
-                    if (messageDao.countActiveVariants(sessionId, groupId, MessageRole.ASSISTANT.name) != reply.variantIndex) {
+                    val replyId = reply.id.toString()
+                    val checkpoints = database.generationCheckpointDao()
+                    val checkpoint = checkpoints.getByAssistantMessageId(replyId)
+                    if (checkpoint != null && (
+                            checkpoint.sessionId != sessionId || checkpoint.userMessageId != parentId ||
+                                !checkpoint.hasNoReplyProgress()
+                            )
+                    ) {
                         return@withTransaction false
                     }
-                    val seq = messageDao.getMaxSeq(sessionId) + 1
-                    messageDao.upsert(reply.toEntity(sessionId).copy(seq = seq))
+                    val existing = messageDao.getByMessageId(replyId)
+                    val count = messageDao.countActiveVariants(sessionId, groupId, MessageRole.ASSISTANT.name)
+                    if (reply.variantCount != reply.variantIndex + 1) return@withTransaction false
+                    if (reuseFailedReply && (
+                            database.toolRoundDao().hasRoundsForReply(sessionId, replyId) ||
+                                (reply.variantIndex == 0 && messageDao.getHistoryReplies(sessionId, listOf(parentId)).any { it.id != replyId })
+                            )
+                    ) {
+                        return@withTransaction false
+                    }
+                    if (existing == null) {
+                        if (count != reply.variantIndex) return@withTransaction false
+                        val seq = messageDao.getMaxSeq(sessionId) + 1
+                        messageDao.upsert(reply.toEntity(sessionId).copy(seq = seq))
+                        sessionDao.incrementMessageCount(sessionId, 1)
+                    } else {
+                        if (!reuseFailedReply || existing.sessionId != sessionId ||
+                            (checkpoint?.isRegeneratedReply == true && checkpoint.createdAt != failedReplyStartedAt) ||
+                            (existing.parentGroupId ?: existing.parentMessageId ?: checkpoint?.userMessageId) != parentId ||
+                            (existing.variantGroupId ?: existing.id) != groupId || existing.variantIndex != reply.variantIndex ||
+                            count != reply.variantCount || !canDiscardEmptyReplyRow(existing)
+                        ) {
+                            return@withTransaction false
+                        }
+                        messageDao.upsert(existing.copy(parentGroupId = parentId))
+                    }
                     messageDao.normalizeActiveVariantGroup(sessionId, groupId, MessageRole.ASSISTANT.name, reply.variantCount)
-                    sessionDao.incrementMessageCount(sessionId, 1)
-                    database.generationCheckpointDao().upsert(
+                    checkpoints.upsert(
                         GenerationCheckpointEntity(
-                            assistantMessageId = reply.id.toString(),
+                            assistantMessageId = replyId,
                             sessionId = sessionId,
                             userMessageId = parentId,
                             content = "",
@@ -3495,16 +3965,32 @@ class SessionRepository(
         }
     }
 
-    internal suspend fun discardEmptyRegeneratedReply(sessionId: String, reply: UIMessage, generation: Long): Boolean =
-        withContext(Dispatchers.IO) {
-            database.withTransaction {
-                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
-                val row = messageDao.getById(sessionId, reply.id.toString()) ?: return@withTransaction true
-                val discarded = discardEmptyReplyRow(row)
-                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-                discarded
+    internal suspend fun discardEmptyRegeneratedReply(
+        sessionId: String,
+        reply: UIMessage,
+        generation: Long,
+        keepUnansweredRetry: Boolean = false,
+        startedAt: Long? = null,
+    ): Boolean = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
+            val row = messageDao.getById(sessionId, reply.id.toString()) ?: return@withTransaction true
+            val checkpoints = database.generationCheckpointDao()
+            val checkpoint = checkpoints.getByAssistantMessageId(row.id)
+            if (startedAt != null && (checkpoint?.isRegeneratedReply != true || checkpoint.createdAt != startedAt)) {
+                return@withTransaction false
             }
+            if (checkpoint?.hasNoReplyProgress() == false) return@withTransaction false
+            val discarded = discardEmptyReplyRow(row)
+            if (discarded && keepUnansweredRetry && row.variantIndex == 0 && checkpoint != null &&
+                isUnansweredReplyCheckpoint(checkpoint)
+            ) {
+                checkpoints.upsert(checkpoint)
+            }
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            discarded
         }
+    }
 
     private suspend fun finishRegeneratedReply(sessionId: String, regeneratedReplyId: String, finalReplyId: String) {
         // 工具轮有独立消息身份。最终回复落库时，也一起处理本轮的原始占位和检查点。
@@ -3516,13 +4002,7 @@ class SessionRepository(
 
     private suspend fun discardEmptyReplyRow(row: MessageEntity): Boolean {
         val groupId = row.variantGroupId ?: return false
-        if (row.role != MessageRole.ASSISTANT.name || row.deletedAt != null || row.content.isNotBlank() ||
-            !row.reasoning.isNullOrBlank() || !row.mood.isNullOrBlank() || !row.reflection.isNullOrBlank() ||
-            row.imageUrlsJson != "[]" || row.imageBase64Json != "[]" || row.videoFileUri != null || row.voiceUri != null ||
-            row.toolCallInfoJson != null || row.artifactIdsJson != "[]" || row.attachmentsJson != "[]" ||
-            row.citationUrlsJson != "[]" || row.ragCitationsJson != "[]" || messageDao.getChildrenByParentId(row.id).isNotEmpty() ||
-            database.artifactDao().getByMessage(row.id).isNotEmpty()
-        ) return false
+        if (!canDiscardEmptyReplyRow(row)) return false
         syncFtsDelete(row.id)
         messageDao.deleteById(row.id)
         database.generationCheckpointDao().deleteByAssistantMessageId(row.id)
@@ -3531,6 +4011,17 @@ class SessionRepository(
         sessionDao.incrementMessageCount(row.sessionId, -1)
         return true
     }
+
+    private suspend fun canDiscardEmptyReplyRow(row: MessageEntity): Boolean = !(
+        row.role != MessageRole.ASSISTANT.name || row.deletedAt != null || row.content.isNotBlank() ||
+            !row.reasoning.isNullOrBlank() || !row.mood.isNullOrBlank() || !row.reflection.isNullOrBlank() ||
+            !row.thinkingSignature.isNullOrBlank() || !row.thinkingEncryptedContent.isNullOrBlank() || !row.moodSkin.isNullOrBlank() ||
+            row.favorite || row.reaction != null || row.callReceiptJson != null || row.translationsJson != "{}" ||
+            row.imageUrlsJson != "[]" || row.imageBase64Json != "[]" || row.videoFileUri != null || row.voiceUri != null ||
+            row.toolCallInfoJson != null || row.artifactIdsJson != "[]" || row.attachmentsJson != "[]" ||
+            row.citationUrlsJson != "[]" || row.ragCitationsJson != "[]" || messageDao.getChildrenByParentId(row.id).isNotEmpty() ||
+            database.artifactDao().getByMessage(row.id).isNotEmpty()
+        )
 
     /** v1.0.30: 直接 upsert MessageEntity（变体字段更新用）。 */
     suspend fun upsertMessageEntity(entity: MessageEntity) {
@@ -3578,23 +4069,6 @@ class SessionRepository(
     }
 
     /** v2.6.13: 消息附件元数据序列化。空列表存 "[]"。 */
-    private val attachmentListSerializer: kotlinx.serialization.KSerializer<List<io.zer0.ai.core.AttachmentRef>> =
-        kotlinx.serialization.builtins.ListSerializer(io.zer0.ai.core.AttachmentRef.serializer())
-
-    private fun encodeAttachments(items: List<io.zer0.ai.core.AttachmentRef>): String =
-        if (items.isEmpty()) "[]" else runCatching { json.encodeToString(attachmentListSerializer, items) }.getOrDefault("[]")
-
-    private fun parseAttachments(s: String): List<io.zer0.ai.core.AttachmentRef> = if (s.isBlank() || s == "[]") {
-        emptyList()
-    } else {
-        runCatching {
-            json.decodeFromString(
-                attachmentListSerializer,
-                s,
-            )
-        }.getOrDefault(emptyList())
-    }
-
     /** v2.4.6: 译文映射序列化(语言名 → 译文)。空映射存 "{}"。 */
     private val translationMapSerializer: kotlinx.serialization.KSerializer<Map<String, String>> =
         kotlinx.serialization.builtins.MapSerializer(

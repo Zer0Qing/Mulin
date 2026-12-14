@@ -3,9 +3,9 @@ package io.zer0.muse.ui.settings
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
@@ -80,10 +80,10 @@ class BrowserSettingsPageTest {
         }
         composeTestRule.onNodeWithText(text(R.string.settings_browser_engine_duckduckgo)).performClick()
         composeTestRule.onNodeWithText(text(R.string.settings_browser_accept_cookies)).assertExists()
-        composeTestRule.onNodeWithText(text(R.string.settings_browser_clear)).performClick()
-        composeTestRule.onNodeWithText(text(R.string.settings_browser_clear_confirm)).assertExists()
+        composeTestRule.onNodeWithText(text(R.string.ux89_web_clear_browser_data)).performClick()
+        composeTestRule.onNodeWithText(text(R.string.ux89_web_clear_browser_confirm)).assertExists()
         composeTestRule.onNodeWithText(text(R.string.common_cancel)).performClick()
-        composeTestRule.onNodeWithText(text(R.string.settings_browser_clear_confirm)).assertDoesNotExist()
+        composeTestRule.onNodeWithText(text(R.string.ux89_web_clear_browser_confirm)).assertDoesNotExist()
     }
 
     @Test

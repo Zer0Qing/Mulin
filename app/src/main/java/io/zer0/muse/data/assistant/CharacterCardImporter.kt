@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Base64
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
@@ -40,6 +41,7 @@ data class CharacterCardPreview(
 object CharacterCardImporter {
 
     private const val TAG = "CharacterCardImporter"
+    internal class EmptyCard : IllegalArgumentException("No character fields")
 
     // 限制单文件 20MB,防止恶意大文件导致 OOM (角色卡通常 < 5MB)
     private const val MAX_FILE_BYTES = 20L * 1024 * 1024
@@ -60,7 +62,7 @@ object CharacterCardImporter {
                 ?: error("PNG 中未找到 chara 元数据 (非 SillyTavern 角色卡)")
             val json = String(Base64.decode(base64Text, Base64.DEFAULT), Charsets.UTF_8)
             val card = parseCardJson(json)
-            card.toAssistantEntity()
+            previewOf("card", card, null).entity
         }.onFailure { Logger.w(TAG, "importFromPng failed: ${it.message}") }
     }
 
@@ -72,7 +74,7 @@ object CharacterCardImporter {
             val bytes = readUriWithLimit(context, uri) ?: error("无法读取文件")
             val json = String(bytes, Charsets.UTF_8)
             val card = parseCardJson(json)
-            card.toAssistantEntity()
+            previewOf("card", card, null).entity
         }.onFailure { Logger.w(TAG, "importFromJson failed: ${it.message}") }
     }
 
@@ -84,8 +86,7 @@ object CharacterCardImporter {
      *  - MIME 含 "json" → 走 [importFromJson]
      *  - MIME 未知 → 先试 PNG, 失败再试 JSON (兼容未正确标注 MIME 的来源)
      */
-    suspend fun importAuto(context: Context, uri: Uri): Result<AssistantEntity> =
-        inspectAuto(context, uri).map { it.entity }
+    suspend fun importAuto(context: Context, uri: Uri): Result<AssistantEntity> = inspectAuto(context, uri).map { it.entity }
 
     /**
      * 只读预检：解析 PNG tEXt / JSON V1/V2，返回保留/跳过字段和可选 PNG 头像，
@@ -98,7 +99,12 @@ object CharacterCardImporter {
             mime.contains("json", ignoreCase = true) -> inspectFromJson(context, uri)
             else -> {
                 val pngResult = inspectFromPng(context, uri)
-                if (pngResult.isSuccess) pngResult else inspectFromJson(context, uri)
+                val pngFailure = pngResult.exceptionOrNull()
+                if (pngFailure == null || pngFailure is EmptyCard || pngFailure is CancellationException) {
+                    pngResult
+                } else {
+                    inspectFromJson(context, uri)
+                }
             }
         }
     }
@@ -124,14 +130,22 @@ object CharacterCardImporter {
         val retained = buildList {
             if (data.name.isNotBlank()) add("name")
             if (data.systemPrompt.isNotBlank()) add("system_prompt")
-            if (data.description.isNotBlank()) add("description")
-            if (data.personality.isNotBlank()) add("personality")
-            if (data.scenario.isNotBlank()) add("scenario")
+            if (data.systemPrompt.isBlank()) {
+                if (data.description.isNotBlank()) add("description")
+                if (data.personality.isNotBlank()) add("personality")
+                if (data.scenario.isNotBlank()) add("scenario")
+            }
             if (data.firstMes.isNotBlank()) add("first_mes")
             if (data.postHistoryInstructions.isNotBlank()) add("post_history_instructions")
             if (data.tags.isNotEmpty()) add("tags")
         }
+        if (retained.none { it != "tags" }) throw EmptyCard()
         val skipped = buildList {
+            if (data.systemPrompt.isNotBlank()) {
+                if (data.description.isNotBlank()) add("description")
+                if (data.personality.isNotBlank()) add("personality")
+                if (data.scenario.isNotBlank()) add("scenario")
+            }
             if (data.mesExample.isNotBlank()) add("mes_example")
             if (data.alternateGreetings.isNotEmpty()) add("alternate_greetings")
             if (data.creatorNotes.isNotBlank()) add("creator_notes")
@@ -162,6 +176,8 @@ object CharacterCardImporter {
                 }
                 out.toByteArray()
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Logger.w(TAG, "readUri failed: ${e.message}")
             null
@@ -169,7 +185,7 @@ object CharacterCardImporter {
     }
 
     /** 解析 JSON 为 V2 卡片;自动识别 V1 扁平结构并包裹为 V2。 */
-    private fun parseCardJson(json: String): SillyTavernCardV2 {
+    internal fun parseCardJson(json: String): SillyTavernCardV2 {
         val element = AppJson.parseToJsonElement(json)
         val obj = element.jsonObject
         return if (obj["spec"] != null) {

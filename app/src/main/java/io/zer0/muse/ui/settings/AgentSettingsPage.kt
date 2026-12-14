@@ -1,10 +1,7 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.animation.animateContentSize
-import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.unit.IntSize
-import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseMotion
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,21 +28,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.ProactiveMessageConfig
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.assistant.AgentDirectiveStore
+import io.zer0.muse.data.assistant.ProactiveDeliveryChannel
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.proactive.OutcomeState
 import io.zer0.muse.data.proactive.QuietHoursWindow
+import io.zer0.muse.data.proactive.ThoughtStatus
 import io.zer0.muse.schedule.DailySummaryWorker
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSlider
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -55,13 +61,17 @@ import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodySmallStrong
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import org.koin.compose.koinInject
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * v1.27: Agent 配置二级页。
@@ -89,6 +99,7 @@ fun AgentSettingsPage(
     /** 独立主动消息页复用同一套配置组件时隐藏 Agent/协作区。 */
     proactiveOnly: Boolean = false,
     showProactiveSettings: Boolean = true,
+    onOpenUserInbox: (() -> Unit)? = null,
 ) {
     val settings: SettingsRepository = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
@@ -113,6 +124,9 @@ fun AgentSettingsPage(
     val chatPrefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(
         initialValue = io.zer0.muse.data.ChatPreferences(),
     )
+    val updateModelName = rememberReplyModelNameUpdate { visible ->
+        settings.updateChatPreferences { it.copy(agentShowModelName = visible) }
+    }
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     val localizedResources = LocalResources.current
@@ -128,17 +142,26 @@ fun AgentSettingsPage(
     val proactiveRelations: io.zer0.muse.data.proactive.ProactiveRelationRepository = koinInject()
     val proactiveScheduler: io.zer0.muse.proactive.ProactiveScheduler = koinInject()
     val notificationManager: io.zer0.muse.notification.MuseNotificationManager = koinInject()
-    var showLedger by remember { mutableStateOf(false) }
-    var ledgerThoughts by remember {
-        mutableStateOf<List<io.zer0.muse.data.proactive.PendingThoughtEntity>>(emptyList())
+    val deliveryStore = remember(context) { AgentDirectiveStore.of(context) }
+    val delivery by deliveryStore.delivery.collectAsStateWithLifecycle()
+    val deliveryError = stringResource(R.string.common_save_failed)
+    var choosingDelivery by rememberSaveable { mutableStateOf(false) }
+    var changingDelivery by remember { mutableStateOf(false) }
+    fun changeDelivery(transform: (io.zer0.muse.data.assistant.ProactiveDeliverySettings) -> io.zer0.muse.data.assistant.ProactiveDeliverySettings) {
+        if (changingDelivery) return
+        changingDelivery = true
+        scope.launch {
+            try {
+                if (!deliveryStore.updateDelivery(transform).isSuccess) MuseToast.show(deliveryError)
+            } finally {
+                changingDelivery = false
+            }
+        }
     }
-    var historyThoughts by remember {
-        mutableStateOf<List<io.zer0.muse.data.proactive.PendingThoughtEntity>>(emptyList())
-    }
-    var ledgerRelation by remember {
-        mutableStateOf<io.zer0.muse.data.proactive.ProactiveRelationEntity?>(null)
-    }
-    var notificationBlocker by remember { mutableStateOf<String?>(null) }
+    val outcomes: io.zer0.muse.data.proactive.ProactiveOutcomeRepository = koinInject()
+    val sessions: io.zer0.muse.data.session.SessionRepository = koinInject()
+    val inbox: io.zer0.muse.data.agentdm.AgentDmRepository = koinInject()
+    var showLedger by remember(proactiveConfig.agentId) { mutableStateOf(false) }
     var testResultDetail by remember { mutableStateOf<String?>(null) }
     var showIntervalPicker by remember { mutableStateOf(false) }
     var showProbabilityPicker by remember { mutableStateOf(false) }
@@ -162,7 +185,7 @@ fun AgentSettingsPage(
         proactiveConfig.allowedHourEnd,
     ).toQuietHours()
     val quietHoursLabel = if (proactiveConfig.allDayAllowed) {
-        stringResource(R.string.settings_agent_all_day_title)
+        stringResource(R.string.ux89_settings_reminders_all_day)
     } else {
         quietHours.label()
     }
@@ -174,24 +197,76 @@ fun AgentSettingsPage(
     )
     val allowedWindowIsEmpty = !proactiveConfig.allDayAllowed && allowedWindow.isEmpty
 
-    // v2.6.9: 账本数据随面板打开刷新；同时把当日额度、等级、冷却一并取出来，
-    // 供入口行与面板共用。放在 LaunchedEffect 里而不是每次重组都读库，
-    // 是因为它要跨三张表，不该跟着输入框的每次按键重跑。
     val addedToast = stringResource(R.string.proactive_ledger_added_toast)
-    suspend fun reloadLedger(assistantId: String) {
+    suspend fun readLedger(assistantId: String, includeDeliveries: Boolean): ProactiveLedgerSnapshot {
         val now = System.currentTimeMillis()
-        ledgerRelation = proactiveRelations.getOrCreate(assistantId, now)
-        ledgerThoughts = proactiveThoughts.getOpen(assistantId)
-        historyThoughts = proactiveThoughts.getRecentByAssistant(assistantId, 40)
-            .filter { it.status != io.zer0.muse.data.proactive.ThoughtStatus.OPEN.name }
-        notificationBlocker = runCatching { notificationManager.proactiveNotificationBlocker() }.getOrNull()
+        val relation = proactiveRelations.getOrCreate(assistantId, now)
+        val thoughts = proactiveThoughts.getOpen(assistantId)
+        val history = proactiveThoughts.getRecentByAssistant(assistantId, 40)
+            .filter { it.status != ThoughtStatus.OPEN.name }
+        val blocker = resultOf { notificationManager.proactiveNotificationBlocker() }.getOrNull()
+        val deliveries = if (includeDeliveries) {
+            outcomes.getRecent(assistantId, 40).mapNotNull { outcome ->
+                val origin = sessions.getSessionById(outcome.sessionId)
+                if (origin == null || origin.assistantId != assistantId || origin.deletedAt != null ||
+                    origin.externalA2aSession || origin.isMiniPhone
+                ) return@mapNotNull null
+                val messageId = outcome.messageId ?: return@mapNotNull null
+                val inboxMessage = if (messageId.startsWith("proactive-inbox:")) {
+                    inbox.observeUserInboxMessage("local-user:$messageId").first()
+                        ?.takeIf { it.fromAgentId == assistantId && it.originSessionId == origin.id }
+                } else null
+                val content = if (messageId.startsWith("proactive-inbox:")) {
+                    inboxMessage?.content
+                } else {
+                    sessions.getMessageById(messageId)
+                        ?.takeIf { it.sessionId == origin.id && it.deletedAt == null }
+                        ?.content
+                }
+                val currentState = outcome.stateEnum()
+                val status = if (inboxMessage?.isRead == true &&
+                    (currentState == OutcomeState.PENDING || currentState == OutcomeState.EXPIRED)
+                ) OutcomeState.OPENED else currentState
+                content?.takeIf(String::isNotBlank)?.let { LedgerDeliveryRecord(outcome.id, it, outcome.sentAt, status) }
+            }
+        } else {
+            emptyList()
+        }
+        return ProactiveLedgerSnapshot(relation, thoughts, history, deliveries, blocker)
     }
 
-    LaunchedEffect(showLedger, proactiveConfig.enabled, proactiveConfig.agentId) {
-        runCatching {
-            val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
-            reloadLedger(assistantId)
-        }
+    val ledger = rememberProactiveLedgerRead(
+        selectedAssistantId = proactiveConfig.agentId,
+        showLedger = showLedger,
+        proactiveEnabled = proactiveConfig.enabled,
+        read = ::readLedger,
+    )
+    val ledgerRelation = ledger.snapshot.relation
+    val ledgerThoughts = ledger.snapshot.thoughts
+    val notificationBlocker = ledger.snapshot.notificationBlocker
+
+    if (choosingDelivery) {
+        val choices = ProactiveDeliveryChannel.entries
+        var draftChannel by rememberSaveable { mutableStateOf(delivery.channel) }
+        val label = stringResource(R.string.ui107_rolebook_delivery_channel)
+        MuseDialog(
+            title = label,
+            onDismissRequest = { choosingDelivery = false },
+            confirmText = stringResource(R.string.common_save),
+            confirmEnabled = !changingDelivery && draftChannel != delivery.channel,
+            onConfirm = {
+                changeDelivery { it.copy(channel = draftChannel) }
+                choosingDelivery = false
+            },
+            content = {
+                MusePropertyOptions(
+                    title = label,
+                    options = choices.map { stringResource(it.labelRes()) },
+                    selectedIndex = draftChannel.ordinal,
+                    onSelect = { index -> draftChannel = choices[index] },
+                )
+            },
+        )
     }
 
     if (testResultDetail != null) {
@@ -223,13 +298,17 @@ fun AgentSettingsPage(
                 } ?: 0f,
                 cooldownUntil = relation?.cooldownUntil ?: 0L,
                 now = now,
-                historyThoughts = historyThoughts,
+                historyThoughts = ledger.snapshot.history,
+                deliveries = ledger.snapshot.deliveries,
+                loading = ledger.loading,
+                readFailed = ledger.failed,
             ),
+            onRetry = ledger.reload,
             onIntensityChange = { level ->
                 scope.launch {
                     val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
                     proactiveRelations.setIntensity(assistantId, level)
-                    reloadLedger(assistantId)
+                    ledger.reload()
                 }
             },
             onResetIntensity = {
@@ -238,44 +317,41 @@ fun AgentSettingsPage(
                     val today =
                         java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
                     proactiveRelations.resetIntensity(assistantId, today)
-                    reloadLedger(assistantId)
+                    ledger.reload()
                 }
             },
             onCooldown = {
                 scope.launch {
                     val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
                     proactiveRelations.startCooldown(assistantId, System.currentTimeMillis())
-                    reloadLedger(assistantId)
+                    ledger.reload()
                 }
             },
             onClearCooldown = {
                 scope.launch {
                     val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
                     proactiveRelations.clearCooldown(assistantId)
-                    reloadLedger(assistantId)
+                    ledger.reload()
                 }
             },
             onCompleteThought = { id ->
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
                     proactiveThoughts.complete(id)
-                    reloadLedger(assistantId)
+                    ledger.reload()
                 }
             },
             onDropThought = { id ->
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
                     proactiveThoughts.drop(id)
-                    reloadLedger(assistantId)
+                    ledger.reload()
                 }
             },
             onEditThought = { id, seed, kind, triggerAt ->
                 scope.launch {
-                    val assistantId = proactiveConfig.agentId.takeIf { it.isNotBlank() } ?: "default"
                     val nowEdit = System.currentTimeMillis()
                     if (proactiveThoughts.edit(id, seed, kind, triggerAt, nowEdit)) {
                         if (triggerAt != null && triggerAt > nowEdit) proactiveScheduler.scheduleWakeUpForThought(triggerAt)
-                        reloadLedger(assistantId)
+                        ledger.reload()
                     } else {
                         MuseToast.show(localizedResources.getString(R.string.daily_briefing_follow_up_edit_failed))
                     }
@@ -315,7 +391,7 @@ fun AgentSettingsPage(
                             ?.scheduleWakeUpForThought(triggerAt)
                     }
                     MuseToast.show(addedToast)
-                    reloadLedger(assistantId)
+                    ledger.reload()
                 }
             },
             onDismiss = { showLedger = false },
@@ -324,9 +400,9 @@ fun AgentSettingsPage(
 
     SettingsSubPageScaffold(
         title = if (proactiveOnly) {
-            stringResource(R.string.settings_agent_proactive_title)
+            stringResource(R.string.ux89_settings_proactive_reminders)
         } else {
-            stringResource(R.string.settings_agent_page_title)
+            stringResource(R.string.ux89_settings_assistant_chat)
         },
         onBack = onBack,
     ) {
@@ -341,7 +417,7 @@ fun AgentSettingsPage(
                     )
                     navigationItem(
                         key = "user_preferences",
-                        title = stringResource(R.string.settings_preference_title),
+                        title = stringResource(R.string.ui107_preference_title),
                         leadingContent = {
                             Icon(
                                 MuseIcons.check,
@@ -367,20 +443,36 @@ fun AgentSettingsPage(
                     )
                     switchItem(
                         key = "agent_show_thinking",
-                        title = stringResource(R.string.settings_agent_show_thinking_title),
+                        title = stringResource(R.string.bot98_think_show_summary),
                         checked = chatPrefs.agentShowThinking,
                         onCheckedChange = { visible ->
-                            scope.launch { settings.updateChatPreferences { it.copy(agentShowThinking = visible) } }
+                            scope.launch { settings.updateChatPreferences { it.withAgentThinkingVisibility(visible) } }
+                        },
+                    )
+                    switchItem(
+                        key = "bot_plan_visible",
+                        title = stringResource(R.string.mu316_planctl_show),
+                        checked = chatPrefs.botPlanVisible,
+                        onCheckedChange = { visible ->
+                            scope.launch {
+                                resultOf { settings.updateChatPreferences { it.copy(botPlanVisible = visible) } }
+                                    .onError { _, error ->
+                                        Logger.w("AgentSettingsPage", "Could not update plan visibility", error)
+                                        MuseToast.show(localizedResources.getString(R.string.common_save_failed))
+                                    }
+                            }
                         },
                     )
                     switchItem(
                         key = "agent_show_model_name",
                         title = stringResource(R.string.agent_show_model_name),
+                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
                         checked = chatPrefs.agentShowModelName,
-                        onCheckedChange = { visible ->
-                            scope.launch { settings.updateChatPreferences { it.copy(agentShowModelName = visible) } }
-                        },
+                        onCheckedChange = updateModelName,
                     )
+                    continuation(key = "agent_show_model_name_preview") {
+                        SettingsModelNamePreview(prefs = chatPrefs, assistantChat = true)
+                    }
                 }
             }
 
@@ -388,7 +480,7 @@ fun AgentSettingsPage(
                 val collabSub = if (multiAgentConfig.enabled) {
                     stringResource(R.string.settings_agent_multi_agent_enabled, multiAgentConfig.teams.size)
                 } else {
-                    stringResource(R.string.agent_team_purpose)
+                    stringResource(R.string.common_state_disabled)
                 }
                 CardGroup(title = { Text(stringResource(R.string.settings_agent_multi_agent_section)) }) {
                     navigationItem(
@@ -431,9 +523,140 @@ fun AgentSettingsPage(
         }
 
         if (showProactiveSettings) {
+            item(key = "proactive_core_group") {
+                val ledgerSub = if (ledgerThoughts.isEmpty()) {
+                    stringResource(R.string.settings_proactive_v2_empty)
+                } else {
+                    stringResource(R.string.settings_proactive_v2_ledger_sub, ledgerThoughts.size)
+                }
+                val intensityLabel = stringResource(
+                    when (
+                        ledgerRelation?.intensityEnum()
+                            ?: io.zer0.muse.data.proactive.ProactiveIntensity.DEFAULT
+                    ) {
+                        io.zer0.muse.data.proactive.ProactiveIntensity.QUIET -> R.string.proactive_intensity_quiet
+                        io.zer0.muse.data.proactive.ProactiveIntensity.RESERVED -> R.string.proactive_intensity_reserved
+                        io.zer0.muse.data.proactive.ProactiveIntensity.STANDARD -> R.string.proactive_intensity_standard
+                        io.zer0.muse.data.proactive.ProactiveIntensity.ACTIVE -> R.string.proactive_intensity_active
+                        io.zer0.muse.data.proactive.ProactiveIntensity.CLINGY -> R.string.proactive_intensity_clingy
+                    },
+                )
+                val quietSub = if (allowedWindowIsEmpty) {
+                    stringResource(R.string.ux89_settings_reminders_all_day_quiet)
+                } else {
+                    quietHoursLabel
+                }
+                val senderAgent = assistants?.find { it.id == proactiveConfig.agentId }
+                    ?: assistants?.firstOrNull { it.id == "default" }
+                    ?: assistants?.firstOrNull()
+                val senderName = senderAgent?.name ?: stringResource(R.string.settings_agent_default_assistant_fallback)
+                CardGroup {
+                    switchItem(
+                        key = "proactive_enabled",
+                        title = stringResource(R.string.ux89_settings_allow_proactive_reminders),
+                        checked = proactiveConfig.enabled,
+                        onCheckedChange = { v ->
+                            scope.launch {
+                                settings.saveProactiveMessageConfig(proactiveConfig.copy(enabled = v))
+                                if (v) proactiveScheduler.refreshWakeUpForOpenThoughts()
+                            }
+                        },
+                        leadingContent = {
+                            Icon(
+                                MuseIcons.bell,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                    )
+                    navigationItem(
+                        key = "proactive_sender",
+                        title = stringResource(R.string.ux89_settings_reminder_sender),
+                        value = senderName,
+                        leadingContent = {
+                            Icon(
+                                MuseIcons.user,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                        onClick = { showAssistantPicker = true },
+                    )
+                    if (proactiveConfig.enabled) {
+                        navigationItem(
+                            key = "proactive_quiet_hours",
+                            title = stringResource(R.string.settings_agent_quiet_hours_title),
+                            subtitle = quietSub,
+                            leadingContent = {
+                                Icon(
+                                    MuseIcons.moon,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                )
+                            },
+                            onClick = { showQuietHoursPicker = true },
+                        )
+                    }
+                    navigationItem(
+                        key = "proactive_delivery",
+                        title = stringResource(R.string.ui107_rolebook_delivery_channel),
+                        value = stringResource(delivery.channel.labelRes()),
+                        enabled = !changingDelivery,
+                        onClick = { choosingDelivery = true },
+                    )
+                    switchItem(
+                        key = "proactive_delivery_notifications",
+                        title = stringResource(R.string.ui107_rolebook_delivery_notifications),
+                        checked = delivery.notifications,
+                        enabled = !changingDelivery,
+                        onCheckedChange = { value -> changeDelivery { it.copy(notifications = value) } },
+                    )
+                    if (onOpenUserInbox != null) {
+                        navigationItem(
+                            key = "proactive_user_inbox",
+                            title = stringResource(R.string.ui107_rolebook_delivery_inbox),
+                            onClick = onOpenUserInbox,
+                        )
+                    }
+                    navigationItem(
+                        key = "proactive_ledger",
+                        title = stringResource(R.string.settings_proactive_v2_ledger),
+                        subtitle = ledgerSub,
+                        value = intensityLabel,
+                        leadingContent = {
+                            Icon(
+                                MuseIcons.note,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                        onClick = { showLedger = true },
+                    )
+                    if (proactiveOnly) {
+                        navigationItem(
+                            key = "proactive_directives",
+                            title = stringResource(R.string.proactive_directives_entry),
+                            leadingContent = {
+                                Icon(
+                                    MuseIcons.shield,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                )
+                            },
+                            onClick = onOpenDirectives,
+                        )
+                    }
+                }
+            }
+
             item(key = "proactive_diagnostics_card") {
                 val now = System.currentTimeMillis()
-                val blocker = notificationBlocker
+                val blocker = notificationBlocker.takeIf { delivery.notifications }
                 val inCooldown = (ledgerRelation?.cooldownUntil ?: 0L) > now
                 val inQuiet = !proactiveConfig.allDayAllowed &&
                     io.zer0.muse.data.proactive.ProactiveTimingEngine.isInQuietHours(
@@ -449,7 +672,7 @@ fun AgentSettingsPage(
                     inQuiet -> stringResource(R.string.proactive_status_quiet)
                     else -> stringResource(R.string.proactive_status_ok)
                 }
-                val isHealthy = proactiveConfig.enabled && scheduleWorkEnabled && blocker == null && !inCooldown
+                val isHealthy = proactiveConfig.enabled && scheduleWorkEnabled && blocker == null && !inCooldown && !inQuiet
                 val relationNow = ledgerRelation
                 val budgetStr = when {
                     relationNow == null -> "--"
@@ -501,137 +724,53 @@ fun AgentSettingsPage(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                            ) {
-                                io.zer0.muse.ui.common.form.MuseCapsuleButton(
-                                    text = if (testSending) {
-                                        stringResource(R.string.settings_agent_test_generating)
-                                    } else {
-                                        stringResource(R.string.proactive_status_test_now)
-                                    },
-                                    onClick = {
-                                        if (!testSending) {
-                                            testSending = true
-                                            scope.launch {
-                                                try {
-                                                    val result = proactiveScheduler.runCycle(
-                                                        io.zer0.muse.proactive.ProactiveScheduler.TRIGGER_MANUAL,
-                                                        force = true,
-                                                    )
-                                                    testResultDetail = if (result.alreadyRunning) {
-                                                        testAlreadyRunningText
-                                                    } else {
-                                                        result.detail
-                                                    }
-                                                } catch (e: Exception) {
-                                                    if (e is kotlin.coroutines.cancellation.CancellationException) throw e
-                                                    testResultDetail = context.getString(R.string.settings_agent_test_failed, e.message)
-                                                } finally {
-                                                    testSending = false
+                            io.zer0.muse.ui.common.form.MuseCapsuleButton(
+                                text = if (testSending) {
+                                    stringResource(R.string.settings_agent_test_generating)
+                                } else {
+                                    stringResource(R.string.proactive_status_test_now)
+                                },
+                                onClick = {
+                                    if (!testSending) {
+                                        testSending = true
+                                        scope.launch {
+                                            try {
+                                                val result = proactiveScheduler.runCycle(
+                                                    io.zer0.muse.proactive.ProactiveScheduler.TRIGGER_MANUAL,
+                                                    force = true,
+                                                )
+                                                testResultDetail = if (result.alreadyRunning) {
+                                                    testAlreadyRunningText
+                                                } else {
+                                                    result.detail
                                                 }
+                                            } catch (e: Exception) {
+                                                if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+                                                testResultDetail = context.getString(R.string.settings_agent_test_failed, e.message)
+                                            } finally {
+                                                testSending = false
                                             }
                                         }
-                                    },
-                                    enabled = !testSending,
-                                    loading = testSending,
-                                    size = io.zer0.muse.ui.theme.MuseButtonSize.Compact,
-                                    fillWidth = false,
-                                )
-                                io.zer0.muse.ui.common.form.MuseCapsuleButton(
-                                    text = stringResource(R.string.settings_proactive_v2_ledger),
-                                    onClick = { showLedger = true },
-                                    variant = io.zer0.muse.ui.common.form.IosCapsuleButtonVariant.Secondary,
-                                    size = io.zer0.muse.ui.theme.MuseButtonSize.Compact,
-                                    fillWidth = false,
-                                )
-                            }
+                                    }
+                                },
+                                enabled = !testSending,
+                                loading = testSending,
+                                size = io.zer0.muse.ui.theme.MuseButtonSize.Compact,
+                                fillWidth = false,
+                                variant = io.zer0.muse.ui.common.form.IosCapsuleButtonVariant.Text,
+                                labelMaxLines = 2,
+                            )
                         }
                     }
                 }
             }
 
-            item(key = "proactive_core_group") {
-                val ledgerSub = if (ledgerThoughts.isEmpty()) {
-                    stringResource(R.string.settings_proactive_v2_empty)
-                } else {
-                    stringResource(R.string.settings_proactive_v2_ledger_sub, ledgerThoughts.size)
-                }
-                val intensityLabel = stringResource(
-                    when (
-                        ledgerRelation?.intensityEnum()
-                            ?: io.zer0.muse.data.proactive.ProactiveIntensity.DEFAULT
-                    ) {
-                        io.zer0.muse.data.proactive.ProactiveIntensity.QUIET -> R.string.proactive_intensity_quiet
-                        io.zer0.muse.data.proactive.ProactiveIntensity.RESERVED -> R.string.proactive_intensity_reserved
-                        io.zer0.muse.data.proactive.ProactiveIntensity.STANDARD -> R.string.proactive_intensity_standard
-                        io.zer0.muse.data.proactive.ProactiveIntensity.ACTIVE -> R.string.proactive_intensity_active
-                        io.zer0.muse.data.proactive.ProactiveIntensity.CLINGY -> R.string.proactive_intensity_clingy
-                    },
-                )
-                val quietSub = if (allowedWindowIsEmpty) {
-                    quietHoursLabel + " · " + stringResource(R.string.settings_agent_quiet_hours_empty_warning)
-                } else {
-                    quietHoursLabel
-                }
-                val senderAgent = assistants?.find { it.id == proactiveConfig.agentId }
-                    ?: assistants?.firstOrNull { it.id == "default" }
-                    ?: assistants?.firstOrNull()
-                val senderName = senderAgent?.name ?: stringResource(R.string.settings_agent_default_assistant_fallback)
-                CardGroup(title = { Text(stringResource(R.string.settings_agent_proactive_section)) }) {
-                    switchItem(
-                        key = "proactive_enabled",
-                        title = stringResource(R.string.settings_agent_proactive_title),
-                        checked = proactiveConfig.enabled,
-                        onCheckedChange = { v ->
-                            scope.launch {
-                                settings.saveProactiveMessageConfig(proactiveConfig.copy(enabled = v))
-                                if (v) proactiveScheduler.refreshWakeUpForOpenThoughts()
-                            }
-                        },
-                        leadingContent = {
-                            Icon(
-                                MuseIcons.bell,
-                                null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                    )
-                    navigationItem(
-                        key = "proactive_sender",
-                        title = stringResource(R.string.settings_agent_default_assistant_title),
-                        value = senderName,
-                        leadingContent = {
-                            Icon(
-                                MuseIcons.user,
-                                null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                        onClick = { showAssistantPicker = true },
-                    )
-                    if (proactiveConfig.enabled) {
-                        navigationItem(
-                            key = "proactive_ledger",
-                            title = stringResource(R.string.settings_proactive_v2_ledger),
-                            subtitle = ledgerSub,
-                            value = intensityLabel,
-                            leadingContent = {
-                                Icon(
-                                    MuseIcons.note,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                            },
-                            onClick = { showLedger = true },
-                        )
+            if (proactiveConfig.enabled) {
+                item(key = "proactive_timing_group") {
+                    CardGroup(title = { Text(stringResource(R.string.ui106_rolebook_timing)) }) {
                         navigationItem(
                             key = "proactive_interval",
-                            title = stringResource(R.string.proactive_interval_title),
+                            title = stringResource(R.string.ux89_settings_reminder_check_interval),
                             value = intervalLabel(proactiveConfig.intervalMinutes),
                             leadingContent = {
                                 Icon(
@@ -645,7 +784,7 @@ fun AgentSettingsPage(
                         )
                         navigationItem(
                             key = "proactive_prob",
-                            title = stringResource(R.string.proactive_prob_title),
+                            title = stringResource(R.string.ux89_settings_reminder_chance),
                             value = "${proactiveConfig.sendProbability}%",
                             leadingContent = {
                                 Icon(
@@ -677,58 +816,59 @@ fun AgentSettingsPage(
                                 )
                             },
                         )
-                        navigationItem(
-                            key = "proactive_quiet_hours",
-                            title = stringResource(R.string.settings_agent_quiet_hours_title),
-                            subtitle = quietSub,
-                            leadingContent = {
-                                Icon(
-                                    MuseIcons.moon,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                            },
-                            onClick = { showQuietHoursPicker = true },
-                        )
-                        if (proactiveOnly) navigationItem(
-                            key = "proactive_directives",
-                            title = stringResource(R.string.proactive_directives_entry),
-                            subtitle = stringResource(R.string.proactive_directives_entry_sub),
-                            leadingContent = {
-                                Icon(
-                                    MuseIcons.shield,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                            },
-                            onClick = onOpenDirectives,
-                        )
                     }
                 }
             }
 
-            if (proactiveConfig.enabled) {
-                item(key = "proactive_content_group") {
-                    val slotsText = dailySummarySlots.joinToString(" ") { String.format(Locale.getDefault(), "%02d:00", it) }
-                    val momentCountSub = if (dailyMomentCount > 0) {
-                        stringResource(R.string.settings_agent_moment_count_per_day, dailyMomentCount)
-                    } else {
-                        stringResource(R.string.settings_agent_moment_count_off)
-                    }
-                    val momentModeSub = when (momentContentMode) {
-                        io.zer0.muse.data.moment.MomentContentMode.REAL -> stringResource(R.string.settings_moment_content_mode_real)
-                        io.zer0.muse.data.moment.MomentContentMode.CHARACTER -> stringResource(
-                            R.string.settings_moment_content_mode_character,
-                        )
-                    }
-                    CardGroup(title = { Text(stringResource(R.string.settings_agent_content_title)) }) {
+            item(key = "proactive_content_group") {
+                val slotsText = dailySummarySlots.joinToString(" ") { String.format(Locale.getDefault(), "%02d:00", it) }
+                val momentCountSub = if (dailyMomentCount > 0) {
+                    stringResource(R.string.settings_agent_moment_count_per_day, dailyMomentCount)
+                } else {
+                    stringResource(R.string.settings_agent_moment_count_off)
+                }
+                val momentModeSub = when (momentContentMode) {
+                    io.zer0.muse.data.moment.MomentContentMode.REAL -> stringResource(R.string.settings_moment_content_mode_real)
+                    io.zer0.muse.data.moment.MomentContentMode.CHARACTER -> stringResource(
+                        R.string.settings_moment_content_mode_character,
+                    )
+                }
+                CardGroup(title = { Text(stringResource(R.string.settings_agent_content_title)) }) {
+                    switchItem(
+                        key = "daily_summary_toggle",
+                        title = stringResource(R.string.daily_briefing_notifications),
+                        checked = dailySummaryEnabled,
+                        onCheckedChange = { v -> scope.launch { settings.saveDailySummaryEnabled(v) } },
+                        leadingContent = {
+                            Icon(
+                                MuseIcons.calendarStats,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                    )
+                    navigationItem(
+                        key = "daily_summary_slots",
+                        title = stringResource(R.string.daily_briefing_times),
+                        subtitle = slotsText,
+                        leadingContent = {
+                            Icon(
+                                MuseIcons.clock,
+                                null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                        onClick = { showSlotsDialog = true },
+                    )
+                    if (proactiveConfig.enabled && io.zer0.muse.feature.FeatureFlags.MOMENTS) {
                         switchItem(
-                            key = "daily_summary_toggle",
-                            title = stringResource(R.string.daily_briefing_notifications),
-                            checked = dailySummaryEnabled,
-                            onCheckedChange = { v -> scope.launch { settings.saveDailySummaryEnabled(v) } },
+                            key = "moment_toggle",
+                            title = stringResource(R.string.settings_agent_content_moment),
+                            subtitle = momentCountSub,
+                            checked = dailyMomentCount > 0,
+                            onCheckedChange = { v -> scope.launch { settings.saveDailyMomentCount(if (v) 2 else 0) } },
                             leadingContent = {
                                 Icon(
                                     MuseIcons.calendarStats,
@@ -738,70 +878,41 @@ fun AgentSettingsPage(
                                 )
                             },
                         )
-                        navigationItem(
-                            key = "daily_summary_slots",
-                            title = stringResource(R.string.daily_briefing_times),
-                            subtitle = slotsText,
-                            leadingContent = {
-                                Icon(
-                                    MuseIcons.clock,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                            },
-                            onClick = { showSlotsDialog = true },
-                        )
-                        if (io.zer0.muse.feature.FeatureFlags.MOMENTS) {
-                            switchItem(
-                                key = "moment_toggle",
-                                title = stringResource(R.string.settings_agent_content_moment),
-                                subtitle = momentCountSub,
-                                checked = dailyMomentCount > 0,
-                                onCheckedChange = { v -> scope.launch { settings.saveDailyMomentCount(if (v) 2 else 0) } },
+                        if (dailyMomentCount > 0) {
+                            navigationItem(
+                                key = "moment_count",
+                                title = stringResource(R.string.settings_agent_moment_count_title),
+                                value = stringResource(R.string.settings_agent_moment_count_per_day, dailyMomentCount),
                                 leadingContent = {
                                     Icon(
-                                        MuseIcons.calendarStats,
+                                        MuseIcons.clock,
                                         null,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(MuseIconSizes.iconMedium),
                                     )
                                 },
+                                onClick = { showMomentCountPicker = true },
                             )
-                            if (dailyMomentCount > 0) {
-                                navigationItem(
-                                    key = "moment_count",
-                                    title = stringResource(R.string.settings_agent_moment_count_title),
-                                    value = stringResource(R.string.settings_agent_moment_count_per_day, dailyMomentCount),
-                                    leadingContent = {
-                                        Icon(
-                                            MuseIcons.clock,
-                                            null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                        )
-                                    },
-                                    onClick = { showMomentCountPicker = true },
-                                )
-                                navigationItem(
-                                    key = "moment_mode",
-                                    title = stringResource(R.string.settings_moment_content_mode_title),
-                                    value = momentModeSub,
-                                    leadingContent = {
-                                        Icon(
-                                            MuseIcons.typography,
-                                            null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                        )
-                                    },
-                                    onClick = { showMomentContentModePicker = true },
-                                )
-                            }
+                            navigationItem(
+                                key = "moment_mode",
+                                title = stringResource(R.string.settings_moment_content_mode_title),
+                                value = momentModeSub,
+                                leadingContent = {
+                                    Icon(
+                                        MuseIcons.typography,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                    )
+                                },
+                                onClick = { showMomentContentModePicker = true },
+                            )
                         }
                     }
                 }
+            }
 
+            if (proactiveConfig.enabled) {
                 item(key = "proactive_advanced_group") {
                     val guaranteeText = guaranteeLabel(proactiveConfig.dailyGuaranteeHours)
                     val offsetText = offsetLabel(proactiveConfig.randomOffsetMinutes)
@@ -1063,8 +1174,9 @@ fun AgentSettingsPage(
                         modifier = Modifier.padding(bottom = 16.dp),
                     )
                     MuseSlider(
+                        accessibilityLabel = stringResource(R.string.settings_agent_moment_count_title),
                         value = alignedValue.toFloat(),
-                        onValueChange = { countValue = it.toInt() },
+                        onValueChange = { countValue = it.roundToInt() },
                         valueRange = 0f..5f,
                         // 0..5 共 6 档,steps=4 → start/end 之间 4 个停点
                         steps = 4,
@@ -1185,7 +1297,7 @@ fun AgentSettingsPage(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.settings_agent_all_day_title),
+                                text = stringResource(R.string.ux89_settings_reminders_all_day),
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
@@ -1194,16 +1306,13 @@ fun AgentSettingsPage(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        MuseSwitch(checked = allDay, onCheckedChange = { allDay = it })
-                    }
-                    if (allDay) {
-                        Text(
-                            text = stringResource(R.string.settings_agent_all_day_subtitle),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                        MuseSwitch(
+                            contentDescription = stringResource(R.string.ux89_settings_reminders_all_day),
+                            checked = allDay,
+                            onCheckedChange = { allDay = it },
                         )
-                    } else {
+                    }
+                    if (!allDay) {
                         Text(
                             text = QuietHoursWindow.QuietHours(s, e).label(),
                             style = MaterialTheme.typography.titleMedium,
@@ -1233,9 +1342,11 @@ fun AgentSettingsPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         MuseSlider(
+                            accessibilityLabel = stringResource(R.string.settings_agent_quiet_hours_start),
                             value = s.toFloat(),
-                            onValueChange = { startHour = it.toInt() },
+                            onValueChange = { startHour = it.roundToInt() },
                             valueRange = 0f..23f,
+                            steps = 22,
                             valueFormatter = { String.format(Locale.getDefault(), "%02d:00", it.toInt()) },
                         )
                         Spacer(Modifier.size(8.dp))
@@ -1245,9 +1356,11 @@ fun AgentSettingsPage(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         MuseSlider(
+                            accessibilityLabel = stringResource(R.string.settings_agent_quiet_hours_end),
                             value = e.toFloat(),
-                            onValueChange = { endHour = it.toInt() },
+                            onValueChange = { endHour = it.roundToInt() },
                             valueRange = 0f..23f,
+                            steps = 22,
                             valueFormatter = { String.format(Locale.getDefault(), "%02d:00", it.toInt()) },
                         )
                     }
@@ -1330,9 +1443,10 @@ fun AgentSettingsPage(
 
     if (showIntervalPicker) {
         var minutes by rememberSaveable { mutableStateOf(proactiveConfig.intervalMinutes.coerceIn(30, 1440)) }
+        var probability by rememberSaveable { mutableStateOf(proactiveConfig.sendProbability) }
         MuseDialog(
             onDismissRequest = { showIntervalPicker = false },
-            title = stringResource(R.string.proactive_interval_title),
+            title = stringResource(R.string.ux89_settings_reminder_check_interval),
             content = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -1343,36 +1457,36 @@ fun AgentSettingsPage(
                         modifier = Modifier.padding(bottom = MuseSpacing.sm),
                     )
                     Text(
-                        text = stringResource(R.string.proactive_interval_hint),
+                        text = stringResource(R.string.ux89_settings_reminder_check_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = MuseSpacing.md),
                     )
                     MuseSlider(
+                        accessibilityLabel = stringResource(R.string.ux89_settings_reminder_check_interval),
                         value = minutes.toFloat(),
-                        onValueChange = { minutes = (it.toInt() / 15) * 15 },
+                        onValueChange = { minutes = it.roundToInt() },
                         valueRange = 30f..1440f,
+                        steps = 93,
                         valueFormatter = { "${it.toInt()}m" },
                     )
                     @OptIn(ExperimentalLayoutApi::class)
                     FlowRow(
-                        modifier = Modifier.fillMaxWidth().padding(top = MuseSpacing.sm),
+                        modifier = Modifier.selectableGroup().fillMaxWidth().padding(top = MuseSpacing.sm),
                         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         io.zer0.muse.data.proactive.ProactivePace.entries.forEach { pace ->
                             MuseChip(
+                                chipRole = MuseChipRole.RadioButton,
                                 selected = minutes == pace.intervalMinutes &&
-                                    proactiveConfig.sendProbability == pace.sendProbability,
+                                    probability == pace.sendProbability,
                                 onClick = {
-                                    minutes = pace.intervalMinutes
-                                    scope.launch {
-                                        settings.saveProactiveMessageConfig(
-                                            proactiveConfig.copy(
-                                                intervalMinutes = pace.intervalMinutes,
-                                                sendProbability = pace.sendProbability,
-                                            ),
-                                        )
-                                    }
+                                    val draft = proactiveConfig.copy(
+                                        intervalMinutes = pace.intervalMinutes,
+                                        sendProbability = pace.sendProbability,
+                                    )
+                                    minutes = draft.intervalMinutes
+                                    probability = draft.sendProbability
                                 },
                                 label = intervalLabel(pace.intervalMinutes),
                             )
@@ -1384,7 +1498,7 @@ fun AgentSettingsPage(
             onConfirm = {
                 scope.launch {
                     settings.saveProactiveMessageConfig(
-                        proactiveConfig.copy(intervalMinutes = minutes),
+                        proactiveConfig.copy(intervalMinutes = minutes, sendProbability = probability),
                     )
                 }
                 showIntervalPicker = false
@@ -1398,7 +1512,7 @@ fun AgentSettingsPage(
         var pct by rememberSaveable { mutableStateOf(proactiveConfig.sendProbability.coerceIn(10, 100)) }
         MuseDialog(
             onDismissRequest = { showProbabilityPicker = false },
-            title = stringResource(R.string.proactive_prob_title),
+            title = stringResource(R.string.ux89_settings_reminder_chance),
             content = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -1409,15 +1523,17 @@ fun AgentSettingsPage(
                         modifier = Modifier.padding(bottom = MuseSpacing.sm),
                     )
                     Text(
-                        text = stringResource(R.string.proactive_prob_hint),
+                        text = stringResource(R.string.ux89_settings_reminder_chance_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(bottom = MuseSpacing.md),
                     )
                     MuseSlider(
+                        accessibilityLabel = stringResource(R.string.ux89_settings_reminder_chance),
                         value = pct.toFloat(),
-                        onValueChange = { pct = (it.toInt() / 5) * 5 },
+                        onValueChange = { pct = it.roundToInt() },
                         valueRange = 10f..100f,
+                        steps = 17,
                         valueFormatter = { "${it.toInt()}%" },
                     )
                 }
@@ -1461,10 +1577,11 @@ fun AgentSettingsPage(
                         modifier = Modifier.padding(bottom = 16.dp),
                     )
                     MuseSlider(
+                        accessibilityLabel = stringResource(R.string.settings_agent_random_offset),
                         value = alignedMinutes.toFloat(),
-                        onValueChange = { sliderMinutes = it.toInt() },
+                        onValueChange = { sliderMinutes = it.roundToInt() },
                         valueRange = 0f..maxOffset.toFloat(),
-                        // v1.95: 无极调节,去掉 steps(原 15 分钟步长)
+                        steps = (maxOffset - 1).coerceAtLeast(0),
                         valueFormatter = { "${it.toInt()} min" },
                     )
                     // 分档参考标签
@@ -1524,9 +1641,11 @@ fun AgentSettingsPage(
                         modifier = Modifier.padding(bottom = 16.dp),
                     )
                     MuseSlider(
+                        accessibilityLabel = stringResource(R.string.settings_agent_daily_guarantee),
                         value = hours.toFloat(),
-                        onValueChange = { hours = it.toInt() },
+                        onValueChange = { hours = it.roundToInt() },
                         valueRange = 0f..48f,
+                        steps = 47,
                         // 滑块内的格式化器不是 composable 上下文，只能给纯数字；
                         // 带单位的文案由上方标题展示。
                         valueFormatter = { it.toInt().toString() },
@@ -1571,9 +1690,11 @@ fun AgentSettingsPage(
                         modifier = Modifier.padding(bottom = 16.dp),
                     )
                     MuseSlider(
+                        accessibilityLabel = stringResource(R.string.settings_agent_temperature),
                         value = alignedValue,
                         onValueChange = { sliderValue = it },
                         valueRange = 0f..2f,
+                        steps = 19,
                         valueFormatter = { "%.1f".format(it) },
                     )
                     Row(
@@ -1611,7 +1732,12 @@ fun AgentSettingsPage(
 
 /** 独立主动消息设置页：复用 Agent 页的完整主动消息设置，不复制状态逻辑。 */
 @Composable
-fun ProactiveMessageSettingsPage(onBack: () -> Unit, onOpenDirectives: () -> Unit = {}, onOpenKeepAlive: () -> Unit = {}) {
+fun ProactiveMessageSettingsPage(
+    onBack: () -> Unit,
+    onOpenDirectives: () -> Unit = {},
+    onOpenKeepAlive: () -> Unit = {},
+    onOpenUserInbox: (() -> Unit)? = null,
+) {
     AgentSettingsPage(
         onBack = onBack,
         onOpenMultiAgentSettings = {},
@@ -1619,6 +1745,7 @@ fun ProactiveMessageSettingsPage(onBack: () -> Unit, onOpenDirectives: () -> Uni
         onOpenKeepAlive = onOpenKeepAlive,
         proactiveOnly = true,
         showProactiveSettings = true,
+        onOpenUserInbox = onOpenUserInbox,
     )
 }
 

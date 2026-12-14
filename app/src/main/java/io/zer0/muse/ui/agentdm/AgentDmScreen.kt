@@ -1,40 +1,35 @@
 package io.zer0.muse.ui.agentdm
 
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
-import io.zer0.muse.ui.theme.anchoredMenu
-import io.zer0.muse.ui.theme.accentColors
-import io.zer0.muse.ui.theme.MuseBotHeaderSizes
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.common.surface.MuseSurface
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
@@ -47,6 +42,7 @@ import io.zer0.muse.data.agentdm.AgentDmRepository
 import io.zer0.muse.data.agentdm.AgentMessageEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.tools.TeamReplyKey
+import io.zer0.muse.ui.agentbot.Ui106BotDeskSurface
 import io.zer0.muse.ui.chat.ListActionFeedback
 import io.zer0.muse.ui.chat.rememberListAction
 import io.zer0.muse.ui.common.feedback.MuseDialog
@@ -56,11 +52,16 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MusePageScaffold
+import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.theme.MuseBotHeaderSizes
 import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.accentColors
 import java.util.Date
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -141,7 +142,6 @@ fun AgentDmScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = MusePaddings.screen),
-                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                 ) {
                     item(key = "inbox_status") {
                         if (state.inbox.unread > 0) {
@@ -155,6 +155,9 @@ fun AgentDmScreen(
                         ListActionFeedback(markAll, R.string.common_save_failed)
                     }
                     items(state.inbox.messages, key = { "message:${it.id}" }) { message ->
+                        if (message.id != state.inbox.messages.first().id) {
+                            MuseDivider(startIndent = MuseSpacing.md)
+                        }
                         AgentMessageCard(
                             message = message,
                             participants = message.participantLabel(names, unknownAgent),
@@ -197,9 +200,8 @@ private fun AgentMessageCard(message: AgentMessageEntity, participants: String, 
     val readState = stringResource(if (message.isRead) R.string.agent_inbox_read_state else R.string.agent_inbox_unread_state)
     MuseSurface(
         onClick = onClick,
-        shape = MuseShapes.anchoredMenu,
-        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth().semantics {
+        shape = MuseShapes.small,
+        modifier = Modifier.fillMaxWidth().heightIn(min = MuseIconSizes.touchTarget).semantics {
             stateDescription = readState
         },
     ) {
@@ -211,10 +213,16 @@ private fun AgentMessageCard(message: AgentMessageEntity, participants: String, 
                             .background(MaterialTheme.accentColors.accent, CircleShape),
                     )
                 }
-                Text(participants, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    participants,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(displayAgentMessage(message), style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -249,8 +257,12 @@ private fun MessageDetail(
         title = participants,
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                Text(date, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SelectionContainer { Text(displayAgentMessage(message), style = MaterialTheme.typography.bodyMedium) }
+                Ui106BotDeskSurface {
+                    Column(Modifier.padding(MusePaddings.cardInner), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                        Text(date, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SelectionContainer { Text(displayAgentMessage(message), style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
                 if (hasTaskReference) {
                     when {
                         linkedTask == null -> MuseSpinner()
@@ -271,9 +283,15 @@ private fun MessageDetail(
         },
         confirmText = stringResource(if (task == null) R.string.common_close else R.string.agent_dm_open_task),
         confirmEnabled = !opening.pending,
-        onConfirm = if (task != null && onOpenTask != null) ({
-            opening.submit(onSuccess = onClose) { onOpenTask(task.taskId, task.originSessionId) }
-        }) else onClose,
+        onConfirm = if (task != null && onOpenTask != null) {
+            (
+                {
+                    opening.submit(onSuccess = onClose) { onOpenTask(task.taskId, task.originSessionId) }
+                }
+                )
+        } else {
+            onClose
+        },
         dismissText = if (task != null) stringResource(R.string.common_close) else null,
         onDismiss = dismiss,
     )

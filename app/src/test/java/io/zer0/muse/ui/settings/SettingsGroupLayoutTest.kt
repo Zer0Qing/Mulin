@@ -1,5 +1,9 @@
 package io.zer0.muse.ui.settings
 
+import io.zer0.muse.R
+import io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute
+import io.zer0.muse.ui.navigation.SettingsDesktopPetRoute
+import io.zer0.muse.ui.navigation.StickerSettingsRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -49,6 +53,73 @@ class SettingsGroupLayoutTest {
             integration.rows.take(2),
         )
         assertNull(SettingsDirectory.groupContaining(SettingsEntryId.WEB_SEARCH))
+    }
+
+    @Test
+    fun `directory home preserves the seven sections and their row order`() {
+        fun entry(id: SettingsEntryId) = SettingsDirectoryRow.Entry(id)
+        fun group(kind: SettingsGroupKind) = SettingsDirectoryRow.Group(kind)
+        val actual = SettingsDirectory.home.map { section ->
+            section.titleRes to section.rows.map { row ->
+                when (row) {
+                    is SettingsDirectoryRow.Entry -> row
+                    is SettingsDirectoryRow.Group -> row
+                    is SettingsDirectoryRow.Page -> row.titleRes to row.action
+                }
+            }
+        }
+        assertEquals(
+            listOf(
+                R.string.settings_directory_app to listOf(
+                    AppearanceSection.STARTUP.titleRes to SettingsEntryAction.Navigate(
+                        SettingsAppearanceSectionRoute(AppearanceSection.STARTUP.name),
+                    ),
+                    entry(SettingsEntryId.APPEARANCE),
+                    AppearanceSection.LANGUAGE.titleRes to SettingsEntryAction.Navigate(
+                        SettingsAppearanceSectionRoute(AppearanceSection.LANGUAGE.name),
+                    ),
+                    R.string.desktop_pet_title to SettingsEntryAction.Navigate(
+                        SettingsDesktopPetRoute(),
+                    ),
+                ),
+                R.string.settings_directory_agent to listOf(
+                    entry(SettingsEntryId.CHAT),
+                    entry(SettingsEntryId.ASSISTANTS),
+                    entry(SettingsEntryId.AGENT),
+                    group(SettingsGroupKind.MEMORY),
+                    R.string.settings_chat_sticker_section to SettingsEntryAction.Navigate(
+                        StickerSettingsRoute,
+                    ),
+                ),
+                R.string.settings_directory_models to listOf(
+                    entry(SettingsEntryId.PROVIDER),
+                    entry(SettingsEntryId.TASK_ROUTING),
+                    group(SettingsGroupKind.MEDIA),
+                ),
+                R.string.settings_directory_integrations to listOf(
+                    entry(SettingsEntryId.WEB_SEARCH),
+                    entry(SettingsEntryId.CHANNEL),
+                    group(SettingsGroupKind.CONNECTION),
+                    group(SettingsGroupKind.TOOLS),
+                    group(SettingsGroupKind.AUTOMATION),
+                    entry(SettingsEntryId.RUNTIME),
+                ),
+                R.string.settings_directory_data to listOf(
+                    entry(SettingsEntryId.BACKUP),
+                    group(SettingsGroupKind.DATA_STORAGE),
+                ),
+                R.string.settings_directory_me to listOf(
+                    group(SettingsGroupKind.PRIVACY_SECURITY),
+                    entry(SettingsEntryId.STATS),
+                ),
+                R.string.settings_directory_support to listOf(
+                    entry(SettingsEntryId.ABOUT),
+                    entry(SettingsEntryId.TUTORIAL),
+                    group(SettingsGroupKind.DEVELOPER),
+                ),
+            ),
+            actual,
+        )
     }
 
     /** 12 个均衡分类，按首页 4 区块从上到下的顺序；每类的条目按分类页从上到下的顺序。 */

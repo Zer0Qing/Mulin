@@ -13,8 +13,11 @@ class LiveProtocolTest {
     fun usesOnlyTheOfficialEndpointForCredentials() {
         assertTrue(LiveProtocol.isOfficialEndpoint("https://api.openai.com/v1/"))
         listOf(
-            "https://api.openai.com.example.com/v1", "https://api.openai.com:444/v1",
-            "http://api.openai.com/v1", "https://user@api.openai.com/v1", "https://api.openai.com/v1?q=1",
+            "https://api.openai.com.example.com/v1",
+            "https://api.openai.com:444/v1",
+            "http://api.openai.com/v1",
+            "https://user@api.openai.com/v1",
+            "https://api.openai.com/v1?q=1",
             "https://api.openai.com/v1/other",
         ).forEach { assertFalse(it, LiveProtocol.isOfficialEndpoint(it)) }
     }
@@ -48,7 +51,9 @@ class LiveProtocolTest {
         assertEquals(LiveEvent.Committed("u1"), LiveProtocol.read("""{"type":"input_audio_buffer.committed","item_id":"u1"}"""))
         assertEquals(
             LiveEvent.Caption("r1", LiveAudioItem("m1", 0), "hello", true),
-            LiveProtocol.read("""{"type":"response.output_audio_transcript.done","response_id":"r1","item_id":"m1","transcript":"hello"}"""),
+            LiveProtocol.read(
+                """{"type":"response.output_audio_transcript.done","response_id":"r1","item_id":"m1","transcript":"hello"}""",
+            ),
         )
         assertEquals(
             LiveEvent.Finished("r1", true, listOf(LiveTool("c1", LIVE_CHECKLIST, "{}"))),

@@ -154,6 +154,8 @@ internal object BackupStreamFiles {
             finish(target.size, hash)
         }
 
+        fun containsFile(path: String): Boolean = path in completed
+
         fun publishMergedFile(path: String, target: File): Boolean {
             val source = completed[path] ?: return false
             target.parentFile?.mkdirs()

@@ -1,13 +1,6 @@
 package io.zer0.muse.automation.home
 
 import io.zer0.common.AppJson
-import java.io.IOException
-import java.net.InetAddress
-import java.net.Proxy
-import java.net.UnknownHostException
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -24,9 +17,24 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.Response
 import okio.BufferedSink
+import java.io.IOException
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 internal enum class HomeSceneProblem {
-    ADDRESS, TOKEN, AUTHENTICATION, FORBIDDEN, CONNECTION, RESPONSE, CHANGED, REVIEW_PENDING, STORAGE,
+    ADDRESS,
+    TOKEN,
+    AUTHENTICATION,
+    FORBIDDEN,
+    CONNECTION,
+    RESPONSE,
+    CHANGED,
+    REVIEW_PENDING,
+    STORAGE,
 }
 
 internal class HomeSceneException(val problem: HomeSceneProblem) : IllegalStateException(problem.name)
@@ -55,7 +63,9 @@ internal class HomeAssistantEndpoint private constructor(val url: HttpUrl) {
             if (value.encodedUsername.isNotEmpty() || value.encodedPassword.isNotEmpty() ||
                 value.query != null || value.fragment != null ||
                 !value.isHttps && !isLocalHostSyntax(value.host)
-            ) throw HomeSceneException(HomeSceneProblem.ADDRESS)
+            ) {
+                throw HomeSceneException(HomeSceneProblem.ADDRESS)
+            }
             val origin = value.newBuilder().encodedPath(value.encodedPath.trimEnd('/') + "/").build()
             return HomeAssistantEndpoint(origin)
         }
@@ -152,23 +162,20 @@ internal class HomeAssistantClient : HomeSceneGateway {
     private fun request(url: HttpUrl, bearer: String): Request.Builder = Request.Builder().url(url)
         .header("Authorization", "Bearer $bearer").header("Accept", "application/json")
 
-    private suspend fun <T> execute(
-        endpoint: HomeAssistantEndpoint,
-        request: Request,
-        read: (Response) -> T,
-    ): T = suspendCancellableCoroutine { continuation ->
-        val call = (if (endpoint.cleartext) local else client).newCall(request)
-        continuation.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (continuation.isActive) continuation.resumeWithException(e)
-            }
-            override fun onResponse(call: Call, response: Response) {
-                val result = runCatching { response.use(read) }
-                if (continuation.isActive) result.fold({ continuation.resume(it) }, { continuation.resumeWithException(it) })
-            }
-        })
-    }
+    private suspend fun <T> execute(endpoint: HomeAssistantEndpoint, request: Request, read: (Response) -> T): T =
+        suspendCancellableCoroutine { continuation ->
+            val call = (if (endpoint.cleartext) local else client).newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching { response.use(read) }
+                    if (continuation.isActive) result.fold({ continuation.resume(it) }, { continuation.resumeWithException(it) })
+                }
+            })
+        }
 
     @Serializable
     private data class Entity(

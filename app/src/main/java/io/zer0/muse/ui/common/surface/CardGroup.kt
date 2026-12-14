@@ -15,12 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.util.fastForEachIndexed
-import io.zer0.muse.ui.theme.MuseSettingsSizes
-import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.largeCard
 
 /**

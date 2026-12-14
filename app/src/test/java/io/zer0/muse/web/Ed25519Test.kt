@@ -32,11 +32,8 @@ class Ed25519Test {
     }
 
     /**
-     * 签名向量 — 与 Node.js crypto(官方文档同款的权威 Ed25519 实现)对标生成;
-     * 同 seed 同消息输出逐字节一致。
-     *
-     * 注:官方文档「安全和授权」页的签名 DEMO 输出经 96 种消息变体枚举均无法复现,
-     * 判断为文档示意值;此处以 Node 实现对标向量为准。
+     * 固定 seed 和原始消息字节以验证签名逐字节稳定。
+     * 更改消息后，已有签名不能通过验签。
      */
     @Test
     fun `signature matches node js reference vector`() {

@@ -4,7 +4,6 @@ import io.zer0.common.AppJson
 import io.zer0.common.Hashing
 import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import java.io.File
 
 @Serializable
 internal data class MaterialSyncBinding(val nodeId: String, val pairing: String) {
@@ -28,8 +28,15 @@ internal data class MaterialSyncBinding(val nodeId: String, val pairing: String)
 
 @Serializable
 internal data class MaterialSyncDelivery(val binding: MaterialSyncBinding, val receipt: MaterialSyncReceipt) {
-    val id: String get() = Hashing.sha256Hex(listOf("muse-material-in-v1", binding.pairing, receipt.recipient, receipt.sender,
-        receipt.sha256).joinToString("\u0000"))
+    val id: String get() = Hashing.sha256Hex(
+        listOf(
+            "muse-material-in-v1",
+            binding.pairing,
+            receipt.recipient,
+            receipt.sender,
+            receipt.sha256,
+        ).joinToString("\u0000"),
+    )
 }
 
 @Serializable
@@ -46,7 +53,9 @@ internal data class MaterialSyncOutgoing(
     val issue: MaterialSyncTransferIssue? = null,
     val label: String = "",
 ) {
-    init { require(id.matches(MATERIAL_SYNC_DIGEST)) }
+    init {
+        require(id.matches(MATERIAL_SYNC_DIGEST))
+    }
 }
 
 @Serializable

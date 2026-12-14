@@ -111,6 +111,7 @@ val appViewModelModule = module {
             get(),
             androidContext(),
             composer = get(),
+            cardLibrary = get(),
         )
     }
 

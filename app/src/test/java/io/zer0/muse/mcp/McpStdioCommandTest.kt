@@ -84,6 +84,17 @@ class McpStdioCommandTest {
     }
 
     @Test
+    fun guestMapsOnlyArgumentsInsideTheMountedFilesDirectory() {
+        val root = context.filesDir.absolutePath
+        val resolved = McpStdioCommand.resolveForGuest(
+            McpStdioCommand.join("npx", listOf("-y", "pkg", "$root/mcp work", "$root-other", "/tmp")),
+            context,
+        )
+        require(resolved is McpStdioCommand.Result.Ok)
+        assertEquals(listOf("/muse-files/mcp work", "$root-other", "/tmp"), resolved.argv.takeLast(3))
+    }
+
+    @Test
     fun resolveForGuestRejectsPathsOutsideFilesDir() {
         val r = McpStdioCommand.resolveForGuest("/data/local/tmp/x.js", context)
         assertTrue("只能放行 filesDir 内路径: $r", r is McpStdioCommand.Result.Error)

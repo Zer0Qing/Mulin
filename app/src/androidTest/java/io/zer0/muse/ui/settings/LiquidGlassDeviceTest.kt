@@ -23,23 +23,25 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,15 +63,14 @@ import io.zer0.muse.ui.screen.HomeScreen
 import io.zer0.muse.ui.theme.LiquidGlassConfig
 import io.zer0.muse.ui.theme.LocalLayerBackdrop
 import io.zer0.muse.ui.theme.LocalLiquidGlass
-import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.ui.theme.conversationGlassBackdrop
 import io.zer0.muse.ui.theme.glassSurfaceModifier
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.recordGlassBackdrop
 import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import io.zer0.muse.util.RuntimeLocaleProvider
-import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -78,6 +79,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class LiquidGlassDeviceTest {
@@ -128,9 +130,7 @@ class LiquidGlassDeviceTest {
                     Column(Modifier.testTag(PREVIEW_CAPTURE).verticalScroll(rememberScrollState())) { LiquidGlassSection(settings) }
                 }
             }
-            awaitSelected(R.string.settings_glass_off)
-            click(R.string.settings_glass_clear)
-            awaitSelected(R.string.settings_glass_clear)
+            selectStyle(R.string.settings_glass_off, R.string.settings_glass_clear)
             assertEquals(LiquidGlassConfig.MODE_WATER, runBlocking { settings.liquidGlassModeFlow.first() })
             val slider = compose.onNodeWithContentDescription(opacityLabel)
             slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { set -> assertTrue(set(37f)) }
@@ -147,8 +147,7 @@ class LiquidGlassDeviceTest {
             compose.waitUntil(10_000) { runBlocking { !settings.liquidGlassFlow.first().highlightsEnabled } }
 
             compose.runOnIdle { dark = true }
-            click(R.string.settings_glass_soft)
-            awaitSelected(R.string.settings_glass_soft)
+            selectStyle(R.string.settings_glass_clear, R.string.settings_glass_soft)
             assertEquals(LiquidGlassConfig.MODE_FROST, runBlocking { settings.liquidGlassModeFlow.first() })
             assertEquals(37, runBlocking { settings.liquidGlassStrengthFlow.first() })
             assertEquals(false, runBlocking { settings.liquidGlassRefractionFlow.first() })
@@ -171,13 +170,12 @@ class LiquidGlassDeviceTest {
             val contrastStatus = context.getString(R.string.settings_glass_disabled_by_contrast)
             compose.waitUntil(10_000) { compose.onAllNodes(hasText(contrastStatus)).fetchSemanticsNodes().isNotEmpty() }
             slider.assertDoesNotExist()
-            awaitSelected(R.string.settings_glass_soft)
+            compose.assertAppearanceOption(context.getString(R.string.settings_glass_soft), context.getString(R.string.common_close))
             assertEquals(LiquidGlassConfig.MODE_FROST, runBlocking { settings.liquidGlassModeFlow.first() })
 
             runBlocking { settings.saveHighContrast(false) }
             compose.waitUntil(10_000) { compose.onAllNodes(hasContentDescription(opacityLabel)).fetchSemanticsNodes().isNotEmpty() }
-            click(R.string.settings_glass_off)
-            awaitSelected(R.string.settings_glass_off)
+            selectStyle(R.string.settings_glass_soft, R.string.settings_glass_off)
             slider.assertDoesNotExist()
         } finally {
             runBlocking {
@@ -274,13 +272,16 @@ class LiquidGlassDeviceTest {
                     }
                 }
             }
-            awaitSelected(R.string.home_drawer_navigation_title)
-            compose.onNodeWithContentDescription(context.getString(R.string.home_tab_agent)).performClick()
-            awaitSelected(R.string.home_tab_agent)
-            capture("agent-dark")
-            compose.onNodeWithContentDescription(context.getString(R.string.home_drawer_navigation_title)).performClick()
-            awaitSelected(R.string.home_drawer_navigation_title)
+            val home = context.getString(R.string.home_drawer_navigation_title)
+            val agent = context.getString(R.string.home_classic_tab_bot)
             val chat = GlobalContext.get().get<ChatViewModel>()
+            compose.awaitClassicHomeTab(home)
+            compose.onNode(classicHomeTab(agent)).assertIsDisplayed().performClick()
+            compose.awaitClassicHomeTab(agent)
+            compose.waitUntil(10_000) { chat.snapshot.isAgentMode }
+            capture("agent-dark")
+            compose.onNode(classicHomeTab(home)).assertIsDisplayed().performClick()
+            compose.awaitClassicHomeTab(home)
             compose.waitUntil(10_000) { !chat.snapshot.isAgentMode }
         } finally {
             runBlocking {
@@ -317,9 +318,11 @@ class LiquidGlassDeviceTest {
         compose.onNode(hasSetTextAction() and hasContentDescription(hint)).assertIsDisplayed()
     }
 
-    private fun awaitSelected(resource: Int) = compose.waitUntil(10_000) {
-        compose.onAllNodes(hasText(context.getString(resource)) and isSelected()).fetchSemanticsNodes().isNotEmpty()
-    }
+    private fun selectStyle(current: Int, next: Int) = compose.selectAppearanceOption(
+        context.getString(current),
+        context.getString(next),
+        context.getString(R.string.common_close),
+    )
 
     private fun click(resource: Int) = compose.onNodeWithText(context.getString(resource)).performScrollTo().performClick()
 
@@ -330,7 +333,10 @@ class LiquidGlassDeviceTest {
     }
 
     private fun captureSettings(name: String) {
-        compose.onNodeWithText(context.getString(R.string.settings_theme_liquid_glass)).performScrollTo()
+        val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        val preview = hasText(context.getString(R.string.settings_glass_preview))
+        compose.onNode(preview and hasAnyAncestor(heading), useUnmergedTree = true)
+            .performScrollTo().assertIsDisplayed()
         compose.mainClock.advanceTimeBy(250)
         writeScreenshot(name, compose.onNodeWithTag(PREVIEW_CAPTURE).captureToImage().asAndroidBitmap())
     }

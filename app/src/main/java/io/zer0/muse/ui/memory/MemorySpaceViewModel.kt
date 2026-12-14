@@ -147,11 +147,14 @@ class MemorySpaceViewModel(
                     .getOrNull() ?: false
             }
             if (!ok) {
-                // 仓库用 false 表示「默认空间 / 空间不存在」这类可解释的拒绝,异常则走上面的
-                // onError 给出真实原因。两者不能都显示成「默认空间不可删除」,那会把
-                // 数据库失败说成用户操作非法,线索就此丢掉。
                 _operationMessage.value = failureMessage
-                    ?: auditMemoryString(R.string.audit_memory_space_default_not_deletable)
+                    ?: auditMemoryString(
+                        if (id == MemorySpaceEntity.DEFAULT_SPACE_ID) {
+                            R.string.audit_memory_space_default_not_deletable
+                        } else {
+                            R.string.memory_space_remove_retry
+                        },
+                    )
                 return@launch
             }
             val currentSpaceId = withContext(Dispatchers.IO) {
@@ -161,12 +164,20 @@ class MemorySpaceViewModel(
                     }
                     .getOrNull()
             }
+            if (currentSpaceId == null) {
+                _operationMessage.value = auditMemoryString(R.string.memory_space_switch_retry)
+                return@launch
+            }
             if (currentSpaceId == id) {
-                withContext(Dispatchers.IO) {
+                val switched = withContext(Dispatchers.IO) {
                     resultOf { settings.saveCurrentSpaceId(MemorySpaceEntity.DEFAULT_SPACE_ID) }
                         .onError { msg, t ->
                             Logger.w("MemorySpaceViewModel", "deleteSpace 后重置当前空间失败: $msg", t)
                         }
+                }
+                if (switched.isError) {
+                    _operationMessage.value = auditMemoryString(R.string.memory_space_switch_retry)
+                    return@launch
                 }
             }
             _operationMessage.value = auditMemoryString(R.string.audit_memory_space_deleted)

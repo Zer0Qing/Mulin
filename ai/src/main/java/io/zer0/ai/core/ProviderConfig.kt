@@ -84,6 +84,8 @@ data class ProviderConfig(
     val hiddenModelIds: Set<String> = emptySet(),
     val allowImplicitChatSelection: Boolean = true,
     @Transient val catalogDisabled: Boolean = false,
+    val toolPkg: ToolPkgProviderReference? = null,
+    val requestPolicy: ProviderRequestPolicy = ProviderRequestPolicy(),
 ) {
     /**
      * v1.80 (H-CORE1): 自定义 toString 防止 apiKey 明文泄露到日志/调试输出。
@@ -112,6 +114,7 @@ data class ProviderConfig(
      * 提醒用户明文 HTTP 传输 apiKey 风险(默认值均已是 https,仅自定义 baseUrl 可能违规)。
      */
     fun resolvedBaseUrl(): String {
+        if (isToolPkgProvider) return ""
         val resolved = normalizeKnownBaseUrl(
             baseUrl.trimEnd('/').ifBlank {
                 when (type) {
@@ -181,7 +184,10 @@ data class ProviderConfig(
     fun catalogRequestId(modelId: String): String = reasoningReplayIdentity(modelId).wireModelId
 
     fun resolvedCompat(modelId: String? = null): ProviderCompat = ProviderCompatRules.resolve(
-        type, resolvedBaseUrl(), modelId?.let(::catalogRequestId), catalogId,
+        type,
+        resolvedBaseUrl(),
+        modelId?.let(::catalogRequestId),
+        catalogId,
     )
 
     companion object {

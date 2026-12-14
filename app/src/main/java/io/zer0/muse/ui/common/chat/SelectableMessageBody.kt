@@ -38,47 +38,57 @@ internal fun SelectableMessageBody(
     }
     val focusManager = LocalFocusManager.current
     val openMenu by rememberUpdatedState(onOpenMenu)
-    val doubleTap = if (onOpenMenu != null) Modifier.bodyDoubleTap {
-        focusManager.clearFocus()
-        openMenu?.invoke()
-    } else Modifier
+    val doubleTap = if (onOpenMenu != null) {
+        Modifier.bodyDoubleTap {
+            focusManager.clearFocus()
+            openMenu?.invoke()
+        }
+    } else {
+        Modifier
+    }
     CompositionLocalProvider(LocalSelectableMessageBody provides true) {
         SelectionContainer(modifier = modifier.then(doubleTap), content = content)
     }
 }
 
 @Composable
-internal fun messageMenuAccess(
-    onOpenMenu: () -> Unit,
-    onSecondaryClick: (() -> Unit)? = null,
-    allowLongPress: Boolean = false,
-): Modifier {
+internal fun messageMenuAccess(onOpenMenu: () -> Unit, onSecondaryClick: (() -> Unit)? = null, allowLongPress: Boolean = false): Modifier {
     val label = stringResource(R.string.chat_message_menu_actions)
     val openSecondary by rememberUpdatedState(onSecondaryClick)
     return Modifier.semantics {
-        customActions = listOf(CustomAccessibilityAction(label) {
-            onOpenMenu()
-            true
-        })
-    }.then(if (allowLongPress) {
-        Modifier.combinedClickable(
-            indication = null,
-            interactionSource = null,
-            onClick = {},
-            onLongClickLabel = label,
-            onLongClick = onOpenMenu,
+        customActions = listOf(
+            CustomAccessibilityAction(label) {
+                onOpenMenu()
+                true
+            },
         )
-    } else Modifier).then(if (onSecondaryClick != null) {
-        Modifier.pointerInput(Unit) {
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                if (down.type == PointerType.Mouse && currentEvent.buttons.isSecondaryPressed) {
-                    down.consume()
-                    openSecondary?.invoke()
+    }.then(
+        if (allowLongPress) {
+            Modifier.combinedClickable(
+                indication = null,
+                interactionSource = null,
+                onClick = {},
+                onLongClickLabel = label,
+                onLongClick = onOpenMenu,
+            )
+        } else {
+            Modifier
+        },
+    ).then(
+        if (onSecondaryClick != null) {
+            Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (down.type == PointerType.Mouse && currentEvent.buttons.isSecondaryPressed) {
+                        down.consume()
+                        openSecondary?.invoke()
+                    }
                 }
             }
-        }
-    } else Modifier)
+        } else {
+            Modifier
+        },
+    )
 }
 
 private fun Modifier.bodyDoubleTap(onDoubleTap: () -> Unit): Modifier = pointerInput(Unit) {
@@ -99,7 +109,9 @@ private fun Modifier.bodyDoubleTap(onDoubleTap: () -> Unit): Modifier = pointerI
             val change = event.changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
             if (change.isConsumed || change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
                 (change.position - down.position).getDistance() > viewConfiguration.touchSlop
-            ) break
+            ) {
+                break
+            }
             if (change.changedToUp()) {
                 if (isSecondTap) {
                     change.consume()

@@ -16,22 +16,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
 
-/**
- * 断点续传(工具中断恢复)— 持久化未完成的工具调用。
- *
- * 背景:
- *  - 流式对话中,LLM 决策调用 tool_calls 后,ChatViewModel 会依次执行各工具并回填 TOOL 消息。
- *  - 如果用户手动停止流式 / 应用崩溃 / 进程被杀,正在执行的 tool_calls 队列会被丢弃,
- *    导致 AI 拿不到工具结果,下次回复时丢失上下文(模型只看到自己发出了 tool_calls
- *    却没有对应的 tool 响应,部分 Provider 会直接报错)。
- *
- * 设计:
- *  - 持久化用 JSON 文件(filesDir/pending_tool_calls.json),不走 Room。
- *    原因:数据量小(每个 tool_call 几百字节)、生命周期短(执行完即删),
- *    避免给 MuseDb 增加 schema 版本 + 迁移成本。
- *  - 文件 IO 全部走 IO Dispatcher + Mutex 串行化,保证线程安全。
- *  - 工具调用恢复时保留原始 [PendingToolCall.toolCallId],让 LLM 能对应上 tool_call_id。
- */
+/** 加密保存执行状态与工具结果，让中断的回复可依据本轮回执继续。 */
 @Suppress("TooManyFunctions")
 object PendingToolCallStore {
 
@@ -48,13 +33,13 @@ object PendingToolCallStore {
         val chatId: String,
         /** 工具调用唯一 id(对应 OpenAI tool_call_id),回填 TOOL 消息时必须保留。 */
         val toolCallId: String,
-        /** 工具名(Skill id 或本地工具名),恢复执行时用于路由。 */
+        /** 工具名称用于解释回执与区分待审批的安装。 */
         val toolName: String,
         /** 工具参数 JSON 字符串(LLM 传入的原始 arguments)。 */
         val arguments: String,
-        /** 创建时间戳(毫秒),用于排查与超时清理。 */
+        /** 调用创建时间用于校验数据库回执属于这次执行。 */
         val createdAt: Long,
-        /** 执行阶段: EXECUTING / APPROVAL_PENDING / ABORTED。旧记录缺省视为 EXECUTING。 */
+        /** 执行阶段缺省视为 EXECUTING，以兼容结果未知的旧记录。 */
         val executionState: String = EXECUTING,
         /** 生成代际身份；旧记录为空时仍可按 chatId 兼容恢复。 */
         val generationId: String? = null,
@@ -63,6 +48,9 @@ object PendingToolCallStore {
         val abortReason: String? = null,
         val pluginEntry: PluginCatalogEntry? = null,
         val result: String? = null,
+        val assistantMessageId: String? = null,
+        val questionMessageId: String? = null,
+        val outcomeUnknown: Boolean = false,
     )
 
     /** 持久化文件路径(惰性初始化,首次访问时确定 Context)。 */
@@ -76,12 +64,7 @@ object PendingToolCallStore {
     @Volatile
     internal var persistenceCipher: SecureKeyCipher = SecureKeyStore
 
-    /**
-     * 初始化文件路径。由 [io.zer0.muse.MuseApp] 在启动时调用一次。
-     *
-     * 没初始化时读写会被静默跳过 —— 所以这里不再宣称「首次 loadAll 会自动兜底」,
-     * 那句话曾经让人以为漏调也无所谓,结果断点续传从来没落过盘。
-     */
+    /** 绑定当前应用的数据目录，避免旧进程环境的路径被测试或重建继续使用。 */
     fun init(context: Context) {
         val target = File(context.applicationContext.filesDir, FILE_NAME)
         // 测试/多进程环境可能先后提供不同的 applicationContext；路径变化时必须重新绑定，
@@ -102,8 +85,11 @@ object PendingToolCallStore {
     }
 
     /** 内部:从文件读取全部 pending 列表(空文件 / 解析失败均返回空表)。 */
-    private suspend fun loadAll(): List<PendingToolCall> = withContext(Dispatchers.IO) {
-        val f = file() ?: return@withContext emptyList()
+    private suspend fun loadAll(strict: Boolean = false): List<PendingToolCall> = withContext(Dispatchers.IO) {
+        val f = file() ?: run {
+            check(!strict) { "Pending tool store is not initialized" }
+            return@withContext emptyList()
+        }
         if (!f.exists()) return@withContext emptyList()
         resultOf {
             val stored = f.readText()
@@ -115,6 +101,7 @@ object PendingToolCallStore {
                 AppJson.decodeFromString(ListSerializer(PendingToolCall.serializer()), text)
             }
         }.onError { msg, t ->
+            if (strict) throw IllegalStateException("Cannot read tool recovery records", t)
             AtomicFileStore.quarantine(f, "pending_tool_calls_parse")
             Logger.w(TAG, "loadAll 解析失败: $msg(文件已隔离，待处理调用不会被静默丢弃)", t)
         }.getOrNull() ?: emptyList()
@@ -122,7 +109,7 @@ object PendingToolCallStore {
 
     /** 内部:把 pending 列表整体写回文件(原子写:写临时文件后 rename,避免半写损坏)。 */
     private suspend fun saveAllInternal(list: List<PendingToolCall>) = withContext(Dispatchers.IO) {
-        val f = file() ?: return@withContext
+        val f = checkNotNull(file()) { "Pending tool store is not initialized" }
         resultOf {
             val text = AppJson.encodeToString(
                 ListSerializer(PendingToolCall.serializer()),
@@ -140,12 +127,7 @@ object PendingToolCallStore {
      * 保存单个 pending 工具调用(追加到现有列表)。
      * 在 LLM 决策调用 tool_calls 后立即调用,确保即使后续执行崩溃也有记录。
      */
-    suspend fun save(pending: PendingToolCall) = mutex.withLock {
-        val current = loadAll()
-        // 同 toolCallId 视为重复(理论上不会发生,LLM 每次 tool_call_id 唯一),去重保险
-        val merged = current.filterNot { it.chatId == pending.chatId && it.toolCallId == pending.toolCallId } + pending
-        saveAllInternal(merged)
-    }
+    suspend fun save(pending: PendingToolCall) = saveAll(listOf(pending))
 
     /**
      * 批量保存多个 pending 工具调用(一次性追加,减少文件 IO 次数)。
@@ -153,14 +135,11 @@ object PendingToolCallStore {
      */
     suspend fun saveAll(pendings: List<PendingToolCall>) = mutex.withLock {
         if (pendings.isEmpty()) return@withLock
-        val current = loadAll()
+        val current = loadAll(strict = true)
         val newIds = pendings.map { it.chatId to it.toolCallId }.toSet()
-        check(pendings.none { next ->
-            current.any { old -> old.chatId == next.chatId && old.toolCallId == next.toolCallId && old.turnId != next.turnId }
-        }) { "Another chat turn already owns a tool call" }
-        // 去重:同 toolCallId 以最新为准
-        val merged = current.filterNot { (it.chatId to it.toolCallId) in newIds } + pendings
-        saveAllInternal(merged)
+        require(newIds.size == pendings.size) { "Duplicate pending call IDs in one chat" }
+        check(current.none { (it.chatId to it.toolCallId) in newIds }) { "A saved tool call already owns this ID" }
+        saveAllInternal(current + pendings)
     }
 
     /**
@@ -168,11 +147,11 @@ object PendingToolCallStore {
      * 用于切换到该会话时检查是否需要恢复。
      */
     suspend fun getForChat(chatId: String): List<PendingToolCall> = mutex.withLock {
-        loadAll().filter { it.chatId == chatId }.sortedBy { it.createdAt }
+        loadAll(strict = true).filter { it.chatId == chatId }.sortedBy { it.createdAt }
     }
 
     suspend fun bindPluginApproval(chatId: String, toolCallId: String, entry: PluginCatalogEntry): Boolean = mutex.withLock {
-        val records = loadAll()
+        val records = loadAll(strict = true)
         val target = records.firstOrNull { it.chatId == chatId && it.toolCallId == toolCallId } ?: return@withLock false
         if (target.executionState != APPROVAL_PENDING || (target.pluginEntry != null && target.pluginEntry != entry)) {
             return@withLock false
@@ -182,7 +161,7 @@ object PendingToolCallStore {
     }
 
     suspend fun claimPluginApproval(chatId: String, toolCallId: String): Boolean = mutex.withLock {
-        val records = loadAll()
+        val records = loadAll(strict = true)
         val target = records.firstOrNull {
             it.chatId == chatId && it.toolCallId == toolCallId && it.executionState == APPROVAL_PENDING && it.pluginEntry != null
         } ?: return@withLock false
@@ -190,55 +169,74 @@ object PendingToolCallStore {
         true
     }
 
-    suspend fun recordResult(chatId: String, toolCallId: String, result: String) = mutex.withLock {
-        val current = loadAll()
-        val target = current.firstOrNull { it.chatId == chatId && it.toolCallId == toolCallId } ?: return@withLock
-        saveAllInternal(current.map { if (it == target) it.copy(executionState = COMPLETED, result = result.take(MAX_RESULT_LENGTH)) else it })
+    suspend fun recordResult(
+        chatId: String,
+        toolCallId: String,
+        result: String,
+        generationId: String? = null,
+        outcomeUnknown: Boolean = false,
+    ) = mutex.withLock {
+        val current = loadAll(strict = true)
+        val target = current.firstOrNull {
+            it.chatId == chatId && it.toolCallId == toolCallId && it.executionState != COMPLETED &&
+                (generationId == null || it.generationId == generationId)
+        } ?: return@withLock
+        saveAllInternal(
+            current.map {
+                if (it == target) {
+                    it.copy(executionState = COMPLETED, result = result.take(MAX_RESULT_LENGTH), outcomeUnknown = outcomeUnknown)
+                } else {
+                    it
+                }
+            },
+        )
     }
 
     suspend fun clearTurn(chatId: String, turnId: String) = mutex.withLock {
         if (turnId.isBlank()) return@withLock
-        val current = loadAll()
+        val current = loadAll(strict = true)
         val filtered = current.filterNot { it.chatId == chatId && it.turnId == turnId }
         if (filtered.size != current.size) saveAllInternal(filtered)
     }
 
     suspend fun clearResolved(chatId: String, toolCallIds: Set<String>) = mutex.withLock {
         if (toolCallIds.isEmpty()) return@withLock
-        val current = loadAll()
+        val current = loadAll(strict = true)
         val filtered = current.filterNot { it.chatId == chatId && it.toolCallId in toolCallIds }
         if (filtered.size != current.size) saveAllInternal(filtered)
     }
 
-    /** 更新指定工具调用的持久化阶段；未知调用返回 false。 */
-    suspend fun updateState(
-        toolCallId: String,
-        executionState: String,
-        abortReason: String? = null,
-        chatId: String? = null,
-    ): Boolean = mutex.withLock {
-        val current = loadAll()
-        val target = current.singleOrNull { it.toolCallId == toolCallId && (chatId == null || it.chatId == chatId) }
-            ?: return@withLock false
-        var changed = false
-        val updated = current.map { pending ->
-            if (pending != target || pending.executionState == COMPLETED) return@map pending
-            changed = true
-            pending.copy(
-                executionState = executionState,
-                abortReason = abortReason?.take(MAX_REASON_LENGTH),
-            )
-        }
-        if (changed) saveAllInternal(updated)
-        changed
+    internal suspend fun clearRecovery(chatId: String, key: ToolRecoveryKey) = mutex.withLock {
+        val current = loadAll(strict = true)
+        val filtered = current.filterNot { it.chatId == chatId && it.recoveryKey == key }
+        if (filtered.size != current.size) saveAllInternal(filtered)
     }
+
+    /** 更新指定工具调用的持久化阶段；未知调用返回 false。 */
+    suspend fun updateState(toolCallId: String, executionState: String, abortReason: String? = null, chatId: String? = null): Boolean =
+        mutex.withLock {
+            val current = loadAll(strict = true)
+            val target = current.singleOrNull { it.toolCallId == toolCallId && (chatId == null || it.chatId == chatId) }
+                ?: return@withLock false
+            var changed = false
+            val updated = current.map { pending ->
+                if (pending != target || pending.executionState == COMPLETED) return@map pending
+                changed = true
+                pending.copy(
+                    executionState = executionState,
+                    abortReason = abortReason?.take(MAX_REASON_LENGTH),
+                )
+            }
+            if (changed) saveAllInternal(updated)
+            changed
+        }
 
     /**
      * 清空指定会话的全部 pending 记录。
      * 用户选择"丢弃"时调用,或会话被删除时清理。
      */
     suspend fun clearForChat(chatId: String) = mutex.withLock {
-        val current = loadAll()
+        val current = loadAll(strict = true)
         val filtered = current.filterNot { it.chatId == chatId }
         if (filtered.size != current.size) {
             saveAllInternal(filtered)

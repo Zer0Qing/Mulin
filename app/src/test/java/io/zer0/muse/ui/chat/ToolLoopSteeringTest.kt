@@ -8,6 +8,7 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.data.skill.SkillRepository
@@ -15,6 +16,7 @@ import io.zer0.muse.tools.SkillExecutor
 import io.zer0.muse.tools.StreamRoundParams
 import io.zer0.muse.tools.StreamRoundResult
 import io.zer0.muse.tools.ToolApprovalState
+import io.zer0.muse.tools.ToolCheckpointRule
 import io.zer0.muse.tools.ToolLoopHost
 import io.zer0.muse.tools.ToolLoopParams
 import io.zer0.muse.tools.ToolLoopResult
@@ -26,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.uuid.Uuid
@@ -39,6 +42,9 @@ import kotlin.uuid.Uuid
  *  3. 插话不打断正在执行的工具 —— 取件发生在工具执行完成之后，结果照旧回填。
  */
 class ToolLoopSteeringTest {
+
+    @get:Rule
+    val checkpoint = ToolCheckpointRule()
 
     private lateinit var registry: ToolRegistry
     private lateinit var skillRepository: SkillRepository
@@ -201,6 +207,8 @@ class ToolLoopSteeringTest {
         )
         orchestrator().runLoop(params(), defaultHistory, defaultHost, accessor, coordinator)
 
+        // These are independent conversations with identical scripted provider call IDs.
+        PendingToolCallStore.clearForChat(SESSION_ID)
         val explicitEmptyHistory = mutableListOf<UIMessage>()
         val explicitEmptyHost = SteeringHost(
             results = ArrayDeque(listOf(toolRound("c1"), finalRound())),
@@ -215,6 +223,37 @@ class ToolLoopSteeringTest {
         // 空实现下下一轮请求与改动前同形：assistant(tool_calls) + TOOL
         val request = defaultHost.calls[1].history
         assertEquals(listOf(MessageRole.ASSISTANT, MessageRole.TOOL), request.map { it.role })
+    }
+
+    @Test
+    fun laterTurnCanReuseProviderCallIdWithoutReplacingEarlierCheckpoint() = runBlocking {
+        coEvery { registry.executeFromJson("calculator", any()) } returns "3"
+
+        suspend fun runTurn(turnId: String): List<UIMessage> {
+            val history = mutableListOf<UIMessage>()
+            val host = SteeringHost(ArrayDeque(listOf(toolRound("reused-call"), finalRound())))
+            val result = orchestrator().runLoop(
+                params().copy(turnId = turnId, recoveryQuestionId = "request-$turnId"),
+                history,
+                host,
+                accessor,
+                coordinator,
+            )
+            assertTrue(result.success)
+            return history
+        }
+
+        val first = runTurn("first-tool-turn")
+        val second = runTurn("second-tool-turn")
+        val firstCall = first.single { it.role == MessageRole.TOOL }.toolCallId
+        val secondCall = second.single { it.role == MessageRole.TOOL }.toolCallId
+        assertEquals("reused-call", firstCall)
+        assertTrue(secondCall != null && secondCall != firstCall)
+        assertEquals(secondCall, second.single { it.role == MessageRole.ASSISTANT }.toolCalls?.single()?.id)
+        val checkpoints = PendingToolCallStore.getForChat(SESSION_ID).associateBy { it.turnId }
+        assertEquals(2, checkpoints.size)
+        assertEquals(firstCall, checkpoints.getValue("first-tool-turn").toolCallId)
+        assertEquals(secondCall, checkpoints.getValue("second-tool-turn").toolCallId)
     }
 
     @Test

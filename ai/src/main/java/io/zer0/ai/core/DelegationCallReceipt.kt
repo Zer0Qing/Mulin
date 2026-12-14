@@ -4,7 +4,15 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 enum class DelegationCallState {
-    AWAITING_APPROVAL, RUNNING, COMPLETED, REJECTED, POLICY_BLOCKED, APPROVAL_FAILED, FAILED, CANCELLED, TIMED_OUT,
+    AWAITING_APPROVAL,
+    RUNNING,
+    COMPLETED,
+    REJECTED,
+    POLICY_BLOCKED,
+    APPROVAL_FAILED,
+    FAILED,
+    CANCELLED,
+    TIMED_OUT,
 }
 
 @Serializable

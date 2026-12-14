@@ -155,14 +155,18 @@ class BuiltInKnowledgeDocSeederTest {
         coVerify(exactly = 0) { dao.upsert(any()) }
         assertTrue(true)
     }
+
     @Test
     fun temporarilyUnreadableDocsRemainEligibleForIndexing() = runBlocking {
         val context = mockk<Context>()
         val dao = mockk<KnowledgeDocDao>(relaxed = true)
         val rag = mockk<RagService>()
         val pending = KnowledgeDocEntity(
-            id = "devdoc-guide", title = "Guide", content = "# Updated guide",
-            fileType = "devdoc", isInternal = true,
+            id = "devdoc-guide",
+            title = "Guide",
+            content = "# Updated guide",
+            fileType = "devdoc",
+            isInternal = true,
         )
         var readAttempts = 0
         coEvery { dao.getInternalDocs() } coAnswers {
@@ -186,8 +190,12 @@ class BuiltInKnowledgeDocSeederTest {
         val dao = mockk<KnowledgeDocDao>(relaxed = true)
         val rag = mockk<RagService>()
         val old = KnowledgeDocEntity(
-            id = "devdoc-guide", title = "Old guide", content = "# Old guide",
-            fileType = "devdoc", isInternal = true, chunkCount = 3,
+            id = "devdoc-guide",
+            title = "Old guide",
+            content = "# Old guide",
+            fileType = "devdoc",
+            isInternal = true,
+            chunkCount = 3,
         )
         val updated = "# Updated guide"
         every { context.assets } returns assets
@@ -203,5 +211,4 @@ class BuiltInKnowledgeDocSeederTest {
             dao.upsert(match { it.content == updated && it.chunkCount == 0 })
         }
     }
-
 }

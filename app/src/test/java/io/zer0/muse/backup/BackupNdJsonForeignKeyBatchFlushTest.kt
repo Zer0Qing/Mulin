@@ -13,6 +13,8 @@ import io.zer0.memory.fact.FactStore
 import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.artifact.ArtifactEntity
+import io.zer0.muse.data.schedule.ScheduledTaskCreationEntity
+import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.session.ConversationEventEntity
 import io.zer0.muse.data.session.ConversationTurnEntity
 import io.zer0.muse.data.session.MessageEntity
@@ -368,10 +370,54 @@ class BackupNdJsonForeignKeyBatchFlushTest {
         )
         .build()
 
-    private fun newService(db: MuseDb): BackupService {
+    @Test
+    fun exportWithoutOpeningTrashPurgesOnlyExpiredConversations() = runBlocking {
+        val oldFts = io.zer0.muse.data.session.MessageFtsRuntime.useFts5
+        io.zer0.muse.data.session.MessageFtsRuntime.useFts5 = true
+        try {
+            val now = System.currentTimeMillis()
+            val expired = SessionEntity("expired", "expired-title", 1L, 1L, deletedAt = now - 8L * 86_400_000)
+            val recent = SessionEntity("recent", "recent-title", 1L, 1L, deletedAt = now)
+            listOf(expired, recent).forEach {
+                sourceDb.sessionDao().insert(it)
+                sourceDb.messageDao().upsert(
+                    MessageEntity(id = "m-" + it.id, sessionId = it.id, role = "USER", content = it.id + "-body", createdAt = 1L),
+                )
+            }
+            val repo = SessionRepository(sourceDb.sessionDao(), sourceDb.messageDao(), sourceDb, context, imageStore)
+            val exported = exportNdJsonText(newService(sourceDb, repo))
+            assertEquals(false, exported.contains("expired-title"))
+            assertEquals(false, exported.contains("expired-body"))
+            assertEquals(true, exported.contains("recent-body"))
+            assertNull(sourceDb.sessionDao().getById("expired"))
+            assertEquals(now, sourceDb.sessionDao().getById("recent")?.deletedAt)
+        } finally {
+            io.zer0.muse.data.session.MessageFtsRuntime.useFts5 = oldFts
+        }
+    }
+
+    @Test
+    fun portableBackupPreservesDeletedScheduleReceiptWithoutRestoringTheTask() = runBlocking {
+        val task = ScheduledTaskEntity(id = "deleted-schedule", name = "Deleted fixture")
+        val receipt = ScheduledTaskCreationEntity(task.id, "original-call")
+        val source = sourceDb.scheduledTaskDao()
+        assertEquals(true, source.createFromTool(task, receipt))
+        source.delete(task.id)
+        assertNull(source.getById(task.id))
+
+        val exported = exportNdJsonText(newService(sourceDb))
+        invokeNdJsonRecovery(newService(targetDb), exported.lineSequence().filter(String::isNotBlank))
+
+        val restored = targetDb.scheduledTaskDao()
+        assertEquals(listOf(receipt), restored.getAllCreations())
+        assertNull(restored.getById(task.id))
+        assertEquals(false, restored.createFromTool(task, receipt))
+        assertNull(restored.getById(task.id))
+    }
+
+    private fun newService(db: MuseDb, sessionRepository: SessionRepository = mockk(relaxed = true)): BackupService {
         val settings = mockk<SettingsRepository>(relaxed = true)
         every { settings.cloudBackupConfigFlow } returns flowOf(CloudBackupConfig())
-        val sessionRepository = mockk<SessionRepository>(relaxed = true)
         return BackupService(
             db = db,
             memoryDb = memoryDb,

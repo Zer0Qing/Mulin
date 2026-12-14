@@ -6,6 +6,8 @@ import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.tools.TextFilePage
+import io.zer0.muse.tools.ToolTextFilePager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -190,13 +192,17 @@ class SafWorkspaceFs internal constructor(
         }.getOrNull()
     }
 
-    override suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): String = withContext(Dispatchers.IO) {
-        // 分页读在授权目录上先整份读进来再切片：这里的文件通常是文档与图片说明，
-        // 超过上限的读取由上层拦截，不会把大文件拖进内存。
-        val text = readText(relative)
-        val start = offsetChars.coerceIn(0, text.length)
-        val end = (start + lengthChars.coerceAtLeast(1)).coerceAtMost(text.length)
-        text.substring(start, end)
+    override suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): TextFilePage = withContext(Dispatchers.IO) {
+        val doc = find(relative) ?: throw WorkspaceIoException("文件不存在: $relative")
+        if (!doc.isFile) throw WorkspaceIoException("不是文件: $relative")
+        val operation = currentCoroutineContext()
+        workspaceIo("读取") {
+            val input = context.contentResolver.openInputStream(doc.uri)
+                ?: throw WorkspaceIoException("无法打开文件: $relative")
+            input.bufferedReader(Charsets.UTF_8).use { reader ->
+                ToolTextFilePager.readTextPage(reader, offsetChars, lengthChars, operation::ensureActive)
+            }
+        }
     }
 
     override suspend fun writeText(relative: String, content: String, append: Boolean): Unit = withContext(Dispatchers.IO) {

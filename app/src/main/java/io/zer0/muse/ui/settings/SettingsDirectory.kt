@@ -44,7 +44,7 @@ internal object SettingsDirectory {
             ),
         ),
         section(
-            R.string.settings_directory_conversations,
+            R.string.settings_directory_agent,
             entry(SettingsEntryId.CHAT),
             entry(SettingsEntryId.ASSISTANTS),
             entry(SettingsEntryId.AGENT),
@@ -88,6 +88,21 @@ internal object SettingsDirectory {
         ),
     )
 
+    @StringRes
+    fun homeSection(row: SettingsDirectoryRow): Int? =
+        home.firstOrNull { row in it.rows }?.titleRes
+
+    @StringRes
+    fun homeSectionForAction(action: SettingsEntryAction.Navigate): Int? = home.firstOrNull { section ->
+        section.rows.any { row ->
+            when (row) {
+                is SettingsDirectoryRow.Entry -> SettingsCatalog.entry(row.id).action == action
+                is SettingsDirectoryRow.Group -> route(row.kind) == action.route
+                is SettingsDirectoryRow.Page -> row.action == action
+            }
+        }
+    }?.titleRes
+
     private val branches = mapOf(
         SettingsGroupKind.PRIVACY_SECURITY to listOf(
             branch(R.string.settings_directory_privacy, SettingsEntryId.DEVICE_CONTEXT, SettingsEntryId.PII_GUARD, SettingsEntryId.SHARE),
@@ -121,8 +136,9 @@ internal object SettingsDirectory {
             ),
         ),
         SettingsGroupKind.DEVELOPER to listOf(
+            branch(null, SettingsEntryId.EXPERIMENTS),
             branch(R.string.settings_directory_troubleshoot, SettingsEntryId.DIAGNOSTICS, SettingsEntryId.DEBUG_LOG, SettingsEntryId.CRASH_REPORT),
-            branch(R.string.settings_directory_advanced, SettingsEntryId.BOT_EXECUTION_DETAILS, SettingsEntryId.EXPERIMENTS),
+            branch(R.string.settings_directory_advanced, SettingsEntryId.BOT_EXECUTION_DETAILS),
         ),
     )
 
@@ -138,9 +154,9 @@ internal object SettingsDirectory {
         SettingsEntryId.PROVIDER -> R.string.settings_paper_providers
         SettingsEntryId.ABOUT -> R.string.settings_paper_about
         SettingsEntryId.STATS -> R.string.settings_directory_usage
-        SettingsEntryId.AGENT -> R.string.settings_directory_agent
         SettingsEntryId.SHARE -> R.string.settings_security_share_template_section
         SettingsEntryId.RUNTIME -> R.string.settings_directory_runtime
+        SettingsEntryId.TOOLS -> R.string.ui106_workspace_tools_title
         else -> SettingsCatalog.entry(id).titleRes
     }
 
@@ -150,31 +166,30 @@ internal object SettingsDirectory {
         branches.entries.firstOrNull { (_, sections) -> sections.any { section -> section.entries.any { it.id == id } } }?.key
 
     fun breadcrumb(id: SettingsEntryId): Int? {
-        if (id == SettingsEntryId.AGENT) return R.string.settings_directory_conversations
         if (id == SettingsEntryId.ASSISTANT_RESOURCES) return R.string.settings_screen_assistant
         groupContaining(id)?.let { return title(it) }
         val parent = when (id) {
             SettingsEntryId.USER_PROFILE -> R.string.settings_paper_profile
             SettingsEntryId.CHECK_UPDATE -> R.string.settings_paper_about
-            else -> home.firstOrNull { SettingsDirectoryRow.Entry(id) in it.rows }?.titleRes
+            else -> homeSection(SettingsDirectoryRow.Entry(id))
         }
         return parent
     }
 
-    fun route(kind: SettingsGroupKind, focus: SettingsEntryId? = null) =
-        SettingsDirectoryGroupRoute(kind.name, focus?.name.orEmpty())
+    fun route(kind: SettingsGroupKind, focus: SettingsEntryId? = null) = SettingsDirectoryGroupRoute(kind.name, focus?.name.orEmpty())
 
     fun groupKind(value: String): SettingsGroupKind? = branches.keys.firstOrNull { it.name == value }
 
     private fun section(@StringRes title: Int, vararg rows: SettingsDirectoryRow) = SettingsDirectorySection(title, rows.toList())
 
-    private fun branch(@StringRes title: Int?, vararg ids: SettingsEntryId) =
-        SettingsSectionSpec(title, ids.map(SettingsCatalog::entry))
+    private fun branch(@StringRes title: Int?, vararg ids: SettingsEntryId) = SettingsSectionSpec(title, ids.map(SettingsCatalog::entry))
 
     private fun entry(id: SettingsEntryId) = SettingsDirectoryRow.Entry(id)
     private fun group(kind: SettingsGroupKind) = SettingsDirectoryRow.Group(kind)
 
     private fun page(section: AppearanceSection) = SettingsDirectoryRow.Page(
-        section.titleRes, section.icon, SettingsEntryAction.Navigate(SettingsAppearanceSectionRoute(section.name)),
+        section.titleRes,
+        section.icon,
+        SettingsEntryAction.Navigate(SettingsAppearanceSectionRoute(section.name)),
     )
 }

@@ -34,6 +34,23 @@ internal fun AutomationSettingsRouteContent(
     onOpenScheduledTasks: () -> Unit,
     onOpenPermissionWizard: () -> Unit,
 ) {
+    AutomationReadyContent(registry, onBack) { current ->
+        AutomationSettingsPage(
+            manager = current.manager,
+            settings = settings,
+            onBack = onBack,
+            onOpenScheduledTasks = onOpenScheduledTasks,
+            onOpenPermissionWizard = onOpenPermissionWizard,
+        )
+    }
+}
+
+@Composable
+internal fun AutomationReadyContent(
+    registry: ToolRegistry,
+    onBack: () -> Unit,
+    content: @Composable (AutomationInitializationState.Ready) -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val state by AutomationInitializer.state.collectAsStateWithLifecycle()
@@ -52,24 +69,14 @@ internal fun AutomationSettingsRouteContent(
         if (state == AutomationInitializationState.NotStarted) connect()
     }
     when (val current = state) {
-        is AutomationInitializationState.Ready -> AutomationSettingsPage(
-            manager = current.manager,
-            settings = settings,
-            onBack = onBack,
-            onOpenScheduledTasks = onOpenScheduledTasks,
-            onOpenPermissionWizard = onOpenPermissionWizard,
-        )
+        is AutomationInitializationState.Ready -> content(current)
         AutomationInitializationState.NotStarted, AutomationInitializationState.Connecting, AutomationInitializationState.Failed ->
             AutomationInitializationFeedback(current, onBack) { scope.launch { connect() } }
     }
 }
 
 @Composable
-internal fun AutomationInitializationFeedback(
-    state: AutomationInitializationState,
-    onBack: () -> Unit,
-    onRetry: () -> Unit,
-) {
+internal fun AutomationInitializationFeedback(state: AutomationInitializationState, onBack: () -> Unit, onRetry: () -> Unit) {
     val failed = state == AutomationInitializationState.Failed
     SettingsSubPageScaffold(title = stringResource(R.string.automation_settings_title), onBack = onBack) {
         item(key = "automation-initialization") {

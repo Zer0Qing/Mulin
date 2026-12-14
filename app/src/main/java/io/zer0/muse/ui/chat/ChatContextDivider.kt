@@ -4,7 +4,6 @@
 
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MusePaddings
 
 /**

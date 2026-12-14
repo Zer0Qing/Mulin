@@ -56,6 +56,18 @@ internal object MiniPhoneMiscTags {
         const val MODE_ONCE = "mp-holiday-mode-once"
         const val LIST = "mp-holiday-list"
 
+        const val PICKER = "mp-holiday-picker"
+        const val PICKER_YEAR = "mp-holiday-picker-year"
+        const val PICKER_MONTH = "mp-holiday-picker-month"
+        const val PICKER_CANCEL = "mp-holiday-picker-cancel"
+        const val PICKER_CONFIRM = "mp-holiday-picker-confirm"
+
+        fun year(value: Int): String = "mp-holiday-year-$value"
+
+        fun month(value: Int): String = "mp-holiday-month-$value"
+
+        fun day(value: Int): String = "mp-holiday-day-$value"
+
         fun event(id: String): String = "mp-holiday-event-$id"
 
         fun delete(id: String): String = "mp-holiday-delete-$id"

@@ -21,6 +21,7 @@ class ProviderErrorTest {
         assertNull(limited.copy(retryAfterSec = 31).interactiveDelayMillis(3_000L))
         assertNull(limited.copy(retryAfterSec = Int.MAX_VALUE).interactiveDelayMillis(3_000L))
     }
+
     @Test
     fun `quota message wrapped in IOException is still insufficient quota`() {
         // SSE 断流时 okhttp 抛的是 IOException，旧顺序把 402 判成 Network，
@@ -46,6 +47,7 @@ class ProviderErrorTest {
     @Test
     fun retryAfterParserRejectsNegativeAndMalformedValues() {
         assertEquals(120, ProviderError.parseRetryAfter("120"))
+        assertEquals(Int.MAX_VALUE, ProviderError.parseRetryAfter("9999999999999999999999"))
         assertNull(ProviderError.parseRetryAfter("-1"))
         assertNull(ProviderError.parseRetryAfter("not-a-duration"))
         assertNull(ProviderError.parseRetryAfter(null))

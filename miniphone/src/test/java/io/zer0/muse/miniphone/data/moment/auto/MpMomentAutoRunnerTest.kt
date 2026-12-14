@@ -237,7 +237,8 @@ class MpMomentAutoRunnerTest {
         val host = FakeHost(content = COMPOSED_TEXT, duringCompose = { store.setEnabled(false) })
 
         assertEquals(
-            MpMomentAutoOutcome.Skipped(MpMomentSkipReason.SETTINGS_CHANGED), runner(host, store).run(),
+            MpMomentAutoOutcome.Skipped(MpMomentSkipReason.SETTINGS_CHANGED),
+            runner(host, store).run(),
         )
         assertEquals(1, host.composeCalls)
         assertEquals(0, db.momentDao().count())

@@ -1,14 +1,23 @@
 package io.zer0.muse.data.skill
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Phase 8.8: Skill Repository。
  */
-class SkillRepository(private val dao: SkillDao, private val scopedDao: ScopedSkillDao? = null) {
+class SkillRepository(
+    private val dao: SkillDao,
+    private val scopedDao: ScopedSkillDao? = null,
+    private val pluginAvailability: suspend (List<SkillEntity>) -> List<SkillEntity> = { it },
+) {
+    private val ownership = Mutex()
     val observeAll: Flow<List<SkillEntity>> = dao.observeAll()
 
-    suspend fun listEnabled(): List<SkillEntity> = dao.listEnabled()
+    suspend fun listShared(): List<SkillEntity> = dao.listShared()
+
+    suspend fun listEnabled(): List<SkillEntity> = pluginAvailability(dao.listEnabled())
 
     // L-SR2: getById 调用频率低(主要在工具执行路由时单次查询),暂不加缓存。
     // 若未来出现热路径(如循环调用),可考虑加 LRU 内存缓存。
@@ -16,7 +25,48 @@ class SkillRepository(private val dao: SkillDao, private val scopedDao: ScopedSk
 
     suspend fun upsert(entity: SkillEntity) {
         requireShared(entity)
-        dao.upsert(entity)
+        ownership.withLock {
+            if (entity.pluginOwned) {
+                val old = dao.getById(entity.id)
+                if (old == null) {
+                    // 新工具和导入同时占用同一 ID 时，后写者必须失败。
+                    dao.insertPackageSkills(listOf(entity))
+                    return
+                }
+                check(
+                    old.implementationKotlin.startsWith("plugin:") &&
+                        old.implementationKotlin.substringBeforeLast(':') == entity.implementationKotlin.substringBeforeLast(':'),
+                )
+            }
+            dao.upsert(entity)
+        }
+    }
+
+    internal suspend fun setManagedEnabled(expected: SkillEntity, enabled: Boolean): Boolean = ownership.withLock {
+        if (expected.pluginOwned || dao.getById(expected.id) != expected) return@withLock false
+        dao.setEnabled(expected.id, enabled, System.currentTimeMillis())
+        true
+    }
+
+    internal suspend fun deleteManaged(expected: SkillEntity) = ownership.withLock {
+        check(!expected.pluginOwned && dao.getById(expected.id) == expected) { "技能已变化，请重新选择" }
+        dao.delete(expected.id)
+    }
+
+    internal suspend fun importNew(skills: List<SkillEntity>): String? {
+        val ids = mutableSetOf<String>()
+        for (skill in skills) {
+            requireShared(skill)
+            require(!skill.pluginOwned && skill.id !in io.zer0.muse.tools.SkillImporter.RESERVED_IDS)
+            if (!ids.add(skill.id) || dao.getById(skill.id) != null) return skill.id
+        }
+        // 单次批量插入在同一事务内执行，预检后并发新增也不会覆盖已有行。
+        try {
+            dao.insertPackageSkills(skills)
+        } catch (error: android.database.sqlite.SQLiteConstraintException) {
+            return skills.firstOrNull { dao.getById(it.id) != null }?.id ?: throw error
+        }
+        return null
     }
 
     internal suspend fun insertPackageSkills(entities: List<SkillEntity>) {
@@ -76,8 +126,8 @@ class SkillRepository(private val dao: SkillDao, private val scopedDao: ScopedSk
      * M-SR1: 改用 DAO 层 `WHERE id IN (:ids)` 查询,避免全量加载再内存 filter。
      */
     suspend fun listEnabledByIds(skillIds: List<String>?): List<SkillEntity> {
-        if (skillIds.isNullOrEmpty()) return dao.listEnabled()
-        return dao.listEnabledByIds(skillIds)
+        if (skillIds.isNullOrEmpty()) return listEnabled()
+        return pluginAvailability(dao.listEnabledByIds(skillIds))
     }
 
     internal fun observeOwned(owner: SkillOwner): Flow<List<SkillEntity>> =

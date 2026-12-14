@@ -1,5 +1,40 @@
 package io.zer0.ai.core
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+
+/** Utility results replace or persist user data. A partial stream is only a preview. */
+suspend fun Flow<ChatStreamEvent>.collectCompletedText(onPreview: ((String) -> Unit)? = null): NormalizedChatResult {
+    val reducer = ChatEventReducer()
+    var completed = false
+    collect { event ->
+        currentCoroutineContext().ensureActive()
+        when (event) {
+            is ChatStreamEvent.Error -> throw ProviderException(
+                providerError = event.providerError ?: ProviderError.Unknown(displayMessage = event.message),
+                cause = event.throwable,
+            )
+            is ChatStreamEvent.StreamInterrupted -> throw ProviderException(
+                providerError = ProviderError.Network(event.message, event.throwable),
+                cause = event.throwable,
+            )
+            is ChatStreamEvent.Done -> {
+                if (!ChatStopReason.isNormalCompletion(event.finishReason)) {
+                    throw ProviderException(ProviderError.Unknown(displayMessage = "Incomplete model response"))
+                }
+                completed = true
+            }
+            else -> Unit
+        }
+        reducer.reduce(event)
+        if (!completed && event is ChatStreamEvent.ContentDelta) onPreview?.invoke(reducer.toResult().text)
+    }
+    currentCoroutineContext().ensureActive()
+    if (!completed) throw ProviderException(ProviderError.Network("Missing model completion"))
+    return reducer.toResult()
+}
+
 /**
  * M2.4/M2.5: 流式与非流式的统一事件边界。
  *
@@ -18,10 +53,10 @@ package io.zer0.ai.core
 /**
  * 把非流式完整结果转换为与流式等价的事件序列。
  *
- * 空正文、仅 reasoning 的响应(部分推理模型的非流式行为)也产生有效序列:
- * reasoning 事件照常发出,调用方据此判断响应有效,而不是误报空文本错误。
+ * An empty or reasoning-only completion keeps its stop reason and separate reasoning events.
  */
 fun ChatCompletion.toEventSequence(): List<ChatStreamEvent> = buildList {
+    fallbackNotice?.let { add(it) }
     if (!reasoningContent.isNullOrEmpty() || thinkingSignature != null || thinkingEncryptedContent != null) {
         add(
             ChatStreamEvent.ReasoningDelta(
@@ -29,10 +64,13 @@ fun ChatCompletion.toEventSequence(): List<ChatStreamEvent> = buildList {
                 signature = thinkingSignature,
                 encryptedContent = thinkingEncryptedContent,
                 origin = reasoningOrigin,
+                isPublicSummary = isReasoningPublicSummary,
+                isSnapshot = true,
             ),
         )
     }
     text.takeIf { it.isNotEmpty() }?.let { add(ChatStreamEvent.ContentDelta(it)) }
+    addAll(images)
     toolCalls.orEmpty().forEachIndexed { index, toolCall ->
         add(
             ChatStreamEvent.ToolCallDelta(

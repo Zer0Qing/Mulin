@@ -1,14 +1,10 @@
 package io.zer0.muse.tools
 
-import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.SettingsRepository
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /**
  * 不在聊天循环里、却需要调用工具的**唯一审批闸门**。
@@ -49,8 +45,9 @@ class ToolCallGate(
      */
     suspend fun gate(toolName: String, toolCallId: String, argumentsJson: String, subject: String): Outcome {
         val args = parseToolArgs(toolName, argumentsJson)
-        return if (approvalRouter.delegate != null) {
-            viaBridge(toolName, toolCallId, argumentsJson, args, subject)
+        val explicit = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgToolApproval] != null
+        return if (explicit || approvalRouter.delegate != null) {
+            viaBridge(toolName, toolCallId, argumentsJson, args, subject, explicit)
         } else {
             withoutBridge(toolName, args, subject)
         }
@@ -67,6 +64,7 @@ class ToolCallGate(
         toolName: String,
         argumentsJson: String,
         fallbackMode: SessionPermissionMode = SessionPermissionMode.ASK,
+        assistantId: String? = null,
     ): ToolApprovalState {
         val args = parseToolArgs(toolName, argumentsJson)
         val mode = try {
@@ -78,13 +76,15 @@ class ToolCallGate(
             fallbackMode
         }
         return try {
-            ToolPermissionResolver.resolve(
+            val existing = ToolPermissionResolver.resolve(
                 toolName = toolName,
                 risk = gateRiskLevel(toolName),
                 mode = mode,
                 perToolPolicy = explicitPolicyOf(toolName),
                 args = args,
             )
+            if (assistantId == null) existing
+            else toolConfigStore.assistantPolicies.current(assistantId, toolName).applyTo(existing)
         } catch (e: CancellationException) {
             throw e
         } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
@@ -103,6 +103,7 @@ class ToolCallGate(
         argumentsJson: String,
         args: Map<String, Any?>,
         subject: String,
+        explicit: Boolean,
     ): Outcome {
         val approval = withTimeoutOrNull(APPROVAL_TIMEOUT_MS) {
             approvalRouter.request(
@@ -116,7 +117,12 @@ class ToolCallGate(
             source = DenySource.TIMEOUT,
         )
         return when (approval) {
-            is ToolApprovalState.Auto, is ToolApprovalState.Approved -> Outcome.ALLOWED
+            is ToolApprovalState.Approved -> if (explicit && approval.argOverrides.isNotEmpty()) {
+                denied(toolName, "Plugin tool approval cannot change arguments")
+            } else {
+                Outcome.ALLOWED
+            }
+            is ToolApprovalState.Auto -> if (explicit) denied(toolName, "Plugin tool requires explicit approval") else Outcome.ALLOWED
             is ToolApprovalState.Denied ->
                 denied(toolName, "未获批准(${approval.reason.ifBlank { "已被拒绝" }}),$subject 无权调用")
             is ToolApprovalState.Pending, is ToolApprovalState.Answered ->
@@ -179,8 +185,8 @@ class ToolCallGate(
     } catch (e: CancellationException) {
         throw e
     } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
-        Logger.w(TAG, "单工具策略读取异常,按未配置处理: tool=$toolName", e)
-        null
+        Logger.w(TAG, "单工具策略读取异常,拒绝执行: tool=$toolName", e)
+        ToolApprovalPolicy.ALWAYS_DENY
     }
 
     /** 本地判定用的会话模式：取全局默认；读不到按 STRICT（最保守）。 */
@@ -193,14 +199,10 @@ class ToolCallGate(
         SessionPermissionMode.STRICT
     }
 
-    /** 全量参数键值表（值归一为字符串，与参数级硬拒的读法一致）。 */
-    private fun parseToolArgs(toolName: String, arguments: String): Map<String, Any?> = runCatching {
-        (AppJson.parseToJsonElement(arguments) as? JsonObject)?.mapValues { (_, value) ->
-            (value as? JsonPrimitive)?.contentOrNull ?: value.toString()
-        } ?: emptyMap()
-    }.getOrElse {
-        // 解析不了就给空参数：参数级硬拒看不到参数，靠风险等级兜底（未知即 HIGH）。
-        Logger.w(TAG, "工具参数解析失败,按空参数判定: tool=$toolName")
+    private fun parseToolArgs(toolName: String, arguments: String): Map<String, Any?> = try {
+        toolArgsToMap(parseToolArguments(arguments))
+    } catch (error: IllegalArgumentException) {
+        Logger.w(TAG, "工具参数解析失败: tool=$toolName")
         emptyMap()
     }
 

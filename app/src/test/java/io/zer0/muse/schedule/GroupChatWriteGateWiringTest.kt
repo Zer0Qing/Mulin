@@ -1,7 +1,7 @@
 package io.zer0.muse.schedule
 
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
@@ -36,10 +36,10 @@ class GroupChatWriteGateWiringTest {
         assertTrue(launchBody.contains("ProcessWriteGate.restoring"))
         val triggerBody = source.substringAfter("suspend fun triggerAgentRoundRobin")
         assertTrue(triggerBody.contains("ProcessWriteGate.restoring"))
-        val whisper = source.substringAfter("private suspend fun executeWhisper(").substringBefore("private data class GroupWhisperReply")
+        val whisper = source.substringAfter("private suspend fun executeWhisper(").substringBefore("private data class GroupTextReply")
         val writes = whisper.split("groupChatRepository.sendMessage(").drop(1)
         assertTrue(whisper.contains("generationWriteBlocked(generation)"))
-        assertTrue(writes.size == 2 && writes.all { it.contains("expectedWriteGeneration = generation") })
+        assertTrue(writes.size == 3 && writes.all { it.contains("expectedWriteGeneration = generation") })
     }
 
     @Test

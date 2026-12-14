@@ -24,7 +24,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
@@ -38,17 +37,13 @@ import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
-import io.zer0.muse.ui.common.feedback.MuseToastHost
-import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.agentbot.AgentBotScreen
 import io.zer0.muse.ui.agentbot.AgentBotViewModel
+import io.zer0.muse.ui.common.feedback.MuseToastHost
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.settings.ChatBackgroundResult
 import io.zer0.muse.ui.settings.ChatBackgroundStore
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.io.RandomAccessFile
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -60,6 +55,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class ChatBackgroundDeviceTest {
@@ -83,11 +82,13 @@ class ChatBackgroundDeviceTest {
         fun backgrounds() = runBlocking { settings.sessionChatBackgroundFlow.first() }
         fun open(session: SessionEntity) {
             compose.runOnIdle { viewModel.switchSession(session.id) }
-            compose.waitUntil(10_000) { effectiveChatSessionId(viewModel.snapshot) == session.id }
+            compose.waitUntil(10_000) {
+                effectiveChatSessionId(viewModel.snapshot) == session.id && !viewModel.snapshot.isSwitchingSession
+            }
         }
         fun openMenuAction(action: Int) {
             compose.onNodeWithContentDescription(context.getString(R.string.chat_top_menu_cd)).performClick()
-            compose.onNodeWithText(context.getString(action)).performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+            compose.tapChatSheetAction(context.getString(action))
         }
         fun deliver(file: File) {
             compose.waitUntil(10_000) { picker.requestCode.get() != 0 }
@@ -136,7 +137,10 @@ class ChatBackgroundDeviceTest {
 
             val tooLarge = runBlocking {
                 ChatBackgroundStore.update(
-                    context, settings, selection(first.id, firstPath), Uri.fromFile(oversized),
+                    context,
+                    settings,
+                    selection(first.id, firstPath),
+                    Uri.fromFile(oversized),
                 )
             }
             assertEquals(ChatBackgroundResult.TOO_LARGE, tooLarge)
@@ -181,7 +185,12 @@ class ChatBackgroundDeviceTest {
         val agent = koin.get<AgentBotViewModel>()
         val assistant = AssistantEntity(UUID.randomUUID().toString(), "Background fixture")
         val session = SessionEntity(
-            UUID.randomUUID().toString(), "Agent background fixture", 1, 1, assistantId = assistant.id, isAgentSession = true,
+            UUID.randomUUID().toString(),
+            "Agent background fixture",
+            1,
+            1,
+            assistantId = assistant.id,
+            isAgentSession = true,
         )
         val image = File(context.cacheDir, "${session.id}.png")
         val picker = BackgroundPicker()
@@ -227,6 +236,10 @@ class ChatBackgroundDeviceTest {
             compose.waitUntil(10_000) { path() != null }
             val saved = fileAt(requireNotNull(path()))
             assertTrue(saved.isFile)
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText(context.getString(R.string.chat_background_remove_image)) and hasAnyAncestor(isDialog()))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
             inDialog(R.string.chat_background_remove_image).performClick()
             compose.waitUntil(10_000) { path() == null && !saved.exists() }
         } finally {

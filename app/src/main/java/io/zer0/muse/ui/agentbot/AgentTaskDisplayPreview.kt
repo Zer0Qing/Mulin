@@ -16,13 +16,11 @@ import io.zer0.muse.ui.common.form.MuseCapsuleButton
 
 internal data class AgentTaskDisplaySelection(val display: ActiveVirtualDisplay, val recipient: String)
 
-internal fun liveDisplaysInTaskScope(
-    displays: Collection<ActiveVirtualDisplay>,
-    taskIds: Set<String>,
-): List<ActiveVirtualDisplay> = displays.filter {
-    it.displayId > Display.DEFAULT_DISPLAY && (it.taskId.isBlank() || it.taskId in taskIds)
-}
-    .sortedByDescending { it.updatedAt }
+internal fun liveDisplaysInTaskScope(displays: Collection<ActiveVirtualDisplay>, taskIds: Set<String>): List<ActiveVirtualDisplay> =
+    displays.filter {
+        it.displayId > Display.DEFAULT_DISPLAY && (it.taskId.isBlank() || it.taskId in taskIds)
+    }
+        .sortedByDescending { it.updatedAt }
 
 internal fun ActiveVirtualDisplay.matchesLiveDisplay(current: ActiveVirtualDisplay?): Boolean =
     current != null && displayId > Display.DEFAULT_DISPLAY && displayId == current.displayId &&

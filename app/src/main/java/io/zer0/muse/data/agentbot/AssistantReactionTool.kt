@@ -14,20 +14,26 @@ import java.util.UUID
 internal object AssistantReactionTool {
     const val NAME = "react_message"
     private val emojis = listOf("👌", "👍", "❤️", "👀", "🤔", "🎉", "😊", "🤗", "🙌", "👏", "😂", "😮", "😢", "✅", "✨")
-    private val failedStops = setOf("content_filter", "safety", "recitation", "error", "cancelled", "incomplete")
 
     val turnDefinition = ToolDefinition(
         name = NAME,
-        description = "Optionally react to the user message that started this turn with one emoji, when it feels natural. " +
-            "Use it at most once. If a reply is needed, provide the reply as usual alongside the reaction.",
+        description = "Optionally add one emoji reaction to the user message. Use this at most once. " +
+            "Answer questions and requests in your visible reply, even when you react. " +
+            "A brief reply is fine. Use only a reaction when the user asks for an emoji-only response or allows silence.",
         parametersJsonSchema = buildJsonObject {
             put("type", "object")
-            put("properties", buildJsonObject {
-                put("emoji", buildJsonObject {
-                    put("type", "string")
-                    put("enum", buildJsonArray { emojis.forEach { add(JsonPrimitive(it)) } })
-                })
-            })
+            put(
+                "properties",
+                buildJsonObject {
+                    put(
+                        "emoji",
+                        buildJsonObject {
+                            put("type", "string")
+                            put("enum", buildJsonArray { emojis.forEach { add(JsonPrimitive(it)) } })
+                        },
+                    )
+                },
+            )
             put("required", buildJsonArray { add(JsonPrimitive("emoji")) })
         }.toString(),
     )
@@ -44,8 +50,7 @@ internal object AssistantReactionTool {
         return emojis.firstOrNull { it.removeSuffix("\uFE0F") == emoji?.removeSuffix("\uFE0F") }
     }
 
-    fun acceptsFinish(reason: String?): Boolean = !ChatStopReason.isLengthLimited(reason) &&
-        reason.orEmpty().trim().lowercase() !in failedStops
+    fun acceptsFinish(reason: String?): Boolean = ChatStopReason.isNormalCompletion(reason) || ChatStopReason.isToolCallStop(reason)
 }
 
 /** The request owns all target fields. The model supplies only the emoji. */

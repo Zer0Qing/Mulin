@@ -11,8 +11,6 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
-import java.util.UUID
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -20,6 +18,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import java.util.UUID
+import kotlin.uuid.Uuid
 
 private val Context.pendingMessageStore: DataStore<Preferences> by preferencesDataStore(name = "pending_messages")
 
@@ -35,7 +35,16 @@ class PendingMessageManager internal constructor(private val store: DataStore<Pr
             .getOrNull().orEmpty()
     }.distinctUntilChanged()
 
-    suspend fun scheduleMessage(content: String, sessionId: String, assistantId: String, sendAtMillis: Long): PendingMessage {
+    suspend fun scheduleMessage(content: String, sessionId: String, assistantId: String, sendAtMillis: Long): PendingMessage =
+        checkNotNull(scheduleIfAvailable(content, sessionId, assistantId, sendAtMillis) { true })
+
+    internal suspend fun scheduleIfAvailable(
+        content: String,
+        sessionId: String,
+        assistantId: String,
+        sendAtMillis: Long,
+        available: suspend () -> Boolean,
+    ): PendingMessage? {
         require(content.isNotBlank() && sessionId.isNotBlank())
         require(sendAtMillis > System.currentTimeMillis())
         val message = PendingMessage(
@@ -46,18 +55,28 @@ class PendingMessageManager internal constructor(private val store: DataStore<Pr
             sendAtMillis = sendAtMillis,
         )
         val generation = ProcessWriteGate.generation
+        var scheduled = false
         store.edit { preferences ->
-            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            if (!available() || ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@edit
             write(preferences, read(preferences) + message)
+            scheduled = true
         }
-        return message
+        return message.takeIf { scheduled }
     }
 
-    internal suspend fun cancelMessage(
-        sessionId: String,
-        messageId: String,
-        hasDelivered: suspend (PendingMessage) -> Boolean,
-    ): Boolean = updateMessage(sessionId, messageId, hasDelivered) { null }
+    internal suspend fun cancelForSessions(sessionIds: Set<String>, generation: Long) {
+        if (sessionIds.isEmpty()) return
+        // 投递也在 edit 内进入 Room，删除方须先提交 Room 再取此锁。
+        store.edit { preferences ->
+            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+            val messages = read(preferences)
+            val kept = messages.filterNot { it.sessionId in sessionIds }
+            if (kept.size != messages.size) write(preferences, kept)
+        }
+    }
+
+    internal suspend fun cancelMessage(sessionId: String, messageId: String, hasDelivered: suspend (PendingMessage) -> Boolean): Boolean =
+        updateMessage(sessionId, messageId, hasDelivered) { null }
 
     internal suspend fun rescheduleMessage(
         sessionId: String,
@@ -123,8 +142,11 @@ class PendingMessageManager internal constructor(private val store: DataStore<Pr
         preferences[KEY_PENDING_MESSAGES]?.let { AppJson.decodeFromString(serializer, it) }.orEmpty()
 
     private fun write(preferences: MutablePreferences, messages: List<PendingMessage>) {
-        if (messages.isEmpty()) preferences.remove(KEY_PENDING_MESSAGES)
-        else preferences[KEY_PENDING_MESSAGES] = AppJson.encodeToString(serializer, messages)
+        if (messages.isEmpty()) {
+            preferences.remove(KEY_PENDING_MESSAGES)
+        } else {
+            preferences[KEY_PENDING_MESSAGES] = AppJson.encodeToString(serializer, messages)
+        }
     }
 
     private companion object {

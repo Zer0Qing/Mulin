@@ -56,16 +56,42 @@ class AnthropicProtocolM1Test {
         )
     }
 
-    private fun provider(promptCaching: Boolean = true): AnthropicProvider = AnthropicProvider(
+    private fun provider(promptCaching: Boolean = true, ttl: String = "5m"): AnthropicProvider = AnthropicProvider(
         ProviderConfig(
             id = "anthropic-m1-test",
             displayName = "Anthropic M1 Test",
             type = ProviderType.ANTHROPIC,
             baseUrl = server.url("/v1").toString(),
             apiKey = "sk-ant-test",
-            specific = ProviderSpecificConfig.Anthropic(promptCaching = promptCaching),
+            specific = ProviderSpecificConfig.Anthropic(promptCaching = promptCaching, promptCacheTtl = ttl),
         ),
     )
+
+    @Test
+    fun invalidStoredCacheTtlNeverReachesTheWire() = runTest {
+        for (value in listOf("5m", "1h", "", "30m")) {
+            enqueueOk()
+            provider(ttl = value).completeText(
+                ChatRequest(
+                    messages = listOf(
+                        UIMessage(role = MessageRole.SYSTEM, content = "policy"),
+                        UIMessage(role = MessageRole.USER, content = "hello"),
+                    ),
+                    model = Model(id = "claude-sonnet-4-5", providerId = "test"),
+                    tools = sampleTools(),
+                ),
+            )
+            val body = AppJson.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            for (field in listOf("tools", "system")) {
+                val blocks = body.getValue(field).jsonArray
+                val cache = blocks.mapNotNull { it.jsonObject["cache_control"]?.jsonObject }
+                assertTrue(cache.isNotEmpty())
+                for (entry in cache) {
+                    assertEquals(value.takeIf { it == "5m" || it == "1h" }, entry["ttl"]?.jsonPrimitive?.content)
+                }
+            }
+        }
+    }
 
     private fun sampleTools(): List<ToolDefinition> = listOf(
         ToolDefinition(
@@ -137,6 +163,11 @@ class AnthropicProtocolM1Test {
         assertEquals("none", noneBody["tool_choice"]?.jsonObject?.get("type")?.jsonPrimitive?.content)
 
         p.completeText(base.copy(toolChoice = "required", reasoningLevel = ReasoningLevel.HIGH))
+        val bounded = AppJson.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("512", bounded["max_tokens"]?.jsonPrimitive?.content)
+        assertEquals(null, bounded["thinking"])
+        enqueueOk()
+        p.completeText(base.copy(toolChoice = "required", reasoningLevel = ReasoningLevel.HIGH, maxTokens = 4096))
         val thinkingFallbackBody = AppJson.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
         assertEquals("auto", thinkingFallbackBody["tool_choice"]?.jsonObject?.get("type")?.jsonPrimitive?.content)
     }

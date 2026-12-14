@@ -68,3 +68,28 @@ data class CloudBackupConfig(
         backupPassword = SecureKeyStore.decrypt(backupPassword),
     )
 }
+
+internal fun CloudBackupConfig.destinationId(): String {
+    val parts = when (type) {
+        "s3" -> listOf(type, s3Endpoint.trimEnd('/'), s3Region, s3Bucket, s3AccessKey, s3KeyPrefix.trimEnd('/'))
+        "webdav" -> listOf(type, webdavUrl.trimEnd('/'), webdavUsername, webdavPath.trimEnd('/'))
+        else -> listOf(type)
+    }
+    return io.zer0.common.Hashing.sha256Hex(parts.joinToString("") { "${it.length}:$it" }.encodeToByteArray())
+}
+
+internal fun CloudBackupConfig.operationConfig() = copy(lastSyncAt = 0, autoSync = false, autoSyncIntervalHours = 0)
+
+@Synchronized
+internal fun deviceStateDirectory(root: java.io.File, config: CloudBackupConfig): java.io.File {
+    require(config.isConfigured)
+    val legacy = java.io.File(root, "device-cloud-backup")
+    val id = config.destinationId()
+    // 升级前的检查点归首次使用或变更前已保存的目标，后续切换不复用。
+    if (legacy.isDirectory) {
+        val marker = java.io.File(legacy, "target-id")
+        if (!marker.exists()) io.zer0.muse.data.AtomicFileStore.writeText(marker, id)
+        if (marker.readText() == id) return legacy
+    }
+    return java.io.File(root, "device-cloud-backup-$id")
+}

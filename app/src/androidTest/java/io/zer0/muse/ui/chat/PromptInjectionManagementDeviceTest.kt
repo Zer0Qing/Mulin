@@ -21,14 +21,14 @@ import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.screen.PromptInjectionScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(AndroidJUnit4::class)
 class PromptInjectionManagementDeviceTest {

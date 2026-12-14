@@ -13,7 +13,8 @@ class ChatScreenSessionScopeWiringTest {
 
     @Test
     fun `pending tool recovery uses the displayed mode-aware session`() {
-        val source = locateChatScreenSource()
+        val path = locateChatScreenSource()
+        val source = path.toFile().readText()
 
         assertFalse(
             source.contains("state.currentSessionId?.let { viewModel.resumePendingToolCalls(it) }"),
@@ -21,12 +22,11 @@ class ChatScreenSessionScopeWiringTest {
         assertFalse(
             source.contains("state.currentSessionId?.let { viewModel.discardPendingToolCalls(it) }"),
         )
-        assertTrue(
-            source.contains("effectiveChatSessionId(state)?.let { viewModel.resumePendingToolCalls(it) }"),
-        )
-        assertTrue(
-            source.contains("effectiveChatSessionId(state)?.let { viewModel.discardPendingToolCalls(it) }"),
-        )
+        val panel = path.resolveSibling("ChatToolRecoveryPanel.kt").toFile().readText()
+        assertTrue(source.contains("val recoverySession = effectiveChatSessionId(state)"))
+        assertTrue(source.contains("sessionId = recoverySession"))
+        assertTrue(panel.contains("viewModel.resumePendingToolCalls(sessionId, batch.key)"))
+        assertTrue(panel.contains("viewModel.discardPendingToolCalls(sessionId, key)"))
         assertFalse(
             source.contains("SessionTodoBar(sessionId = state.currentSessionId ?: \"\")"),
         )
@@ -44,19 +44,18 @@ class ChatScreenSessionScopeWiringTest {
             source.contains("LaunchedEffect(state.hasDraft, effectiveChatSessionId(state))"),
         )
         assertTrue(source.contains("val effectiveSessionId = effectiveChatSessionId(state)"))
-        assertTrue(source.contains("LaunchedEffect(state.targetMessageId, state.searchHighlightQuery, effectiveSessionId)"))
+        assertTrue(source.contains("LaunchedEffect(state.targetMessageId, state.searchHighlightQuery, effectiveSessionId, locationResumed)"))
         assertFalse(source.contains("trackedSessionId = state.currentSessionId"))
         assertFalse(source.contains("val sessionId = state.currentSessionId"))
     }
 
-    private fun locateChatScreenSource(): String {
+    private fun locateChatScreenSource(): Path {
         val candidates =
             listOf(
                 Path.of("src/main/java/io/zer0/muse/ui/chat/ChatScreen.kt"),
                 Path.of("app/src/main/java/io/zer0/muse/ui/chat/ChatScreen.kt"),
             )
-        val path = candidates.firstOrNull(Files::exists)
+        return candidates.firstOrNull(Files::exists)
             ?: error("Unable to locate ChatScreen.kt from ${System.getProperty("user.dir")}")
-        return Files.newBufferedReader(path).use { it.readText() }
     }
 }

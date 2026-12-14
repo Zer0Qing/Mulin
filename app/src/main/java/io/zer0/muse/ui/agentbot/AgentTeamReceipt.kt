@@ -2,64 +2,76 @@ package io.zer0.muse.ui.agentbot
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.ai.core.DelegationCallReceipt
+import io.zer0.ai.core.DelegationCallState
 import io.zer0.common.Hashing
+import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
-import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.TeamReviewTarget
 import io.zer0.muse.data.agentbot.AgentBotRepository
 import io.zer0.muse.data.agentbot.AgentBotUiState
+import io.zer0.muse.data.agentbot.BotTaskScheduler
 import io.zer0.muse.data.agentbot.StepExecutionStatus
 import io.zer0.muse.data.agentbot.TaskRunStatus
-import io.zer0.muse.data.agentbot.TeamRunReceipt
+import io.zer0.muse.data.agentbot.TeamMemberRetryProgress
+import io.zer0.muse.data.agentbot.TeamMemberRetryRoute
+import io.zer0.muse.data.agentbot.TeamMemberRetrySource
+import io.zer0.muse.data.agentbot.TeamMemberRetryStatus
 import io.zer0.muse.data.agentbot.TeamReviewStore
+import io.zer0.muse.data.agentbot.TeamRunReceipt
 import io.zer0.muse.data.agentdm.AgentDmRepository
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Surface
-import androidx.compose.ui.Alignment
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.tools.DelegationContract
 import io.zer0.muse.tools.LlmAggregator
 import io.zer0.muse.tools.TeamDelegationHistory
 import io.zer0.muse.tools.TeamReplyComparison
-import io.zer0.muse.tools.TeamRetrySelection
-import io.zer0.muse.tools.DelegationContract
-import io.zer0.muse.tools.WorkflowJournal
-import io.zer0.muse.tools.memberReceipts
 import io.zer0.muse.tools.TeamReplyExcerpt
 import io.zer0.muse.tools.TeamReplyKey
+import io.zer0.muse.tools.TeamRetrySelection
 import io.zer0.muse.tools.ToolDataPrivacy
+import io.zer0.muse.tools.WorkflowJournal
+import io.zer0.muse.tools.memberReceipts
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.surface.MuseSurface
-import io.zer0.ai.core.DelegationCallReceipt
-import io.zer0.ai.core.DelegationCallState
 import io.zer0.muse.ui.taskcard.DelegationReceiptsCard
 import io.zer0.muse.ui.taskcard.SubagentTaskDetailSheet
 import io.zer0.muse.ui.taskcard.delegationReceiptModel
 import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -69,7 +81,11 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 @Composable
-internal fun AgentTeamReceipts(details: AgentBotUiState.TaskDetails, repository: AgentBotRepository = koinInject()) {
+internal fun AgentTeamReceipts(
+    details: AgentBotUiState.TaskDetails,
+    onOpenRetry: (TeamMemberRetryRoute, WorkflowJournal) -> Unit,
+    repository: AgentBotRepository = koinInject(),
+) {
     val observed = remember(details.taskId, details.originSessionId, repository) {
         repository.observeTeamReceipts(details.taskId, details.originSessionId)
     }
@@ -85,7 +101,16 @@ internal fun AgentTeamReceipts(details: AgentBotUiState.TaskDetails, repository:
         }
     }
     receipts.firstOrNull { it.run.runId == selected }?.let { receipt ->
-        TeamRunReceiptDialog(receipt, details.goal, details.originSessionId, onDismiss = { selected = null })
+        TeamRunReceiptDialog(
+            receipt,
+            details.goal,
+            details.originSessionId,
+            onDismiss = { selected = null },
+            onOpenRetry = { route, journal ->
+                selected = null
+                onOpenRetry(route, journal)
+            },
+        )
     }
 }
 
@@ -95,20 +120,17 @@ internal fun TeamMemberReceiptsForTask(
     originSessionId: String,
     modifier: Modifier = Modifier,
     repository: AgentBotRepository = koinInject(),
+    onOpenRetry: ((TeamMemberRetryRoute, WorkflowJournal) -> Unit)? = null,
 ) {
     key(taskId, originSessionId) {
         val observed = remember(repository) { repository.observeTeamReceipts(taskId, originSessionId) }
         val latest by observed.collectAsStateWithLifecycle(initialValue = emptyList())
-        latest.firstOrNull()?.let { TeamMemberReceiptsForRun(it, originSessionId, modifier) }
+        latest.firstOrNull()?.let { TeamMemberReceiptsForRun(it, originSessionId, modifier, onOpenRetry) }
     }
 }
 
 @Composable
-internal fun ActiveTeamMemberReceipts(
-    requestId: String,
-    modifier: Modifier = Modifier,
-    repository: AgentBotRepository = koinInject(),
-) {
+internal fun ActiveTeamMemberReceipts(requestId: String, modifier: Modifier = Modifier, repository: AgentBotRepository = koinInject()) {
     key(requestId) {
         val active = remember(repository) { repository.observeActiveTeamRun(requestId) }
         val receipt by active.collectAsStateWithLifecycle(initialValue = null)
@@ -126,19 +148,26 @@ private fun TeamMemberReceiptsForRun(
     receipt: TeamRunReceipt,
     originSessionId: String,
     modifier: Modifier,
+    onOpenRetry: ((TeamMemberRetryRoute, WorkflowJournal) -> Unit)?,
     journal: WorkflowJournal = koinInject(),
     repository: AgentBotRepository = koinInject(),
 ) {
     val members = rememberTeamMemberCalls(receipt, journal)
-    val retry = rememberTeamMemberRetry(receipt, originSessionId, repository, journal)
-    DelegationReceiptsCard(members.values.toList(), modifier, onRetryMember = retry)
+    if (onOpenRetry == null) {
+        val retry = rememberTeamMemberRetry(receipt, originSessionId, repository, journal)
+        DelegationReceiptsCard(members.values.toList(), modifier, onRetryMember = retry)
+    } else {
+        val retry = rememberBotTeamMemberRetry(receipt, originSessionId, repository, journal)
+        DelegationReceiptsCard(members.values.toList(), modifier, memberContent = { member ->
+            member.retryNodeId?.let { node ->
+                TeamMemberRetryActions(node, retry, onOpen = { onOpenRetry(it, journal) })
+            }
+        })
+    }
 }
 
 @Composable
-private fun rememberTeamMemberCalls(
-    receipt: TeamRunReceipt,
-    journal: WorkflowJournal,
-): Map<String, DelegationCallReceipt> {
+private fun rememberTeamMemberCalls(receipt: TeamRunReceipt, journal: WorkflowJournal): Map<String, DelegationCallReceipt> {
     val calls by produceState(emptyMap<String, DelegationCallReceipt>(), receipt, journal) {
         val requestId = receipt.run.delegationRequestId ?: return@produceState
         val history = TeamDelegationHistory(journal)
@@ -182,13 +211,111 @@ private data class MemberReply(
     val body: String,
     val threadId: String,
     val stepStatus: String,
-    val call: DelegationCallReceipt? = null,
+    val call: DelegationCallReceipt?,
+    val nodeId: String,
 ) {
     fun excerpt() = TeamReplyExcerpt(
-        assistantId, ToolDataPrivacy.redactText(assignment),
+        assistantId,
+        ToolDataPrivacy.redactText(assignment),
         ToolDataPrivacy.redactText(body).take(TeamReplyComparison.MAX_REPLY_CHARS),
         originalText = body,
     )
+}
+
+private data class TeamMemberRetryActionsState(
+    val status: TeamMemberRetryStatus = TeamMemberRetryStatus.Unavailable,
+    val submit: ((String) -> Unit)? = null,
+)
+
+@Composable
+private fun rememberBotTeamMemberRetry(
+    receipt: TeamRunReceipt,
+    sessionId: String,
+    repository: AgentBotRepository,
+    journal: WorkflowJournal,
+): TeamMemberRetryActionsState {
+    val requestId = receipt.run.delegationRequestId ?: return TeamMemberRetryActionsState()
+    if (!TaskRunStatus.isTerminal(receipt.run.status)) return TeamMemberRetryActionsState()
+    val source = remember(receipt.run.runId, receipt.recipientId, sessionId) {
+        TeamMemberRetrySource(receipt.run.parentTaskId, requestId, receipt.recipientId, sessionId, ProcessWriteGate.generation)
+    }
+    val scheduler: BotTaskScheduler = koinInject()
+    val history = remember(journal) { TeamDelegationHistory(journal) }
+    val observed = remember(source, history, repository, scheduler) {
+        repository.observeTeamMemberRetry(source, history, scheduler::isTaskActiveInMemory)
+    }
+    val resources = LocalResources.current
+    val coroutineScope = rememberCoroutineScope()
+    var refresh by remember(source) { mutableIntStateOf(0) }
+    val status by key(source, refresh) {
+        observed.collectAsStateWithLifecycle(initialValue = TeamMemberRetryStatus.Unavailable)
+    }
+    var submitting by remember(source, refresh) { mutableStateOf(false) }
+    val submit: ((String) -> Unit)? = if (submitting) {
+        null
+    } else {
+        submit@{ node ->
+            if (submitting) return@submit
+            submitting = true
+            coroutineScope.launch {
+                val selection = TeamRetrySelection(requestId, node)
+                val current = repository.readTeamMemberRetry(source, history)
+                val queued = if (current is TeamMemberRetryStatus.Available && node in current.nodeIds) {
+                    resultOf { repository.queueTeamMemberRetry(source.taskId, sessionId, selection, source.restoreGeneration) }
+                        .onError { _, error -> Logger.w("AgentTeamReceipt", "Could not queue member retry", error) }
+                        .getOrNull()
+                } else {
+                    null
+                }
+                if (queued == null && repository.readTeamMemberRetry(source, history) !is TeamMemberRetryStatus.Recorded) {
+                    MuseToast.show(resources.getString(R.string.delegation_retry_unavailable))
+                }
+                refresh++
+            }
+        }
+    }
+    return TeamMemberRetryActionsState(status, submit)
+}
+
+@Composable
+private fun TeamMemberRetryActions(nodeId: String, retry: TeamMemberRetryActionsState, onOpen: (TeamMemberRetryRoute) -> Unit) {
+    when (val status = retry.status) {
+        is TeamMemberRetryStatus.Available -> {
+            val submit = retry.submit
+            if (nodeId in status.nodeIds && submit != null) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.delegation_retry_member),
+                    onClick = { submit(nodeId) },
+                    modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    fillWidth = false,
+                )
+            }
+        }
+        is TeamMemberRetryStatus.Recorded -> if (status.route.nodeId == nodeId) {
+            val text = when (status.progress) {
+                TeamMemberRetryProgress.ACCEPTED -> R.string.delegation_member_retry_accepted
+                TeamMemberRetryProgress.PROCESSING -> R.string.delegation_member_retry_processing
+                TeamMemberRetryProgress.UNCONFIRMED -> R.string.delegation_member_retry_unconfirmed
+                TeamMemberRetryProgress.COMPLETED -> R.string.delegation_member_retry_completed
+                TeamMemberRetryProgress.FAILED -> R.string.delegation_member_retry_failed
+            }
+            Text(
+                text = stringResource(text),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            MuseCapsuleButton(
+                text = stringResource(R.string.delegation_member_retry_open),
+                onClick = { onOpen(status.route) },
+                modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+                variant = IosCapsuleButtonVariant.Secondary,
+                fillWidth = false,
+            )
+        }
+        TeamMemberRetryStatus.Unavailable -> Unit
+    }
 }
 
 @Composable
@@ -198,7 +325,7 @@ private fun rememberTeamMemberRetry(
     repository: AgentBotRepository,
     journal: WorkflowJournal,
 ): ((String) -> Unit)? {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val coroutineScope = rememberCoroutineScope()
     var retrySubmitted by remember(receipt.run.runId) { mutableStateOf(false) }
     val requestId = receipt.run.delegationRequestId
@@ -213,21 +340,28 @@ private fun rememberTeamMemberRetry(
             Logger.w("AgentTeamReceipt", "Could not read member retry availability", error)
         }.getOrNull() == true
     }
-    return if (!retryAvailable || retrySubmitted || requestId == null) null else retry@{ nodeId ->
-        if (retrySubmitted) return@retry
-        retrySubmitted = true
-        val generation = ProcessWriteGate.generation
-        coroutineScope.launch {
-            val queued = resultOf {
-                repository.queueTeamMemberRetry(
-                    receipt.run.parentTaskId, originSessionId, TeamRetrySelection(requestId, nodeId), generation,
-                )
-            }.onError { _, error ->
-                Logger.w("AgentTeamReceipt", "Could not queue member retry", error)
-            }.getOrNull()
-            if (queued == null) {
-                retrySubmitted = false
-                MuseToast.show(context.getString(R.string.delegation_retry_unavailable))
+    return if (!retryAvailable || retrySubmitted || requestId == null) {
+        null
+    } else {
+        retry@{ nodeId ->
+            if (retrySubmitted) return@retry
+            retrySubmitted = true
+            val generation = ProcessWriteGate.generation
+            coroutineScope.launch {
+                val queued = resultOf {
+                    repository.queueTeamMemberRetry(
+                        receipt.run.parentTaskId,
+                        originSessionId,
+                        TeamRetrySelection(requestId, nodeId),
+                        generation,
+                    )
+                }.onError { _, error ->
+                    Logger.w("AgentTeamReceipt", "Could not queue member retry", error)
+                }.getOrNull()
+                if (queued == null) {
+                    retrySubmitted = false
+                    MuseToast.show(resources.getString(R.string.delegation_retry_unavailable))
+                }
             }
         }
     }
@@ -239,6 +373,7 @@ private fun TeamRunReceiptDialog(
     goal: String,
     originSessionId: String,
     onDismiss: () -> Unit,
+    onOpenRetry: (TeamMemberRetryRoute, WorkflowJournal) -> Unit,
     repository: AgentBotRepository = koinInject(),
     dm: AgentDmRepository = koinInject(),
     assistants: AssistantRepository = koinInject(),
@@ -252,7 +387,7 @@ private fun TeamRunReceiptDialog(
     val review by settings.teamReviewSettingsFlow.collectAsStateWithLifecycle(initialValue = null)
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val calls = rememberTeamMemberCalls(receipt, journal)
-    val retryMember = rememberTeamMemberRetry(receipt, originSessionId, repository, journal)
+    val retry = rememberBotTeamMemberRetry(receipt, originSessionId, repository, journal)
     val members by produceState(emptyList<MemberReply>(), receipt, calls) {
         val requestId = receipt.run.delegationRequestId ?: return@produceState
         value = receipt.steps.map { step ->
@@ -268,13 +403,15 @@ private fun TeamRunReceiptDialog(
             }
             MemberReply(
                 step.assigneeBotId, call?.task ?: step.displayLabel,
-                reply ?: call?.result ?: call?.error ?: step.summary, step.childThreadId, step.status, call,
+                reply ?: call?.result ?: call?.error ?: step.summary, step.childThreadId, step.status, call, step.nodeId,
             )
         }
     }
     val successful = remember(members) {
-        members.filter { it.stepStatus == StepExecutionStatus.SUCCEEDED && it.body.isNotBlank() &&
-            it.assistantId.isNotBlank() }.distinctBy { it.assistantId }.take(TeamReplyComparison.MAX_REPLIES)
+        members.filter {
+            it.stepStatus == StepExecutionStatus.SUCCEEDED && it.body.isNotBlank() &&
+                it.assistantId.isNotBlank()
+        }.distinctBy { it.assistantId }.take(TeamReplyComparison.MAX_REPLIES)
     }
     val excerpts = remember(successful) { successful.map(MemberReply::excerpt) }
     val digest = remember(receipt.run.runId, excerpts, goal) {
@@ -445,15 +582,7 @@ private fun TeamRunReceiptDialog(
                                     onClick = { openReply = member },
                                 )
                             }
-                            val retryNode = member.call?.retryNodeId
-                            if (retryNode != null && retryMember != null) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.delegation_retry_member),
-                                    onClick = { retryMember(retryNode) },
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    fillWidth = false,
-                                )
-                            }
+                            TeamMemberRetryActions(member.nodeId, retry, onOpen = { onOpenRetry(it, journal) })
                         }
                     }
                 }
@@ -463,7 +592,7 @@ private fun TeamRunReceiptDialog(
     )
     openReply?.let { reply ->
         if (reply.body.isBlank() && reply.threadId.isNotBlank()) {
-            SubagentTaskDetailSheet(reply.threadId, reply.assistantId) { openReply = null }
+            SubagentTaskDetailSheet(reply.threadId, reply.assistantId, originSessionId) { openReply = null }
         } else {
             MuseDialog(
                 onDismissRequest = { openReply = null },
@@ -476,11 +605,7 @@ private fun TeamRunReceiptDialog(
 }
 
 @Composable
-private fun TeamComparisonContent(
-    comparison: TeamReplyComparison,
-    replies: List<MemberReply>,
-    onOpenReply: (MemberReply) -> Unit,
-) {
+private fun TeamComparisonContent(comparison: TeamReplyComparison, replies: List<MemberReply>, onOpenReply: (MemberReply) -> Unit) {
     comparison.findings.groupBy { it.kind }.forEach { (kind, findings) ->
         val resource = when (kind) {
             TeamReplyComparison.Kind.AGREEMENT -> R.string.quick_task_team_agreement
@@ -501,24 +626,28 @@ private fun TeamComparisonContent(
 }
 
 @Composable
-private fun teamRunStatus(status: String): String = stringResource(when (status) {
-    TaskRunStatus.COMPLETED -> R.string.agent_history_run_execution_ended
-    TaskRunStatus.PARTIAL -> R.string.delegation_reply_partial_title
-    TaskRunStatus.WAITING_APPROVAL -> R.string.agent_bot_status_waiting_approval
-    TaskRunStatus.WAITING_USER -> R.string.agent_bot_status_needs_user
-    TaskRunStatus.WAITING_RESOURCE -> R.string.agent_bot_status_waiting_resource
-    TaskRunStatus.RUNNING, TaskRunStatus.QUEUED -> R.string.agent_bot_status_running
-    TaskRunStatus.FAILED -> R.string.agent_bot_status_failed
-    TaskRunStatus.CANCELLED -> R.string.agent_bot_status_cancelled
-    else -> R.string.quick_task_needs_check
-})
+private fun teamRunStatus(status: String): String = stringResource(
+    when (status) {
+        TaskRunStatus.COMPLETED -> R.string.agent_history_run_execution_ended
+        TaskRunStatus.PARTIAL -> R.string.delegation_reply_partial_title
+        TaskRunStatus.WAITING_APPROVAL -> R.string.agent_bot_status_waiting_approval
+        TaskRunStatus.WAITING_USER -> R.string.agent_bot_status_needs_user
+        TaskRunStatus.WAITING_RESOURCE -> R.string.agent_bot_status_waiting_resource
+        TaskRunStatus.RUNNING, TaskRunStatus.QUEUED -> R.string.agent_bot_status_running
+        TaskRunStatus.FAILED -> R.string.agent_bot_status_failed
+        TaskRunStatus.CANCELLED -> R.string.agent_bot_status_cancelled
+        else -> R.string.quick_task_needs_check
+    },
+)
 
 @Composable
-private fun stepRunStatus(status: String): String = stringResource(when (status) {
-    StepExecutionStatus.SUCCEEDED -> R.string.common_done
-    StepExecutionStatus.RUNNING -> R.string.agent_bot_status_running
-    StepExecutionStatus.CANCELLED -> R.string.agent_bot_status_cancelled
-    StepExecutionStatus.SKIPPED -> R.string.quick_task_team_skipped
-    StepExecutionStatus.FAILED -> R.string.agent_bot_status_failed
-    else -> R.string.quick_task_needs_check
-})
+private fun stepRunStatus(status: String): String = stringResource(
+    when (status) {
+        StepExecutionStatus.SUCCEEDED -> R.string.common_done
+        StepExecutionStatus.RUNNING -> R.string.agent_bot_status_running
+        StepExecutionStatus.CANCELLED -> R.string.agent_bot_status_cancelled
+        StepExecutionStatus.SKIPPED -> R.string.quick_task_team_skipped
+        StepExecutionStatus.FAILED -> R.string.agent_bot_status_failed
+        else -> R.string.quick_task_needs_check
+    },
+)

@@ -1,79 +1,74 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebSearchProviderCatalog
 import org.koin.compose.koinInject
 
-/** 供应商选择页；具体字段只在单家详情页展示。 */
 @Composable
 fun SettingsWebSearchProviderListPage(onBack: () -> Unit, onOpenProvider: (String) -> Unit) {
     val settings: SettingsRepository = koinInject()
-    val config by settings.webSearchConfigFlow.collectAsStateWithLifecycle(
-        initialValue = WebSearchConfig(),
-    )
-    val currentProvider = WebSearchProviderCatalog.canonicalKey(config.providerName)
+    val loaded by settings.webSearchConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    val config = loaded
 
     SettingsSubPageScaffold(
         title = stringResource(R.string.settings_web_search_provider_list_title),
         onBack = onBack,
     ) {
-        item(key = "provider_list_header") {
-            CardGroup {
-                item(
-                    key = "provider_list_desc",
-                    headlineContent = {
-                        Text(
-                            text = stringResource(R.string.settings_web_search_provider_list_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                )
+        if (config == null) {
+            item { MuseLoadingState() }
+        } else {
+            val current = WebSearchProviderCatalog.canonicalKey(config.providerName)
+            val available = WebSearchProviderCatalog.selectableTypes.filterNot { it == current }
+            val (ready, needsSetup) = available.partition {
+                WebSearchProviderCatalog.setupState(config, it) == WebSearchProviderCatalog.ProviderSetupState.READY
             }
+            ui106SearchProviderGroup(
+                R.string.settings_web_search_provider_current,
+                listOf(current).filter { it in WebSearchProviderCatalog.selectableTypes },
+                config,
+                onOpenProvider,
+            )
+            ui106SearchProviderGroup(R.string.ui106_searchmodel_ready_services, ready, config, onOpenProvider)
+            ui106SearchProviderGroup(R.string.ui106_searchmodel_setup_services, needsSetup, config, onOpenProvider)
+            item(key = "provider_order") { Ui106WebSearchOrderControl(config, settings) }
         }
-        item(key = "provider_list_group") {
-            CardGroup(title = { Text(stringResource(R.string.settings_web_search_provider_selection)) }) {
-                WebSearchProviderCatalog.selectableTypes.forEach { provider ->
-                    val state = WebSearchProviderCatalog.setupState(config, provider)
-                    val subtitle = when {
-                        provider.equals(currentProvider, ignoreCase = true) ->
-                            stringResource(R.string.settings_web_search_provider_current)
-                        state == WebSearchProviderCatalog.ProviderSetupState.NEEDS_KEY ->
-                            stringResource(R.string.settings_web_search_provider_status_needs_key)
-                        state == WebSearchProviderCatalog.ProviderSetupState.NEEDS_URL ->
-                            stringResource(R.string.settings_web_search_provider_status_needs_url)
-                        else -> stringResource(R.string.settings_web_search_provider_status_ready)
-                    }
-                    navigationItem(
-                        key = "provider_$provider",
-                        title = provider,
-                        subtitle = subtitle,
-                        leadingContent = {
-                            Icon(
-                                imageVector = if (provider == "Auto") MuseIcons.sparkle else MuseIcons.search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        },
-                        onClick = { onOpenProvider(provider) },
-                    )
-                }
+    }
+}
+
+private fun LazyListScope.ui106SearchProviderGroup(
+    title: Int,
+    providers: List<String>,
+    config: WebSearchConfig,
+    onOpenProvider: (String) -> Unit,
+) {
+    if (providers.isEmpty()) return
+    item(key = title) {
+        CardGroup(title = { Text(stringResource(title)) }) {
+            providers.forEach { provider ->
+                val status = config.ui106SearchProviderStatus(provider)
+                navigationItem(
+                    key = "provider_$provider",
+                    title = ui106SearchProviderLabel(provider),
+                    subtitle = if (status == R.string.settings_web_search_provider_status_ready) {
+                        null
+                    } else {
+                        stringResource(status)
+                    },
+                    icon = if (provider == "Auto") MuseIcons.sparkle else MuseIcons.search,
+                    onClick = { onOpenProvider(provider) },
+                )
             }
         }
     }

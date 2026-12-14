@@ -33,8 +33,11 @@ class ConversationBranchProjectionTest {
     private val firstChild = question("BRANCH-Q-FOLLOW2", 5, answers[1])
     private val firstChildAnswer = answer("REPLY-FOLLOW2", 6, firstChild)
     private val edited = original.copy(
-        id = Uuid.random(), content = "BRANCH-Q-EDITED", seq = 7,
-        variantGroupId = original.id.toString(), variantIndex = 1,
+        id = Uuid.random(),
+        content = "BRANCH-Q-EDITED",
+        seq = 7,
+        variantGroupId = original.id.toString(),
+        variantIndex = 1,
     )
     private val editedAnswer = answer("REPLY-EDITED", 8, edited)
     private val editedChild = question("BRANCH-Q-BCHILD", 9, editedAnswer)
@@ -53,7 +56,10 @@ class ConversationBranchProjectionTest {
             val reopened = ConversationTree.build(history, selected)
             assertEquals(messages, reopened.displayMessages)
             val follow = question("BRANCH-Q-WARMUP", 20, messages.last())
-            assertEquals(messages.map { it.content } + follow.content, projectChatWarmupHistory(history, messages + follow).map { it.content })
+            assertEquals(
+                messages.map { it.content } + follow.content,
+                projectChatWarmupHistory(history, messages + follow).map { it.content },
+            )
         }
         val alternate = requireNotNull(tree.selectMessageVersion(editedChild.id))
         assertEquals(listOf(edited, editedAnswer, editedChild, editedChildAnswer).map { it.id }, alternate.displayMessages.map { it.id })
@@ -63,16 +69,24 @@ class ConversationBranchProjectionTest {
     @Test
     fun lateToolCardIsVisibleOnlyWithItsOwnAnswerAfterRestore() {
         val second = answers[1]
-        val card = UIMessage(role = MessageRole.ASSISTANT, content = "", seq = 11,
-            parentMessageId = second.id.toString(), toolCallInfo = ToolCallInfo("fixture", "{}", "ok", true))
+        val card = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "",
+            seq = 11,
+            parentMessageId = second.id.toString(),
+            toolCallInfo = ToolCallInfo("fixture", "{}", "ok", true),
+        )
         val tree = requireNotNull(ConversationTree.build(history).selectMessageVersion(answers.first().id))
         val otherBranch = ConversationTree.build(history + card, tree)
         assertEquals(listOf(original.id, answers.first().id), otherBranch.displayMessages.map { it.id })
         val selected = requireNotNull(otherBranch.selectMessageVersion(second.id))
         assertTrue(selected.displayMessages.any { it.id == card.id })
-        assertEquals(listOf(second.id, firstChildAnswer.id), selected.displayMessages.filter {
-            it.role == MessageRole.ASSISTANT && it.toolCallInfo == null
-        }.map { it.id })
+        assertEquals(
+            listOf(second.id, firstChildAnswer.id),
+            selected.displayMessages.filter {
+                it.role == MessageRole.ASSISTANT && it.toolCallInfo == null
+            }.map { it.id },
+        )
         assertNotEquals(tree.draftBranchId, selected.draftBranchId)
     }
 
@@ -93,7 +107,10 @@ class ConversationBranchProjectionTest {
         assertEquals(second.id.toString(), follow.parentMessageId)
         val reopened = ConversationTree.build(rows + follow, alternate)
         assertEquals(listOf(original.id, second.id, follow.id), reopened.displayMessages.forChatRequest().map { it.id })
-        assertEquals(listOf(original.id, second.id, follow.id), projectChatWarmupHistory(rows + follow, reopened.displayMessages).map { it.id })
+        assertEquals(
+            listOf(original.id, second.id, follow.id),
+            projectChatWarmupHistory(rows + follow, reopened.displayMessages).map { it.id },
+        )
         assertTrue(requireNotNull(reopened.selectMessageVersion(first.id)).displayMessages.any { it.id == receipt.id })
     }
 
@@ -106,7 +123,10 @@ class ConversationBranchProjectionTest {
             val selected = requireNotNull(tree.selectMessageVersion(reply.id))
             assertEquals(listOf(original.id, reply.id), selected.displayMessages.map { it.id })
         }
-        assertEquals(listOf(legacy.id, firstChildAnswer.id), requireNotNull(tree.selectMessageVersion(legacy.id)).displayMessages.map { it.id })
+        assertEquals(
+            listOf(legacy.id, firstChildAnswer.id),
+            requireNotNull(tree.selectMessageVersion(legacy.id)).displayMessages.map { it.id },
+        )
         assertEquals(rows.size, tree.allFlatMessages.size)
     }
 
@@ -114,20 +134,30 @@ class ConversationBranchProjectionTest {
     fun editingDescendantRetainsExactPredecessorAndAttachmentIdentity() {
         val attachment = AttachmentRef(id = "branch-fixture-attachment", name = "original.txt")
         val source = firstChild.copy(attachments = listOf(attachment))
-        val tree = requireNotNull(ConversationTree.build(history.map { if (it.id == source.id) source else it })
-            .selectMessageVersion(source.id))
+        val tree = requireNotNull(
+            ConversationTree.build(history.map { if (it.id == source.id) source else it })
+                .selectMessageVersion(source.id),
+        )
         val edit = requireNotNull(tree.editUserMessage(source.id, "BRANCH-Q-CHILDEDIT"))
         assertEquals(answers[1].id.toString(), edit.newUserMessage.parentMessageId)
         assertEquals(listOf(attachment), edit.newUserMessage.attachments)
-        assertEquals(listOf(original.id, answers[1].id, edit.newUserMessage.id, edit.newAssistantPlaceholder.id),
-            edit.tree.displayMessages.map { it.id })
+        assertEquals(
+            listOf(original.id, answers[1].id, edit.newUserMessage.id, edit.newAssistantPlaceholder.id),
+            edit.tree.displayMessages.map { it.id },
+        )
     }
 
     private fun question(body: String, seq: Long, predecessor: UIMessage) = UIMessage(
-        role = MessageRole.USER, content = body, seq = seq, parentMessageId = predecessor.id.toString(),
+        role = MessageRole.USER,
+        content = body,
+        seq = seq,
+        parentMessageId = predecessor.id.toString(),
     )
 
     private fun answer(body: String, seq: Long, question: UIMessage) = UIMessage(
-        role = MessageRole.ASSISTANT, content = body, seq = seq, parentGroupId = question.id.toString(),
+        role = MessageRole.ASSISTANT,
+        content = body,
+        seq = seq,
+        parentGroupId = question.id.toString(),
     )
 }

@@ -1,0 +1,14 @@
+<resources>
+    <string name="mp_write_failed">Couldn’t complete the action. Try again.</string>
+    <string name="mp_generation_failed">Couldn’t generate a response. Try again.</string>
+    <string name="mp_pick_failed">Couldn’t open the photo picker. Try again.</string>
+    <string name="mp_simulated_video">Simulated video call (camera off)</string>
+    <string name="mp_case_delete_confirm">Delete this case and all its evidence?</string>
+    <string name="mp_case_analyze">Analyze again</string>
+    <string name="mp_replace_script">Discard your draft and edit this script?</string>
+    <string name="mp_discard_draft">Discard draft</string>
+    <string name="mp_pick_limit">Choose up to 9 photos. No new photos were added.</string>
+    <string name="mp_publish_failed">Couldn’t publish. Your draft is still here. Check the photos and try again.</string>
+    <string name="mp_remove_photo">Remove photo</string>
+    <string name="mp_voice_permission">Allow microphone access in Settings, then tap Record again.</string>
+</resources>

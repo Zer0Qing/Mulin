@@ -5,15 +5,15 @@ import android.database.sqlite.SQLiteDatabase
 import io.zer0.common.AppDispatchers
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.memory.fact.FactDb
+import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.backup.autoBackupOperationMutex
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.session.MessageDao
 import io.zer0.muse.data.session.MuseDb
-import io.zer0.memory.fact.FactDb
-import io.zer0.memory.summary.MemoryDb
 import io.zer0.muse.ui.theme.MuseDateFormats
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import java.io.File
@@ -119,7 +119,9 @@ class AutoBackupHelper(
         // 1. 各库生成一致性快照到临时目录
         val staging = File(context.cacheDir, "auto_backup_staging_${UUID.randomUUID()}")
         val timestamp = MuseDateFormats.format(MuseDateFormats.FILE_TIMESTAMP_UNDERSCORE, now, Locale.US)
-        val target = File(backupDir, "$BACKUP_FILE_PREFIX$timestamp$BACKUP_FILE_SUFFIX")
+        val standardTarget = File(backupDir, "$BACKUP_FILE_PREFIX$timestamp$BACKUP_FILE_SUFFIX")
+        val target = if (!standardTarget.exists()) standardTarget else
+            File(backupDir, "$BACKUP_FILE_PREFIX${timestamp}_${UUID.randomUUID()}$BACKUP_FILE_SUFFIX")
         val pending = File(backupDir, ".snapshot-${UUID.randomUUID()}.tmp")
         val zipped = try {
             check(staging.mkdirs()) { "snapshot staging unavailable" }
@@ -249,8 +251,7 @@ class AutoBackupHelper(
      *
      * @param keepCount 保留份数,默认 [DEFAULT_KEEP_COUNT]
      */
-    suspend fun trimOldBackups(keepCount: Int = DEFAULT_KEEP_COUNT) =
-        autoBackupOperationMutex.withLock { trimSnapshots(keepCount) }
+    suspend fun trimOldBackups(keepCount: Int = DEFAULT_KEEP_COUNT) = autoBackupOperationMutex.withLock { trimSnapshots(keepCount) }
 
     private suspend fun trimSnapshots(keepCount: Int) = withContext(AppDispatchers.io) {
         val backupDir = ensureBackupDir()
@@ -261,7 +262,7 @@ class AutoBackupHelper(
 
         // 日期与时间都在固定宽度文件名中，按完整文件名排序才会先比较日期。
         val files = backupDir.listFiles { f ->
-            f.isFile && f.name.startsWith(BACKUP_FILE_PREFIX)
+            f.isFile && f.name.startsWith(BACKUP_FILE_PREFIX) && f.extension in setOf("zip", "db")
         }?.sortedByDescending(File::getName) ?: emptyList()
 
         val toDelete = if (files.size > keepCount) files.drop(keepCount) else emptyList()
@@ -334,7 +335,9 @@ class AutoBackupHelper(
                 }
                 val before = dataVersion()
                 database.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
-                    check(cursor.moveToFirst() && cursor.getInt(0) == 0) { "database checkpoint incomplete" }
+                    check(cursor.moveToFirst() && cursor.getInt(0) == 0 && cursor.getLong(1) == cursor.getLong(2)) {
+                        "database checkpoint incomplete"
+                    }
                 }
                 dbFile.copyTo(target, overwrite = true)
                 check(dataVersion() == before) { "database changed while copying" }

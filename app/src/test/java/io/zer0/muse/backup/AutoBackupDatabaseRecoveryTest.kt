@@ -1,15 +1,15 @@
 package io.zer0.muse.backup
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
-import org.junit.Assert.assertThrows
-import org.junit.Rule
-import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import android.content.Context
 import io.mockk.every
 import io.mockk.mockk
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 
 class AutoBackupDatabaseRecoveryTest {
@@ -165,5 +165,37 @@ class AutoBackupDatabaseRecoveryTest {
 
         assertEquals("new", main.readText())
         assertFalse(retired.exists())
+    }
+
+    @Test
+    fun noRecoveryDoesNotResolveDatabasePathsOrEnqueueWork() {
+        val context = mockk<Context>()
+        every { context.filesDir } returns files.newFolder("empty")
+        AutoBackupDatabaseRecovery.recoverPending(context) { error("unexpected cleanup") }
+    }
+
+    @Test
+    fun largeInterruptedRecoveryIsDurableBeforeOnlyRetiredCleanupRuns() {
+        val databases = files.newFolder("db")
+        val appFiles = files.newFolder("files")
+        val main = File(databases, "muse.db")
+        val previous = ByteArray(1024 * 1024 + 11) { it.toByte() }
+        main.writeBytes(previous)
+        val settings = File(appFiles, "datastore/muse_settings.preferences_pb")
+        val directory = File(appFiles, "auto_restore_recovery_test")
+        AutoBackupDatabaseRecovery.captureDurable(listOf(main), directory, settings)
+        main.writeText("interrupted")
+        val context = mockk<Context>()
+        every { context.filesDir } returns appFiles
+        every { context.getDatabasePath(any()) } answers { File(databases, firstArg<String>()) }
+        val deferred = mutableListOf<() -> Unit>()
+        AutoBackupDatabaseRecovery.recoverPending(context) { deferred.add(it) }
+        assertTrue(previous.contentEquals(main.readBytes()))
+        assertFalse(AutoBackupDatabaseRecovery.hasUncommittedRecovery(appFiles))
+        val later = File(appFiles, "auto_restore_recovery_new")
+        AutoBackupDatabaseRecovery.captureDurable(listOf(main), later, settings)
+        deferred.single().invoke()
+        assertTrue(AutoBackupDatabaseRecovery.hasUncommittedRecovery(appFiles))
+        assertTrue(appFiles.listFiles().orEmpty().none { it.name.startsWith("auto_restore_cleanup_") })
     }
 }

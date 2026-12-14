@@ -17,7 +17,7 @@ import java.util.UUID
 /**
  * v2.2.1 虚拟屏:服务端生命周期管理(部署 / 启动 / 等待 binder / 复用)。
  *
- * 启动链路(参考拆解笔记 v1 最小集):
+ * 服务部署、启动与连接按以下顺序执行。
  *  1. assets 里的 vd-server.jar 分块 base64 写入 /data/local/tmp(shell/root 身份,保属主);
  *  2. pkill 旧实例 → `CLASSPATH=<jar> app_process / io.zer0.muse.vdserver.Main <hostPkg> &`;
  *  3. 轮询注册表等 binder 手递手(10s);服务端 15s 空闲自杀,后续调用自动重启。
@@ -189,15 +189,14 @@ class VirtualDisplayServerManager(
             "$host $token > /data/local/tmp/muse-vd-server.log 2>&1 &"
     }
 
-    private suspend fun awaitBinder(timeoutMs: Long): IVirtualDisplayService? =
-        withTimeoutOrNull(timeoutMs) {
-            var proxy = existingLiveProxy()
-            while (proxy == null) {
-                delay(AWAIT_POLL_MS)
-                proxy = existingLiveProxy()
-            }
-            proxy
+    private suspend fun awaitBinder(timeoutMs: Long): IVirtualDisplayService? = withTimeoutOrNull(timeoutMs) {
+        var proxy = existingLiveProxy()
+        while (proxy == null) {
+            delay(AWAIT_POLL_MS)
+            proxy = existingLiveProxy()
         }
+        proxy
+    }
 
     companion object {
         private const val TAG = "VdServerManager"

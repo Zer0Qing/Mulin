@@ -11,8 +11,8 @@ import io.zer0.muse.R
 import io.zer0.muse.mcp.McpRegistry
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.ui.chat.ToolCallVisuals
-import java.text.Collator
 import org.koin.compose.koinInject
+import java.text.Collator
 
 internal data class ToolCatalogEntry(
     val tool: ToolRegistry.ToolDef,

@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="media_studio_submission_unknown">Der Übermittlungsstatus ist unbekannt. Prüfe Aufgabe und Kosten beim Anbieter.</string>
+    <string name="media_studio_image_download_unavailable">Der Downloadlink ist nicht mehr verfügbar.</string>
+    <string name="media_studio_image_download_partial">%2$d von %1$d Bildern gespeichert.</string>
 </resources>

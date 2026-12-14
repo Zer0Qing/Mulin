@@ -23,11 +23,16 @@ internal data class StudyReviewCard(
     val citations: List<RagCitation>,
     val dueAt: Long,
     val intervalDays: Int = 0,
+    val options: List<String> = emptyList(),
+    val correctIndex: Int? = null,
+    val lastReviewedAt: Long? = null,
 ) {
+    val hasBeenReviewed: Boolean get() = lastReviewedAt != null || intervalDays > 0
+
     fun review(remembered: Boolean, now: Long): StudyReviewCard {
         val days = if (remembered) (intervalDays * 2).coerceIn(1, 90) else 0
         val delay = if (remembered) days * 86_400_000L else 600_000L
-        return copy(dueAt = now + delay, intervalDays = days)
+        return copy(dueAt = now + delay, intervalDays = days, lastReviewedAt = now)
     }
 }
 
@@ -65,7 +70,13 @@ internal object StudyDraftParser {
     private data class Point(val text: String, val citations: List<SourceClaim>)
 
     @Serializable
-    private data class Card(val question: String, val answer: String, val citations: List<SourceClaim>)
+    private data class Card(
+        val question: String,
+        val answer: String,
+        val citations: List<SourceClaim>,
+        val options: List<String> = emptyList(),
+        val correctIndex: Int? = null,
+    )
 
     @Serializable
     private data class Draft(val brief: List<Point>, val cards: List<Card>)
@@ -89,8 +100,16 @@ internal object StudyDraftParser {
                 val version = input.sources.first { it.docId == citation.docId }
                 "${version.fingerprint}\n${citation.snippet}"
             }.sorted().joinToString("\n\n")
-            val id = Hashing.sha256Hex("$question\n\n$answer\n\n$evidence")
-            StudyReviewCard(id, question, answer, citations, now)
+            val options = card.options.map { it.checkedText(280) }
+            require(
+                options.isEmpty() && card.correctIndex == null ||
+                    options.size in 2..4 && options.distinct().size == options.size &&
+                    card.correctIndex != null && card.correctIndex in options.indices,
+            ) { "Invalid study answer options" }
+            val expectedAnswer = card.correctIndex?.let(options::get)
+            val identity = if (expectedAnswer == null) answer else "$expectedAnswer\n$answer"
+            val id = Hashing.sha256Hex("$question\n\n$identity\n\n$evidence")
+            StudyReviewCard(id, question, answer, citations, now, options = options, correctIndex = card.correctIndex)
         }.distinctBy { it.id }
         return StudyTopicMaterial(input.topicTitle, input.sources, brief, cards)
     }

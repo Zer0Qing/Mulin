@@ -1,7 +1,6 @@
 package io.zer0.muse.miniphone.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,16 +16,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +42,7 @@ import io.zer0.muse.miniphone.data.chat.MIN_GROUP_MEMBERS
 import io.zer0.muse.miniphone.data.chat.canCreateGroup
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
+import io.zer0.muse.miniphone.ui.theme.miniPhoneFeedbackProgress
 
 /**
  * 发起群聊页:列出全部角色,勾够两个人才放行。
@@ -58,6 +65,7 @@ internal fun GroupCreatePage(
     onBack: () -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier,
+    submitting: Boolean = false,
 ) {
     val context = LocalContext.current
     val colors = MiniPhoneTheme.colors
@@ -70,7 +78,7 @@ internal fun GroupCreatePage(
         GroupPickHeader(
             title = stringResource(R.string.mp_group_create_title),
             hint = selectedHintOf(context, selectedIds.size),
-            canFinish = canCreateGroup(selectedIds.size),
+            canFinish = !submitting && canCreateGroup(selectedIds.size),
             tagPrefix = GROUP_CREATE_TAG_PREFIX,
             onBack = onBack,
             onDone = onDone,
@@ -175,6 +183,8 @@ internal fun GroupPickList(
         GroupPickEmptyState(title = emptyTitle, hint = emptyHint, modifier = modifier)
         return
     }
+    val fallback = stringResource(R.string.mp_moment_audience_unnamed_character)
+    val names = remember(sections, fallback) { characterChoiceNames(sections.flatMap { it.contacts }, fallback) }
     LazyColumn(modifier = modifier, contentPadding = PaddingValues(bottom = 12.dp)) {
         sections.forEach { section ->
             item(key = "group-header-${section.key}") {
@@ -183,6 +193,7 @@ internal fun GroupPickList(
             items(items = section.contacts, key = { "group-pick-${it.id}" }) { character ->
                 GroupPickRow(
                     character = character,
+                    label = names.getValue(character.id),
                     selected = character.id in selectedIds,
                     onClick = { onToggle(character.id) },
                 )
@@ -209,7 +220,7 @@ private fun GroupPickSectionHeader(key: String) {
 
 /** 一行可选角色:头像 + 名字 + 选择圈。整行可点,不必非要点中那个圈。 */
 @Composable
-private fun GroupPickRow(character: MpCharacter, selected: Boolean, onClick: () -> Unit) {
+private fun GroupPickRow(character: MpCharacter, label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
     val typography = MiniPhoneTheme.typography
@@ -217,7 +228,7 @@ private fun GroupPickRow(character: MpCharacter, selected: Boolean, onClick: () 
         modifier = Modifier
             .fillMaxWidth()
             .testTag(MiniPhoneTags.groupPick(character.id))
-            .clickable(onClick = onClick)
+            .toggleable(value = selected, role = Role.Checkbox) { onClick() }
             .padding(horizontal = dimens.pageMargin, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -225,10 +236,8 @@ private fun GroupPickRow(character: MpCharacter, selected: Boolean, onClick: () 
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                text = character.name,
+                text = label,
                 style = typography.body.copy(color = colors.textPrimary),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             val tagline = character.tagline.orEmpty()
             if (tagline.isNotBlank()) {
@@ -250,24 +259,31 @@ private fun GroupPickRow(character: MpCharacter, selected: Boolean, onClick: () 
 @Composable
 private fun SelectionMark(selected: Boolean, characterId: String) {
     val colors = MiniPhoneTheme.colors
-    val shape = CircleShape
+    val outline = MiniPhoneTheme.dimens.hairline
+    val progress = miniPhoneFeedbackProgress(selected)
     Box(
         modifier = Modifier
             .size(SelectionMarkSize)
-            .clip(shape)
-            .background(if (selected) colors.accent else colors.background)
-            .border(1.dp, if (selected) colors.accent else colors.divider, shape)
+            .clip(CircleShape)
+            .drawBehind {
+                val fraction = progress.value.coerceIn(0f, 1f)
+                val strokeWidth = outline.toPx()
+                drawCircle(lerp(colors.background, colors.accent, fraction))
+                drawCircle(
+                    color = lerp(colors.divider, colors.accent, fraction),
+                    radius = (size.minDimension - strokeWidth) / 2f,
+                    style = Stroke(width = strokeWidth),
+                )
+            }
             .testTag(MiniPhoneTags.groupPickMark(characterId)),
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) {
-            Icon(
-                imageVector = MiniPhoneIcons.Check,
-                contentDescription = null,
-                tint = colors.onAccent,
-                modifier = Modifier.size(SelectionCheckSize),
-            )
-        }
+        Icon(
+            imageVector = MiniPhoneIcons.Check,
+            contentDescription = null,
+            tint = colors.onAccent,
+            modifier = Modifier.size(SelectionCheckSize).graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) },
+        )
     }
 }
 
@@ -308,3 +324,11 @@ private val GroupHeaderButtonSize = 40.dp
 private val GroupHeaderIconSize = 20.dp
 private val SelectionMarkSize = 22.dp
 private val SelectionCheckSize = 14.dp
+
+internal fun characterChoiceNames(characters: List<MpCharacter>, fallback: String): Map<String, String> =
+    characters.groupBy { it.name.ifBlank { fallback } }.values.flatMap { matches ->
+        matches.mapIndexed { index, character ->
+            val suffix = if (matches.size > 1) " (${index + 1})" else ""
+            character.id to (character.name.ifBlank { fallback } + suffix)
+        }
+    }.toMap()

@@ -8,9 +8,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 /** M4 unit tests for video request extensions (aspectRatio, negativePrompt, Kling pro mode, nested URL parsing). */
 class VideoProviderM4Test {

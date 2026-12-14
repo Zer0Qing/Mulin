@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mp_access_conversation_menu">대화 메뉴</string>
+    <string name="mp_access_pick_failed">사진 선택기를 열 수 없습니다. 잠시 후 다시 시도하세요.</string>
+    <string name="mp_access_pick_limit">처음 %1$d장의 이미지만 선택했습니다.</string>
+</resources>

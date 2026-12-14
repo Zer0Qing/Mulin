@@ -23,7 +23,9 @@
     android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagRequestFilterKeyEvents"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:canRetrieveWindowContent="true"
+    android:canRequestFilterKeyEvents="true"
     android:canPerformGestures="true"
     android:canTakeScreenshot="true"
     android:description="@string/accessibility_service_description"
+    android:summary="@string/device_automation_cloud_vision_disclosure"
     android:notificationTimeout="100" />

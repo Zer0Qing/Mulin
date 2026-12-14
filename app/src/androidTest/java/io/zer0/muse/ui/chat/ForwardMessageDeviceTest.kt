@@ -12,12 +12,10 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.ai.core.MessageRole
@@ -30,15 +28,15 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ForwardMessageDeviceTest {
@@ -58,7 +56,8 @@ class ForwardMessageDeviceTest {
         val sales = SessionEntity("$prefix-sales", "Quarterly report", 1, 1, folderId = "sales")
         val records = SessionEntity("$prefix-records", "Quarterly report", 1, 1, folderId = "records")
         val external = SessionEntity("$prefix-external", "External session", 1, 1, externalA2aSession = true)
-        val folders = listOf(FolderEntity("work", "Work"), FolderEntity("sales", "Sales"), FolderEntity("records", "Records", parentId = "work"))
+        val folders =
+            listOf(FolderEntity("work", "Work"), FolderEntity("sales", "Sales"), FolderEntity("records", "Records", parentId = "work"))
         val persisted = listOf(source, sales, records, external)
         val choices = List(22) { index -> SessionEntity("$prefix-old-$index", "Recent chat $index", 1, 1) } + persisted
         val question = UIMessage(role = MessageRole.USER, content = "What is the agenda?")
@@ -82,15 +81,19 @@ class ForwardMessageDeviceTest {
             compose.runOnIdle { viewModel.switchSession(records.id) }
             compose.waitUntil(10_000) { viewModel.messages.value.singleOrNull()?.id == oldTargetMessage.id }
             compose.runOnIdle { viewModel.switchSession(source.id) }
-            compose.waitUntil(10_000) { effectiveChatSessionId(viewModel.snapshot) == source.id && viewModel.messages.value.lastOrNull()?.id == message.id }
+            compose.waitUntil(10_000) {
+                effectiveChatSessionId(viewModel.snapshot) == source.id && viewModel.messages.value.lastOrNull()?.id == message.id
+            }
             val draft = requireNotNull(viewModel.prepareForwardMessage(message))
             assertEquals("Forwarded paragraph", draft.text)
             assertNotEquals(draft.idForTarget(sales.id), draft.idForTarget(records.id))
             var showing by mutableStateOf(true)
             compose.setContent {
                 MuseTheme {
-                    if (showing) ForwardMessageDialog(draft, choices, folders, { showing = false }) { target ->
-                        viewModel.forwardMessageToSession(target, draft)
+                    if (showing) {
+                        ForwardMessageDialog(draft, choices, folders, { showing = false }) { target ->
+                            viewModel.forwardMessageToSession(target, draft)
+                        }
                     }
                 }
             }
@@ -173,8 +176,8 @@ class ForwardMessageDeviceTest {
             compose.waitUntil(10_000) {
                 viewModel.messages.value.singleOrNull()?.id == message.id && viewModel.snapshot.sessions.any { it.id == destination.id }
             }
-            compose.onNodeWithText(message.content, useUnmergedTree = true).performTouchInput { longClick() }
-            compose.onNodeWithText(context.getString(R.string.chat_forward_action)).performClick()
+            compose.doubleTapMessageBody(message.content)
+            compose.tapChatSheetAction(context.getString(R.string.chat_forward_action))
             compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("live destination")
             compose.onNodeWithText(destination.title).performClick()
             runBlocking { repository.deleteMessage(message.id.toString()) }

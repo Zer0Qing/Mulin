@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -46,9 +47,31 @@ import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
 internal enum class AssistantTextSection(val fields: List<AssistantTextField>) {
-    BASIC(listOf(AssistantTextField.NAME, AssistantTextField.AVATAR, AssistantTextField.TOP_P, AssistantTextField.MAX_TOKENS, AssistantTextField.SUMMARY)),
-    PROMPT(listOf(AssistantTextField.PERSONA, AssistantTextField.THINKING, AssistantTextField.SYSTEM_PROMPT, AssistantTextField.MESSAGE_TEMPLATE, AssistantTextField.PRESET_MESSAGES)),
-    ADVANCED(listOf(AssistantTextField.HEADERS, AssistantTextField.BODY, AssistantTextField.TAGS)),
+    BASIC(
+        listOf(
+            AssistantTextField.NAME,
+            AssistantTextField.AVATAR,
+            AssistantTextField.SUMMARY,
+        ),
+    ),
+    PROMPT(
+        listOf(
+            AssistantTextField.PERSONA,
+            AssistantTextField.THINKING,
+            AssistantTextField.SYSTEM_PROMPT,
+            AssistantTextField.MESSAGE_TEMPLATE,
+            AssistantTextField.PRESET_MESSAGES,
+        ),
+    ),
+    ADVANCED(
+        listOf(
+            AssistantTextField.TOP_P,
+            AssistantTextField.MAX_TOKENS,
+            AssistantTextField.HEADERS,
+            AssistantTextField.BODY,
+            AssistantTextField.TAGS,
+        ),
+    ),
 }
 
 internal class AssistantTextDraft(assistant: AssistantEntity, section: AssistantTextSection) : ViewModel() {
@@ -73,7 +96,7 @@ internal class AssistantTextDraft(assistant: AssistantEntity, section: Assistant
     private val invalidFields by derivedStateOf {
         changes.filter { it.field.normalize(it.draft) == null }.mapTo(mutableSetOf(), AssistantTextChange::field)
     }
-    val dirty: Boolean get() = changes.isNotEmpty()
+    val dirty: Boolean get() = entries.values.any { it.dirty }
 
     fun text(field: AssistantTextField): String = entries.getValue(field).draft
 
@@ -85,12 +108,10 @@ internal class AssistantTextDraft(assistant: AssistantEntity, section: Assistant
         failed = false
     }
 
-    fun hasConflict(assistant: AssistantEntity): Boolean =
-        rejected || ProcessWriteGate.generation != generation ||
-            changes.any { it.field.stored(assistant) != it.expected }
+    fun hasConflict(assistant: AssistantEntity): Boolean = rejected || ProcessWriteGate.generation != generation ||
+        changes.any { it.field.stored(assistant) != it.expected }
 
-    fun canSave(assistant: AssistantEntity): Boolean =
-        dirty && !saving && !saved && invalidFields.isEmpty() && !hasConflict(assistant)
+    fun canSave(assistant: AssistantEntity): Boolean = dirty && !saving && !saved && invalidFields.isEmpty() && !hasConflict(assistant)
 
     fun refreshCleanFields(assistant: AssistantEntity) {
         if (saving || ProcessWriteGate.generation != generation) return
@@ -145,13 +166,16 @@ internal fun AssistantTextEditorScaffold(
     section: AssistantTextSection,
     title: String,
     onBack: () -> Unit,
+    draftEffect: @Composable (AssistantTextDraft) -> Unit = {},
     content: LazyListScope.(AssistantTextDraft?) -> Unit,
 ) {
     val repo = koinInject<AssistantRepository>()
     val draft = assistant?.let {
         viewModel<AssistantTextDraft>(key = "assistant-text:${it.id}:${section.name}", initializer = { AssistantTextDraft(it, section) })
     }
-    var confirmExit by rememberSaveable { mutableStateOf(false) }
+    if (draft != null) draftEffect(draft)
+    val currentDraft by rememberUpdatedState(draft)
+    var confirmExit by rememberSaveable(assistant?.id, section) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val hasChanges = draft?.dirty == true
     val saving = draft?.saving == true
@@ -166,8 +190,10 @@ internal fun AssistantTextEditorScaffold(
     }
 
     fun back() {
-        if (draft?.saving == true) return
-        if (draft != null && draft.dirty && !draft.saved) {
+        // 返回回调可能在助手加载前就已注册，离开时必须读到当前编辑器的最新输入。
+        val active = currentDraft
+        if (active?.saving == true) return
+        if (active != null && active.dirty && !active.saved) {
             focus.clearFocus()
             confirmExit = true
         } else {
@@ -186,7 +212,7 @@ internal fun AssistantTextEditorScaffold(
         title = title,
         dirty = hasChanges,
         onDismiss = onBack,
-        onRequestBack = ::back,
+        onRequestBack = { back() },
         onSave = ::save,
         saveEnabled = canSave,
         saveEmphasized = true,
@@ -302,6 +328,7 @@ internal fun AssistantDraftTextField(
     modifier: Modifier = Modifier,
     singleLine: Boolean = false,
     @StringRes help: Int? = null,
+    maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
 ) {
     val invalid = draft.invalid(field)
     val supporting = if (invalid) field.errorRes else help
@@ -318,6 +345,7 @@ internal fun AssistantDraftTextField(
             else -> KeyboardOptions.Default
         },
         singleLine = singleLine,
+        maxLines = maxLines,
         modifier = modifier.fillMaxWidth(),
     )
 }

@@ -21,7 +21,6 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
-import io.zer0.muse.ui.chat.ImageGenCoordinator
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -111,15 +110,16 @@ internal fun AssistScreenPreview(
                         ),
                         checked = withImage,
                         enabled = imageReady,
-                        onCheckedChange = {
-                            includeImage = it
-                            if (taskResult == AssistTaskInsertResult.IMAGE_LIMIT) taskResult = null
-                        },
+                        onCheckedChange = { includeImage = it },
                     )
                 }
-                if (imageFailed) Text(
-                    stringResource(if (sharedImage) R.string.assist_shared_image_unavailable else R.string.assist_screen_preview_image_failed),
-                )
+                if (imageFailed) {
+                    Text(
+                        stringResource(
+                            if (sharedImage) R.string.assist_shared_image_unavailable else R.string.assist_screen_preview_image_failed,
+                        ),
+                    )
+                }
                 if (hasPreview && target != null) {
                     MuseCapsuleButton(
                         text = stringResource(R.string.assist_screen_preview_insert_task, target.title),
@@ -130,22 +130,25 @@ internal fun AssistScreenPreview(
                 }
                 when (taskResult) {
                     AssistTaskInsertResult.TASK_UNAVAILABLE -> Text(stringResource(R.string.assist_screen_preview_task_changed))
-                    AssistTaskInsertResult.IMAGE_LIMIT -> Text(
-                        stringResource(R.string.agent_screen_attachment_limit, ImageGenCoordinator.MAX_PENDING_IMAGES),
-                    )
                     AssistTaskInsertResult.INSERTED, null -> Unit
                 }
             }
         },
         confirmText = stringResource(R.string.assist_screen_preview_insert),
         confirmEnabled = canInsert,
-        onConfirm = if (!hasPreview) null else ({
-            if (ProcessWriteGate.restoring) {
-                MuseToast.show(backupRestoring)
-            } else if (canInsert && AssistInbox.consume(draft)) {
-                onInsertInNewChat(input())
-            }
-        }),
+        onConfirm = if (!hasPreview) {
+            null
+        } else {
+            (
+                {
+                    if (ProcessWriteGate.restoring) {
+                        MuseToast.show(backupRestoring)
+                    } else if (canInsert && AssistInbox.consume(draft)) {
+                        onInsertInNewChat(input())
+                    }
+                }
+                )
+        },
         dismissText = stringResource(if (hasPreview) R.string.common_cancel else R.string.common_close),
         onDismiss = { AssistInbox.dismiss(draft) },
     )

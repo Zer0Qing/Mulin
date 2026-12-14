@@ -8,6 +8,7 @@ import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.ArtifactRepository
 import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
 import io.zer0.muse.data.artifact.WorkspaceArtifactMove
@@ -23,6 +24,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -113,7 +118,7 @@ class WorkspaceManager internal constructor(
         if (existing?.removalPending == true) {
             return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("请先完成移除，再添加目录")
         }
-        if (existing == null && mountStore.find(id) != null) {
+        if (existing == null && (!WorkspaceMount.isValidId(id) || mountStore.find(id) != null)) {
             return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("目录标识已存在，请重新添加")
         }
         val before = currentGrantModes(uri)
@@ -123,11 +128,28 @@ class WorkspaceManager internal constructor(
             acquireTreeGrant(uri, TREE_READ) -> TREE_READ
             else -> return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法保存目录授权，请重新选择目录")
         }
-        val after = currentGrantModes(uri)
-            ?: return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法核对系统目录授权")
-        val added = after and before.inv()
+        suspend fun rollback(added: Int) {
+            if (releaseTreeGrant(uri, added)) return
+            // 新挂载只登记待清理权限，已有挂载继续使用原能力范围。
+            val cleanup = if (existing == null) {
+                mountStore.recordGrantCleanup(WorkspaceMount(
+                    id = id, label = label, provider = MountProvider.SAF, treeUri = uri.toString(),
+                    createdAt = System.currentTimeMillis(), ownedGrantModes = added,
+                ))
+            } else {
+                mountStore.upsert(existing.copy(ownedGrantModes = (existing.ownedGrantModes ?: before) or added))
+            }
+            if (cleanup is WorkspaceMountStore.MountStoreResult.Error) {
+                Logger.w(TAG, "无法记录待撤销的目录授权")
+            }
+        }
+        val after = currentGrantModes(uri) ?: run {
+            rollback(confirmedModes and before.inv())
+            return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法核对系统目录授权")
+        }
+        val added = after and confirmedModes and before.inv()
         if ((after and TREE_READ) == 0) {
-            releaseTreeGrant(uri, added)
+            rollback(added)
             return@mutateMounts WorkspaceMountStore.MountStoreResult.Error("无法保存目录授权，请重新选择目录")
         }
         val mount = (existing ?: WorkspaceMount(
@@ -142,7 +164,7 @@ class WorkspaceManager internal constructor(
             ownedGrantModes = (existing?.let { it.ownedGrantModes ?: before } ?: 0) or added,
         )
         val result = mountStore.upsert(mount)
-        if (result is WorkspaceMountStore.MountStoreResult.Error) releaseTreeGrant(uri, added)
+        if (result is WorkspaceMountStore.MountStoreResult.Error) rollback(added)
         result
     }
 
@@ -252,7 +274,18 @@ class WorkspaceManager internal constructor(
         val parsed = WorkspacePathParser.parse(path, ids)
         val mountId = parsed.mountId ?: WorkspacePathParser.DEFAULT_MOUNT_ID
         val configured = available.firstOrNull { it.id == mountId } ?: throw WorkspaceIoException("挂载不存在: $mountId")
-        checkVisible(configured, scope)
+        val limitedFile = if (scope != null && mountId !in scope) {
+            val access = bindingStore.scopedFileAccess(scope)
+            if (need != MountCapability.READ || access == null ||
+                access.stateAt(System.currentTimeMillis()) != WorkspaceFileAccessState.ACTIVE ||
+                access.file.path != displayOf(configured, parsed.relative) || access.file.mountId != mountId
+            ) {
+                throw WorkspaceIoException("「${configured.label}」不在本会话可用范围")
+            }
+            access
+        } else {
+            null
+        }
         if (configured.removalPending) throw WorkspaceIoException("请在挂载管理中完成移除")
         val mount = withCurrentGrant(configured)
         if (configured.provider == MountProvider.SAF && mount.capabilities.isEmpty()) {
@@ -260,14 +293,117 @@ class WorkspaceManager internal constructor(
         }
         checkCapability(mount, need)
         checkPath(parsed, allowRoot)
-        return Target(mount, parsed.relative, fsFor(mount), displayOf(mount, parsed.relative))
+        val resolved = Target(mount, parsed.relative, fsFor(mount), displayOf(mount, parsed.relative))
+        if (limitedFile != null) {
+            val current = resultOf { processingSource(resolved) }
+                .onError { _, error -> Logger.w(TAG, "Could not verify the authorized workspace file", error) }
+                .getOrNull()
+            val active = bindingStore.scopedFileAccess(requireNotNull(scope))
+            if (current == null || active?.permits(current.version, System.currentTimeMillis()) != true) {
+                throw WorkspaceIoException(context.getString(io.zer0.muse.R.string.ui107_workspace_unavailable))
+            }
+        }
+        return resolved
     }
 
-    /** 会话可见范围校验。 */
-    private fun checkVisible(mount: WorkspaceMount, scope: Set<String>?) {
-        if (scope != null && mount.id !in scope) {
-            throw WorkspaceIoException("「${mount.label}」不在本会话可用范围")
+    internal data class ProcessingSource(val version: WorkspaceFileVersion, val uri: Uri)
+
+    internal suspend fun processingSource(entry: WorkspaceEntry): ProcessingSource? = withContext(Dispatchers.IO) {
+        if (entry.isDirectory) return@withContext null
+        resultOf {
+            val target = target(selectedEntryPath(entry), MountCapability.READ, scope = null, allowRoot = false)
+            lockedBy(target) {
+                if (entry.identity != null) {
+                    val selected = target.fs.list(target.relative.substringBeforeLast('/', "")).firstOrNull {
+                        it.relativePath == target.relative
+                    }
+                    if (selected?.identity != entry.identity) return@lockedBy null
+                }
+                processingSource(target)
+            }
+        }.onError { _, error -> Logger.w(TAG, "Could not resolve the workspace file version", error) }.getOrNull()
+    }
+
+    internal suspend fun isProcessingSourceCurrent(file: WorkspaceFileVersion): Boolean = withContext(Dispatchers.IO) {
+        resultOf {
+            val target = target(file.path, MountCapability.READ, scope = null, allowRoot = false)
+            lockedBy(target) { processingSource(target)?.version == file }
+        }.onError { _, error -> Logger.w(TAG, "Could not revalidate the workspace file version", error) }.getOrNull() == true
+    }
+
+    internal suspend fun isProcessingSourceVisible(file: WorkspaceFileVersion): Boolean = withContext(Dispatchers.IO) {
+        resultOf {
+            val target = target(file.path, MountCapability.READ, scope = null, allowRoot = false)
+            val uri = target.fs.contentUri(target.relative) ?: return@resultOf false
+            target.mount.id == file.mountId && target.mount.createdAt == file.mountCreatedAt &&
+                target.processingIdentity(uri) == file.identity &&
+                target.fs.lastModified(target.relative) == file.modifiedAt
+        }.onError { _, error -> Logger.w(TAG, "Could not verify whether the granted file is still present", error) }
+            .getOrNull() == true
+    }
+
+    internal suspend fun recordFileAccess(file: WorkspaceFileVersion, decisionId: String, sessionId: String?): Boolean {
+        val generation = ProcessWriteGate.generation
+        if (sessionId != null && !isProcessingSourceCurrent(file)) return false
+        return mutateMounts {
+            if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation ||
+                (sessionId != null && !isProcessingSourceVisible(file))
+            ) return@mutateMounts false
+            val now = System.currentTimeMillis()
+            bindingStore.recordFileAccess(
+                WorkspaceFileAccess(decisionId, file, now, sessionId?.let { now + WorkspaceFileAccess.HOUR_MS }, sessionId),
+            )
+            true
         }
+    }
+
+    internal suspend fun recentFileAccess(): List<WorkspaceFileAccess> = bindingStore.recentFileAccess()
+
+    internal suspend fun revokeFileAccess(id: String) = bindingStore.revokeFileAccess(id, System.currentTimeMillis())
+
+    private suspend fun processingSource(target: Target): ProcessingSource? {
+        val uri = target.fs.contentUri(target.relative) ?: return null
+        val before = target.processingIdentity(uri)
+        val modifiedAt = target.fs.lastModified(target.relative)
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        val stream = context.contentResolver.openInputStream(uri) ?: return null
+        val operation = currentCoroutineContext()
+        stream.use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                operation.ensureActive()
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+                size += read
+            }
+        }
+        val reportedSize = target.fs.size(target.relative)
+        if (target.fs.contentUri(target.relative) != uri || target.processingIdentity(uri) != before ||
+            target.fs.lastModified(target.relative) != modifiedAt ||
+            (reportedSize != size && (uri.scheme == "file" || reportedSize > 0L))
+        ) return null
+        val name = target.relative.substringAfterLast('/')
+        val mime = if (uri.scheme == "content") context.contentResolver.getType(uri) else null
+        val version = WorkspaceFileVersion(
+            target.mount.id, target.mount.createdAt, target.display, name,
+            mime?.takeIf(String::isNotBlank) ?: WorkspaceFileSniffer.guessMime(name), size, modifiedAt,
+            before, digest.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it) },
+        )
+        return ProcessingSource(version, uri)
+    }
+
+    private fun Target.processingIdentity(uri: Uri): String {
+        val attributes = if (uri.scheme == "file") {
+            Files.readAttributes(File(requireNotNull(uri.path)).toPath(), BasicFileAttributes::class.java)
+        } else {
+            null
+        }
+        return Hashing.sha256Hex(
+            listOf(uri.toString(), attributes?.fileKey()?.toString(), attributes?.creationTime()?.toString())
+                .joinToString("\n").encodeToByteArray(),
+        )
     }
 
     /** 能力位校验。 */
@@ -517,23 +653,40 @@ class WorkspaceManager internal constructor(
                 if (!t.fs.exists(t.relative) || t.fs.isDirectory(t.relative)) {
                     return@lockedBy ReadResult.Error("文件不存在: ${t.display}")
                 }
-                notTextResult(t)?.let { return@lockedBy it }
-                val paginated = offsetChars != null || lengthChars != null || t.fs.size(t.relative) > MAX_READ_BYTES
-                val content = if (paginated) {
-                    t.fs.readTextRange(
-                        relative = t.relative,
-                        offsetChars = offsetChars ?: 0,
-                        lengthChars = lengthChars ?: io.zer0.muse.tools.TOOL_OUTPUT_READ_PAGE_CHARS,
-                    )
-                } else {
-                    t.fs.readText(t.relative)
+                notTextResult(t)?.let { notText ->
+                    val access = scope?.let { bindingStore.scopedFileAccess(it) } ?: return@lockedBy notText
+                    val uri = t.fs.contentUri(t.relative) ?: return@lockedBy notText
+                    val text = WorkspaceAuthorizedDocument.text(context, uri, access.file) ?: return@lockedBy notText
+                    target(relativePath, MountCapability.READ, scope, allowRoot = false)
+                    val operation = currentCoroutineContext()
+                    val page = text.reader().use { reader ->
+                        io.zer0.muse.tools.ToolTextFilePager.readTextPage(
+                            reader, offsetChars ?: 0, lengthChars ?: io.zer0.muse.tools.TOOL_OUTPUT_READ_PAGE_CHARS,
+                        ) { operation.ensureActive() }
+                    }
+                    return@lockedBy ReadResult.Success(page.content, page.offsetChars, text.length, access.file.sha256, page.nextOffsetChars)
+                }
+                val size = t.fs.size(t.relative)
+                val modifiedAt = t.fs.lastModified(t.relative)
+                val page = t.fs.readTextRange(
+                    relative = t.relative,
+                    offsetChars = offsetChars ?: 0,
+                    lengthChars = lengthChars ?: io.zer0.muse.tools.TOOL_OUTPUT_READ_PAGE_CHARS,
+                )
+                val current = target(relativePath, MountCapability.READ, scope, allowRoot = false)
+                if (current.mount.id != t.mount.id || current.mount.rootPath != t.mount.rootPath ||
+                    current.mount.treeUri != t.mount.treeUri || current.relative != t.relative ||
+                    !current.fs.exists(current.relative) || current.fs.isDirectory(current.relative) ||
+                    current.fs.size(current.relative) != size || current.fs.lastModified(current.relative) != modifiedAt
+                ) {
+                    return@lockedBy ReadResult.Error("文件已更改，请从头读取")
                 }
                 ReadResult.Success(
-                    content = content,
-                    offsetChars = if (paginated) (offsetChars ?: 0) else 0,
-                    totalChars = if (paginated) -1 else content.length,
-                    // revision 只用大小 + 修改时间：不为此多读一遍文件（大文件读一遍的代价比这高得多）
-                    revision = "${t.fs.size(t.relative)}:${t.fs.lastModified(t.relative)}",
+                    content = page.content,
+                    offsetChars = page.offsetChars,
+                    totalChars = if (page.nextOffsetChars == null) page.offsetChars + page.content.length else -1,
+                    revision = "$size:$modifiedAt",
+                    nextOffsetChars = page.nextOffsetChars,
                 )
             }
         } catch (e: WorkspaceIoException) {
@@ -574,7 +727,18 @@ class WorkspaceManager internal constructor(
     suspend fun readBytes(relativePath: String, scope: Set<String>? = null): ByteArray? = withContext(Dispatchers.IO) {
         runCatching {
             val t = target(relativePath, MountCapability.READ, scope, allowRoot = false)
-            t.fs.readBytes(t.relative)
+            lockedBy(t) {
+                val bytes = t.fs.readBytes(t.relative)
+                if (scope?.any { it.startsWith(WorkspaceFileAccess.SCOPE_PREFIX) } == true) {
+                    val active = bindingStore.scopedFileAccess(scope)
+                    checkNotNull(active)
+                    if (bytes == null || Hashing.sha256Hex(bytes) != active.file.sha256) {
+                        throw WorkspaceIoException(context.getString(io.zer0.muse.R.string.ui107_workspace_unavailable))
+                    }
+                    target(relativePath, MountCapability.READ, scope, allowRoot = false)
+                }
+                bytes
+            }
         }.getOrNull()
     }
 
@@ -642,25 +806,56 @@ class WorkspaceManager internal constructor(
     }
 
     /** 同一路径的检查和写入串行，已有目标保留原件。 */
-    internal suspend fun createGeneratedFile(relativePath: String, bytes: ByteArray, sessionId: String): GeneratedFileResult =
-        withContext(Dispatchers.IO) {
-            if (bytes.isEmpty() || bytes.size.toLong() > MAX_WRITE_BYTES) {
-                return@withContext GeneratedFileResult.Failed("产物为空或超过工作区写入上限")
-            }
-            try {
-                val scope = sessionMountIds(sessionId)
-                val file = target(relativePath, MountCapability.WRITE, scope, allowRoot = false)
-                lockedBy(file) {
-                    if (file.fs.exists(file.relative)) return@lockedBy GeneratedFileResult.Failed("目标已存在")
-                    bytes.inputStream().use {
-                        file.fs.writeStream(file.relative, it, MAX_WRITE_BYTES, replaceExisting = false)
-                    }
-                    GeneratedFileResult.Created(file.display)
-                }
-            } catch (error: WorkspaceIoException) {
-                GeneratedFileResult.Failed(error.message ?: "无法写入工作区产物")
+    internal suspend fun createGeneratedFile(
+        relativePath: String,
+        bytes: ByteArray,
+        sessionId: String,
+        readbackSha256: String? = null,
+        expectedRestoreGeneration: Long? = null,
+        beforeWrite: (suspend () -> Boolean)? = null,
+    ): GeneratedFileResult = withContext(Dispatchers.IO) {
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_WRITE_BYTES) {
+            return@withContext GeneratedFileResult.Failed("产物为空或超过工作区写入上限")
+        }
+        if (readbackSha256 == null) {
+            createGeneratedFileLocked(relativePath, bytes, sessionId, null, null, beforeWrite)
+        } else {
+            mountMutationLock.withLock {
+                createGeneratedFileLocked(relativePath, bytes, sessionId, readbackSha256, expectedRestoreGeneration, beforeWrite)
             }
         }
+    }
+
+    private suspend fun createGeneratedFileLocked(
+        relativePath: String,
+        bytes: ByteArray,
+        sessionId: String,
+        readbackSha256: String?,
+        expectedRestoreGeneration: Long?,
+        beforeWrite: (suspend () -> Boolean)?,
+    ): GeneratedFileResult = try {
+        val scope = sessionMountIds(sessionId)
+        val file = target(relativePath, MountCapability.WRITE, scope, allowRoot = false)
+        if (readbackSha256 != null) checkCapability(file.mount, MountCapability.READ)
+        lockedBy(file) {
+            if (file.fs.exists(file.relative)) return@lockedBy GeneratedFileResult.Failed("目标已存在")
+            if (beforeWrite?.invoke() == false || expectedRestoreGeneration != null &&
+                (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedRestoreGeneration)
+            ) {
+                return@lockedBy GeneratedFileResult.Failed("工作区状态已变更")
+            }
+            bytes.inputStream().use {
+                file.fs.writeStream(file.relative, it, MAX_WRITE_BYTES, replaceExisting = false)
+            }
+            if (readbackSha256 != null) {
+                val actualHash = readGeneratedFileBytes(file)?.let(io.zer0.common.Hashing::sha256Hex)
+                if (actualHash != readbackSha256) return@lockedBy GeneratedFileResult.Failed("产物回读不一致")
+            }
+            GeneratedFileResult.Created(file.display)
+        }
+    } catch (error: WorkspaceIoException) {
+        GeneratedFileResult.Failed(error.message ?: "无法写入工作区产物")
+    }
 
     internal sealed interface GeneratedFileResult {
         data class Created(val path: String) : GeneratedFileResult
@@ -804,7 +999,12 @@ class WorkspaceManager internal constructor(
         withContext(Dispatchers.IO) {
             try {
                 val t = target(relativePath, MountCapability.WRITE, scope, allowRoot = false)
-                lockedBy(t) { t.fs.delete(t.relative, identity) }
+                lockedBy(t) {
+                    t.fs.delete(t.relative, identity)
+                    // A deleted file must not regain an old grant if a new file takes its name.
+                    resultOf { bindingStore.revokeFileTree(t.mount.id, t.display, System.currentTimeMillis()) }
+                        .onError { _, failure -> Logger.w(TAG, "File deleted, but the grant history could not be updated", failure) }
+                }
                 OpResult.Success
             } catch (e: WorkspaceIoException) {
                 OpResult.Error(e.message ?: "删除失败")
@@ -813,6 +1013,50 @@ class WorkspaceManager internal constructor(
                 OpResult.Error("文件删除权限已失效，请重新授权")
             }
         }
+
+    internal class ToolPkgProjectNameConflict : IllegalStateException("Workspace project name already exists")
+
+    internal suspend fun instantiateToolPkgProject(
+        name: String,
+        sessionId: String?,
+        checkActive: suspend () -> Unit,
+        populate: (File) -> Int,
+    ): Pair<String, Int> = withContext(Dispatchers.IO) {
+        require(WorkspacePathParser.entryName(name) == name && !name.startsWith('.') && ':' !in name)
+        require(!name.equals("plugins", true)) { "The target folder is reserved" }
+        val workspaceGeneration = ProcessWriteGate.generation
+        check(!ProcessWriteGate.restoring) { "Workspace restore is in progress" }
+        val entry = target(name, MountCapability.WRITE, sessionMountIds(sessionId), allowRoot = false)
+        check(entry.mount.id == WorkspaceMount.MAIN_ID && entry.mount.provider == MountProvider.LOCAL)
+        lockedBy(entry) {
+            val root = File(requireNotNull(entry.mount.rootPath)).canonicalFile
+            check(root == WorkspaceLocation.internalRoot(context).canonicalFile) { "Choose the private workspace for templates" }
+            val destination = root.toPath().resolve(entry.relative)
+            check(destination.parent == root.toPath())
+            if (root.list().orEmpty().any { it.equals(name, true) }) throw ToolPkgProjectNameConflict()
+            val staging = java.nio.file.Files.createTempDirectory(root.toPath(), ".toolpkg-project-").toFile()
+            try {
+                val count = populate(staging)
+                mountMutationLock.withLock {
+                    checkActive()
+                    check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == workspaceGeneration) {
+                        "Workspace was restored while staging the project"
+                    }
+                    if (root.list().orEmpty().any { it.equals(name, true) }) throw ToolPkgProjectNameConflict()
+                    try {
+                        java.nio.file.Files.move(staging.toPath(), destination)
+                    } catch (collision: java.nio.file.FileAlreadyExistsException) {
+                        throw ToolPkgProjectNameConflict().apply { addSuppressed(collision) }
+                    }
+                }
+                entry.display to count
+            } finally {
+                if (staging.exists() && !staging.deleteRecursively()) {
+                    Logger.w("WorkspaceManager", "Cannot clean up staged ToolPkg project")
+                }
+            }
+        }
+    }
 
     /** 创建目录（含多级）。 */
     suspend fun mkdir(relativePath: String, scope: Set<String>? = null): OpResult = withContext(Dispatchers.IO) {
@@ -951,6 +1195,110 @@ class WorkspaceManager internal constructor(
             }.onError { _, error -> Logger.w(TAG, "无法打开产物文件: ${error?.javaClass?.simpleName}") }
                 .getOrNull() == true
         }
+
+    internal class ArtifactPdfSnapshot(
+        val card: ArtifactEntity,
+        val file: WorkspaceFileArtifact,
+        val bytes: ByteArray,
+        val mount: WorkspaceMount,
+        val sourceUri: Uri?,
+        val restoreGeneration: Long,
+    )
+
+    internal suspend fun readArtifactPdf(
+        card: ArtifactEntity,
+        file: WorkspaceFileArtifact,
+        maxBytes: Int,
+    ): ArtifactPdfSnapshot? = withContext(Dispatchers.IO) {
+        if (card.type != WORKSPACE_FILE_ARTIFACT_TYPE || WorkspaceFileArtifact.decode(card.content) != file ||
+            file.pendingMove != null || ProcessWriteGate.restoring || file.sizeBytes !in 1L..maxBytes.toLong()
+        ) {
+            return@withContext null
+        }
+        val generation = ProcessWriteGate.generation
+        val digest = file.contentSha256 ?: return@withContext null
+        resultOf {
+            mountMutationLock.withLock {
+                val source = target(file.path, MountCapability.READ, sessionMountIds(card.sessionId), allowRoot = false)
+                lockedBy(source) {
+                    val bytes = source.fs.readHead(source.relative, file.sizeBytes.toInt() + 1) ?: return@lockedBy null
+                    if (bytes.size.toLong() != file.sizeBytes || Hashing.sha256Hex(bytes) != digest) return@lockedBy null
+                    val sourceUri = source.fs.contentUri(source.relative)
+                    if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@lockedBy null
+                    ArtifactPdfSnapshot(card, file, bytes, source.mount, sourceUri, generation)
+                }
+            }
+        }.onError { _, error -> Logger.w(TAG, "无法读取产物 PDF", error) }.getOrNull()
+    }
+
+    private suspend fun currentArtifactPdfSource(snapshot: ArtifactPdfSnapshot): Target {
+        val card = snapshot.card
+        val current = artifacts?.getById(card.id)
+        check(current != null && current.content == card.content && current.type == card.type &&
+            current.createdAt == card.createdAt && current.messageId == card.messageId && current.sessionId == card.sessionId)
+        val scope = sessionMountIds(card.sessionId)
+        val source = target(snapshot.file.path, MountCapability.READ, scope, allowRoot = false)
+        val mount = snapshot.mount
+        check(source.mount.id == mount.id && source.mount.createdAt == mount.createdAt &&
+            source.mount.provider == mount.provider && source.mount.treeUri == mount.treeUri &&
+            source.mount.rootPath == mount.rootPath)
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == snapshot.restoreGeneration)
+        return source
+    }
+
+    internal suspend fun canSendArtifactPdf(snapshot: ArtifactPdfSnapshot): Boolean = withContext(Dispatchers.IO) {
+        resultOf {
+            withFileReferences { mountMutationLock.withLock { currentArtifactPdfSource(snapshot) } }
+        }.onError { _, error -> Logger.w(TAG, "产物已不可分享", error) }.isSuccess
+    }
+
+    internal suspend fun exportArtifactPdf(
+        snapshot: ArtifactPdfSnapshot,
+        destination: Uri,
+    ): FileExportResult = withContext(Dispatchers.IO) {
+        if (!DocumentsContract.isDocumentUri(context, destination) || destination == snapshot.sourceUri) {
+            return@withContext FileExportResult.FAILED
+        }
+        val resolver = context.contentResolver
+        var completed = false
+        var distinctDocument = true
+        var cleanupFailed = false
+        try {
+            withFileReferences {
+                mountMutationLock.withLock {
+                    val source = currentArtifactPdfSource(snapshot)
+                    lockedBy(source) {
+                        if (source.fs.contentUri(source.relative) == destination) {
+                            distinctDocument = false
+                            throw WorkspaceIoException("导出位置与原文件相同")
+                        }
+                        currentArtifactPdfSource(snapshot)
+                        val operation = currentCoroutineContext()
+                        val output = resolver.openOutputStream(destination)
+                            ?: throw WorkspaceIoException("无法写入所选位置")
+                        output.use { stream ->
+                            snapshot.bytes.inputStream().use { input ->
+                                copyWorkspaceStream(input, stream, snapshot.bytes.size.toLong()) { operation.ensureActive() }
+                            }
+                        }
+                        currentArtifactPdfSource(snapshot)
+                        completed = true
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "无法保存已核验的产物副本", error)
+        } finally {
+            if (!completed && distinctDocument) cleanupFailed = !deleteIncompleteExport(destination)
+        }
+        when {
+            completed -> FileExportResult.SAVED
+            cleanupFailed -> FileExportResult.INCOMPLETE
+            else -> FileExportResult.FAILED
+        }
+    }
 
     internal enum class RelinkArtifactResult { SAVED, FILE_UNAVAILABLE, DIFFERENT_FILE, RECORD_CHANGED, FAILED }
 
@@ -1271,11 +1619,7 @@ class WorkspaceManager internal constructor(
                 Logger.w(TAG, "导出工作区文件失败", error)
             } finally {
                 if (!completed && distinctDocument) {
-                    cleanupFailed = withContext(NonCancellable) {
-                        resultOf { DocumentsContract.deleteDocument(resolver, destination) }
-                            .onError { _, error -> Logger.w(TAG, "无法清理未完成的导出文件", error) }
-                            .getOrNull() != true
-                    }
+                    cleanupFailed = !deleteIncompleteExport(destination)
                 }
             }
             when {
@@ -1284,6 +1628,12 @@ class WorkspaceManager internal constructor(
                 else -> FileExportResult.FAILED
             }
         }
+
+    private suspend fun deleteIncompleteExport(destination: Uri): Boolean = withContext(NonCancellable) {
+        resultOf { DocumentsContract.deleteDocument(context.contentResolver, destination) }
+            .onError { _, error -> Logger.w(TAG, "无法清理未完成的导出文件", error) }
+            .getOrNull() == true
+    }
 
     internal enum class FileExportResult { SAVED, FAILED, INCOMPLETE }
 
@@ -1434,13 +1784,14 @@ class WorkspaceManager internal constructor(
         /**
          * @param offsetChars 本次读取的起始字符位
          * @param totalChars 文件总字符数
-         * @param revision 版本指纹（大小 + 修改时间）；同内容同 revision
+         * @param revision 根据大小和修改时间比较版本
          */
         data class Success(
             val content: String,
             val offsetChars: Int = 0,
             val totalChars: Int = content.length,
             val revision: String = "",
+            val nextOffsetChars: Int? = null,
         ) : ReadResult()
 
         /**

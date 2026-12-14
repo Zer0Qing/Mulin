@@ -44,6 +44,41 @@ class RagEmbeddingSourceMigrationTest {
     private val migratedKey = booleanPreferencesKey("rag_embedding_source_migrated")
     private val configKey = stringPreferencesKey("rag_config_json")
 
+    @Test
+    fun unreadableConfigDoesNotReenableSearchAndCanBeRepaired() = runBlocking {
+        val repo = newRepository()
+        assertEquals(RagConfig(), repo.getRagConfig())
+        repo.saveRagConfig(RagConfig(enabled = false, sessionAttachmentEnabled = false, topK = 7))
+        assertEquals(7, repo.getRagConfig().topK)
+        context.museSettingsDataStore.edit { it[configKey] = "{" }
+        assertEquals(null, repo.ragSettingsFlow.first())
+        val safe = RagConfig(enabled = false, sessionAttachmentEnabled = false)
+        assertEquals(safe, repo.getRagConfig())
+        assertEquals("{", context.museSettingsDataStore.data.first()[configKey])
+        context.museSettingsDataStore.edit { it[configKey] = """{"enabled":null,"cloudModel":"fixture"}""" }
+        repo.migrateRagEmbeddingSourceIfNeeded()
+        assertEquals(safe, repo.getRagConfig())
+        repo.updateRagConfig { it.copy(enabled = false) }
+        assertEquals(safe, repo.ragSettingsFlow.first())
+        repo.updateRagConfig { it.copy(enabled = true) }
+        assertEquals(safe.copy(enabled = true), repo.getRagConfig())
+    }
+
+    @Test
+    fun queuedRetrievalEditsPreserveOrderAndOtherFields() = runBlocking {
+        val repo = newRepository()
+        val failed = java.util.concurrent.atomic.AtomicBoolean()
+        val writes = listOf(
+            repo.submitRagEdit({ failed.set(true) }) { it.copy(cloudModel = "first") },
+            repo.submitRagEdit({ failed.set(true) }) { it.copy(cloudModel = "latest") },
+            repo.submitRagEdit({ failed.set(true) }) { it.copy(cloudParserEndpoint = "example") },
+        )
+        writes.forEach { it.join() }
+        assertEquals(false, failed.get())
+        assertEquals("latest", repo.getRagConfig().cloudModel)
+        assertEquals("example", repo.getRagConfig().cloudParserEndpoint)
+    }
+
     @Before
     fun resetSettings() {
         // 同一 JVM 内所有测试共用一个 museSettingsDataStore,必须清干净才能断言"未迁移"场景。

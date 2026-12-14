@@ -1,23 +1,40 @@
 package io.zer0.muse.data.provider
 
 import io.zer0.ai.ProviderRegistry
+import io.zer0.ai.core.ChatRequest
+import io.zer0.ai.core.ChatRequestMode
+import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelOutputPolicy
 import io.zer0.ai.core.Provider
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderError
 import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.isToolPkgProvider
 import io.zer0.ai.openai.OpenAiEndpointCandidates
 import io.zer0.ai.openai.OpenAiEndpointCandidates.ProtocolKind
 import io.zer0.common.Result
 import io.zer0.common.resultOf
-import java.net.SocketTimeoutException
 import io.zer0.muse.auth.prepareProviderOAuth
 import kotlinx.coroutines.withTimeoutOrNull
+import java.net.SocketTimeoutException
 
 internal enum class ProviderProbeFailure {
-    AUTH, PERMISSION, QUOTA, RATE_LIMIT, MODEL, ENDPOINT, TIMEOUT, NETWORK, SERVER, EMPTY_MODELS, NO_VISIBLE_REPLY, OTHER,
+    AUTH,
+    PERMISSION,
+    QUOTA,
+    RATE_LIMIT,
+    MODEL,
+    ENDPOINT,
+    TIMEOUT,
+    NETWORK,
+    SERVER,
+    EMPTY_MODELS,
+    NO_VISIBLE_REPLY,
+    OTHER,
 }
 
 internal sealed interface ProviderProbeResult {
@@ -34,6 +51,7 @@ internal class ProviderConnectionProbe(private val providerFor: (ProviderConfig)
      * 供应商列表的「全部检测」默认走这里；单模型“发消息”测试才走 [checkModel]。
      */
     suspend fun checkLight(config: ProviderConfig): ProviderProbeResult {
+        if (!config.enabled) return ProviderProbeResult.Failed(ProviderProbeFailure.MODEL)
         val result = withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) {
             resultOf {
                 val ready = prepareProviderOAuth(config)
@@ -62,21 +80,59 @@ internal class ProviderConnectionProbe(private val providerFor: (ProviderConfig)
     }
 
     suspend fun checkModel(config: ProviderConfig, model: Model): ProviderProbeResult.ReplyCheck {
+        if (!config.enabled || model.id in config.hiddenModelIds) return ProviderProbeResult.Failed(ProviderProbeFailure.MODEL)
         val projected = io.zer0.ai.registry.ModelRegistry.enhanceForProvider(model, config)
         if (projected.catalogUnavailable || !projected.canCheckTextReply()) {
             return ProviderProbeResult.Failed(ProviderProbeFailure.MODEL)
         }
-        return when (val result = resultOf {
-            val ready = prepareProviderOAuth(config)
-            providerFor(ready).healthCheck(projected.copy(providerId = config.id))
-        }) {
+        return when (
+            val result = resultOf {
+                val ready = prepareProviderOAuth(config)
+                providerFor(ready).healthCheck(projected.copy(providerId = config.id))
+            }
+        ) {
             is Result.Success -> if (result.data.success) {
-                if (result.data.visibleReply) ProviderProbeResult.Replied(model.id)
-                else ProviderProbeResult.Failed(ProviderProbeFailure.NO_VISIBLE_REPLY)
+                if (result.data.visibleReply) {
+                    ProviderProbeResult.Replied(model.id)
+                } else {
+                    ProviderProbeResult.Failed(ProviderProbeFailure.NO_VISIBLE_REPLY)
+                }
             } else {
                 ProviderProbeResult.Failed(classifyProbeFailure(result.data.error, result.data.message))
             }
             is Result.Error -> ProviderProbeResult.Failed(result.probeFailure())
+        }
+    }
+
+    suspend fun checkModelStream(config: ProviderConfig, model: Model): ProviderStreamProbeResult {
+        if (!config.canCheckModelStream(model)) return ProviderStreamProbeResult.Failed(ProviderProbeFailure.MODEL)
+        val projected = io.zer0.ai.registry.ModelRegistry.enhanceForProvider(model, config).copy(providerId = config.id)
+        if (projected.catalogUnavailable || !projected.supportsStreaming || !projected.canCheckTextReply()) {
+            return ProviderStreamProbeResult.Failed(ProviderProbeFailure.MODEL)
+        }
+        val request = ChatRequest(
+            messages = listOf(UIMessage(role = MessageRole.USER, content = "Reply with OK.")),
+            model = projected,
+            maxTokens = ModelOutputPolicy.resolve(256, projected),
+            mode = ChatRequestMode.UTILITY,
+            singleAttempt = true,
+        )
+        val checked = try {
+            withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) {
+                resultOf {
+                    providerFor(config).streamChat(request).checkStreamCompletion { message, throwable ->
+                        val error = (throwable as? ProviderException)?.providerError ?: throwable?.let(ProviderError::from)
+                        classifyProbeFailure(error, message)
+                    }
+                }
+            }
+        } finally {
+            request.abortSignal.abort()
+        }
+        return when (checked) {
+            null -> ProviderStreamProbeResult.Failed(ProviderProbeFailure.TIMEOUT)
+            is Result.Success -> checked.data
+            is Result.Error -> ProviderStreamProbeResult.Failed(checked.probeFailure())
         }
     }
 
@@ -106,7 +162,9 @@ internal class ProviderConnectionProbe(private val providerFor: (ProviderConfig)
             if (result is ProviderProbeResult.Replied) return ProviderProbeResult.Alternative(probe, candidate.protocol)
             if (result == ProviderProbeResult.Failed(ProviderProbeFailure.RATE_LIMIT) ||
                 result == ProviderProbeResult.Failed(ProviderProbeFailure.QUOTA)
-            ) return null
+            ) {
+                return null
+            }
         }
         return null
     }
@@ -119,6 +177,21 @@ internal class ProviderConnectionProbe(private val providerFor: (ProviderConfig)
 internal fun Model.canCheckTextReply(): Boolean = id.isNotBlank() &&
     inputModalities.any { it.equals("text", ignoreCase = true) } &&
     outputModalities.any { it.equals("text", ignoreCase = true) }
+
+internal fun ProviderConfig.canCheckModelStream(model: Model): Boolean {
+    if (!enabled || isToolPkgProvider || oauthConfig != null || oauthBinding != null ||
+        model.id in hiddenModelIds || !model.supportsStreaming || !model.canCheckTextReply()
+    ) {
+        return false
+    }
+    // Custom request bodies can change model, streaming or tool use outside the probe contract.
+    return when (val options = resolvedSpecific()) {
+        is ProviderSpecificConfig.OpenAI -> options.customBody.isEmpty()
+        is ProviderSpecificConfig.Custom -> options.requestTemplate.isBlank() && options.customBody.isEmpty()
+        is ProviderSpecificConfig.Gemini -> !options.useVertexAI || !options.useServiceAccount
+        is ProviderSpecificConfig.Anthropic -> true
+    }
+}
 
 internal fun Result.Error.probeFailure(): ProviderProbeFailure {
     val providerError = (throwable as? ProviderException)?.providerError ?: throwable?.let(ProviderError::from)

@@ -10,7 +10,18 @@ data class AgentWatcherFeedback(
     data class EndedReceipt(val watcherId: String, val title: String)
 
     enum class Result {
-        BASELINE_SAVED, UNCHANGED, CHANGED, CLOUD_SYNCED, REMINDER_SENT, REMINDER_PENDING,
-        PAUSED, RESUMED, ENDED, REMOTE_STOPPED, REMOTE_PENDING, UNAVAILABLE, FAILED,
+        BASELINE_SAVED,
+        UNCHANGED,
+        CHANGED,
+        CLOUD_SYNCED,
+        REMINDER_SENT,
+        REMINDER_PENDING,
+        PAUSED,
+        RESUMED,
+        ENDED,
+        REMOTE_STOPPED,
+        REMOTE_PENDING,
+        UNAVAILABLE,
+        FAILED,
     }
 }

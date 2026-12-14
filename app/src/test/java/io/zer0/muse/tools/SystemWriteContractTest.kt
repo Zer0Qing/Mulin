@@ -147,8 +147,7 @@ class SystemWriteContractTest {
         val stream = AudioManager.STREAM_VOICE_CALL
         val audio = mockk<AudioManager>(relaxUnitFun = true)
         val wrapped = object : ContextWrapper(context) {
-            override fun getSystemService(name: String): AudioManager? =
-                audio.takeIf { name == Context.AUDIO_SERVICE }
+            override fun getSystemService(name: String): AudioManager? = audio.takeIf { name == Context.AUDIO_SERVICE }
         }
         val impl = SystemToolsImpl(wrapped)
         every { audio.getStreamMinVolume(stream) } returns 2

@@ -1,132 +1,126 @@
 package io.zer0.muse.ui.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import io.zer0.muse.R
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.screen.MuseClassicHomeTabLabels
+import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseHomeLayoutPreviewSizes
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun AppearanceHomeLayoutChoices(
-    selectedMode: HomeLayoutMode,
-    modifier: Modifier = Modifier,
-    onSelect: (HomeLayoutMode) -> Unit,
-) {
-    val largeText = LocalDensity.current.fontScale > 1.3f
-    BoxWithConstraints(modifier.fillMaxWidth()) {
-        val stacked = largeText || maxWidth < MuseHomeLayoutPreviewSizes.minTwoColumnWidth
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().selectableGroup(),
-            maxItemsInEachRow = if (stacked) 1 else 2,
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-        ) {
-            HomeLayoutMode.entries.forEach { mode ->
-                val selected = mode == selectedMode
-                Column(
-                    modifier = Modifier.weight(1f)
-                        .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(mode) }),
-                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                ) {
-                    HomeLayoutSketch(drawer = mode == HomeLayoutMode.DRAWER, selected = selected)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                    ) {
-                        Text(
-                            text = when (mode) {
-                                HomeLayoutMode.CLASSIC -> stringResource(R.string.settings_home_layout_classic)
-                                HomeLayoutMode.DRAWER -> stringResource(R.string.settings_home_layout_drawer)
-                            },
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        )
-                        if (selected) {
-                            Icon(MuseIcons.check, null, Modifier.size(MuseIconSizes.iconSmallTiny))
-                        }
-                    }
-                }
-            }
-        }
+@get:StringRes
+internal val HomeLayoutMode.labelResource: Int
+    get() = when (this) {
+        HomeLayoutMode.CLASSIC -> R.string.settings_home_layout_classic
+        HomeLayoutMode.DRAWER -> R.string.settings_home_layout_drawer
+        HomeLayoutMode.MUSE_CLASSIC -> R.string.settings_home_layout_muse_classic
     }
-}
 
 @Composable
-private fun HomeLayoutSketch(drawer: Boolean, selected: Boolean) {
+internal fun MuseClassicHomeLayoutSketch(selected: Boolean, page: Int = 0) {
     val colors = MaterialTheme.colorScheme
-    val border = if (selected) colors.primary else colors.outlineVariant
+    val rule = colors.outlineVariant
+    val shape = MuseShapes.medium
+    val startPage = page.coerceIn(MuseClassicHomeTabLabels.indices)
     Box(
-        modifier = Modifier.fillMaxWidth().aspectRatio(2f)
-            .clip(MuseShapes.medium)
-            .background(colors.surfaceContainer)
-            .border(MuseBorderWidth.thin, border, MuseShapes.medium),
+        Modifier.fillMaxWidth().height(MuseHomeLayoutPreviewSizes.thumbnailHeight)
+            .clip(shape)
+            .background(colors.background)
+            .border(MuseBorderWidth.thin, if (selected) colors.primary else rule, shape)
+            .clearAndSetSemantics {},
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(0.68f).padding(MuseSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
-        ) {
-            listOf(1f, 0.75f, 1f).forEach { width ->
-                Box(Modifier.fillMaxWidth(width).height(MuseSpacing.xs).background(colors.outlineVariant))
-            }
-        }
-        Row(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = MuseSpacing.sm)
-                .fillMaxWidth(0.64f).height(MuseSpacing.md)
-                .clip(MuseShapes.pill).background(colors.surface),
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            repeat(3) { index ->
-                val color = if (index == 0) colors.onSurface else colors.outlineVariant
-                Box(Modifier.size(MuseSpacing.xxs).clip(CircleShape).background(color))
-            }
-        }
-        if (drawer) {
-            Column(
-                modifier = Modifier.fillMaxWidth(0.6f).fillMaxHeight()
-                    .background(colors.surface).padding(MuseSpacing.xs),
-                verticalArrangement = Arrangement.SpaceEvenly,
+        Column(Modifier.fillMaxWidth().padding(MuseSpacing.sm), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                repeat(4) {
-                    Box(Modifier.fillMaxWidth().height(MuseBorderWidth.thin).background(colors.outlineVariant))
+                Icon(MuseIcons.user, null, Modifier.size(MuseSpacing.md), tint = colors.onSurfaceVariant)
+                Row(
+                    Modifier.weight(1f).clip(MuseShapes.pill)
+                        .background(colors.surfaceContainer).padding(MuseSpacing.xxs),
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+                ) {
+                    MuseClassicHomeTabLabels.indices.forEach { index ->
+                        Box(
+                            Modifier.weight(1f).height(MuseSpacing.sm).clip(MuseShapes.pill)
+                                .background(if (index == startPage) MuseActionColors.container else rule),
+                        )
+                    }
+                }
+                if (startPage == 1) Icon(MuseIcons.computer, null, Modifier.size(MuseSpacing.md), tint = colors.onSurfaceVariant)
+                Icon(MuseIcons.moreHorizontal, null, Modifier.size(MuseSpacing.md), tint = colors.onSurfaceVariant)
+            }
+            when (startPage) {
+                0 -> {
+                    Box(Modifier.fillMaxWidth(0.52f).height(MuseSpacing.sm).clip(MuseShapes.pill).background(rule))
+                    Box(Modifier.fillMaxWidth(0.36f).height(MuseSpacing.xs).clip(MuseShapes.pill).background(rule))
+                    Box(
+                        Modifier.fillMaxWidth().height(MuseSpacing.xl).clip(shape).background(colors.surface)
+                            .border(MuseBorderWidth.hairline, rule, shape),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                        repeat(3) { Box(Modifier.size(MuseSpacing.sm).background(rule, CircleShape)) }
+                    }
+                    repeat(2) { Box(Modifier.fillMaxWidth().height(MuseSpacing.sm).background(colors.surfaceContainer, shape)) }
+                }
+                1 -> {
+                    Box(Modifier.align(Alignment.CenterHorizontally).size(MuseSpacing.lg).background(rule, CircleShape))
+                    Box(Modifier.fillMaxWidth(0.64f).height(MuseSpacing.lg).background(colors.surfaceContainer, shape))
+                    Box(
+                        Modifier.align(Alignment.End).fillMaxWidth(0.5f).height(MuseSpacing.md)
+                            .background(MuseActionColors.container, shape),
+                    )
+                }
+                2 -> repeat(3) {
+                    Box(Modifier.fillMaxWidth().height(MuseSpacing.xl).background(colors.surfaceContainer, shape))
                 }
             }
+        }
+        if (startPage == 0) {
+            Row(
+                Modifier.align(Alignment.BottomEnd).padding(MuseSpacing.xs).clip(MuseShapes.pill)
+                    .background(colors.surfaceContainerHigh).padding(horizontal = MuseSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf(MuseIcons.calendarTime, MuseIcons.edit, MuseIcons.languages).forEach { icon ->
+                    Icon(icon, null, Modifier.size(MuseSpacing.sm), tint = colors.onSurfaceVariant)
+                }
+                Icon(
+                    MuseIcons.plus,
+                    null,
+                    Modifier.size(MuseSpacing.lg).background(MuseActionColors.container, CircleShape).padding(MuseSpacing.xxs),
+                    tint = MuseActionColors.content,
+                )
+            }
+        } else if (startPage == 1) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).padding(MuseSpacing.sm).fillMaxWidth().height(MuseSpacing.md)
+                    .background(colors.surfaceContainer, MuseShapes.pill),
+            )
         }
     }
 }

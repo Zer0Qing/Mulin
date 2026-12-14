@@ -85,16 +85,20 @@ private fun OnboardingTransitionLayer(active: Boolean, restoreFocus: Boolean, co
             }
         }
     }
-    val inactiveInput = if (active) Modifier else Modifier
-        .clearAndSetSemantics { hideFromAccessibility() }
-        .onPreviewKeyEvent { true }
-        .pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) {
-                    awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+    val inactiveInput = if (active) {
+        Modifier
+    } else {
+        Modifier
+            .clearAndSetSemantics { hideFromAccessibility() }
+            .onPreviewKeyEvent { true }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                    }
                 }
             }
-        }
+    }
     val focus = if (restoreFocus) Modifier.focusRestorer(FocusRequester.Default).focusGroup() else Modifier
     val layer: @Composable () -> Unit = {
         Box(Modifier.fillMaxSize().then(inactiveInput).then(focus)) { content() }

@@ -22,11 +22,7 @@ object RestoreStartupCoordinator {
         StartupState.NormalInitFailed(error)
     }
 
-    suspend fun runRestore(
-        acquireGate: () -> Boolean,
-        recoverAndInitialize: suspend () -> Unit,
-        lockWrites: () -> Unit,
-    ): StartupState {
+    suspend fun runRestore(acquireGate: () -> Boolean, recoverAndInitialize: suspend () -> Unit, lockWrites: () -> Unit): StartupState {
         if (!acquireGate()) return StartupState.RestoreGateTimeout()
         return try {
             recoverAndInitialize()

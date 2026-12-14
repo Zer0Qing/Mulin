@@ -35,7 +35,6 @@ import io.zer0.muse.workspace.WorkspaceAudioSource
 import io.zer0.muse.workspace.WorkspaceAudioStore
 import io.zer0.muse.workspace.WorkspaceAudioStore.ChapterChange
 import io.zer0.muse.workspace.WorkspaceManager
-import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -45,6 +44,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceAudioChapterDeviceTest {
@@ -64,7 +64,12 @@ class WorkspaceAudioChapterDeviceTest {
                 MuseTheme {
                     val reading by readingFlow.collectAsStateWithLifecycle(initialValue = WorkspaceAudioReading())
                     WorkspaceAudioChapterDialog(
-                        store, source, reading, 4_350L, 20_000L, generation,
+                        store,
+                        source,
+                        reading,
+                        4_350L,
+                        20_000L,
+                        generation,
                         onPlayFrom = { playedFrom = it },
                         onDismiss = {},
                     )
@@ -115,11 +120,13 @@ class WorkspaceAudioChapterDeviceTest {
             val media = checkNotNull(runBlocking { workspace.resolveMedia(audio.name) })
             val source = checkNotNull(WorkspaceAudioSource.from(media, audio.name))
             val expectedReference = QuickTaskAudioReference(source.path, source.identity, 3_000L, fromChat = false)
-            val bookmark = checkNotNull(QuickTaskInboxMaterial.capture(
-                QuickTaskInput.Content(audio.name, fromFile = true),
-                receivedAt = 0L,
-                audio = expectedReference,
-            ))
+            val bookmark = checkNotNull(
+                QuickTaskInboxMaterial.capture(
+                    QuickTaskInput.Content(audio.name, fromFile = true),
+                    receivedAt = 0L,
+                    audio = expectedReference,
+                ),
+            )
             materialId = bookmark.id
             store.checkpoint(source.identity, 3_500L, 20_000L, completed = false, generation = ProcessWriteGate.generation)
             runBlocking { withTimeout(15_000L) { store.observe(source.identity).first { it.positionMs == 3_500L } } }

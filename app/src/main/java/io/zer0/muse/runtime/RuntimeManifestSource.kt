@@ -17,17 +17,28 @@ class RuntimeManifestSource(
     private val remoteBaseUrl: String = DEFAULT_REMOTE_BASE,
 ) {
 
-    suspend fun loadCandidates(id: RuntimeId = RuntimeId.UBUNTU_NODE): List<ManifestCandidate> = withContext(Dispatchers.IO) {
+    suspend fun loadCandidates(
+        id: RuntimeId = RuntimeId.UBUNTU_NODE,
+        forCatalog: Boolean = false,
+        offline: Boolean = false,
+    ): List<ManifestCandidate> = withContext(Dispatchers.IO) {
         val started = System.nanoTime()
         val abi = primaryAbi()
-        val remote = fetchRemote(abi, id)
-        val bundled = loadBundled(abi, id)
+        val remote = if (offline) null else fetchRemote(abi, id)
+        val bundled = loadBundled(abi, id, resolveHosts = !forCatalog)
         Logger.i(TAG, "Manifest lookup: ${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)} ms")
         orderCandidates(listOfNotNull(remote) + listOfNotNull(bundled))
     }
 
+    // A bundled digest identifies a local archive without contacting any mirror.
+    internal suspend fun localManifest(id: RuntimeId, revision: String, sha256: String?): RuntimeManifest? = withContext(Dispatchers.IO) {
+        val abi = primaryAbi()
+        loadBundled(abi, id, resolveHosts = false)?.document?.matchingArchive(revision, sha256)
+            ?: fetchRemote(abi, id)?.document?.matchingArchive(revision, sha256)
+    }
+
     suspend fun load(id: RuntimeId = RuntimeId.UBUNTU_NODE): RuntimeManifest? {
-        val document = loadCandidates(id).firstOrNull()?.document ?: return null
+        val document = loadCandidates(id, forCatalog = true).firstOrNull()?.document ?: return null
         val version = document.versionsOrLegacy().firstOrNull() ?: return null
         return document.toManifest(version)
     }
@@ -90,6 +101,9 @@ class RuntimeManifestSource(
             throw cancelled
         } catch (error: IOException) {
             Logger.i(TAG, "远程清单请求失败: ${error.message}")
+            null
+        } catch (error: SecurityException) {
+            Logger.w(TAG, "无法访问远程清单，继续读取内置版本", error)
             null
         } catch (error: IllegalArgumentException) {
             Logger.i(TAG, "远程清单请求失败: ${error.message}")

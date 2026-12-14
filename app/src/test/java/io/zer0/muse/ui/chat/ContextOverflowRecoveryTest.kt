@@ -198,7 +198,7 @@ class ContextOverflowRecoveryTest {
         assertTrue(
             "压缩后的历史要重发本轮",
             recoveryBlock.contains("return streamRound(") &&
-                recoveryBlock.contains("params.copy(history = overflowHistory)"),
+                recoveryBlock.contains("params.copy(history = overflowHistory,"),
         )
         assertTrue(
             "压缩后的历史要回写给整轮循环",

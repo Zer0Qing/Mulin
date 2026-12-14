@@ -1,10 +1,10 @@
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.tools.ToolFailureClassifier
-import io.zer0.muse.tools.ToolFailureClassifier.FailureKind
 import android.content.res.Resources
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.zer0.muse.R
+import io.zer0.muse.tools.ToolFailureClassifier
+import io.zer0.muse.tools.ToolFailureClassifier.FailureKind
 import io.zer0.muse.ui.common.icons.MuseIcons
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,15 +29,17 @@ internal object ToolCallVisuals {
         return if (target.isBlank()) verb else "$verb $target"
     }
 
-    fun labelFor(toolName: String, res: Resources): String =
+    fun labelFor(toolName: String, res: Resources): String = if (toolName == io.zer0.muse.data.plugin.ToolPkgMemoryPolicy.APPROVAL) {
+        res.getString(R.string.toolpkg_memory_approval)
+    } else {
         mcpToolLabel(toolName) ?: labelIds[toolName]?.let(res::getString) ?: prettify(toolName)
+    }
 
-    fun terminalSummaryFor(result: String, res: Resources): String? =
-        when (ToolFailureClassifier.syntheticTerminalKind(result)) {
-            FailureKind.TIMEOUT -> res.getString(R.string.tool_terminal_timeout)
-            FailureKind.CANCELLED -> res.getString(R.string.tool_terminal_interrupted)
-            else -> null // Ordinary tool output is summarized by summaryFor.
-        }
+    fun terminalSummaryFor(result: String, res: Resources): String? = when (ToolFailureClassifier.syntheticTerminalKind(result)) {
+        FailureKind.TIMEOUT -> res.getString(R.string.tool_terminal_timeout)
+        FailureKind.CANCELLED -> res.getString(R.string.tool_terminal_interrupted)
+        else -> null // Ordinary tool output is summarized by summaryFor.
+    }
 
     // ── 图标映射 ─────────────────────────────────────────────────────────
 
@@ -401,6 +403,7 @@ internal object ToolCallVisuals {
     }
 
     private val labelIds: Map<String, Int> = mapOf(
+        io.zer0.muse.tools.AppUiVisibilityTool.NAME to R.string.mu316_uitool_name,
         "web_search" to R.string.tool_label_web_search,
         "search_memory" to R.string.tool_label_search_memory,
         "read_file" to R.string.tool_label_read_file,

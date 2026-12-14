@@ -42,8 +42,7 @@ object TermuxExecTool {
         riskLevel = ToolRiskLevel.HIGH,
     )
 
-    suspend fun execute(args: Map<String, String>, context: Context): String =
-        executeOutcome(args, context).content
+    suspend fun execute(args: Map<String, String>, context: Context): String = executeOutcome(args, context).content
 
     suspend fun executeOutcome(args: Map<String, String>, context: Context): ToolOutcome {
         val command = args["command"]?.trim().orEmpty()

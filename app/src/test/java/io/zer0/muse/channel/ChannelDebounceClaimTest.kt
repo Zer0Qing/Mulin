@@ -142,6 +142,43 @@ class ChannelDebounceClaimTest {
     }
 
     @Test
+    fun privateCommandsSeparateTextOnBothSides() {
+        record("test", "peer", "before", base, platform = "TELEGRAM")
+        record("test", "peer", "/pause", base + 100, platform = "TELEGRAM")
+        record("test", "peer", "after", base + 200, platform = "TELEGRAM")
+        nowMillis.set(base + 3_000)
+        for (text in listOf("before", "/pause", "after")) {
+            val claimed = journal.claimPendingBatch(2_000, 8).single()
+            assertEquals(text, claimed.summary)
+            journal.completeDispatch(claimed.dispatchId, ignored = false)
+        }
+    }
+
+    @Test
+    fun laterMentionAndKeywordAreRetainedAcrossRetry() {
+        for ((index, text) in listOf("first", "keyword").withIndex()) {
+            val source = ChannelInbox.Source(
+                "TELEGRAM",
+                "peer",
+                "test",
+                "event-$index",
+                isGroup = true,
+                isMentioned = index == 1,
+            )
+            assertTrue(ChannelInbox.recordWithJournal(journal, source, text, ""))
+            nowMillis.addAndGet(100)
+        }
+        nowMillis.addAndGet(3_000)
+        val first = journal.claimPendingBatch(2_000, 8).first()
+        assertTrue(first.isMentioned)
+        assertTrue(first.batchText.contains("keyword"))
+        journal.releaseDispatch(first.dispatchId)
+        val retry = journal.claimPendingBatch(2_000, 8).single()
+        assertTrue(retry.isMentioned)
+        assertEquals(first.batchText, retry.batchText)
+    }
+
+    @Test
     fun `workflow commands are claimed separately from nearby ordinary text`() {
         record("feishu", "peer", "普通消息", base, platform = "FEISHU")
         record("feishu", "peer", "/workflow routine-a", base + 100, platform = "FEISHU")

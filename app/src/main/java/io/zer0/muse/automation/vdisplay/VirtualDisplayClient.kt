@@ -1,19 +1,18 @@
 package io.zer0.muse.automation.vdisplay
 
+import android.content.Context
+import io.zer0.common.Logger
 import io.zer0.muse.automation.core.DeviceDispatchDenied
 import io.zer0.muse.automation.core.beforeDeviceAutomationAction
 import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
-
-import android.content.Context
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import io.zer0.common.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * v2.2.1 虚拟屏:面向调用方(工具/Agent)的便捷客户端。
@@ -157,8 +156,10 @@ class VirtualDisplayClient(
             val age = TimeUnit.NANOSECONDS.toMillis(ageNanos)
             if ((frame.jpeg == null || frame.jpeg.isEmpty()) || frame.timestampNanos <= 0L ||
                 ageNanos < 0L || age > MAX_CACHE_AGE_MS ||
-                minOf(frame.physicalWidth, frame.physicalHeight, frame.logicalWidth, frame.logicalHeight,
-                    frame.encodedWidth, frame.encodedHeight) <= 0
+                minOf(
+                    frame.physicalWidth, frame.physicalHeight, frame.logicalWidth, frame.logicalHeight,
+                    frame.encodedWidth, frame.encodedHeight,
+                ) <= 0
             ) {
                 ScreenshotResult.NoFreshFrame
             } else {
@@ -261,19 +262,22 @@ class VirtualDisplayClient(
     private fun matchingHandoffService(entry: VirtualDisplayHandoffRegistry.Handoff) =
         manager.liveService()?.takeIf { it.generation == entry.generation }?.proxy
 
-    internal suspend fun destroyHandoff(entry: VirtualDisplayHandoffRegistry.Handoff): Boolean =
-        withContext(Dispatchers.IO) {
-            if (VirtualDisplayHandoffRegistry.entry(entry.displayId) != entry) return@withContext false
-            if (manager.isKnownDead(entry.generation)) return@withContext true
-            val proxy = matchingHandoffService(entry) ?: return@withContext false
-            destroyRemote(proxy, entry.displayId)
-        }
+    internal suspend fun destroyHandoff(entry: VirtualDisplayHandoffRegistry.Handoff): Boolean = withContext(Dispatchers.IO) {
+        if (VirtualDisplayHandoffRegistry.entry(entry.displayId) != entry) return@withContext false
+        if (manager.isKnownDead(entry.generation)) return@withContext true
+        val proxy = matchingHandoffService(entry) ?: return@withContext false
+        destroyRemote(proxy, entry.displayId)
+    }
 
     suspend fun destroy(displayId: Int = manager.lastDisplayId): Boolean = withContext(Dispatchers.IO) {
         val handoff = VirtualDisplayHandoffRegistry.entry(displayId)
         if (handoff != null) {
-            val pending = if (handoff.pendingRelease) handoff else VirtualDisplayHandoffRegistry.release(displayId)
-                ?: return@withContext false
+            val pending = if (handoff.pendingRelease) {
+                handoff
+            } else {
+                VirtualDisplayHandoffRegistry.release(displayId)
+                    ?: return@withContext false
+            }
             val released = destroyHandoff(pending)
             if (released) VirtualDisplayHandoffRegistry.confirmReleased(pending)
             return@withContext released
@@ -316,6 +320,5 @@ class VirtualDisplayClient(
         private const val MAX_CACHE_AGE_MS = 3_000L
 
         private val PACKAGE_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_.]*$")
-
     }
 }

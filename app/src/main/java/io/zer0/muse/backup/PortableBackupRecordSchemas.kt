@@ -24,6 +24,7 @@ import io.zer0.muse.data.lorebook.LorebookEntity
 import io.zer0.muse.data.milestone.MilestoneEntity
 import io.zer0.muse.data.promptinjection.PromptInjectionEntity
 import io.zer0.muse.data.quickmsg.QuickMessageEntity
+import io.zer0.muse.data.schedule.ScheduledTaskCreationEntity
 import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
 import io.zer0.muse.data.session.ConversationEventEntity
@@ -108,6 +109,7 @@ private val recordSerializers: Map<String, KSerializer<*>> = mapOf(
     "routineWorkflow" to io.zer0.muse.data.agentbot.RoutineWorkflowRun.serializer(),
     "scheduledTask" to ScheduledTaskEntity.serializer(),
     "scheduledTaskExecution" to ScheduledTaskExecutionEntity.serializer(),
+    "scheduledTaskCreation" to ScheduledTaskCreationEntity.serializer(),
     "scopedCompiledSection" to ScopedCompiledSectionEntity.serializer(),
     "scopedFact" to ListSerializer(FactEntity.serializer()),
     "session" to SessionEntity.serializer(),

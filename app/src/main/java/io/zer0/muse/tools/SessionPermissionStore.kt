@@ -70,10 +70,14 @@ class SessionPermissionStore(private val context: Context) {
     }
 
     /** 清除指定会话的权限设置(会话删除时调用)。 */
-    suspend fun clearMode(sessionId: String) {
+    suspend fun clearMode(sessionId: String) = clearModes(setOf(sessionId))
+
+    internal suspend fun clearModes(sessionIds: Set<String>) {
+        sessionIds.forEach(::clearSession)
         context.permissionDataStore.edit { prefs ->
-            val current = parseModes(prefs).modes.toMutableMap()
-            current.remove(sessionId)
+            val raw = prefs[PERMISSION_MODES_KEY] ?: return@edit
+            val current = json.decodeFromString<StoredModes>(raw).modes.toMutableMap()
+            current.keys.removeAll(sessionIds)
             prefs[PERMISSION_MODES_KEY] = json.encodeToString(StoredModes(current))
         }
     }

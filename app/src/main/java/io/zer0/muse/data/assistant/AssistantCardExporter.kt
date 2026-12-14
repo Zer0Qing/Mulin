@@ -123,9 +123,12 @@ object AssistantCardExporter {
      * - 若 [AssistantEntity.avatarImageUrl] 指向存在的本地文件,把头像字节一并打包
      */
     suspend fun export(context: Context, assistant: AssistantEntity, outputUri: Uri) = withContext(Dispatchers.IO) {
-        context.contentResolver.openOutputStream(outputUri)?.use { os ->
-            writeZip(os, assistant)
-        } ?: Logger.w(TAG, "openOutputStream failed for $outputUri")
+        exportToStream(context.contentResolver.openOutputStream(outputUri), assistant)
+    }
+
+    internal fun exportToStream(output: OutputStream?, assistant: AssistantEntity) {
+        val stream = output ?: throw java.io.IOException("Cannot open output stream")
+        stream.use { writeZip(it, assistant) }
     }
 
     /**
@@ -253,24 +256,33 @@ object AssistantCardExporter {
         val newId = Uuid.random().toString()
         val now = System.currentTimeMillis()
 
-        // 头像写回内部存储(若有)
-        val newAvatarUrl = run {
-            val bytes = card.avatarBytes ?: return@run null
-            val ext = card.avatarExt?.takeIf { it.isNotBlank() } ?: "jpg"
-            val dir = File(context.filesDir, "avatars").apply { mkdirs() }
-            val target = File(dir, "assistant_${newId}_$now.$ext")
-            target.writeBytes(bytes)
-            target.absolutePath
+        val avatar = card.avatarBytes?.let {
+            val ext = sanitizeAvatarExt(card.avatarExt.orEmpty())
+            File(File(context.filesDir, "avatars"), "assistant_${newId}_$now.$ext")
         }
-
         val entity = card.entity.copy(
             id = newId,
             createdAt = now,
             updatedAt = now,
-            avatarImageUrl = newAvatarUrl ?: card.entity.avatarImageUrl,
+            avatarImageUrl = avatar?.absolutePath ?: card.entity.avatarImageUrl,
         )
-        repo.upsert(entity)
-        entity
+        if (avatar != null) io.zer0.muse.data.AtomicFileStore.writeBytes(avatar, requireNotNull(card.avatarBytes))
+        try {
+            repo.upsert(entity)
+            entity
+        } catch (failure: Exception) {
+            // 取消可能晚于事务提交，确认新记录没有引用头像后再回收。
+            if (avatar != null) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching {
+                        if (repo.getById(newId)?.avatarImageUrl != avatar.absolutePath && avatar.exists() && !avatar.delete()) {
+                            Logger.w(TAG, "未能回收导入头像")
+                        }
+                    }.onFailure { Logger.w(TAG, "无法确认头像引用，保留文件", it) }
+                }
+            }
+            throw failure
+        }
     }
 
     /**

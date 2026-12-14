@@ -12,7 +12,6 @@ import io.zer0.muse.runtime.RuntimeDownloader
 import io.zer0.muse.runtime.RuntimeManifest
 import io.zer0.muse.runtime.RuntimeVersion
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -30,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import java.io.File
 
 internal data class LocalTextModelFiles(val model: File, val tokenizer: File) {
     val totalBytes: Long get() = model.length() + tokenizer.length()
@@ -154,17 +154,16 @@ internal object LocalTextModelStore {
         }
     }
 
-    suspend fun <T> withInstalledModel(context: Context, operation: suspend (LocalTextModelFiles) -> T): T =
-        filesLock.withLock {
-            val files = withContext(Dispatchers.IO) {
-                val directory = root(context)
-                verifiedFiles(directory) ?: run {
-                    mutableStatus.update { current -> if (current.busy) current else LocalTextModelStatus.Missing(savedBytes(directory)) }
-                    error("No verified text model is installed")
-                }
+    suspend fun <T> withInstalledModel(context: Context, operation: suspend (LocalTextModelFiles) -> T): T = filesLock.withLock {
+        val files = withContext(Dispatchers.IO) {
+            val directory = root(context)
+            verifiedFiles(directory) ?: run {
+                mutableStatus.update { current -> if (current.busy) current else LocalTextModelStatus.Missing(savedBytes(directory)) }
+                error("No verified text model is installed")
             }
-            operation(files)
         }
+        operation(files)
+    }
 
     private suspend fun install(directory: File, generation: Long): LocalTextModelStatus {
         checkWritable(generation)

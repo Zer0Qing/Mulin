@@ -33,9 +33,7 @@ data class PluginPermissionStore(
         fun fromFile(file: File): PluginPermissionStore = if (!file.exists()) {
             PluginPermissionStore()
         } else {
-            // 坏文件按空账本处理：宁可回到"未授权"，也不要拿半个 JSON 当授权用。
-            runCatching { AppJson.decodeFromString<PluginPermissionStore>(file.readText()) }
-                .getOrElse { PluginPermissionStore() }
+            AppJson.decodeFromString<PluginPermissionStore>(file.readText())
         }
 
         fun toFile(file: File, store: PluginPermissionStore) {
@@ -63,6 +61,8 @@ data class PluginCapabilityGrant(
     /** 谁批的：user / install-auto / agent。用户要知道这条权限是自己点的还是升级时自动落的。 */
     val decidedBy: String = DECIDED_BY_USER,
     val decidedAt: Long = 0L,
+    val decisionId: String = "",
+    val packageIdentity: String? = null,
 ) {
     companion object {
         const val DECIDED_BY_USER = "user"

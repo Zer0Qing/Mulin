@@ -7,6 +7,9 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -56,6 +59,8 @@ class ConversationTreeSnapshotStore(private val context: Context) {
         get() = File(context.filesDir, "conversation_tree_snapshots")
 
     private val fileLock = Mutex()
+    private val briefingRevision = MutableStateFlow(0L)
+    internal val briefingSelectionChanges = briefingRevision.asStateFlow()
 
     internal suspend fun writeBranchDraft(sessionId: String, branchId: String, draft: String) = fileLock.withLock {
         withContext(Dispatchers.IO) {
@@ -76,55 +81,77 @@ class ConversationTreeSnapshotStore(private val context: Context) {
         File(File(dir, fileName(sessionId) + ".drafts"), fileName(branchId.ifBlank { "root" }))
 
     suspend fun save(sessionId: String, tree: ConversationTree) = fileLock.withLock {
-        withContext(Dispatchers.IO) { writeSnapshot(sessionId, tree) }
-    }
-
-    private fun writeSnapshot(sessionId: String, tree: ConversationTree) =
-        runCatching {
-            dir.mkdirs()
-            val snapshot = TreeSnapshot(
-                selectedUserIndex = tree.selectedUserIndex,
-                standaloneAssistants = tree.standaloneAssistantNodes.map { it.toSnapshot() },
-                visibleIds = tree.displayMessages.map { it.id.toString() },
-                users = tree.userNodes.map { user ->
-                    SnapshotUser(
-                        groupId = user.groupId,
-                        selectIndex = user.selectIndex,
-                        assistants = user.currentVariant?.assistantNodes?.map { assistant ->
-                            assistant.toSnapshot()
-                        } ?: emptyList(),
-                        variants = user.variants.map { variant ->
-                            SnapshotVariant(
-                                messageId = variant.message.id.toString(),
-                                variantIndex = variant.message.variantIndex,
-                                assistants = variant.assistantNodes.map { assistant ->
-                                    assistant.toSnapshot()
-                                },
-                            )
-                        },
-                    )
-                },
-            )
-            AtomicFileStore.writeText(
-                File(dir, fileName(sessionId)),
-                AppJson.encodeToString(TreeSnapshot.serializer(), snapshot),
-            )
-        }.onFailure { e ->
-            Logger.w("TreeSnapshotStore", "保存对话树选择快照失败: ${e.message}", e)
+        withContext(Dispatchers.IO) {
+            writeSnapshot(sessionId, tree).also { result ->
+                if (result.isSuccess) briefingRevision.update { it + 1 }
+            }
         }
-
-    private fun ConversationTree.AssistantNode.toSnapshot() =
-        SnapshotAssistant(groupId, selectIndex, variants.map { it.id.toString() })
-
-    suspend fun load(sessionId: String): ConversationTree? = fileLock.withLock {
-        withContext(Dispatchers.IO) { readSnapshot(sessionId) }
     }
 
-    private fun readSnapshot(sessionId: String): ConversationTree? {
+    private fun writeSnapshot(sessionId: String, tree: ConversationTree) = runCatching {
+        dir.mkdirs()
+        val snapshot = TreeSnapshot(
+            selectedUserIndex = tree.selectedUserIndex,
+            standaloneAssistants = tree.standaloneAssistantNodes.map { it.toSnapshot() },
+            visibleIds = tree.displayMessages.map { it.id.toString() },
+            users = tree.userNodes.map { user ->
+                SnapshotUser(
+                    groupId = user.groupId,
+                    selectIndex = user.selectIndex,
+                    assistants = user.currentVariant?.assistantNodes?.map { assistant ->
+                        assistant.toSnapshot()
+                    } ?: emptyList(),
+                    variants = user.variants.map { variant ->
+                        SnapshotVariant(
+                            messageId = variant.message.id.toString(),
+                            variantIndex = variant.message.variantIndex,
+                            assistants = variant.assistantNodes.map { assistant ->
+                                assistant.toSnapshot()
+                            },
+                        )
+                    },
+                )
+            },
+        )
+        AtomicFileStore.writeText(
+            File(dir, fileName(sessionId)),
+            AppJson.encodeToString(TreeSnapshot.serializer(), snapshot),
+        )
+    }.onFailure { e ->
+        Logger.w("TreeSnapshotStore", "保存对话树选择快照失败: ${e.message}", e)
+    }
+
+    private fun ConversationTree.AssistantNode.toSnapshot() = SnapshotAssistant(groupId, selectIndex, variants.map { it.id.toString() })
+
+    suspend fun load(sessionId: String): ConversationTree? = loadForWindow(sessionId, Int.MAX_VALUE)
+
+    internal suspend fun loadForWindow(sessionId: String, pageSize: Int): ConversationTree? = fileLock.withLock {
+        withContext(Dispatchers.IO) { readSnapshot(sessionId, pageSize) }
+    }
+
+    // 只有所有节点都在同一可见路径内才可省略选择。隐藏分支、旧格式与缺项都要保留。
+    private fun TreeSnapshot.isStraightPath(): Boolean {
+        if (users.isEmpty()) return false
+        val remaining = visibleIds.toMutableSet()
+        if (remaining.size != visibleIds.size) return false
+        fun consume(assistant: SnapshotAssistant): Boolean {
+            val id = assistant.messageIds.singleOrNull() ?: return false
+            return assistant.selectIndex == 0 && remaining.remove(id)
+        }
+        for (user in users) {
+            val variant = user.variants.singleOrNull() ?: return false
+            if (user.selectIndex != 0 || variant.variantIndex != 0 || !remaining.remove(variant.messageId)) return false
+            if (user.assistants != variant.assistants || !variant.assistants.all(::consume)) return false
+        }
+        return standaloneAssistants.all(::consume) && remaining.isEmpty()
+    }
+
+    private fun readSnapshot(sessionId: String, pageSize: Int): ConversationTree? {
         val file = File(dir, fileName(sessionId))
         if (!file.exists()) return null
         return runCatching {
             val snapshot = AppJson.decodeFromString(TreeSnapshot.serializer(), file.readText())
+            if (snapshot.visibleIds.size > pageSize && snapshot.isStraightPath()) return null
             snapshot.toTree()
         }.onFailure { e ->
             Logger.w("TreeSnapshotStore", "读取对话树选择快照失败: ${e.message}", e)
@@ -143,7 +170,11 @@ class ConversationTreeSnapshotStore(private val context: Context) {
      * @return 快照现在确实不存在了（本来就没有也算，幂等）
      */
     suspend fun delete(sessionId: String): Boolean = fileLock.withLock {
-        withContext(Dispatchers.IO) { deleteSnapshot(sessionId) }
+        withContext(Dispatchers.IO) {
+            deleteSnapshot(sessionId).also { gone ->
+                if (gone) briefingRevision.update { it + 1 }
+            }
+        }
     }
 
     private fun deleteSnapshot(sessionId: String): Boolean {

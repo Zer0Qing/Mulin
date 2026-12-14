@@ -89,8 +89,12 @@ class MiniPhoneCheckupScreenTest {
     fun `案卷行可见且能触发解读与删除`() {
         render(rows = listOf(case("k1", MpCheckupStore.STATUS_DONE, "结论")))
         compose.onNodeWithTag(MiniPhoneCheckupTags.caseRow("k1")).assertIsDisplayed()
+        compose.onNodeWithTag("mp-evidence-k1").performClick()
+        assertEquals(0, interpreted.size)
         compose.onNodeWithTag(MiniPhoneCheckupTags.interpret("k1")).performClick()
         compose.onNodeWithTag(MiniPhoneCheckupTags.delete("k1")).performClick()
+        assertEquals(0, deleted.size)
+        compose.onNodeWithTag("mp-confirm-case-delete").performClick()
         assertEquals(listOf("k1"), interpreted)
         assertEquals(listOf("k1"), deleted)
     }

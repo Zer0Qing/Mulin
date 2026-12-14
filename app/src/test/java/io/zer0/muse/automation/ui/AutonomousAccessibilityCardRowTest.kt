@@ -2,6 +2,7 @@ package io.zer0.muse.automation.ui
 
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -57,6 +58,13 @@ class AutonomousAccessibilityCardRowTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun zeroQuotaAndEmptyTargetsDisableDecrementAndConfirm() {
+        show(maxRunsPerDay = 0)
+        composeTestRule.onNodeWithText("-").assertIsNotEnabled()
+        composeTestRule.onNodeWithText(context.getString(R.string.automation_autonomous_confirm_task)).assertIsNotEnabled()
     }
 
     private fun countOf(text: String): Int = composeTestRule.onAllNodesWithText(text).fetchSemanticsNodes().size

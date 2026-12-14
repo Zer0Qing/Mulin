@@ -28,11 +28,8 @@ class ReasoningReplayModelGuardTest {
         modelId = modelId,
     )
 
-    private fun normalize(
-        messages: List<UIMessage>,
-        modelId: String,
-        target: ReasoningReplayIdentity? = null,
-    ): List<UIMessage> = ProviderPayloadNormalizer.normalizeMessages(messages, Model(id = modelId, providerId = "test"), target)
+    private fun normalize(messages: List<UIMessage>, modelId: String, target: ReasoningReplayIdentity? = null): List<UIMessage> =
+        ProviderPayloadNormalizer.normalizeMessages(messages, Model(id = modelId, providerId = "test"), target)
 
     @Test
     fun `cross model thinking is stripped`() {

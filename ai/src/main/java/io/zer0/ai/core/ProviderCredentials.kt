@@ -8,10 +8,11 @@ fun parseProviderAddress(value: String): HttpUrl? = value.trim().toHttpUrlOrNull
     it.username.isEmpty() && it.password.isEmpty() && it.query == null && it.fragment == null
 }
 
-fun ProviderConfig.isDispatchedProvider(): Boolean =
-    FreeModelConfig.isFreeProvider(id, baseUrl, apiKey, hiddenFromSettings)
+fun ProviderConfig.isDispatchedProvider(): Boolean = FreeModelConfig.isFreeProvider(id, baseUrl, apiKey, hiddenFromSettings)
 
 fun ProviderConfig.hasProviderCredentials(modelId: String? = null): Boolean {
+    // Keep already selected routes addressable after revocation so the adapter can report the failure.
+    if (isToolPkgProvider) return toolPkg?.matches(id) == true
     if (parseProviderAddress(resolvedBaseUrl()) == null) return false
     if (oauthConfig != null) {
         val binding = oauthBinding
@@ -35,6 +36,7 @@ fun ProviderConfig.hasProviderCredentials(modelId: String? = null): Boolean {
 }
 
 fun ProviderConfig.credentialDestinationEquals(other: ProviderConfig): Boolean {
+    if (isToolPkgProvider || other.isToolPkgProvider) return toolPkg != null && toolPkg == other.toolPkg && id == other.id
     val current = parseProviderAddress(resolvedBaseUrl()) ?: return false
     val previous = parseProviderAddress(other.resolvedBaseUrl()) ?: return false
     val vertex = (resolvedSpecific() as? ProviderSpecificConfig.Gemini)?.takeIf { it.useVertexAI }

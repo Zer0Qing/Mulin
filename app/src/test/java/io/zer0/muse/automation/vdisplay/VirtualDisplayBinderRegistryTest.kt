@@ -34,5 +34,4 @@ class VirtualDisplayBinderRegistryTest {
         assertFalse(VirtualDisplayBinderRegistry.accept(binder, "old"))
         assertTrue(VirtualDisplayBinderRegistry.accept(binder, "new"))
     }
-
 }

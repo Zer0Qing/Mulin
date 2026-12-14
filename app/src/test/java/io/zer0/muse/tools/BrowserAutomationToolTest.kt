@@ -121,4 +121,17 @@ class BrowserAutomationToolTest {
         assertTrue("脚本要判 tagName/isContentEditable: $script", script.contains("isContentEditable"))
         assertTrue("脚本要返回明确的不可编辑信号: $script", script.contains("NOT_EDITABLE"))
     }
+
+    @Test
+    fun htmlRequiresLiveDocumentAndNeverVerifiesAnUnavailablePage() {
+        coEvery { browser.readCurrentPage() } returns Result.failure(IllegalStateException("not ready"))
+        val blocked = run(BrowserAutomationTool.TOOL_GET_HTML, emptyMap())
+        assertFalse(blocked.success())
+        assertFalse(blocked.verified() == true)
+        coEvery { browser.readCurrentPage() } returns Result.success(BrowserPage("https://page.invalid/", "fresh body"))
+        val current = run(BrowserAutomationTool.TOOL_GET_HTML, emptyMap())
+        assertTrue(current.verified() == true)
+        assertTrue(current.data().contains("fresh body"))
+        assertTrue(current.data().contains("page.invalid"))
+    }
 }

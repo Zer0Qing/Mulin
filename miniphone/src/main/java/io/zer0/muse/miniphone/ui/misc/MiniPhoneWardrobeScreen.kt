@@ -2,6 +2,7 @@ package io.zer0.muse.miniphone.ui.misc
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,23 +15,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.key
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.miniphone.R
@@ -52,7 +57,7 @@ import kotlinx.coroutines.flow.flowOf
 internal fun MiniPhoneWardrobeScreen(
     itemsFor: (String) -> Flow<List<MpWardrobeItemEntity>>,
     characters: List<MpCharacter>,
-    onAdd: (characterId: String, name: String, kind: String, uri: String) -> Unit,
+    onAdd: suspend (characterId: String, name: String, kind: String, uri: String) -> Unit,
     onEquip: (characterId: String, id: String) -> Unit,
     onDelete: (String) -> Unit,
     onBack: () -> Unit,
@@ -60,9 +65,10 @@ internal fun MiniPhoneWardrobeScreen(
     val colors = MiniPhoneTheme.colors
     var selectedCharacter by rememberSaveable { mutableStateOf<String?>(characters.firstOrNull()?.id) }
     var selectedKind by rememberSaveable { mutableStateOf(MpWardrobeStore.KIND_TOP) }
-    var nameDraft by remember { mutableStateOf("") }
-    var uriDraft by remember { mutableStateOf("") }
+    val save = io.zer0.muse.miniphone.ui.rememberMiniWrite()
     val cid = selectedCharacter?.takeIf { id -> characters.any { it.id == id } } ?: characters.firstOrNull()?.id
+    var nameDraft by rememberSaveable(cid) { mutableStateOf("") }
+    var uriDraft by rememberSaveable(cid) { mutableStateOf("") }
     val rows = key(cid) {
         remember(cid) { if (cid != null) itemsFor(cid) else flowOf(emptyList()) }
             .collectAsStateWithLifecycle(emptyList()).value
@@ -82,9 +88,14 @@ internal fun MiniPhoneWardrobeScreen(
             tagFor = { MiniPhoneMiscTags.Wardrobe.kind(it) },
         ) { selectedKind = it }
         WardrobeAddPanel(nameDraft, uriDraft, cid, onAdd = { name, uri ->
-            nameDraft = ""
-            uriDraft = ""
-            onAdd(cid.orEmpty(), name, selectedKind, uri)
+            val kind = selectedKind
+            save {
+                onAdd(checkNotNull(cid), name, kind, uri)
+                if (name == nameDraft && uri == uriDraft) {
+                    nameDraft = ""
+                    uriDraft = ""
+                }
+            }
         }, onNameChange = { nameDraft = it }, onUriChange = { uriDraft = it })
         if (rows.isEmpty()) {
             MiscEmpty(stringResource(R.string.mp_wardrobe_empty), MiniPhoneMiscTags.Wardrobe.EMPTY)
@@ -228,7 +239,8 @@ internal fun MiscChipRow(
 ) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin),
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()
+            .padding(horizontal = MiniPhoneTheme.dimens.pageMargin),
     ) {
         options.forEach { (label, value) ->
             val colors = MiniPhoneTheme.colors
@@ -237,7 +249,7 @@ internal fun MiscChipRow(
                 style = MiniPhoneTheme.typography.caption.copy(
                     color = if (selected == value) colors.accent else colors.textSecondary,
                 ),
-                modifier = Modifier.clip(CircleShape).clickable { onSelect(value) }
+                modifier = Modifier.clip(CircleShape).selectable(selected == value, role = Role.RadioButton) { onSelect(value) }
                     .padding(horizontal = 10.dp, vertical = 6.dp).testTag(tagFor(value)),
             )
         }

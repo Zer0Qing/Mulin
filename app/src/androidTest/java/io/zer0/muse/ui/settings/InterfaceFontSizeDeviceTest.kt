@@ -69,10 +69,15 @@ class InterfaceFontSizeDeviceTest {
                 textLayout(R.string.settings_theme_font_preview_body).layoutInput.style.fontSize ==
                     MuseTypography.scaled("1.2").bodyLarge.fontSize
             }
+            val samples = mutableListOf<Pair<String, TextLayoutResult>>()
             for (factor in listOf(0.845f, 1.237f, 1.59f)) {
                 slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { update -> assertTrue(update(factor)) }
                 compose.waitUntil(10_000) { readSize().toFloatOrNull() == factor }
                 val typography = MuseTypography.scaled(factor.toString())
+                compose.waitUntil(10_000) {
+                    textLayout(R.string.settings_theme_font_preview_body).layoutInput.style.fontSize ==
+                        typography.bodyLarge.fontSize
+                }
                 val examples = listOf(
                     R.string.settings_theme_font_preview_title to typography.titleMedium,
                     R.string.settings_theme_font_preview_body to typography.bodyLarge,
@@ -84,11 +89,22 @@ class InterfaceFontSizeDeviceTest {
                     assertEquals(expected.lineHeight, style.lineHeight)
                     assertEquals(expected.letterSpacing, style.letterSpacing)
                     assertEquals(FontFamily.Serif, style.fontFamily)
-                    assertFalse(layout.hasVisualOverflow)
+                    samples += "${context.resources.getResourceEntryName(sample)} at $factor" to layout
                 }
             }
             compose.onNodeWithText(context.getString(R.string.settings_font_reset_size)).performScrollTo().performClick()
             compose.waitUntil(10_000) { readSize().toFloatOrNull() == 1f }
+            val reset = MuseTypography.scaled("1.0").bodyLarge
+            compose.waitUntil(10_000) {
+                textLayout(R.string.settings_theme_font_preview_body).layoutInput.style.fontSize == reset.fontSize
+            }
+            assertEquals(FontFamily.Serif, textLayout(R.string.settings_theme_font_preview_body).layoutInput.style.fontFamily)
+            samples.forEach { (sample, layout) ->
+                assertFalse(
+                    "$sample overflows ${layout.size}: paragraph ${layout.multiParagraph.width}×${layout.multiParagraph.height}",
+                    layout.hasVisualOverflow,
+                )
+            }
         } finally {
             runBlocking { settings.saveFontSizeScale(previous) }
         }

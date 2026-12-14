@@ -15,7 +15,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -62,7 +62,7 @@ class McpTransportSelectorWiringTest {
             option(type).assertIsDisplayed()
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNode(
-                hasText(label(type)) and hasAnyAncestor(isDialog()),
+                hasText(label(type)) and hasAnyAncestor(isPopup()),
                 useUnmergedTree = true,
             )
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> assertTrue(read(layouts)) }

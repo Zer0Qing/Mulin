@@ -9,8 +9,7 @@ import kotlinx.serialization.Serializable
 internal const val IMPLICIT_SCHEDULED_ASSISTANT = "default"
 private const val EXPLICIT_DEFAULT_ASSISTANT = "@default"
 
-internal fun explicitScheduledAssistantId(id: String): String =
-    if (id == "default") EXPLICIT_DEFAULT_ASSISTANT else id
+internal fun explicitScheduledAssistantId(id: String): String = if (id == "default") EXPLICIT_DEFAULT_ASSISTANT else id
 
 internal fun scheduledAssistantBinding(id: String): String? = when (val stored = id.trim()) {
     "", "default" -> null

@@ -90,7 +90,7 @@ internal fun MemoryFactRow(
                     Modifier
                 } else {
                     Modifier.combinedClickable(
-                        onClick = { if (selectionMode) onToggleSelect?.invoke() },
+                        onClick = { if (selectionMode) onToggleSelect?.invoke() else (onHistory ?: onEdit ?: onLongPress).invoke() },
                         onLongClick = onLongPress,
                     )
                 },
@@ -254,13 +254,14 @@ internal fun MemoryFactRow(
 }
 
 /**
- * 记忆状态徽章 —— 已合并 / 已出场 / 被取代。
+ * 记忆状态徽章 —— 已合并 / 暂不自动引用 / 被取代。
  *
  * 三种状态在数据上互相独立,一条记忆可能同时命中多个。行内同时排三个徽章会把
- * 底部那行（来源/分类/时间/会话）挤满,所以按「被取代 > 已合并 > 已出场」排序:
+ * 底部那行（来源/分类/时间/会话）挤满,所以按「被取代 > 已合并 > 暂不自动引用」排序:
  * 最要紧的那个用完整色,其余照旧渲染但降淡 —— 既不会漏掉真实原因,
  * 也不会让一屏徽章抢走正文的注意力。完整解释在详情弹层里逐条列出。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MemoryStatusBadges(status: MemoryFactStatus) {
     if (!status.isInactive) return
@@ -282,7 +283,10 @@ private fun MemoryStatusBadges(status: MemoryFactStatus) {
             null
         },
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+    ) {
         badges.forEachIndexed { index, badge ->
             val (label, container, contentColor) = badge
             val muted = index > 0
@@ -294,8 +298,7 @@ private fun MemoryStatusBadges(status: MemoryFactStatus) {
                     text = label,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (muted) contentColor.copy(alpha = MEMORY_STATUS_MUTED_ALPHA) else contentColor,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
                 )
             }
         }
@@ -303,7 +306,7 @@ private fun MemoryStatusBadges(status: MemoryFactStatus) {
 }
 
 /**
- * 详情弹层里的状态说明：与列表徽章同一套判定，按「被取代 > 已合并 > 已出场」逐条列出。
+ * 详情弹层与列表共用判定，让同时命中的状态都有说明。
  *
  * 用户点开一条带徽章的记忆，要能知道它为什么不生效、而不是只看到一个词。
  */
@@ -485,7 +488,6 @@ internal fun LazyListScope.memoryStreamTimeline(
     items: List<MemoryItem>,
     timelineFilter: String,
     onTimelineFilter: (String) -> Unit,
-    onToggleTimeline: () -> Unit,
     onOpenActions: (TimelineItem) -> Unit,
     selection: MemorySelection,
 ) {
@@ -494,14 +496,23 @@ internal fun LazyListScope.memoryStreamTimeline(
     val isSelected = selection.isSelected
     val onToggleSelect = selection.onToggle
 
-    item(key = "memory_stream_timeline_toggle") {
-        TimelineModeToggleRow(timelineMode = true, onToggle = onToggleTimeline)
-    }
     item(key = "memory_stream_timeline_filters") {
         MemoryTimelineFilterRow(selected = timelineFilter, onSelect = onTimelineFilter)
     }
+    val matching = when (timelineFilter) {
+        "all" -> items
+        "fact" -> items.filter { it.source == "Fact" }
+        "summary" -> items.filter { it.source == "Summary" }
+        "milestone" -> items.filter { it.source == "Milestone" }
+        else -> emptyList()
+    }
+    if (matching.isEmpty()) {
+        item(key = "timeline_filter_empty") {
+            Text(stringResource(R.string.memory_center_filter_empty), modifier = Modifier.padding(MusePaddings.screen))
+        }
+    }
     val grouped =
-        items.groupBy { item ->
+        matching.groupBy { item ->
             try {
                 val instant = Instant.parse(item.createdAt ?: item.time.orEmpty())
                 val dt = instant.atZone(ZoneId.systemDefault())
@@ -510,15 +521,7 @@ internal fun LazyListScope.memoryStreamTimeline(
                 "Unknown"
             }
         }.toSortedMap(compareByDescending { it })
-    grouped.forEach { (month, monthItems) ->
-        val filtered =
-            when (timelineFilter) {
-                "all" -> monthItems
-                "fact" -> monthItems.filter { it.source == "Fact" }
-                "summary" -> monthItems.filter { it.source == "Summary" }
-                "milestone" -> monthItems.filter { it.source == "Milestone" }
-                else -> emptyList()
-            }
+    grouped.forEach { (month, filtered) ->
         if (filtered.isNotEmpty()) {
             item(key = "timeline_month_$month") {
                 MonthHeader(month = month)
@@ -541,7 +544,9 @@ internal fun LazyListScope.memoryStreamTimeline(
                 )
                 // 多选态下长按仍是勾选;平时长按出动作面板(删除/多选)。
                 // 摘要卡片不进多选,它在多选态下不接管手势。
-                val cardLongPress: (() -> Unit)? = if (!selectionMode) {
+                val cardLongPress: (() -> Unit)? = if (item.source == "Milestone") {
+                    null
+                } else if (!selectionMode) {
                     { onOpenActions(timelineItem) }
                 } else if (item.source == "Fact") {
                     { onToggleSelect(item) }
@@ -552,7 +557,7 @@ internal fun LazyListScope.memoryStreamTimeline(
                 Box(museAnimateItem()) {
                     TimelineEventCard(
                         item = timelineItem,
-                        selectionMode = selectionMode,
+                        selectionMode = selectionMode && item.source == "Fact",
                         isSelected = isSelected(item),
                         onLongPress = cardLongPress,
                         onToggleSelect = if (item.source == "Fact") ({ onToggleSelect(item) }) else null,
@@ -645,7 +650,7 @@ internal fun MemorySelectionActions(
         icon = MuseIcons.trash,
         onClick = onDelete,
         contentDescription = stringResource(R.string.common_delete),
-        enabled = !mergeRunning,
+        enabled = !mergeRunning && selectedCount > 0,
         tint = MaterialTheme.colorScheme.error,
     )
 }

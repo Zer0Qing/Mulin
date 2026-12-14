@@ -16,7 +16,7 @@ import io.zer0.muse.ui.theme.moodSkinEffectStyle
  */
 
 /** B6-02: 把 [glow]/[big]/[shake] 等内联特效转成 AnnotatedString 样式。 */
-internal fun buildMoodSkinAnnotated(text: String): AnnotatedString {
+internal fun buildMoodSkinAnnotated(text: String, readableStyle: (SpanStyle) -> SpanStyle = { it }): AnnotatedString {
     val regex = Regex("""\[(glow|big|huge|whisper|red|shake|blur|glitch)\]([\s\S]*?)\[/\1\]""", RegexOption.IGNORE_CASE)
     val matches = regex.findAll(text).toList()
     if (matches.isEmpty()) return AnnotatedString(text)
@@ -24,7 +24,7 @@ internal fun buildMoodSkinAnnotated(text: String): AnnotatedString {
         var last = 0
         for (m in matches) {
             append(text, last, m.range.first)
-            withStyle(moodSkinEffectStyle(m.groupValues[1].lowercase())) {
+            withStyle(readableStyle(moodSkinEffectStyle(m.groupValues[1].lowercase()))) {
                 append(m.groupValues[2])
             }
             last = m.range.last + 1

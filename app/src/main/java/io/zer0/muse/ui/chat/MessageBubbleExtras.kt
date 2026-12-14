@@ -10,8 +10,6 @@
 
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.ui.theme.bodySmallMedium
-import io.zer0.muse.ui.theme.labelSmallStrong
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -42,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,10 +48,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.buildAnnotatedString
@@ -64,16 +64,15 @@ import io.zer0.ai.core.AttachmentRef
 import io.zer0.ai.core.RagCitation
 import io.zer0.common.FileSizeFormatter
 import io.zer0.muse.R
+import io.zer0.muse.knowledge.integration.EvidenceSourceState
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AttachmentChip
-import io.zer0.muse.knowledge.integration.EvidenceSourceState
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.knowledge.KnowledgeCitationExcerpt
 import io.zer0.muse.ui.knowledge.citationPositionLabel
-import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.markdown.RichContentCard
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseElevation
@@ -81,8 +80,12 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodySmallMedium
+import io.zer0.muse.ui.theme.labelSmallStrong
 import io.zer0.muse.ui.theme.pill
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -174,8 +177,12 @@ internal fun ToolCallCard(
 
     // v1.79: extractFilePaths 含 file.exists() 磁盘 IO,移到 LaunchedEffect + IO 线程
     var attachments by remember(result) { mutableStateOf(emptyList<Pair<String, Long?>>()) }
-    LaunchedEffect(result) {
-        attachments = withContext(Dispatchers.IO) { extractFilePaths(result) }
+    LaunchedEffect(result, toolName) {
+        attachments = if (toolName == "create_download") {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) { extractFilePaths(result) }
+        }
     }
     // 有附件时默认展开,让用户直接看到可下载的文件芯片
     LaunchedEffect(attachments.isNotEmpty()) {
@@ -358,7 +365,7 @@ internal fun ToolCallCard(
                     if (imageSources.isNotEmpty()) {
                         var previewIndex by remember { mutableStateOf<Int?>(null) }
                         val stringSources = remember(imageSources) {
-                            imageSources.take(6).map { src ->
+                            imageSources.map { src ->
                                 if (src is java.io.File) "file://${src.absolutePath}" else src.toString()
                             }
                         }
@@ -486,7 +493,7 @@ private fun ParamSection(rows: List<Pair<String, String>>) {
 @Composable
 private fun ResultSection(result: String, hasFailed: Boolean) {
     val context = LocalContext.current
-    val localizedResources = LocalResources.current
+    val copyScope = rememberCoroutineScope()
     val resultLabel = stringResource(R.string.chat_tool_result)
     // Long results keep a bounded preview so智能渲染 stays cheap, but the user can
     // still expand the full text and copy it without leaving the message.
@@ -513,12 +520,7 @@ private fun ResultSection(result: String, hasFailed: Boolean) {
                 modifier = Modifier
                     .clip(MuseShapes.small)
                     .clickable {
-                        val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        clipboard.setPrimaryClip(
-                            android.content.ClipData.newPlainText("Mulin Tool Result", result),
-                        )
-                        MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
+                        copyScope.launch { copyChatText(context, result) }
                     }
                     .padding(MusePaddings.tinyGap),
             )
@@ -945,7 +947,7 @@ private fun RagCitationDetail(
     onOpen: ((RagCitation) -> Unit)?,
 ) {
     val context = LocalContext.current
-    val localizedResources = LocalResources.current
+    val copyScope = rememberCoroutineScope()
     Surface(
         shape = MuseShapes.small,
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -991,10 +993,7 @@ private fun RagCitationDetail(
                     RagCitationAction(
                         text = stringResource(R.string.chat_citation_copy_snippet),
                         onClick = {
-                            context.getSystemService(android.content.ClipboardManager::class.java)?.let { clipboard ->
-                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText(null, citation.snippet))
-                                MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
-                            }
+                            copyScope.launch { copyChatText(context, citation.snippet) }
                         },
                     )
                 }
@@ -1162,7 +1161,7 @@ internal sealed interface DirectOutput {
     data class Media(val sources: List<Any>) : DirectOutput
 
     /** 已落盘的文件（下载/导出）。 */
-    data class File(val paths: List<String>) : DirectOutput
+    data class File(val paths: List<String>, val downloadName: String? = null) : DirectOutput
 }
 
 /** 直出型工具 → 产物类型。执行成功时跳过工具卡外壳，直接把产物呈现给用户。 */
@@ -1221,19 +1220,14 @@ internal fun resolveDirectOutput(toolName: String, arguments: String, result: St
             if (sources.isEmpty()) null else DirectOutput.Media(sources)
         }
         toolName in FILE_OUTPUT_TOOLS -> {
-            val paths = extractFilePathsSync(result)
-            if (paths.isEmpty()) null else DirectOutput.File(paths)
+            val receipt = parseDownloadReceipt(result)
+            receipt?.let { (name, uri) -> DirectOutput.File(listOf(uri), name) }
         }
         else -> null
     }
 }
 
-/** 同步版路径提取（只做正则匹配，不查文件系统），用于纯函数判定与渲染。 */
-private fun extractFilePathsSync(result: String): List<String> =
-    runCatching { FILE_PATH_REGEX.findAll(result).map { it.value }.distinct().toList() }
-        .getOrDefault(emptyList())
-
-private val FILE_PATH_REGEX = Regex("""/[\w\-./]+\.(md|txt|json|csv|pdf|zip|png|jpg|jpeg|webp|mp4)\b""")
+internal fun parseDownloadReceipt(result: String): Pair<String, String>? = io.zer0.muse.tools.FileTools.parseDownloadReceipt(result)
 
 /**
  * 渲染直出产物：极淡的来源标识 + 产物本体。
@@ -1355,7 +1349,7 @@ private fun DirectToolOutput(
             is DirectOutput.File -> {
                 Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
                     output.paths.forEach { path ->
-                        AttachmentChip(filePath = path, fileSize = null)
+                        AttachmentChip(filePath = path, fileSize = null, downloadName = output.downloadName)
                     }
                 }
             }
@@ -1372,42 +1366,50 @@ private fun DirectToolOutput(
 @Composable
 internal fun MessageAttachmentChips(attachments: List<AttachmentRef>, onOpen: (AttachmentRef) -> Unit) {
     Column(
-        verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
+        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         modifier = Modifier.fillMaxWidth(),
     ) {
         attachments.forEach { attachment ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(MuseShapes.medium)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .clickable { onOpen(attachment) }
+                    .clip(MuseShapes.small)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .clickable(role = Role.Button) { onOpen(attachment) }
                     .heightIn(min = MuseIconSizes.touchTarget)
-                    .padding(horizontal = MusePaddings.contentGap, vertical = MusePaddings.labelVerticalGap),
+                    .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
+                val metadataColor = MaterialTheme.colorScheme.onSurfaceVariant
                 Icon(
                     imageVector = attachmentIcon(attachment),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
+                    tint = metadataColor,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
                 )
-                Text(
-                    text = attachment.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (attachment.size > 0) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = FileSizeFormatter.format(attachment.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = attachment.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    if (attachment.size > 0) {
+                        Text(
+                            text = FileSizeFormatter.format(attachment.size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = metadataColor,
+                        )
+                    }
                 }
+                Icon(
+                    imageVector = MuseIcons.chevronRight,
+                    contentDescription = null,
+                    tint = metadataColor,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+                )
             }
         }
     }
@@ -1440,12 +1442,16 @@ internal fun WorkspaceAttachmentPreview(attachment: AttachmentRef, onDismiss: ()
     val media = produceState<io.zer0.muse.workspace.WorkspaceManager.MediaTarget?>(null, path, attachment.mimeType, sessionId) {
         value = if (path != null && !isPdfAttachment(attachment) && !isTextAttachment(attachment)) {
             manager.resolveMedia(path, manager.sessionMountIds(sessionId))
-        } else null
+        } else {
+            null
+        }
     }.value
     val uri = media?.uri?.toString()
     val audio = if (path != null && media != null) {
         io.zer0.muse.workspace.WorkspaceAudioSource.from(media, path, sessionId)
-    } else null
+    } else {
+        null
+    }
     when {
         audio != null -> {
             io.zer0.muse.ui.workspace.WorkspaceAudioPreview(attachment.name, audio, onDismiss, saveCopy)
@@ -1500,6 +1506,7 @@ private fun AttachmentPreviewDialog(
 
     val context = LocalContext.current
     val localizedResources = LocalResources.current
+    val copyScope = rememberCoroutineScope()
     var text by remember(attachment.id) { mutableStateOf<String?>(null) }
     var loaded by remember(attachment.id) { mutableStateOf(false) }
     LaunchedEffect(attachment.id, exceedsLimit) {
@@ -1539,28 +1546,26 @@ private fun AttachmentPreviewDialog(
                 mode = mode,
                 language = lang,
                 onDismiss = onDismiss,
-                extraActions = if (onSaveCopy == null) emptyList() else listOf(
-                    io.zer0.muse.ui.artifact.ReaderExtraAction(
-                        icon = MuseIcons.download,
-                        label = stringResource(R.string.workspace_export),
-                        onClick = onSaveCopy,
-                    ),
-                ),
+                extraActions = if (onSaveCopy == null) {
+                    emptyList()
+                } else {
+                    listOf(
+                        io.zer0.muse.ui.artifact.ReaderExtraAction(
+                            icon = MuseIcons.download,
+                            label = stringResource(R.string.workspace_export),
+                            onClick = onSaveCopy,
+                        ),
+                    )
+                },
                 onCopy = { copied ->
-                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                        as android.content.ClipboardManager
-                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(attachment.name, copied))
-                    MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
+                    copyScope.launch { copyChatText(context, copied) }
                 },
                 onShare = {
-                    val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(android.content.Intent.EXTRA_SUBJECT, attachment.name)
-                        putExtra(android.content.Intent.EXTRA_TEXT, body)
-                    }
-                    io.zer0.muse.util.ShareIntentHelper.startChooserSafely(
+                    io.zer0.muse.util.ShareIntentHelper.shareTextOrFileSafely(
                         context = context,
-                        shareIntent = shareIntent,
+                        mime = "text/plain",
+                        subject = attachment.name,
+                        content = body,
                         chooserTitle = localizedResources.getString(R.string.artifact_share_chooser),
                     )
                 },
@@ -1629,11 +1634,7 @@ private const val MAX_INLINE_PREVIEW_BYTES = 512 * 1024
  * 引用来源预览：可定位时展示定位标签；已删除/文件移动/旧版引用只展示历史片段与失效原因。
  */
 @Composable
-internal fun RagCitationSourceDialog(
-    preview: CitationPreview,
-    onDismiss: () -> Unit,
-    onOpenDocument: (() -> Unit)? = null,
-) {
+internal fun RagCitationSourceDialog(preview: CitationPreview, onDismiss: () -> Unit, onOpenDocument: (() -> Unit)? = null) {
     val resolution = preview.resolution
     val statusText = when (resolution.state) {
         EvidenceSourceState.AVAILABLE -> stringResource(R.string.knowledge_citation_verified)

@@ -42,3 +42,8 @@ class PluginToolInvokeBridge(
 class PluginToolCallMarker(val pluginId: String) : AbstractCoroutineContextElement(PluginToolCallMarker) {
     companion object Key : CoroutineContext.Key<PluginToolCallMarker>
 }
+
+internal class ToolPkgToolApproval(val recheck: suspend () -> Unit) :
+    AbstractCoroutineContextElement(ToolPkgToolApproval) {
+    companion object Key : CoroutineContext.Key<ToolPkgToolApproval>
+}

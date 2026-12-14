@@ -43,7 +43,7 @@ class VisionBridgePureFunctionsTest {
         val capturedMessages = slot<List<io.zer0.ai.core.UIMessage>>()
         every { settings.visionEnabledFlow } returns flowOf(true)
         every { settings.visionModelIdFlow } returns flowOf(model.id)
-        every { settings.visionProviderIdFlow } returns flowOf(provider.id)
+        every { settings.visionSelectionFlow } returns flowOf(provider.id to model.id)
         coEvery { settings.getAllProviders() } returns listOf(provider)
         coEvery {
             chatService.completeText(

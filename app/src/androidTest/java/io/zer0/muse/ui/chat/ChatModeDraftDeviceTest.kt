@@ -3,8 +3,12 @@ package io.zer0.muse.ui.chat
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,19 +29,20 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.screen.HomeScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.ByteArrayOutputStream
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.uuid.Uuid
 
 @RunWith(AndroidJUnit4::class)
@@ -73,6 +78,12 @@ class ChatModeDraftDeviceTest {
                 !viewModel.snapshot.isSwitchingSession
         }
 
+        fun selectTab(label: Int) {
+            val tab = compose.onNode(hasText(context.getString(label)) and hasClickAction() and isSelectable())
+            tab.assertIsDisplayed().performClick()
+            tab.assertIsSelected()
+        }
+
         try {
             runBlocking {
                 settings.appearance.saveHomeLayoutMode(io.zer0.muse.data.HomeLayoutMode.CLASSIC)
@@ -81,8 +92,12 @@ class ChatModeDraftDeviceTest {
                 assistants.upsert(AssistantEntity(agentAssistant, "Agent draft fixture"))
                 assistants.upsert(AssistantEntity(otherAssistant, "Other Agent draft fixture"))
                 database.sessionDao().insert(SessionEntity(task, "Task draft fixture", 1, 1))
-                database.sessionDao().insert(SessionEntity(agent, "Agent draft fixture", 1, 1, assistantId = agentAssistant, isAgentSession = true))
-                database.sessionDao().insert(SessionEntity(other, "Other draft fixture", 1, 1, assistantId = otherAssistant, isAgentSession = true))
+                database.sessionDao().insert(
+                    SessionEntity(agent, "Agent draft fixture", 1, 1, assistantId = agentAssistant, isAgentSession = true),
+                )
+                database.sessionDao().insert(
+                    SessionEntity(other, "Other draft fixture", 1, 1, assistantId = otherAssistant, isAgentSession = true),
+                )
                 repository.appendMessage(task, taskReply)
                 repository.appendMessage(agent, agentReply)
                 repository.saveComposerDraft(task, listOf(taskImage)) { refs ->
@@ -99,7 +114,7 @@ class ChatModeDraftDeviceTest {
             assertEquals(taskReply.id, viewModel.snapshot.replyingTo?.id)
 
             compose.runOnIdle { viewModel.updateInput("Latest task draft") }
-            compose.onNodeWithContentDescription(context.getString(R.string.home_tab_agent)).performClick()
+            selectTab(R.string.home_classic_tab_bot)
             awaitRoom(agent, isAgent = true)
             assertEquals("Agent draft", viewModel.snapshot.input)
             assertEquals(listOf(agentImage), viewModel.snapshot.pendingImages)
@@ -116,14 +131,14 @@ class ChatModeDraftDeviceTest {
             assertEquals(null, viewModel.snapshot.replyingTo)
             compose.runOnIdle { viewModel.updateInput("Other assistant draft") }
 
-            compose.onNodeWithContentDescription(context.getString(R.string.home_drawer_navigation_title)).performClick()
+            selectTab(R.string.home_drawer_navigation_title)
             awaitRoom(task, isAgent = false)
             assertEquals("Latest task draft", viewModel.snapshot.input)
             assertEquals(listOf(taskImage), viewModel.snapshot.pendingImages)
             assertEquals(listOf(attachment), viewModel.snapshot.pendingDocuments)
             assertEquals(taskReply.id, viewModel.snapshot.replyingTo?.id)
 
-            compose.onNodeWithContentDescription(context.getString(R.string.home_tab_agent)).performClick()
+            selectTab(R.string.home_classic_tab_bot)
             awaitRoom(other, isAgent = true)
             assertEquals("Other assistant draft", viewModel.snapshot.input)
             compose.runOnIdle { viewModel.switchAgentAssistant(agentAssistant) }
@@ -136,8 +151,11 @@ class ChatModeDraftDeviceTest {
                 previousSession?.let { database.sessionDao().getById(it) }?.takeIf { it.deletedAt == null && !it.isAgentSession }
             }
             compose.runOnIdle {
-                if (previousTask != null) viewModel.switchSession(previousTask.id)
-                else viewModel.setAgentMode(false)
+                if (previousTask != null) {
+                    viewModel.switchSession(previousTask.id)
+                } else {
+                    viewModel.setAgentMode(false)
+                }
             }
             compose.waitUntil(18_000) {
                 !viewModel.snapshot.isAgentMode && !viewModel.snapshot.isSwitchingSession &&
@@ -164,6 +182,15 @@ class ChatModeDraftDeviceTest {
 
     @Test
     fun reopeningWithPendingSendsKeepsTheNewDraftAndSendsEachRequestInOrder() {
+        verifyQueuedTurns(memory = false)
+    }
+
+    @Test
+    fun queuedTurnsKeepBothRepliesWhenMemoryExtractionRunsBetweenThem() {
+        verifyQueuedTurns(memory = true)
+    }
+
+    private fun verifyQueuedTurns(memory: Boolean) {
         val koin = GlobalContext.get()
         val database = koin.get<MuseDb>()
         val repository = koin.get<SessionRepository>()
@@ -178,7 +205,8 @@ class ChatModeDraftDeviceTest {
         val attachment = AttachmentRef(name = "notes.txt", workspacePath = "attachments/notes.txt")
         val releaseFirst = CountDownLatch(1)
         val answers = listOf("First fixture answer", "Second fixture answer")
-        val rows = listOf("Read the file", "Send a follow-up").mapIndexed { index, text ->
+        val firstQuestion = if (memory) "Read the file for queue-test@example.org" else "Read the file"
+        val rows = listOf(firstQuestion, "Send a follow-up").mapIndexed { index, text ->
             MessageOutboxEntity(
                 id = Uuid.random().toString(),
                 sessionId = sessionId,
@@ -192,21 +220,23 @@ class ChatModeDraftDeviceTest {
         }
 
         try {
-            ChatReplyTestServer(answers, beforeResponse = { index ->
+            ChatReplyTestServer(answers, expectMemoryExtraction = memory, beforeResponse = { index ->
                 if (index == 0) check(releaseFirst.await(30, TimeUnit.SECONDS))
             }).use { server ->
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        id = providerId,
-                        displayName = "Outbox fixture",
-                        type = ProviderType.OPENAI,
-                        baseUrl = server.baseUrl,
-                        apiKey = "fixture",
-                        models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Outbox fixture",
+                            type = ProviderType.OPENAI,
+                            baseUrl = server.baseUrl,
+                            apiKey = "fixture",
+                            models = listOf(model),
+                        ),
+                    )
                     settings.saveSessionProviderOverride(sessionId, providerId)
                     settings.saveSessionModelOverride(sessionId, model.id)
-                    database.sessionDao().insert(SessionEntity(sessionId, "Pending sends", 1, 1))
+                    database.sessionDao().insert(SessionEntity(sessionId, "Pending sends", 1, 1, ignoreMemory = !memory))
                     database.sessionDao().insert(SessionEntity(other, "Other conversation", 1, 1))
                     repository.appendMessage(sessionId, source)
                     rows.forEach { repository.insertOutbox(it) }
@@ -220,6 +250,7 @@ class ChatModeDraftDeviceTest {
                 }
                 open(sessionId)
                 compose.waitUntil(15_000) { server.requests.size == 1 }
+                assertTrue(runBlocking { repository.getPendingOutbox(sessionId) }.any { it.id == rows.last().id })
                 compose.runOnIdle { viewModel.updateInput(rows.first().text) }
                 open(other)
                 open(sessionId)
@@ -228,19 +259,32 @@ class ChatModeDraftDeviceTest {
                 releaseFirst.countDown()
 
                 compose.waitUntil(15_000) {
-                    !viewModel.snapshot.isStreaming &&
+                    !viewModel.snapshot.isStreaming && server.requests.size == rows.size &&
                         runBlocking { repository.getMessageById(rows.last().assistantMessageId)?.content == answers.last() }
                 }
                 server.awaitResponses()
                 val messages = runBlocking {
                     rows.map { requireNotNull(repository.getMessageAsUiMessage(it.userMessageId)) }
                 }
+                val persistedAnswers = runBlocking {
+                    rows.map { requireNotNull(repository.getMessageById(it.assistantMessageId)).content }
+                }
+                assertEquals(answers, persistedAnswers)
                 assertEquals(rows.map { it.text }, messages.map { it.content })
                 assertEquals(listOf(attachment), messages.first().attachments)
                 assertEquals(source.id.toString(), messages.first().replyToMessageId)
                 assertTrue(server.requests.first().contains(rows.first().text))
+                assertFalse(server.requests.first().contains(rows.last().text))
                 assertTrue(server.requests.last().contains(rows.last().text))
                 assertEquals(2, server.requests.size)
+                if (memory) {
+                    val extraction = server.memoryRequests.single()
+                    assertTrue(extraction.contains(answers.first()))
+                    assertFalse(extraction.contains("queue-test@example.org"))
+                    assertTrue(extraction.contains("EMAIL"))
+                } else {
+                    assertTrue(server.memoryRequests.isEmpty())
+                }
                 assertTrue(runBlocking { repository.getPendingOutbox(sessionId).isEmpty() })
                 assertEquals(5, runBlocking { database.messageDao().countBySession(sessionId) })
                 assertEquals(rows.first().text, viewModel.snapshot.input)

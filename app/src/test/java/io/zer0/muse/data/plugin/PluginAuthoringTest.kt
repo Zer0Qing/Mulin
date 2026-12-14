@@ -127,6 +127,51 @@ class PluginAuthoringTest {
     }
 
     @Test
+    fun standaloneToolPkgCannotRunUntilLocallySignedAndEnabled() = runBlocking {
+        val env = env()
+        val zip = tmpFile("toolpkg", ".toolpkg")
+        zip.writeBytes(toolPkgTestZip(apiVersion = "1.1.0", version = "7.4.2"))
+        val review = env.manager.reviewFromFile(zip, allowToolPkg = true).getOrThrow()
+        assertTrue(review.allowed)
+        assertFalse(review.isInstallable)
+        assertEquals("1.1.0", review.preview.toolPkgApiVersion)
+
+        zip.writeBytes(toolPkgTestZip(apiVersion = "1.0.0", version = "7.4.2"))
+        assertTrue(env.manager.installDraftFromFile(zip, review.preview, allowToolPkg = true).isFailure)
+        assertTrue(env.manager.list().isEmpty())
+
+        zip.writeBytes(toolPkgTestZip(apiVersion = "1.1.0", version = "7.4.2"))
+        val draft = env.manager.installDraftFromFile(zip, review.preview, allowToolPkg = true).getOrThrow()
+        val entry = draft.tools.single().functionName
+        assertFalse(draft.enabled)
+        assertFalse(draft.installationConfirmed)
+        assertNull(env.manager.loadVerifiedFunction(draft.id, entry))
+        assertTrue(env.manager.setEnabled(draft.id, true).isFailure)
+
+        val signed = env.manager.signAndEnableDraft(draft.id).getOrThrow()
+        assertTrue(signed.enabled)
+        assertTrue(signed.installationConfirmed)
+        assertEquals("7.4.2", signed.version)
+        assertEquals(PluginSecurityGate.SignatureStatus.VALID_TRUSTED, signed.signatureStatus)
+        assertNull(env.manager.loadVerifiedFunction(draft.id, entry))
+        val (child, enabledByDefault) = env.manager.toolPkgSubpackages(draft.id).single()
+        assertEquals("words", child.id)
+        assertFalse(enabledByDefault)
+        env.manager.setToolPkgSubpackageEnabled(draft.id, child.id, true, signed.contentSha256).getOrThrow()
+        val verified = requireNotNull(env.manager.loadVerifiedFunction(draft.id, entry)) {
+            org.robolectric.shadows.ShadowLog.getLogsForTag("PluginManager")
+                .joinToString("\n") { it.msg + " " + it.throwable?.message.orEmpty() }
+        }
+        assertTrue(verified.entryCode.contains("toolpkg_arguments"))
+        assertTrue(verified.manifest.capabilities.isEmpty())
+
+        env.manager.setEnabled(draft.id, false).getOrThrow()
+        assertNull(env.manager.loadVerifiedFunction(draft.id, entry))
+        env.manager.setEnabled(draft.id, true).getOrThrow()
+        assertNotNull(env.manager.loadVerifiedFunction(draft.id, entry))
+    }
+
+    @Test
     fun tamperedDraftIsRejectedBeforeSigning() = runBlocking {
         val env = env()
         env.manager.createAuthoredDraft(request()).getOrThrow()

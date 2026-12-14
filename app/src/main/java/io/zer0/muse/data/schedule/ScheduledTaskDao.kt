@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.schedule.AutomationConfig.batteryChangeThreshold
 import io.zer0.muse.data.schedule.AutomationConfig.toCondition
 import kotlinx.coroutines.flow.Flow
@@ -32,7 +33,7 @@ interface ScheduledTaskDao {
     @Query(
         "SELECT * FROM scheduled_tasks WHERE enabled = 1 AND next_run_at BETWEEN :afterAt AND :cutoff " +
             "AND (next_run_at > :afterAt OR id > :afterId) " +
-            "AND (id NOT LIKE 'routine:%' AND action_type IN ('ai_prompt', 'call_tool')) = :external " +
+            "AND (id NOT LIKE 'routine:%' AND action_type IN ('ai_prompt', 'call_tool', 'ui107_group_task', 'ui107_note_task')) = :external " +
             "ORDER BY next_run_at, id LIMIT :limit",
     )
     suspend fun getDueTasks(cutoff: Long, external: Boolean, afterAt: Long, afterId: String, limit: Int): List<ScheduledTaskEntity>
@@ -51,6 +52,28 @@ interface ScheduledTaskDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(task: ScheduledTaskEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertCreation(receipt: ScheduledTaskCreationEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNewTask(task: ScheduledTaskEntity): Long
+
+    @Transaction
+    suspend fun createFromTool(task: ScheduledTaskEntity, receipt: ScheduledTaskCreationEntity): Boolean {
+        // Keep the receipt after task deletion so a replay cannot restore a deleted schedule.
+        if (insertCreation(receipt) == -1L) return false
+        return insertNewTask(task) != -1L
+    }
+
+    @Transaction
+    suspend fun createFromConfirmedSchedule(task: ScheduledTaskEntity): Boolean {
+        val generation = ProcessWriteGate.generation
+        if (ProcessWriteGate.restoring) return false
+        val created = createFromTool(task, ScheduledTaskCreationEntity(task.id, task.id))
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        return created
+    }
 
     @Query("UPDATE scheduled_task_executions SET battery_baseline = NULL WHERE task_id = :id AND battery_baseline IS NOT NULL")
     suspend fun clearBatteryBaselines(id: String)
@@ -81,24 +104,35 @@ interface ScheduledTaskDao {
         val markedAsClaimed = current.nextRunAt == SCHEDULED_TASK_IN_PROGRESS
         // 暂停任务不会由看门狗回收。超时后允许显式修订，执行结果仍由已有记录决定。
         if (markedAsClaimed && !current.isStalePausedClaim(task.updatedAt) &&
-            (current.enabled || !hasFinalizedExecution(task.id, current.lastRunAt))) return false
+            (current.enabled || !hasFinalizedExecution(task.id, current.lastRunAt))
+        ) {
+            return false
+        }
 
         val changesSchedule = task.interval != expected.interval || task.cronExpr != expected.cronExpr ||
             (task.interval == "once" && task.nextRunAt != expected.nextRunAt) ||
-            (!current.enabled && task.enabled && (current.nextRunAt <= 0 || markedAsClaimed) && task.nextRunAt > 0)
+            (!current.enabled && task.enabled && task.nextRunAt != current.nextRunAt && task.nextRunAt > 0)
         val nextRunAt = if (changesSchedule) task.nextRunAt else current.nextRunAt
         if (task.enabled && task.interval == "once" && (nextRunAt <= 0 || nextRunAt == SCHEDULED_TASK_IN_PROGRESS)) return false
         val previous = current.conditionJson.toCondition().batteryChangeThreshold()
         val next = task.conditionJson.toCondition().batteryChangeThreshold()
         if (previous != next) clearBatteryBaselines(task.id)
-        upsert(task.copy(
-            nextRunAt = nextRunAt.takeUnless { it == SCHEDULED_TASK_IN_PROGRESS } ?: 0L,
-            lastRunAt = current.lastRunAt,
-            dedicatedSessionId = current.dedicatedSessionId,
-            retryCount = if (previous != next) 0 else current.retryCount,
-        ))
+        upsert(
+            task.copy(
+                nextRunAt = nextRunAt.takeUnless { it == SCHEDULED_TASK_IN_PROGRESS } ?: 0L,
+                lastRunAt = current.lastRunAt,
+                dedicatedSessionId = current.dedicatedSessionId,
+                retryCount = if (previous != next) 0 else current.retryCount,
+            ),
+        )
         return true
     }
+
+    @Query(
+        "UPDATE scheduled_tasks SET next_run_at = :next WHERE id = :id AND enabled = 1 AND retry_count = 0 " +
+            "AND next_run_at = :expected AND updated_at = :updatedAt AND cron_expr = :expression AND interval = :period",
+    )
+    suspend fun rescheduleWallClock(id: String, expected: Long, updatedAt: Long, expression: String, period: String, next: Long): Int
 
     @Query("DELETE FROM scheduled_tasks WHERE id = :id")
     suspend fun delete(id: String)
@@ -111,7 +145,10 @@ interface ScheduledTaskDao {
         val current = getById(id) ?: return false
         if (hasUnsettledDispatch(id, current.lastRunAt)) return false
         if (current.nextRunAt == SCHEDULED_TASK_IN_PROGRESS && !current.isStalePausedClaim(now) &&
-            (current.enabled || !hasFinalizedExecution(id, current.lastRunAt))) return false
+            (current.enabled || !hasFinalizedExecution(id, current.lastRunAt))
+        ) {
+            return false
+        }
         deleteExecutionHistory(id)
         delete(id)
         return true
@@ -220,7 +257,19 @@ interface ScheduledTaskDao {
     suspend fun getAll(): List<ScheduledTaskEntity>
 
     @Query("DELETE FROM scheduled_tasks")
-    suspend fun deleteAll()
+    suspend fun deleteAllTasks()
+
+    @Query("SELECT * FROM scheduled_task_creations ORDER BY task_id")
+    suspend fun getAllCreations(): List<ScheduledTaskCreationEntity>
+
+    @Query("DELETE FROM scheduled_task_creations")
+    suspend fun deleteAllCreations()
+
+    @Transaction
+    suspend fun deleteAll() {
+        deleteAllTasks()
+        deleteAllCreations()
+    }
 
     /**
      * v1.137: 把一组任务的下次执行时间设置为现在,触发链式任务在下一轮轮询中执行。

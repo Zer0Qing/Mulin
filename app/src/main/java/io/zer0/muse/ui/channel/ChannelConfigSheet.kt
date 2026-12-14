@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.channel
 
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,15 +25,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.muse.R
 import io.zer0.muse.BuildConfig
+import io.zer0.muse.R
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelContactMetaStore
 import io.zer0.muse.channel.ChannelConversationStore
@@ -54,12 +58,13 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.form.MuseDropdown
+import io.zer0.muse.ui.common.form.MusePageTabs
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseBorderWidth
@@ -72,6 +77,48 @@ import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.statusColors
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+
+private data class ChannelAccountCheckDisplay(
+    val outcome: Ux89ChannelAccountCheck,
+    val botHandle: String?,
+)
+
+@Composable
+private fun ChannelAccountCheckFeedback(validating: Boolean, result: ChannelAccountCheckDisplay?) {
+    val outcome = result?.outcome
+    val (icon, color) = when (outcome) {
+        Ux89ChannelAccountCheck.VERIFIED -> MuseIcons.circleCheck to MaterialTheme.statusColors.success
+        Ux89ChannelAccountCheck.ACCESS_REJECTED -> MuseIcons.alertCircle to MaterialTheme.statusColors.error
+        Ux89ChannelAccountCheck.UNCONFIRMED -> MuseIcons.circle to MaterialTheme.colorScheme.onSurfaceVariant
+        null -> MuseIcons.clock to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val scale = rememberChannelStatusScale(result != null)
+    if (!validating && result == null) return
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(MuseIconSizes.iconSmall).graphicsLayer {
+                scaleX = scale.value
+                scaleY = scaleX
+            },
+        )
+        Column {
+            Text(
+                text = stringResource(outcome?.messageRes ?: R.string.agent_reconnect_checking),
+                style = MaterialTheme.typography.bodySmall,
+                color = color,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+            result?.botHandle?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
 
 /**
  * 已有渠道的三页签配置面板：
@@ -87,6 +134,7 @@ internal fun ChannelConfigSheet(
     onDismiss: () -> Unit,
     onSave: (ChannelConfig) -> Unit,
     onReconnectNow: (ChannelPlatform) -> Unit,
+    saving: Boolean = false,
 ) {
     val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -97,6 +145,7 @@ internal fun ChannelConfigSheet(
     val inbox by ChannelInbox.messages.collectAsStateWithLifecycle()
     val metas by ChannelContactMetaStore.metas.collectAsStateWithLifecycle()
     val statuses by ChannelRuntimeRegistry.statuses.collectAsStateWithLifecycle()
+    val liveChannels by manager.channels.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable(initial.id, initialTab) {
         mutableIntStateOf(initialTab.coerceIn(0, 2))
@@ -133,8 +182,7 @@ internal fun ChannelConfigSheet(
     var showAdvanced by remember { mutableStateOf(false) }
     var showWeClawScanDialog by remember { mutableStateOf(false) }
     var confirmWeClawUnbind by remember { mutableStateOf(false) }
-    var validating by remember { mutableStateOf(false) }
-    var validationOutcome by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var replacement by remember(initial) { mutableStateOf<ChannelConfig?>(null) }
     var confirmOwnerChange by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
 
@@ -146,6 +194,9 @@ internal fun ChannelConfigSheet(
     val effectiveWebhookToken = webhookTokenInput.trim().ifBlank { initial.webhookVerificationToken }
     val effectiveEncryptKey = webhookEncryptKey.trim().ifBlank { initial.feishuWebhookEncryptKey }
 
+    val startHour = io.zer0.muse.schedule.ScheduleInput.hour(quietHoursStart)
+    val endHour = io.zer0.muse.schedule.ScheduleInput.hour(quietHoursEnd)
+    val invalidHours = quietHoursEnabled && (startHour == null || endHour == null)
     fun buildDraft(): ChannelConfig = initial.copy(
         name = name.trim(),
         appId = appId.trim(),
@@ -170,23 +221,64 @@ internal fun ChannelConfigSheet(
         groupTriggerMode = groupTriggerMode,
         triggerKeywords = ChannelPolicy.normalizeTargets(keywordsRaw),
         quietHoursEnabled = quietHoursEnabled,
-        quietHoursStart = quietHoursStart.toIntOrNull()?.coerceIn(0, 23) ?: initial.quietHoursStart,
-        quietHoursEnd = quietHoursEnd.toIntOrNull()?.coerceIn(0, 23) ?: initial.quietHoursEnd,
+        quietHoursStart = startHour ?: initial.quietHoursStart,
+        quietHoursEnd = endHour ?: initial.quietHoursEnd,
         quietHoursAllowMention = quietHoursAllowMention,
         policyMode = policyMode,
         policyTargets = ChannelPolicy.normalizeTargets(policyTargetsRaw),
     )
 
-    val baseline = remember(initial) { initial }
-    val hasChanges = buildDraft() != baseline
-    val canSave = initial.platform.buildCredentials(
+    val draft = buildDraft()
+    val credentialsChanged = initial.platform != ChannelPlatform.WECLAW &&
+        (draft.credentials != initial.credentials || draft.qqEnvironment != initial.qqEnvironment)
+    var validating by remember(draft) { mutableStateOf(false) }
+    var validationOutcome by remember(draft) { mutableStateOf<ChannelAccountCheckDisplay?>(null) }
+    val validHours = !quietHoursEnabled || validChannelHours(quietHoursStart, quietHoursEnd)
+    val validKeywords = draft.validChannelKeywords()
+    val hasChanges = draft != initial || !validHours
+    val canSave = validHours && validKeywords && initial.platform.buildCredentials(
         appId = appId,
         secret = effectiveSecret,
         robotCode = robotCode,
         apiBaseUrl = apiBaseUrl,
         region = region,
-    ).isComplete() && (!webhookEnabled || (effectiveWebhookToken.isNotBlank() &&
-        (!encryptedWebhook || effectiveEncryptKey.isNotBlank())))
+    ).isComplete() && (
+        !webhookEnabled || (
+            effectiveWebhookToken.isNotBlank() &&
+                (!encryptedWebhook || effectiveEncryptKey.isNotBlank())
+            )
+        )
+    val current = liveChannels.firstOrNull {
+        it.id == initial.id && it.replyRouteId == initial.replyRouteId
+    }
+    val currentRuntime = current?.ux89CurrentRuntime(statuses[initial.id])
+    val latestInboundAt = remember(inbox, current) { current?.ux89LatestInboundAt(inbox) }
+    val draftOwner = assistants.firstOrNull { it.id == draft.assistantId }?.name
+        ?: stringResource(R.string.channel_owner_pending)
+    val replyPlan: @Composable (ChannelConfig) -> Unit = { config ->
+        Ux89ChannelReplyPlan(
+            assistantName = draftOwner,
+            scope = config.ux89ReplyScope(),
+            scopeNoteRes = if (config.policyMode != ChannelPolicy.MODE_OPEN || config.quietHoursEnabled) {
+                R.string.ux89_channel_reply_restrictions
+            } else {
+                null
+            },
+        )
+    }
+
+    fun acceptScan(updated: ChannelConfig) {
+        weclawTokenOverride = updated.appSecret
+        appId = updated.appId
+        apiBaseUrl = updated.apiBaseUrl
+        targetId = updated.targetId
+        policyMode = updated.policyMode
+        policyTargetsRaw = updated.policyTargets.joinToString("\n")
+        proactiveEnabled = updated.proactiveEnabled
+        if (validHours && validKeywords) {
+            if (updated.assistantId == initial.assistantId) onSave(updated) else confirmOwnerChange = true
+        }
+    }
 
     val requestDismiss: () -> Unit = {
         if (hasChanges) showDiscardDialog = true else onDismiss()
@@ -210,9 +302,10 @@ internal fun ChannelConfigSheet(
     )
 
     MuseBottomSheet(
-        onDismissRequest = requestDismiss,
+        onDismissRequest = { if (!saving) requestDismiss() },
         maxHeightFraction = 0.92f,
-        canDismiss = { !hasChanges },
+        securePolicy = SecureFlagPolicy.SecureOn,
+        canDismiss = { !hasChanges && !saving },
         headerContent = {
             Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
                 Row(
@@ -228,13 +321,17 @@ internal fun ChannelConfigSheet(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        LiveStatusPill(enabled = initial.enabled, status = statuses[initial.id])
+                        Ux89ChannelListenerStatus(
+                            enabled = current?.enabled ?: initial.enabled,
+                            disconnected = current?.accountDisconnected ?: initial.accountDisconnected,
+                            status = currentRuntime,
+                        )
                     }
                     MuseTactileButton(
                         icon = MuseIcons.x,
                         contentDescription = stringResource(R.string.common_close),
                         onClick = requestDismiss,
-                        compact = true,
+                        enabled = !saving,
                     )
                 }
                 MusePageTabs(
@@ -249,6 +346,31 @@ internal fun ChannelConfigSheet(
                 )
             }
         },
+        footerContent = {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            ) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.common_cancel),
+                    onClick = requestDismiss,
+                    enabled = !saving,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                )
+                MuseCapsuleButton(
+                    text = stringResource(R.string.common_save),
+                    onClick = {
+                        if (assistantId == initial.assistantId) onSave(buildDraft()) else confirmOwnerChange = true
+                    },
+                    enabled = canSave,
+                    loading = saving,
+                    variant = IosCapsuleButtonVariant.Primary,
+                    fillWidth = false,
+                )
+            }
+        },
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -256,13 +378,7 @@ internal fun ChannelConfigSheet(
         ) {
             when (selectedTab) {
                 0 -> {
-                    MuseTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text(stringResource(R.string.common_name)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Ui106ChannelsHeading(stringResource(R.string.ui106_channels_receiving_assistant))
                     val assistantOptions = buildList {
                         if (assistants.none { it.id == initial.assistantId && it.enabled }) {
                             add(initial.assistantId to stringResource(R.string.channel_owner_pending))
@@ -274,6 +390,13 @@ internal fun ChannelConfigSheet(
                         onValueChange = { assistantId = it },
                         label = stringResource(R.string.channel_owner_bot),
                         options = assistantOptions,
+                    )
+                    MuseTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(stringResource(R.string.common_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -287,15 +410,19 @@ internal fun ChannelConfigSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = stringResource(R.string.channel_auto_reply_desc),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            if (autoReply) {
+                                Text(
+                                    text = stringResource(R.string.ux89_channel_reply_usage),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
-                        MuseSwitch(checked = autoReply, onCheckedChange = { autoReply = it })
+                        MuseSwitch(
+                            contentDescription = stringResource(R.string.channel_auto_reply),
+                            checked = autoReply,
+                            onCheckedChange = { autoReply = it },
+                        )
                     }
                     val triggerOptions = listOf(
                         ChannelConfig.GROUP_TRIGGER_MENTION to stringResource(R.string.channel_group_trigger_mention),
@@ -313,9 +440,11 @@ internal fun ChannelConfigSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (!validKeywords) Text(stringResource(R.string.channel_keywords_required), color = MaterialTheme.colorScheme.error)
                     if (groupTriggerMode == ChannelConfig.GROUP_TRIGGER_KEYWORD) {
                         MuseTextField(
                             value = keywordsRaw,
+                            isError = !validKeywords,
                             onValueChange = { keywordsRaw = it },
                             label = { Text(stringResource(R.string.channel_group_keywords_label)) },
                             placeholder = { Text(stringResource(R.string.channel_group_keywords_hint)) },
@@ -343,7 +472,15 @@ internal fun ChannelConfigSheet(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        MuseSwitch(checked = quietHoursEnabled, onCheckedChange = { quietHoursEnabled = it })
+                        MuseSwitch(
+                            contentDescription = stringResource(
+                                R.string.channel_quiet_hours_enable,
+                            ),
+                            checked = quietHoursEnabled,
+                            onCheckedChange = {
+                                quietHoursEnabled = it
+                            },
+                        )
                     }
                     if (quietHoursEnabled) {
                         Row(
@@ -352,7 +489,8 @@ internal fun ChannelConfigSheet(
                         ) {
                             MuseTextField(
                                 value = quietHoursStart,
-                                onValueChange = { raw -> quietHoursStart = raw.filter(Char::isDigit).take(2) },
+                                isError = !validChannelHour(quietHoursStart),
+                                onValueChange = { raw -> quietHoursStart = raw },
                                 label = { Text(stringResource(R.string.channel_quiet_hours_start)) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -360,11 +498,21 @@ internal fun ChannelConfigSheet(
                             )
                             MuseTextField(
                                 value = quietHoursEnd,
-                                onValueChange = { raw -> quietHoursEnd = raw.filter(Char::isDigit).take(2) },
+                                isError = !validChannelHour(quietHoursEnd),
+                                onValueChange = { raw -> quietHoursEnd = raw },
                                 label = { Text(stringResource(R.string.channel_quiet_hours_end)) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (invalidHours || startHour == endHour) {
+                            Text(
+                                text = stringResource(
+                                    if (invalidHours) R.string.channel_hours_invalid else R.string.schedule_quiet_all_day,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (invalidHours) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Row(
@@ -380,6 +528,7 @@ internal fun ChannelConfigSheet(
                                 modifier = Modifier.weight(1f),
                             )
                             MuseSwitch(
+                                contentDescription = stringResource(R.string.channel_quiet_hours_allow_mention),
                                 checked = quietHoursAllowMention,
                                 onCheckedChange = { quietHoursAllowMention = it },
                             )
@@ -492,6 +641,7 @@ internal fun ChannelConfigSheet(
                     }
                 }
                 else -> {
+                    Ux89ChannelInboundStatus(latestInboundAt)
                     when (initial.platform) {
                         ChannelPlatform.WECLAW -> {
                             val bound = effectiveSecret.isNotBlank()
@@ -502,7 +652,7 @@ internal fun ChannelConfigSheet(
                             ) {
                                 Text(
                                     text = stringResource(
-                                        if (bound) R.string.channel_weclaw_logged_in else R.string.channel_weclaw_need_scan,
+                                        if (bound) R.string.channel_local_credentials else R.string.channel_weclaw_need_scan,
                                     ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = if (bound) MaterialTheme.statusColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -603,7 +753,15 @@ internal fun ChannelConfigSheet(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                MuseSwitch(checked = proactiveEnabled, onCheckedChange = { proactiveEnabled = it })
+                                MuseSwitch(
+                                    contentDescription = stringResource(
+                                        R.string.channel_allow_proactive,
+                                    ),
+                                    checked = proactiveEnabled,
+                                    onCheckedChange = {
+                                        proactiveEnabled = it
+                                    },
+                                )
                             }
                         }
                         MuseTextField(
@@ -613,24 +771,30 @@ internal fun ChannelConfigSheet(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                         ) {
                             MuseCapsuleButton(
-                                text = stringResource(R.string.channel_test_connection),
+                                text = stringResource(R.string.ux89_channel_check_account),
+                                enabled = draft.credentials.isComplete() && !validating,
                                 onClick = {
+                                    if (validating) return@MuseCapsuleButton
+                                    validating = true
+                                    validationOutcome = null
                                     scope.launch {
-                                        validating = true
-                                        validationOutcome = null
-                                        val res = manager.validateStructured(buildDraft())
-                                        validationOutcome = if (res.ok) {
-                                            true to res.summary.ifBlank { res.botName }
-                                        } else {
-                                            false to res.errorDetail
+                                        try {
+                                            val result = manager.validateStructured(draft)
+                                            validationOutcome = ChannelAccountCheckDisplay(
+                                                outcome = result.ux89AccountCheck(),
+                                                botHandle = result.botName.takeIf {
+                                                    result.ok && initial.platform == ChannelPlatform.TELEGRAM && it.startsWith("@")
+                                                },
+                                            )
+                                        } finally {
+                                            validating = false
                                         }
-                                        validating = false
                                     }
                                 },
                                 loading = validating,
@@ -640,22 +804,30 @@ internal fun ChannelConfigSheet(
                             )
                             MuseCapsuleButton(
                                 text = stringResource(R.string.channel_card_reconnect),
+                                enabled = !hasChanges && initial.enabled && !initial.accountDisconnected &&
+                                    assistants.any { it.enabled && it.id == initial.assistantId },
                                 onClick = {
+                                    if (initial !in manager.channels.value) {
+                                        MuseToast.show(localizedResources.getString(R.string.channel_reply_route_changed))
+                                        return@MuseCapsuleButton
+                                    }
                                     onReconnectNow(initial.platform)
-                                    MuseToast.show(localizedResources.getString(R.string.channel_card_reconnecting_toast, name.ifBlank { initial.id }))
+                                    MuseToast.show(
+                                        localizedResources.getString(R.string.channel_card_reconnecting_toast, name.ifBlank { initial.id }),
+                                    )
                                 },
                                 variant = IosCapsuleButtonVariant.Text,
                                 fillWidth = false,
                                 size = MuseButtonSize.Compact,
                             )
                         }
-                        validationOutcome?.let { (ok, message) ->
+                        if (hasChanges || !initial.enabled) {
                             Text(
-                                text = message,
+                                stringResource(if (hasChanges) R.string.channel_save_first else R.string.channel_enable_first),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (ok) MaterialTheme.statusColors.success else MaterialTheme.statusColors.error,
                             )
                         }
+                        ChannelAccountCheckFeedback(validating, validationOutcome)
 
                         // 折叠高级选项（Webhook / 飞书区域 / 钉钉高级参数 / QQ 目标类型）
                         if (initial.platform in setOf(ChannelPlatform.FEISHU, ChannelPlatform.QQ, ChannelPlatform.DINGTALK)) {
@@ -720,26 +892,10 @@ internal fun ChannelConfigSheet(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap, Alignment.End),
-            ) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.common_cancel),
-                    onClick = requestDismiss,
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-                MuseCapsuleButton(
-                    text = stringResource(R.string.common_save),
-                    onClick = {
-                        if (assistantId == initial.assistantId) onSave(buildDraft()) else confirmOwnerChange = true
-                    },
-                    enabled = canSave,
-                    variant = IosCapsuleButtonVariant.Primary,
-                    fillWidth = false,
-                )
+            if (credentialsChanged && canSave && draft.assistantId == initial.assistantId) {
+                replyPlan(draft)
             }
+
         }
     }
 
@@ -747,8 +903,14 @@ internal fun ChannelConfigSheet(
         MuseDialog(
             onDismissRequest = { confirmOwnerChange = false },
             title = stringResource(R.string.channel_owner_transfer),
-            content = { Text(stringResource(R.string.channel_owner_transfer_description)) },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    replyPlan(draft)
+                    Text(stringResource(R.string.ux89_channel_transfer_history))
+                }
+            },
             confirmText = stringResource(R.string.channel_owner_transfer),
+            confirmEnabled = canSave,
             onConfirm = {
                 confirmOwnerChange = false
                 onSave(buildDraft())
@@ -778,15 +940,40 @@ internal fun ChannelConfigSheet(
         MuseDialog(
             onDismissRequest = { confirmWeClawUnbind = false },
             title = stringResource(R.string.channel_weclaw_unbind),
-            content = { Text(stringResource(R.string.channel_weclaw_unbind_confirm)) },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    Text(stringResource(R.string.channel_unbind_consequences))
+                    Text(stringResource(R.string.ux89_channel_history_retained))
+                }
+            },
             confirmText = stringResource(R.string.channel_weclaw_unbind),
             onConfirm = {
                 confirmWeClawUnbind = false
-                onSave(buildDraft().copy(appSecret = "", appId = "", apiBaseUrl = ""))
+                onSave(initial.withoutWeClawAccount())
             },
             dismissText = stringResource(R.string.common_cancel),
             onDismiss = { confirmWeClawUnbind = false },
             destructive = true,
+        )
+    }
+
+    replacement?.let { updated ->
+        MuseDialog(
+            onDismissRequest = { replacement = null },
+            title = stringResource(R.string.channel_weclaw_bind_title),
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    replyPlan(updated)
+                    Text(stringResource(if (updated.targetId.isBlank()) R.string.channel_scan_no_target else R.string.channel_scan_replace))
+                }
+            },
+            confirmText = stringResource(R.string.common_save),
+            onConfirm = {
+                replacement = null
+                acceptScan(updated)
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { replacement = null },
         )
     }
 
@@ -795,16 +982,24 @@ internal fun ChannelConfigSheet(
             onDismissRequest = { showWeClawScanDialog = false },
             title = stringResource(R.string.channel_weclaw_bind_title),
             content = {
-                WeClawQrBindContent(
-                    onBound = { st ->
-                        weclawTokenOverride = st.botToken
-                        appId = st.botId
-                        apiBaseUrl = st.baseUrl
-                        if (st.botId != initial.appId && st.userId.isNotBlank()) targetId = st.userId
-                        showWeClawScanDialog = false
-                        if (assistantId == initial.assistantId) onSave(buildDraft()) else confirmOwnerChange = true
-                    },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+                    Ux89ChannelReplyPlan(
+                        assistantName = draftOwner,
+                        scope = if (draft.autoReply) Ux89ChannelReplyScope.PRIVATE else Ux89ChannelReplyScope.OFF,
+                        scopeNoteRes = if (draft.autoReply) R.string.ux89_channel_qr_rebind_scope else null,
+                    )
+                    WeClawQrBindContent(
+                        onBound = { st ->
+                            showWeClawScanDialog = false
+                            val updated = initial.withWeClawScan(draft, st.botId, st.botToken, st.baseUrl, st.userId)
+                            if (initial.isNewWeClawIdentity(st.botId, st.userId)) {
+                                replacement = updated
+                            } else {
+                                acceptScan(updated)
+                            }
+                        },
+                    )
+                }
             },
             onConfirm = null,
             dismissText = stringResource(R.string.common_cancel),
@@ -930,7 +1125,11 @@ internal fun ChannelPlatformAdvancedFields(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    MuseSwitch(checked = qqSandbox, onCheckedChange = onQqSandboxChange)
+                    MuseSwitch(
+                        contentDescription = stringResource(R.string.channel_qq_sandbox),
+                        checked = qqSandbox,
+                        onCheckedChange = onQqSandboxChange,
+                    )
                 }
             }
             MuseDropdown(
@@ -964,7 +1163,11 @@ internal fun ChannelPlatformAdvancedFields(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                MuseSwitch(checked = webhookEnabled, onCheckedChange = onWebhookEnabledChange)
+                MuseSwitch(
+                    contentDescription = stringResource(R.string.channel_webhook_receive),
+                    checked = webhookEnabled,
+                    onCheckedChange = onWebhookEnabledChange,
+                )
             }
             if (webhookEnabled) {
                 ChannelSecretField(
@@ -988,7 +1191,11 @@ internal fun ChannelPlatformAdvancedFields(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        MuseSwitch(checked = encryptedWebhook, onCheckedChange = onEncryptedWebhookChange)
+                        MuseSwitch(
+                            contentDescription = stringResource(R.string.channel_webhook_encryption),
+                            checked = encryptedWebhook,
+                            onCheckedChange = onEncryptedWebhookChange,
+                        )
                     }
                     if (encryptedWebhook) {
                         var showEncryptKey by remember { mutableStateOf(false) }
@@ -1016,4 +1223,40 @@ internal fun ChannelPlatformAdvancedFields(
             }
         }
     }
+}
+
+internal fun ChannelConfig.validChannelKeywords(): Boolean =
+    groupTriggerMode != ChannelConfig.GROUP_TRIGGER_KEYWORD || triggerKeywords.any { it.isNotBlank() }
+
+internal fun validChannelHours(start: String, end: String): Boolean = validChannelHour(start) && validChannelHour(end)
+
+private fun validChannelHour(value: String): Boolean = io.zer0.muse.schedule.ScheduleInput.hour(value) != null
+
+internal fun ChannelConfig.withoutWeClawAccount(): ChannelConfig = copy(
+    appSecret = "",
+    appId = "",
+    webhookEnabled = false,
+    webhookVerificationToken = "",
+    feishuWebhookEncryptKey = "",
+    apiBaseUrl = "",
+    targetId = "",
+    policyMode = ChannelPolicy.MODE_ALLOWLIST,
+    policyTargets = emptyList(),
+    proactiveEnabled = false,
+    botDisplayName = "",
+)
+
+internal fun ChannelConfig.isNewWeClawIdentity(bot: String, user: String): Boolean =
+    appId.isBlank() || appId != bot || (user.isNotBlank() && targetId.isNotBlank() && targetId != user)
+
+internal fun ChannelConfig.withWeClawScan(draft: ChannelConfig, bot: String, token: String, baseUrl: String, user: String): ChannelConfig {
+    val updated = draft.copy(appId = bot, appSecret = token, apiBaseUrl = baseUrl)
+    if (!isNewWeClawIdentity(bot, user)) return updated
+    val peer = user.trim()
+    return updated.copy(
+        targetId = peer,
+        policyMode = ChannelPolicy.MODE_ALLOWLIST,
+        policyTargets = listOf(peer).filter(String::isNotBlank),
+        proactiveEnabled = false,
+    )
 }

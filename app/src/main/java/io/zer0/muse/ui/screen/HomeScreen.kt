@@ -1,10 +1,5 @@
 package io.zer0.muse.ui.screen
 
-import io.zer0.muse.ui.chat.ChatMoreMenuButton
-import io.zer0.muse.ui.chat.ChatMoreRow
-import io.zer0.muse.ui.chat.ChatQuickAction
-import io.zer0.muse.ui.theme.recordGlassBackdrop
-import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -13,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,15 +18,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,14 +46,14 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.semantics.hideFromAccessibility
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.vectorResource
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -63,16 +61,21 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.HomeLayoutMode
+import io.zer0.muse.data.PageDisplaySettings
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.agentbot.AgentModelRouter
 import io.zer0.muse.ui.agentbot.AgentBotViewModel
-import io.zer0.muse.ui.agentbot.AgentWorkbenchTab
 import io.zer0.muse.ui.agentbot.AgentProfileDestination
-import io.zer0.muse.ui.assistant.ModelSwitchSheet
+import io.zer0.muse.ui.agentbot.AgentForegroundModelPicker
+import io.zer0.muse.ui.agentbot.AgentWorkbenchTab
+import io.zer0.muse.ui.agentbot.LocalAgentHomeNavigation
 import io.zer0.muse.ui.chat.ChatListScreen
+import io.zer0.muse.ui.chat.ChatMoreMenuButton
+import io.zer0.muse.ui.chat.ChatMoreRow
+import io.zer0.muse.ui.chat.ChatQuickAction
 import io.zer0.muse.ui.chat.ChatScreen
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.CommandPalette
+import io.zer0.muse.ui.chat.ConversationModelPicker
 import io.zer0.muse.ui.chat.WorkspaceQuickPickDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -83,22 +86,26 @@ import io.zer0.muse.ui.common.media.DesktopShortcuts
 import io.zer0.muse.ui.common.media.WindowWidthClass
 import io.zer0.muse.ui.common.media.rememberDesktopShortcutsEnabled
 import io.zer0.muse.ui.common.media.rememberWindowWidthClass
+import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.groupchat.GroupChatListScreen
 import io.zer0.muse.ui.theme.LocalLayerBackdrop
 import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.recordGlassBackdrop
+import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import io.zer0.muse.ui.theme.titleSmallStrong
 import io.zer0.muse.update.UpdateChecker
 import io.zer0.muse.update.UpdateNotifier
 import io.zer0.muse.util.ShareIntentHelper
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 // M-CS7: tabs 列表提为文件级 val,避免每次 recomposition 重新创建(原在 Composable 内 listOf)
@@ -169,13 +176,16 @@ fun HomeScreen(
     // koinViewModel() 对 single 注册也会返回同一实例,但语义上 koinInject 更准确。
     viewModel: ChatViewModel = koinInject(),
     onOpenDrawerDestination: ((DrawerDestination) -> Unit)? = null,
+    openRecentSessions: Boolean = false,
 ) {
     val settings: SettingsRepository = koinInject()
     val launchPreferences by settings.appearance.homeLaunchPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
     // Starting in a provisional layout would briefly mount its content and could change Agent mode.
     val preferences = launchPreferences ?: return
+    io.zer0.muse.ui.common.HomeBriefingCatchUp(settings)
     if (preferences.layout == HomeLayoutMode.DRAWER) {
         DrawerHomeScreen(
+            openRecentSessions = openRecentSessions,
             onOpenDrawerDestination = onOpenDrawerDestination,
             onOpenSettings = onOpenSettings,
             onOpenAssistants = onOpenAssistants,
@@ -240,7 +250,8 @@ fun HomeScreen(
             onOpenAgentProfileDestination = onOpenAgentProfileDestination,
             viewModel = viewModel,
             settings = settings,
-            defaultPage = preferences.defaultPage,
+            defaultPage = if (openRecentSessions) 0 else preferences.defaultPage,
+            museClassic = preferences.layout == HomeLayoutMode.MUSE_CLASSIC,
         )
     }
 }
@@ -280,11 +291,14 @@ private fun ClassicHomeScreen(
     viewModel: ChatViewModel,
     settings: SettingsRepository,
     defaultPage: Int,
+    museClassic: Boolean,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val briefings by settings.dailyBriefingsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val briefings by settings.dailyBriefingsForHomeFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val latestBriefingDate = briefings.firstOrNull()?.date
-    val briefingUnread = briefings.any { !it.read }
+    val showBriefingMarkers by settings.appearance.pageDisplay.briefingUnreadMarkers
+        .collectAsStateWithLifecycle(initialValue = PageDisplaySettings.DEFAULT_VISIBLE)
+    val briefingUnread = showBriefingMarkers && briefings.any { !it.read }
     // P2-13: 桌面端快捷键总开关(Expanded 窗口 + 物理键盘)
     val desktopShortcutsEnabled = rememberDesktopShortcutsEnabled()
     // v1.133: 订阅缓存的 ReleaseInfo,有值则渲染 Banner
@@ -304,22 +318,22 @@ private fun ClassicHomeScreen(
     var showModelSheet by remember { mutableStateOf(false) }
     // v1.133: 用户主动关闭 Banner 后,本次会话不再展示(下次冷启动恢复)
     var bannerDismissed by remember { mutableStateOf(false) }
-    // v1.136 T8: 首页右下快捷工具栏展开/收起状态(长按 Plus 切换)
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     var taskSelection by remember { mutableStateOf<Job?>(null) }
     fun selectTask(id: String, onOpened: () -> Unit = {}) {
         taskSelection?.cancel()
         taskSelection = scope.launch {
-            if (viewModel.openTaskConversation(id)) onOpened() else {
+            if (viewModel.openTaskConversation(id)) {
+                onOpened()
+            } else {
                 io.zer0.muse.ui.common.feedback.MuseToast.show(localizedResources.getString(R.string.chat_open_session_failed))
             }
         }
     }
-    // v1.137 B3: 区分用户拖拽和点击动画 — 点击时设 clickAnimating=true,
-    // isScrollInProgress 结束后清除,使 MuseCapsuleTab 在拖拽时用连续跟踪、点击时用 tween。
-    var clickAnimating by remember { mutableStateOf(false) }
     val reducedMotion = MuseMotion.isReducedMotion()
+    val homePageTween = MuseMotion.tween<Float>(MuseAnimation.NORMAL_MS)
+    var homePageSelection by remember { mutableStateOf<Job?>(null) }
     // C1: 全局命令面板可见性(搜索按钮 / Ctrl+K 唤起)
     var showCommandPalette by rememberSaveable { mutableStateOf(false) }
     val historyAssistantId = state.currentAssistant?.id ?: "default"
@@ -334,12 +348,13 @@ private fun ClassicHomeScreen(
     val pendingAgentTask by viewModel.pendingAgentTask.collectAsStateWithLifecycle()
     LaunchedEffect(pendingHomeTab) {
         val target = pendingHomeTab ?: return@LaunchedEffect
-        if (target != 1) agentProfileOpen = false
+        showTools = false
+        showModelSheet = false
+        showCommandPalette = false
+        agentProfileOpen = false
+        homePageSelection?.cancel()
         pagerState.scrollToPage(target.coerceIn(HomeTabs.indices))
         viewModel.consumePendingHomeTab()
-    }
-    LaunchedEffect(pagerState.isScrollInProgress) {
-        if (!pagerState.isScrollInProgress) clickAnimating = false
     }
 
     // v1.28: 进入/离开 Agent Tab 时切换 Agent 模式(独立会话,不依赖任务)
@@ -383,28 +398,31 @@ private fun ClassicHomeScreen(
     }
     val homeLayerBackdrop = homeChromeBackdrop.takeUnless { agentOwnsHomeBackdrop }
     var requestedWorkbenchTab by rememberSaveable { mutableStateOf<AgentWorkbenchTab?>(null) }
-    val botModelRoutesState by (
-        botViewModel?.modelRoutes ?: kotlinx.coroutines.flow.flowOf(
-            AgentModelRouter.Snapshot(),
-        )
-        ).collectAsStateWithLifecycle(initialValue = AgentModelRouter.Snapshot())
-    val foregroundModel = botModelRoutesState.foreground
-    val effectiveAgentProviderId = foregroundModel.providerId.ifBlank {
-        state.currentAssistant?.providerId?.takeIf { it.isNotBlank() } ?: state.activeProviderId
-    }
-    val effectiveAgentModelId = foregroundModel.modelId.ifBlank {
-        state.currentAssistant?.modelId?.takeIf { it.isNotBlank() } ?: state.selectedModelId
-    }
     val openSearch = { onOpenSearch("") }
     val commands = ChatMoreRow.Action("commands", MuseIcons.terminal, stringResource(R.string.command_palette_commands)) {
         showCommandPalette = true
     }
-    val provider = ChatMoreRow.Action("provider", MuseIcons.sliders, stringResource(R.string.agent_screen_provider_settings), onClick = onOpenProviderSettings)
+    val provider = ChatMoreRow.Action(
+        "provider",
+        MuseIcons.sliders,
+        stringResource(R.string.agent_screen_provider_settings),
+        onClick = onOpenProviderSettings,
+    )
     val resources = ChatMoreRow.Action("resources", MuseIcons.stack, stringResource(R.string.home_drawer_hub_title)) {
         showTools = true
     }
-    val knowledge = ChatMoreRow.Action("knowledge", MuseIcons.bookOpen, stringResource(R.string.home_drawer_hub_knowledge), onClick = onOpenKnowledgeBase)
-    val recentlyDeleted = ChatMoreRow.Action("recently_deleted", MuseIcons.trash, stringResource(R.string.recently_deleted_title), onClick = onOpenRecentlyDeleted)
+    val knowledge = ChatMoreRow.Action(
+        "knowledge",
+        MuseIcons.bookOpen,
+        stringResource(R.string.home_drawer_hub_knowledge),
+        onClick = onOpenKnowledgeBase,
+    )
+    val recentlyDeleted = ChatMoreRow.Action(
+        "recently_deleted",
+        MuseIcons.trash,
+        stringResource(R.string.recently_deleted_title),
+        onClick = onOpenRecentlyDeleted,
+    )
     val conversationRows = listOf(
         ChatMoreRow.Action("edit_list", MuseIcons.edit, stringResource(R.string.common_edit)) {
             pendingListAction = "edit"
@@ -412,65 +430,200 @@ private fun ClassicHomeScreen(
         ChatMoreRow.Action("new_folder", MuseIcons.folderPlus, stringResource(R.string.chat_list_new_folder)) {
             pendingListAction = "create_folder"
         },
-        ChatMoreRow.Action("archived", MuseIcons.archive, stringResource(R.string.chat_list_archived_entry, state.archivedSessions.size), onClick = onOpenArchivedChats),
+        ChatMoreRow.Action(
+            "archived",
+            MuseIcons.archive,
+            stringResource(R.string.chat_list_archived_entry, state.archivedSessions.size),
+            onClick = onOpenArchivedChats,
+        ),
         recentlyDeleted,
     )
     val groupRows = listOf(
-        ChatMoreRow.Action("archived_group_chats", MuseIcons.archive, stringResource(R.string.groupchat_archived_title), onClick = onOpenArchivedGroupChats),
+        ChatMoreRow.Action(
+            "archived_group_chats",
+            MuseIcons.archive,
+            stringResource(R.string.groupchat_archived_title),
+            onClick = onOpenArchivedGroupChats,
+        ),
     )
-    val homeTools = listOf(resources, knowledge, provider, commands)
-    val agentActions = buildList {
-        add(ChatQuickAction("model", MuseIcons.memoryChip, stringResource(R.string.model_switch_title)) { showModelSheet = true })
-        if (botViewModel != null) {
-            add(ChatQuickAction("switch_assistant", MuseIcons.robot, stringResource(R.string.agent_hub_switch_bot)) {
-                requestedWorkbenchTab = AgentWorkbenchTab.SQUAD
+    val homeTools = buildList {
+        add(resources)
+        add(knowledge)
+        add(
+            ChatMoreRow.Action(
+                "scheduled_tasks",
+                MuseIcons.calendarTime,
+                stringResource(if (museClassic) R.string.chat_list_scheduled_tasks else R.string.home_drawer_hub_schedules),
+                onClick = onOpenScheduledTasks,
+            ),
+        )
+        if (museClassic) {
+            add(ChatMoreRow.Action("workspace", MuseIcons.folderOpen, stringResource(R.string.workspace_title)) {
+                showWorkspacePick = true
             })
+            if (io.zer0.muse.feature.FeatureFlags.MINI_PHONE_ENTRY) {
+                add(
+                    ChatMoreRow.Action(
+                        "miniphone",
+                        MuseIcons.deviceMobile,
+                        stringResource(R.string.home_miniphone_cd),
+                        onClick = onOpenMiniPhone,
+                    ),
+                )
+            }
+        }
+        add(provider)
+        add(commands)
+    }
+    val modelAction = ChatQuickAction("model", MuseIcons.memoryChip, stringResource(R.string.model_switch_title)) {
+        showModelSheet = true
+    }
+    val agentActions = buildList {
+        add(modelAction)
+        if (botViewModel != null) {
+            add(
+                ChatQuickAction("switch_assistant", MuseIcons.robot, stringResource(R.string.agent_hub_switch_bot)) {
+                    requestedWorkbenchTab = AgentWorkbenchTab.SQUAD
+                },
+            )
         }
     }
     val agentRows = buildList {
         if (botViewModel != null) {
             if (state.isAgentMode && !state.isSwitchingSession) {
-                add(ChatMoreRow.Action("agent_history", MuseIcons.history, stringResource(R.string.agent_chat_history_title)) {
-                    showAgentChatHistory = true
-                })
+                add(
+                    ChatMoreRow.Action("agent_history", MuseIcons.history, stringResource(R.string.agent_chat_history_title)) {
+                        showAgentChatHistory = true
+                    },
+                )
             }
-            add(ChatMoreRow.Action("teach", MuseIcons.handFinger, stringResource(R.string.agent_hub_quick_teach)) {
-                botViewModel.startTeachRecording()
-                requestedWorkbenchTab = AgentWorkbenchTab.ROUTINES
-            })
+            add(
+                ChatMoreRow.Action("teach", MuseIcons.handFinger, stringResource(R.string.agent_hub_quick_teach)) {
+                    botViewModel.startTeachRecording()
+                    requestedWorkbenchTab = AgentWorkbenchTab.ROUTINES
+                },
+            )
         }
     }
+    var museQuickActionsExpanded by rememberSaveable { mutableStateOf(true) }
     val agentHeaderHost = remember { io.zer0.muse.ui.agentbot.AgentHeaderHost() }
     val settingsIcon = ImageVector.vectorResource(R.drawable.ic_shortcut_settings)
-    val floatingTopBar: @Composable () -> Unit = {
-        val page = pagerState.currentPage
-        ClassicHomeHeaderLayout(
+    val onSelectHomePage: (Int) -> Unit = { page ->
+        homePageSelection?.cancel()
+        homePageSelection = scope.launch {
+            if (reducedMotion) {
+                pagerState.scrollToPage(page)
+            } else {
+                pagerState.animateScrollToPage(page, animationSpec = homePageTween)
+            }
+        }
+    }
+    val classicTabs: @Composable () -> Unit = {
+        MuseClassicHomeTabs(
+            page = pagerState.currentPage,
+            onSelect = onSelectHomePage,
+            pageOffset = pagerState.currentPageOffsetFraction,
+            dragging = !reducedMotion,
+            glassConfig = glassConfig,
+        )
+    }
+    val museNavigation: @Composable (@Composable () -> Unit) -> Unit = { menu ->
+        val workbenchAvailable = pagerState.currentPage == 1 && botViewModel != null
+        MuseClassicHomeNavigation(
             leading = {
-                DrawerFloatingCircleButton(
-                    icon = settingsIcon,
+                MuseTopBarIconButton(
+                    icon = MuseIcons.user,
                     contentDescription = stringResource(R.string.home_settings_cd),
                     onClick = onOpenSettings,
+                    glassActive = glassConfig.enabled,
+                    glassConfig = glassConfig,
                 )
-            },
-            center = {
-                Box(Modifier.heightIn(min = MuseIconSizes.touchTarget), contentAlignment = Alignment.Center) {
-                    ClassicHomeWordmark(Modifier.testTag(CLASSIC_HOME_WORDMARK_TAG))
-                }
             },
             trailing = {
-                ChatMoreMenuButton(
-                    quickActions = agentActions.takeIf { page == 1 }.orEmpty(),
-                    sessionRows = when (page) {
-                        1 -> agentRows
-                        2 -> groupRows
-                        else -> conversationRows
-                    },
-                    toolRows = homeTools,
-                    onSearch = openSearch,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (workbenchAvailable) {
+                        MuseTopBarIconButton(
+                            icon = MuseIcons.computer,
+                            contentDescription = stringResource(R.string.agent_hub_open_workbench),
+                            onClick = { requestedWorkbenchTab = AgentWorkbenchTab.FOLLOW_UP },
+                            glassActive = glassConfig.enabled,
+                            glassConfig = glassConfig,
+                        )
+                    }
+                    menu()
+                }
             },
-            modifier = Modifier.padding(bottom = MuseSpacing.xs),
+            trailingButtons = if (workbenchAvailable) 2 else 1,
+            tabs = classicTabs,
         )
+    }
+    val museSearch = if (museClassic) {
+        ChatMoreRow.Action(
+            "search",
+            MuseIcons.search,
+            stringResource(R.string.home_drawer_global_search),
+            onClick = openSearch,
+        )
+    } else {
+        null
+    }
+    val homeLeading: @Composable () -> Unit = {
+        DrawerFloatingCircleButton(
+            icon = settingsIcon,
+            contentDescription = stringResource(R.string.home_settings_cd),
+            onClick = onOpenSettings,
+        )
+    }
+    val homeTrailing: @Composable () -> Unit = {
+        val page = pagerState.currentPage
+        ChatMoreMenuButton(
+            quickActions = when {
+                page == 1 -> agentActions
+                museClassic && page == 0 -> buildList {
+                    add(modelAction.copy(onClick = {
+                        if (state.isAgentMode || viewModel.modelPickerOrigin(state) == null) {
+                            onOpenProviderSettings()
+                        } else {
+                            showModelSheet = true
+                        }
+                    }))
+                    if (isWideTasks) {
+                        add(
+                            ChatQuickAction(
+                                "new",
+                                MuseIcons.plus,
+                                stringResource(R.string.chat_list_new_task),
+                                onClick = onCreateNewTask,
+                            ),
+                        )
+                    }
+                }
+                else -> emptyList()
+            },
+            sessionRows = when (page) {
+                1 -> agentRows
+                2 -> groupRows
+                else -> conversationRows
+            },
+            toolRows = listOfNotNull(museSearch) + homeTools,
+            onSearch = openSearch.takeUnless { museClassic },
+        )
+    }
+    val floatingTopBar: @Composable () -> Unit = {
+        if (museClassic) {
+            museNavigation(homeTrailing)
+        } else {
+            ClassicHomeHeaderLayout(
+                leading = homeLeading,
+                center = {
+                    Box(Modifier.heightIn(min = MuseIconSizes.touchTarget), contentAlignment = Alignment.Center) {
+                        ClassicHomeWordmark(Modifier.testTag(CLASSIC_HOME_WORDMARK_TAG))
+                    }
+                },
+                trailing = homeTrailing,
+                modifier = Modifier.padding(bottom = MuseSpacing.xs),
+            )
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -482,28 +635,32 @@ private fun ClassicHomeScreen(
                 stringResource(if (index == 1) R.string.home_classic_tab_bot else title)
             }
             val showBottomTabs = !editingTaskList && !imeVisible && !agentProfileOpen
+            val showConversationDockCreate = showBottomTabs && pagerState.currentPage == 0 && (!museClassic || !isWideTasks)
             MusePageScaffold(
                 modifier = if (showTools) Modifier.semantics { hideFromAccessibility() } else Modifier,
                 topBarHandlesInsets = true,
                 enableAutoBackdrop = false,
                 floatingActionButton = {},
                 bottomBar = {
-                    if (showBottomTabs) {
+                    if (museClassic) {
+                        if (showConversationDockCreate) {
+                            MuseClassicHomeActions(
+                                onOpenScheduledTasks = onOpenScheduledTasks,
+                                onOpenQuickNotes = onOpenQuickNotes,
+                                onOpenQuickTranslate = onOpenQuickTranslate,
+                                onCreate = onCreateNewTask,
+                                expanded = museQuickActionsExpanded,
+                                onToggleExpanded = { museQuickActionsExpanded = !museQuickActionsExpanded },
+                                glassConfig = glassConfig,
+                            )
+                        }
+                    } else if (showBottomTabs) {
                         ClassicHomeBottomBar(
                             tabs = tabLabels,
                             selectedIndex = pagerState.currentPage,
-                            onSelect = { page ->
-                                clickAnimating = true
-                                scope.launch {
-                                    if (reducedMotion) {
-                                        pagerState.scrollToPage(page)
-                                    } else {
-                                        pagerState.animateScrollToPage(page)
-                                    }
-                                }
-                            },
+                            onSelect = onSelectHomePage,
                             createLabel = when (pagerState.currentPage) {
-                                1 -> if (botViewModel != null) stringResource(R.string.classic_home_new_agent_task) else null
+                                1 -> if (botViewModel != null) stringResource(R.string.classic_home_compose_agent_message) else null
                                 2 -> stringResource(R.string.groupchat_create_cd)
                                 else -> stringResource(R.string.chat_new_session)
                             },
@@ -514,8 +671,7 @@ private fun ClassicHomeScreen(
                                     else -> onCreateNewTask()
                                 }
                             },
-                            pageOffset = pagerState.currentPageOffsetFraction,
-                            isDragging = pagerState.isScrollInProgress && !clickAnimating,
+                            pageOffset = { if (reducedMotion) 0f else pagerState.currentPageOffsetFraction },
                             glassConfig = glassConfig,
                         )
                     }
@@ -524,7 +680,7 @@ private fun ClassicHomeScreen(
                 containerColor = MaterialTheme.colorScheme.background,
             ) { contentPadding ->
                 BackHandler(enabled = pagerState.currentPage != 0 && !agentProfileOpen) {
-                    scope.launch { pagerState.animateScrollToPage(0) }
+                    onSelectHomePage(0)
                 }
                 val newChatAction: () -> Unit = {
                     viewModel.createNewSession(onReady = onOpenChat)
@@ -608,9 +764,8 @@ private fun ClassicHomeScreen(
                                                     folders = state.folders,
                                                     currentSessionId = state.currentSessionId,
                                                     onSelect = { id -> selectTask(id) },
-                                                    onCreate = {
-                                                        viewModel.createNewSession()
-                                                    },
+                                                    onCreate = onCreateNewTask,
+                                                    hasVisibleCreateAction = showConversationDockCreate,
                                                     actions = viewModel.conversationListActions,
                                                     onCreateFolder = viewModel::createFolder,
                                                     onRenameFolder = viewModel::renameFolder,
@@ -621,7 +776,8 @@ private fun ClassicHomeScreen(
                                                     assistants = state.assistants,
                                                     currentAssistant = state.currentAssistant,
                                                     showListToolbar = false,
-                                                    classic = true,
+                                                    classic = !museClassic,
+                                                    museClassicGreeting = museClassic,
                                                     floatingDockClearance = bottomBarInset,
                                                     onOpenBriefing = onOpenBriefing,
                                                     latestBriefingDate = latestBriefingDate,
@@ -664,6 +820,7 @@ private fun ClassicHomeScreen(
                                                     onOpenSkills = onOpenSkills,
                                                     onOpenPromptTemplateManager = onOpenPromptTemplateManager,
                                                     modifier = Modifier.weight(1f).fillMaxHeight().padding(bottom = bottomBarInset),
+                                                    approvalSurfaceActive = pagerState.currentPage == 0 && !pagerState.isScrollInProgress,
                                                 )
                                             }
                                         } else {
@@ -672,10 +829,8 @@ private fun ClassicHomeScreen(
                                                 folders = state.folders,
                                                 currentSessionId = state.currentSessionId,
                                                 onSelect = { id -> selectTask(id, onOpenChat) },
-                                                onCreate = {
-                                                    // v0.27: 新任务 → 创建会话 + push 到聊天详情页
-                                                    viewModel.createNewSession(onReady = onOpenChat)
-                                                },
+                                                onCreate = onCreateNewTask,
+                                                hasVisibleCreateAction = showConversationDockCreate,
                                                 actions = viewModel.conversationListActions,
                                                 onCreateFolder = viewModel::createFolder,
                                                 onRenameFolder = viewModel::renameFolder,
@@ -686,11 +841,12 @@ private fun ClassicHomeScreen(
                                                 assistants = state.assistants,
                                                 currentAssistant = state.currentAssistant,
                                                 showListToolbar = false,
-                                                classic = true,
+                                                classic = !museClassic,
+                                                museClassicGreeting = museClassic,
                                                 floatingDockClearance = bottomBarInset,
-                                                    onOpenBriefing = onOpenBriefing,
-                                                    latestBriefingDate = latestBriefingDate,
-                                                    briefingUnread = briefingUnread,
+                                                onOpenBriefing = onOpenBriefing,
+                                                latestBriefingDate = latestBriefingDate,
+                                                briefingUnread = briefingUnread,
                                                 listAction = pendingListAction,
                                                 onListActionConsumed = { pendingListAction = null },
                                                 onEditTaskSessions = viewModel::editTaskSessions,
@@ -717,7 +873,12 @@ private fun ClassicHomeScreen(
                                 // Tab 1 "Agent": 长效日常聊天搭子
                                 1 -> {
                                     if (io.zer0.muse.feature.FeatureFlags.AGENT_BOT && botViewModel != null) {
-                                        LaunchedEffect(state.currentAssistant?.id, state.agentSessionId, state.isAgentMode, pendingAgentTask) {
+                                        LaunchedEffect(
+                                            state.currentAssistant?.id,
+                                            state.agentSessionId,
+                                            state.isAgentMode,
+                                            pendingAgentTask,
+                                        ) {
                                             if (!state.isAgentMode) return@LaunchedEffect
                                             botViewModel.bind(
                                                 botId = state.currentAssistant?.id ?: "default",
@@ -749,7 +910,7 @@ private fun ClassicHomeScreen(
                                             onOpenCollaboration = onOpenCollaboration,
                                             onOpenAgentInbox = onOpenAgentInbox,
                                             onOpenGroupChats = {
-                                                scope.launch { pagerState.animateScrollToPage(2) }
+                                                onSelectHomePage(2)
                                             },
                                             leadingIcon = settingsIcon,
                                             leadingLabel = stringResource(R.string.home_settings_cd),
@@ -758,7 +919,7 @@ private fun ClassicHomeScreen(
                                             headerHost = agentHeaderHost,
                                             headerQuickActions = agentActions,
                                             headerRows = agentRows,
-                                            headerToolRows = homeTools,
+                                            headerToolRows = listOfNotNull(museSearch) + homeTools,
                                             profileOpen = agentProfileOpen,
                                             onProfileOpenChange = { agentProfileOpen = it },
                                             onOpenProfileDestination = onOpenAgentProfileDestination,
@@ -780,6 +941,7 @@ private fun ClassicHomeScreen(
                                             onHtmlPreview = onHtmlPreview,
                                             onOpenSkills = onOpenSkills,
                                             onOpenPromptTemplateManager = onOpenPromptTemplateManager,
+                                            approvalSurfaceActive = pagerState.currentPage == 1 && !pagerState.isScrollInProgress,
                                             modifier = Modifier
                                                 .padding(top = homeTopBarHeightDp, bottom = bottomBarInset)
                                                 .consumeWindowInsets(consumeBottomBar),
@@ -799,14 +961,18 @@ private fun ClassicHomeScreen(
                                             createRequested = createGroupRequested,
                                             onCreateRequestConsumed = { createGroupRequested = false },
                                             floatingDockClearance = bottomBarInset,
-                                            classicHeader = {
-                                                ClassicHomePageTitle(
-                                                    stringResource(R.string.home_tab_group_chat),
-                                                    modifier = Modifier.padding(
-                                                        horizontal = MuseSpacing.xxl,
-                                                        vertical = MuseSpacing.sm,
-                                                    ),
-                                                )
+                                            classicHeader = if (museClassic) {
+                                                null
+                                            } else {
+                                                {
+                                                    ClassicHomePageTitle(
+                                                        stringResource(R.string.home_tab_group_chat),
+                                                        modifier = Modifier.padding(
+                                                            horizontal = MuseSpacing.xxl,
+                                                            vertical = MuseSpacing.sm,
+                                                        ),
+                                                    )
+                                                }
                                             },
                                         )
                                     }
@@ -815,7 +981,7 @@ private fun ClassicHomeScreen(
                         }
                     }
 
-                    // 顶部镂空三岛悬浮层：叠在 HorizontalPager 上方，Agent 页消息可直接滑到三颗按钮两侧镂空区
+                    // 顶栏独立于分页移动，滑动换页时仍能操作导航。
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
@@ -824,11 +990,23 @@ private fun ClassicHomeScreen(
                     ) {
                         val isAgentTab = pagerState.currentPage == 1
                         if (!isAgentTab || botViewModel == null || !agentProfileOpen) {
-                            Box(Modifier.statusBarsPadding().padding(top = MuseSpacing.xs)) {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                                    .then(if (museClassic) Modifier else Modifier.padding(top = MuseSpacing.xs)),
+                            ) {
                                 val agentHeader = agentHeaderHost.content
-                                if (isAgentTab && agentHeader != null) {
-                                    Box(Modifier.onSizeChanged { agentHeaderHost.height = with(density) { it.height.toDp() } }) {
-                                        agentHeader()
+                                if (isAgentTab && (agentHeader != null || museClassic && botViewModel != null)) {
+                                    Column(Modifier.onSizeChanged { agentHeaderHost.height = with(density) { it.height.toDp() } }) {
+                                        if (agentHeader == null) {
+                                            floatingTopBar()
+                                        } else if (museClassic) {
+                                            androidx.compose.runtime.CompositionLocalProvider(
+                                                LocalAgentHomeNavigation provides museNavigation,
+                                            ) { agentHeader() }
+                                        } else {
+                                            agentHeader()
+                                        }
                                     }
                                 } else {
                                     floatingTopBar()
@@ -838,45 +1016,16 @@ private fun ClassicHomeScreen(
                     }
                 }
 
-                // v1.41: 模型切换面板（在 Agent Tab 时同时同步 Agent 前台模型路由）
                 if (showModelSheet) {
-                    val isAgentTab = pagerState.currentPage == 1 && botViewModel != null
-                    val sheetProviderId = if (isAgentTab) effectiveAgentProviderId else state.activeProviderId
-                    val sheetModelId = if (isAgentTab) effectiveAgentModelId else state.selectedModelId
-                    ModelSwitchSheet(
-                        providers = state.providers,
-                        activeProviderId = sheetProviderId,
-                        selectedModelId = sheetModelId,
-                        onPickProvider = { pid ->
-                            viewModel.setActiveProvider(pid)
-                            if (isAgentTab && botViewModel != null) {
-                                val firstModel = state.providers.firstOrNull { it.id == pid }?.models?.firstOrNull()?.id
-                                if (!firstModel.isNullOrBlank()) {
-                                    botViewModel.setModelRoute(AgentModelRouter.Role.FOREGROUND, pid, firstModel)
-                                } else {
-                                    botViewModel.clearModelRoute(AgentModelRouter.Role.FOREGROUND)
-                                }
-                            }
-                        },
-                        onPickModel = { mid ->
-                            viewModel.setSelectedModel(mid)
-                            if (isAgentTab && botViewModel != null) {
-                                val ownerProviderId = mid?.let { target ->
-                                    state.providers.firstOrNull { it.id == sheetProviderId && it.models.any { m -> m.id == target } }?.id
-                                        ?: state.providers.firstOrNull { it.models.any { m -> m.id == target } }?.id
-                                } ?: sheetProviderId
-                                if (!mid.isNullOrBlank() && !ownerProviderId.isNullOrBlank()) {
-                                    botViewModel.setModelRoute(AgentModelRouter.Role.FOREGROUND, ownerProviderId, mid)
-                                } else {
-                                    botViewModel.clearModelRoute(AgentModelRouter.Role.FOREGROUND)
-                                }
-                            }
-                        },
-                        onRefreshModels = viewModel::refreshModels,
-                        isFetchingModels = state.isFetchingModels,
-                        fetchModelsError = state.fetchModelsError,
-                        onDismiss = { showModelSheet = false },
-                    )
+                    val openedPage = remember { pagerState.currentPage }
+                    val dismissPicker = { showModelSheet = false }
+                    if (pagerState.currentPage != openedPage) {
+                        LaunchedEffect(openedPage) { dismissPicker() }
+                    } else if (openedPage == 1 && botViewModel != null) {
+                        AgentForegroundModelPicker(viewModel, botViewModel, state, dismissPicker)
+                    } else {
+                        ConversationModelPicker(viewModel, state, dismissPicker)
+                    }
                 }
             } // 关闭 CompositionLocalProvider
         }
@@ -935,11 +1084,7 @@ private fun ClassicHomeScreen(
 }
 
 @Composable
-internal fun UpdateAvailableBanner(
-    release: UpdateChecker.ReleaseInfo,
-    onClose: () -> Unit,
-    onOpenDownloadPage: () -> Unit,
-) {
+internal fun UpdateAvailableBanner(release: UpdateChecker.ReleaseInfo, onClose: () -> Unit, onOpenDownloadPage: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()

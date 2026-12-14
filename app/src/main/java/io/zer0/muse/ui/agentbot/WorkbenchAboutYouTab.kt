@@ -37,6 +37,7 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.settings.SectionLabel
@@ -49,10 +50,10 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** 「关于你」页中使用的一条记忆事实。 */
 data class AboutYouFact(
@@ -164,6 +165,23 @@ fun WorkbenchAboutYouTab(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
     ) {
+        if (profile.isEmpty) {
+            Text(
+                text = stringResource(R.string.agent_about_you_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(MusePaddings.contentGap),
+            )
+        } else {
+            AboutYouDomainSections(
+                domainGroups = domainGroups,
+                onDelete = onDelete,
+                onTogglePin = onTogglePin,
+                onCorrectFact = onCorrectFact,
+                onRequestDeleteDomain = { pendingDeleteDomain = it },
+            )
+        }
+
         if (onToggleAboutYou != null) {
             AboutYouToggleSection(
                 enabled = aboutYouEnabled,
@@ -172,11 +190,7 @@ fun WorkbenchAboutYouTab(
         }
 
         if (onAddPreference != null) {
-            MuseCapsuleButton(
-                text = stringResource(R.string.agent_about_you_preference_add),
-                onClick = onAddPreference,
-                variant = IosCapsuleButtonVariant.Secondary,
-            )
+            MuseTextAction(stringResource(R.string.agent_about_you_preference_add), onClick = onAddPreference)
         }
 
         AboutYouDreamSection(
@@ -196,24 +210,6 @@ fun WorkbenchAboutYouTab(
         )
 
         if (assistantId != null) MilestoneSourceSection(assistantId, onOpenMilestoneSource)
-
-        if (profile.isEmpty) {
-            Text(
-                text = stringResource(R.string.agent_about_you_empty),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(MusePaddings.contentGap),
-            )
-            return@Column
-        }
-
-        AboutYouDomainSections(
-            domainGroups = domainGroups,
-            onDelete = onDelete,
-            onTogglePin = onTogglePin,
-            onCorrectFact = onCorrectFact,
-            onRequestDeleteDomain = { pendingDeleteDomain = it },
-        )
     }
 
     pendingDeleteDomain?.let { targetDomain ->
@@ -362,7 +358,11 @@ private fun AboutYouToggleSection(enabled: Boolean, onToggle: (Boolean) -> Unit)
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                MuseSwitch(checked = enabled, onCheckedChange = onToggle)
+                MuseSwitch(
+                    contentDescription = stringResource(R.string.agent_about_you_enable_title),
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                )
             }
             if (!enabled) {
                 Text(
@@ -415,7 +415,11 @@ private fun AgentDreamSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    MuseSwitch(checked = enabled, onCheckedChange = onToggle)
+                    MuseSwitch(
+                        contentDescription = stringResource(R.string.memory_organize_action),
+                        checked = enabled,
+                        onCheckedChange = onToggle,
+                    )
                 }
                 if (report != null) {
                     Text(

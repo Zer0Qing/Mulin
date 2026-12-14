@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -14,6 +15,10 @@ import io.zer0.muse.ui.chat.ChatMessageRenderRow
 import io.zer0.muse.ui.chat.ChatMessageRenderRowKind
 import io.zer0.muse.ui.chat.StickerAwareMarkdownBody
 import io.zer0.muse.ui.chat.buildHighlightedText
+import io.zer0.muse.ui.chat.hasDisplayedChatWallpaper
+import io.zer0.muse.ui.common.chat.chatMessageBodyColors
+import io.zer0.muse.ui.common.chat.withChatTextBackdrop
+import io.zer0.muse.ui.theme.BubbleRole
 import io.zer0.muse.ui.theme.ChatBodyTypography
 import io.zer0.muse.ui.theme.MusePaddings
 
@@ -29,6 +34,7 @@ internal fun ChatRenderContinuationRow(
     onHtmlPreview: (String) -> Unit,
     onCardAction: ((io.zer0.muse.ui.markdown.CardAction) -> Unit)?,
     modifier: Modifier = Modifier,
+    onSaveMarkdownTable: ((io.zer0.muse.ui.markdown.MarkdownTableCsv) -> Unit)? = null,
 ) {
     require(row.kind == ChatMessageRenderRowKind.Body) { "continuation row must be a body row" }
     val chunk = requireNotNull(row.chunk) { "continuation row requires a chunk" }
@@ -41,26 +47,36 @@ internal fun ChatRenderContinuationRow(
             .fillMaxWidth()
             .padding(horizontal = MusePaddings.screen)
             .padding(bottom = MusePaddings.messageGap / 2)
+    val defaultColor = MaterialTheme.colorScheme.onSurface
+    val messageColors = if (hasDisplayedChatWallpaper()) {
+        chatMessageBodyColors(chatPreferences, BubbleRole.ASSISTANT, bubbleSurface = null)
+    } else {
+        null
+    }
     val highlightQuery = highlightText?.takeIf { it.isNotBlank() }
     if (highlightQuery != null && chunk.text.contains(highlightQuery, ignoreCase = true)) {
+        val paint = messageColors?.paint(defaultColor)
         Text(
             text = buildHighlightedText(chunk.text, highlightQuery),
-            style = bodyStyle,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = bodyStyle.withChatTextBackdrop(paint),
+            color = paint?.foreground ?: defaultColor,
             overflow = TextOverflow.Clip,
             modifier = rowModifier.semantics { stateDescription = "search-highlighted" },
         )
     } else {
-        StickerAwareMarkdownBody(
-            text = chunk.text,
-            stickerSeed = message.id.hashCode().toLong(),
-            style = bodyStyle,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = rowModifier,
-            isStreaming = false,
-            onHtmlPreview = onHtmlPreview,
-            onCardAction = onCardAction,
-            cardId = message.id.toString(),
-        )
+        CompositionLocalProvider(io.zer0.muse.ui.markdown.LocalMarkdownTableExport provides onSaveMarkdownTable) {
+            StickerAwareMarkdownBody(
+                text = chunk.text,
+                stickerSeed = message.id.hashCode().toLong(),
+                style = bodyStyle,
+                color = defaultColor,
+                messageColors = messageColors,
+                modifier = rowModifier,
+                isStreaming = false,
+                onHtmlPreview = onHtmlPreview,
+                onCardAction = onCardAction,
+                cardId = message.id.toString(),
+            )
+        }
     }
 }

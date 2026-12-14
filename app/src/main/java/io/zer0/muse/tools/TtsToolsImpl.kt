@@ -1,10 +1,13 @@
 package io.zer0.muse.tools
 
 import android.content.Context
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * P1-3b 拆域：TTS 工具实现。
@@ -36,73 +39,38 @@ class TtsToolsImpl(
     }
 
     private suspend fun speakWithTts(text: String, language: String?, rate: Float): Boolean {
-        return suspendCancellableCoroutine { cont ->
-            var tts: android.speech.tts.TextToSpeech? = null
-            // P2-16: 统一释放入口 — 每个实例在使用完(朗读完成/失败/取消)后必须 shutdown,
-            // 否则每次工具调用泄漏一个 TextToSpeech(绑定引擎进程与资源)。
-            val release: () -> Unit = {
-                val engine = tts
-                tts = null
-                engine?.runCatching { shutdown() }
-            }
-            tts = android.speech.tts.TextToSpeech(context) { status ->
-                if (status != android.speech.tts.TextToSpeech.SUCCESS) {
-                    release()
-                    if (cont.isActive) cont.resume(false) { _, _, _ -> }
-                    return@TextToSpeech
+        val initialized = CompletableDeferred<Int>()
+        val completed = CompletableDeferred<Boolean>()
+        val engine = TextToSpeech(context) { initialized.complete(it) }
+        try {
+            if (withTimeoutOrNull(10_000L) { initialized.await() } != TextToSpeech.SUCCESS) return false
+            if (engine.setSpeechRate(rate) != TextToSpeech.SUCCESS) return false
+            if (!language.isNullOrBlank() && engine.setLanguage(java.util.Locale.forLanguageTag(language)) < 0) return false
+            val id = java.util.UUID.randomUUID().toString()
+            val listener = object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) = Unit
+                override fun onDone(utteranceId: String?) {
+                    if (utteranceId == id) completed.complete(true)
                 }
-                try {
-                    tts?.setSpeechRate(rate)
-                    if (!language.isNullOrBlank()) {
-                        val locale = java.util.Locale.forLanguageTag(language)
-                        val langResult = tts?.setLanguage(locale)
-                        if (langResult == android.speech.tts.TextToSpeech.LANG_MISSING_DATA ||
-                            langResult == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED
-                        ) {
-                            release()
-                            if (cont.isActive) cont.resume(false) { _, _, _ -> }
-                            return@TextToSpeech
-                        }
-                    }
-                    val utteranceId = "tts_tool_${System.currentTimeMillis()}_${text.hashCode()}"
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.LOLLIPOP) {
-                        val params = android.os.Bundle()
-                        tts?.setOnUtteranceProgressListener(
-                            object : android.speech.tts.UtteranceProgressListener() {
-                                override fun onStart(uttId: String?) {}
 
-                                @Deprecated("Deprecated in Java")
-                                override fun onError(uttId: String?) {
-                                    release()
-                                }
-
-                                override fun onError(uttId: String?, errorCode: Int) {
-                                    if (uttId == utteranceId) release()
-                                }
-
-                                override fun onDone(uttId: String?) {
-                                    if (uttId == utteranceId) release()
-                                }
-                            },
-                        )
-                        tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, params, utteranceId)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null)
-                        // pre-L 无法通过 utterance 回调感知完成,延迟释放兜底
-                        android.os.Handler(android.os.Looper.getMainLooper())
-                            .postDelayed(release, 3_000L)
-                    }
-                    cont.resume(true) { _, _, _ -> }
-                } catch (e: Exception) {
-                    Logger.w("TtsTools", "TTS 朗读异常: ${e.message}")
-                    release()
-                    if (cont.isActive) cont.resume(false) { _, _, _ -> }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    if (utteranceId == id) completed.complete(false)
+                }
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    if (utteranceId == id) completed.complete(false)
+                }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    if (utteranceId == id) completed.complete(false)
                 }
             }
-            cont.invokeOnCancellation {
-                release()
-            }
+            if (engine.setOnUtteranceProgressListener(listener) != TextToSpeech.SUCCESS) return false
+            return acceptedSpeech(engine.speak(text, TextToSpeech.QUEUE_FLUSH, android.os.Bundle(), id), completed)
+        } finally {
+            runCatching { engine.shutdown() }.onFailure { Logger.w("TtsTools", "Speech engine cleanup failed", it) }
         }
     }
 }
+
+internal suspend fun acceptedSpeech(status: Int, completed: kotlinx.coroutines.Deferred<Boolean>): Boolean =
+    status == TextToSpeech.SUCCESS && withTimeoutOrNull(180_000L) { completed.await() } == true

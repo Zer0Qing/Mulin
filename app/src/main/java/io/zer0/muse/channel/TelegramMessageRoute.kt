@@ -15,22 +15,21 @@ internal fun telegramChatId(destination: String): String = destination.substring
 internal fun telegramTopicId(destination: String): Long? =
     destination.substringAfter(TOPIC_SEPARATOR, "").toLongOrNull()?.takeIf { it > 0L }
 
-internal fun telegramBotMentioned(text: String, entities: JsonArray?, botHandle: String, botId: String): Boolean =
-    entities?.any { value ->
-        val entity = value as? JsonObject ?: return@any false
-        when (entity.field("type")) {
-            "mention", "bot_command" -> {
-                val offset = entity.field("offset").toIntOrNull() ?: return@any false
-                val length = entity.field("length").toIntOrNull() ?: return@any false
-                if (offset !in text.indices || length !in 1..(text.length - offset)) return@any false
-                val token = text.substring(offset, offset + length)
-                val handle = botHandle.removePrefix("@")
-                handle.isNotBlank() && token.substringAfter('@', "").equals(handle, ignoreCase = true)
-            }
-            "text_mention" -> botId.isNotBlank() && (entity["user"] as? JsonObject)?.field("id") == botId
-            else -> false
+internal fun telegramBotMentioned(text: String, entities: JsonArray?, botHandle: String, botId: String): Boolean = entities?.any { value ->
+    val entity = value as? JsonObject ?: return@any false
+    when (entity.field("type")) {
+        "mention", "bot_command" -> {
+            val offset = entity.field("offset").toIntOrNull() ?: return@any false
+            val length = entity.field("length").toIntOrNull() ?: return@any false
+            if (offset !in text.indices || length !in 1..(text.length - offset)) return@any false
+            val token = text.substring(offset, offset + length)
+            val handle = botHandle.removePrefix("@")
+            handle.isNotBlank() && token.substringAfter('@', "").equals(handle, ignoreCase = true)
         }
-    } == true
+        "text_mention" -> botId.isNotBlank() && (entity["user"] as? JsonObject)?.field("id") == botId
+        else -> false
+    }
+} == true
 
 internal data class TelegramInboundAttachment(val kind: String, val fileId: String, val name: String, val placeholder: String)
 

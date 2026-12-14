@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Constraints
@@ -75,29 +77,31 @@ internal fun rememberComposerExpansion(expanded: Boolean): State<Float> {
     }
 }
 
+internal val LocalComposerWidthObserver = compositionLocalOf<((Int) -> Unit)?> { null }
+
 @Composable
 internal fun ComposerWidth(expanded: Boolean, content: @Composable (Modifier) -> Unit) =
     ComposerWidth(rememberComposerExpansion(expanded), content = content)
 
 @Composable
-internal fun ComposerWidth(
-    expansion: State<Float>,
-    voiceExpansion: State<Float>? = null,
-    content: @Composable (Modifier) -> Unit,
-) {
+internal fun ComposerWidth(expansion: State<Float>, voiceExpansion: State<Float>? = null, content: @Composable (Modifier) -> Unit) {
+    val observeWidth = LocalComposerWidthObserver.current
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        content(Modifier.layout { measurable, constraints ->
-            // Read the animation in measurement so the input and its tool sheet stay composed.
-            val fraction = maxOf(expansion.value, voiceExpansion?.value ?: 0f)
-            val childConstraints = if (constraints.hasBoundedWidth) {
-                val width = (constraints.maxWidth * (0.9f + 0.1f * fraction)).roundToInt()
-                constraints.copy(minWidth = width, maxWidth = width)
-            } else {
-                constraints
-            }
-            val child = measurable.measure(childConstraints)
-            layout(child.width, child.height) { child.placeRelative(0, 0) }
-        })
+        val measuredWidth = if (observeWidth == null) Modifier else Modifier.onSizeChanged { observeWidth(it.width) }
+        content(
+            Modifier.layout { measurable, constraints ->
+                // Read the animation in measurement so the input and its tool sheet stay composed.
+                val fraction = maxOf(expansion.value, voiceExpansion?.value ?: 0f)
+                val childConstraints = if (constraints.hasBoundedWidth) {
+                    val width = (constraints.maxWidth * (0.9f + 0.1f * fraction)).roundToInt()
+                    constraints.copy(minWidth = width, maxWidth = width)
+                } else {
+                    constraints
+                }
+                val child = measurable.measure(childConstraints)
+                layout(child.width, child.height) { child.placeRelative(0, 0) }
+            }.then(measuredWidth),
+        )
     }
 }
 
@@ -108,7 +112,9 @@ internal fun ComposerLayout(
     expansion: State<Float>? = null,
     content: @Composable () -> Unit,
 ) {
-    val motion = if (expansion != null || MuseMotion.isReducedMotion()) Modifier else {
+    val motion = if (expansion != null || MuseMotion.isReducedMotion()) {
+        Modifier
+    } else {
         Modifier.animateContentSize(MuseMotion.springSpec(MuseSpringTier.STEADY))
     }
     Layout(content = content, modifier = modifier.then(motion)) { children, constraints ->

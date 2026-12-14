@@ -195,12 +195,7 @@ object ProviderCompatRules {
      * @param baseUrl Provider 的 baseUrl(已解析或原始均可,空串时跳过 host 匹配)
      * @param modelId 具体模型 id(可选,用于模型级细化)
      */
-    fun resolve(
-        providerType: ProviderType,
-        baseUrl: String,
-        modelId: String? = null,
-        providerId: String? = null,
-    ): ProviderCompat {
+    fun resolve(providerType: ProviderType, baseUrl: String, modelId: String? = null, providerId: String? = null): ProviderCompat {
         // 第 1 层:按 ProviderType 取基础规则
         var compat = baseForType(providerType)
 

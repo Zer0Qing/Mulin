@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.ui.theme.bodySmallStrong
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,9 +28,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -62,21 +61,20 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 import io.zer0.common.Logger
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.HomeSummaryCard
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.session.FolderEntity
@@ -84,13 +82,16 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.flattenFolderTree
 import io.zer0.muse.data.session.folderDisplayPath
 import io.zer0.muse.transformer.InternalMarkupSanitizer
+import io.zer0.muse.ui.common.HomeSummaryCard
 import io.zer0.muse.ui.common.RegionErrorBoundary
 import io.zer0.muse.ui.common.animation.museSharedElement
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseCheckbox
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextAction
@@ -101,16 +102,18 @@ import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MusePageScaffold
+import io.zer0.muse.ui.common.surface.SessionCardSkeletons
 import io.zer0.muse.ui.theme.MuseActionColors
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseDateFormats
-import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodyLargeStrong
+import io.zer0.muse.ui.theme.bodySmallStrong
 import kotlinx.coroutines.CancellationException
 import org.koin.compose.koinInject
 import java.util.Date
@@ -195,6 +198,8 @@ internal fun ChatListScreen(
     onOpenBriefing: (() -> Unit)? = null,
     latestBriefingDate: String? = null,
     briefingUnread: Boolean = false,
+    museClassicGreeting: Boolean = false,
+    hasVisibleCreateAction: Boolean = false,
     /** The conversation list shows the total of user-visible knowledge documents. */
     knowledgeDocDao: KnowledgeDocDao = koinInject(),
 ) {
@@ -202,8 +207,15 @@ internal fun ChatListScreen(
     // I3: 列表区独立错误边界,会话列表渲染数据构建失败只降级该区域
     RegionErrorBoundary(
         regionName = "list",
-        data = { sessions },
-    ) {
+        data = remember(sessions, folders) {
+            {
+                val displayed = sessions.distinctBy { it.id }
+                val expanded = folders.filter { it.expanded }.mapTo(mutableSetOf()) { it.id }
+                val recent = displayed.filter { !it.pinned && (it.folderId == null || it.folderId !in expanded) }
+                Triple(displayed, displayed.filter { it.pinned }, recent)
+            }
+        },
+    ) { (displayedSessions, pinned, recent) ->
         // v1.69: 文件夹分组 UI — 新建文件夹对话框状态
         var showCreateFolderDialog by rememberSaveable { mutableStateOf(false) }
         val localizedResources = LocalResources.current
@@ -212,7 +224,7 @@ internal fun ChatListScreen(
         var docCount by remember { mutableStateOf(0) }
         LaunchedEffect(knowledgeDocDao) {
             try {
-                docCount = knowledgeDocDao.countUserVisible()
+                knowledgeDocDao.observeUserVisibleCount().collect { docCount = it }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -220,12 +232,6 @@ internal fun ChatListScreen(
             }
         }
 
-        val displayedSessions = remember(sessions) { sessions.distinctBy { it.id } }
-        val pinned = remember(displayedSessions) { displayedSessions.filter { it.pinned } }
-        val expandedFolderIds = remember(folders) { folders.filter { it.expanded }.map { it.id }.toSet() }
-        val recent = remember(displayedSessions, expandedFolderIds) {
-            displayedSessions.filter { !it.pinned && (it.folderId == null || it.folderId !in expandedFolderIds) }
-        }
         val reorder = rememberListAction()
         // U-7: 已归档视图开关(U-7 归档入口切换到此视图展示已归档会话)
         // U-22: 多选编辑模式开关 + 已选会话 id 集合
@@ -279,7 +285,9 @@ internal fun ChatListScreen(
                         val message = when (operation) {
                             ChatListEditOperation.Archive -> localizedResources.getString(R.string.chat_list_archived_toast)
                             ChatListEditOperation.Delete -> localizedResources.getQuantityString(
-                                R.plurals.chat_list_edit_done, completed.size, completed.size,
+                                R.plurals.chat_list_edit_done,
+                                completed.size,
+                                completed.size,
                             )
                         }
                         MuseToast.show(message)
@@ -305,19 +313,13 @@ internal fun ChatListScreen(
                     HomeSummaryCard(
                         latestBriefingDate = latestBriefingDate,
                         briefingUnread = briefingUnread,
+                        museClassicGreeting = museClassicGreeting,
                         onOpenBriefing = onOpenBriefing,
                     )
                 }
                 // v1.72: 首次加载时显示 loading,避免 DB emit 前闪"还没有任务"空状态
                 if (isSessionsLoading) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
-                    ) {
-                        repeat(5) {
-                            io.zer0.muse.ui.common.surface.SessionCardSkeleton()
-                        }
-                    }
+                    SessionCardSkeletons(count = 5, modifier = Modifier.weight(1f))
                 } else if (sessionsError != null) {
                     MuseErrorStateBox(
                         message = sessionsError,
@@ -353,7 +355,11 @@ internal fun ChatListScreen(
                         // 这样消息行可在 LazyColumn 顶层平铺且行间保持 0 间距,
                         // 维持原"整组一张卡片"的外观(首末项圆角由 SectionGroupRow 提供)。
                         contentPadding = PaddingValues(
-                            bottom = floatingDockClearance + (if (classic) MuseSpacing.lg else MusePaddings.listBottomClearance),
+                            bottom = if (museClassicGreeting) {
+                                maxOf(floatingDockClearance + MuseSpacing.xs, MusePaddings.listBottomClearance)
+                            } else {
+                                floatingDockClearance + (if (classic) MuseSpacing.lg else MusePaddings.listBottomClearance)
+                            },
                         ),
                     ) {
                         if (onOpenBriefing != null) {
@@ -361,6 +367,7 @@ internal fun ChatListScreen(
                                 HomeSummaryCard(
                                     latestBriefingDate = latestBriefingDate,
                                     briefingUnread = briefingUnread,
+                                    museClassicGreeting = museClassicGreeting,
                                     onOpenBriefing = onOpenBriefing,
                                 )
                             }
@@ -433,7 +440,7 @@ internal fun ChatListScreen(
                                 folders = folders,
                                 onSelect = onSelect,
                                 actions = actions,
-                                onCreate = onCreate,
+                                onCreate = onCreate.takeUnless { hasVisibleCreateAction },
                                 classic = classic,
                             )
                         }
@@ -547,7 +554,7 @@ private fun PartnerRow(
  * 会话预览列的显示口径：剥内部标记与产物占位、收敛空白，最后把与语言无关的记号
  * 换成当前界面语言的那句话。库里存的是记号，话只能在这里说（走查 §十六）。
  */
-internal fun sessionPreviewText(stored: String, interruptedText: String, truncatedText: String): String =
+internal fun sessionPreviewText(stored: String, interruptedText: String, truncatedText: String, missingReplyText: String = ""): String =
     io.zer0.muse.data.session.MessageMarkers.localize(
         InternalMarkupSanitizer.stripForDisplay(stored)
             .replace(TaskPreviewArtifactTag, "")
@@ -555,6 +562,7 @@ internal fun sessionPreviewText(stored: String, interruptedText: String, truncat
             .trim(),
         interruptedText,
         truncatedText,
+        missingReplyText,
     )
 
 /**
@@ -614,11 +622,7 @@ private fun sectionItemShape(index: Int, total: Int): androidx.compose.ui.graphi
 }
 
 @Composable
-private fun SectionGroupRow(
-    index: Int,
-    total: Int,
-    content: @Composable ColumnScope.() -> Unit,
-) {
+private fun SectionGroupRow(index: Int, total: Int, content: @Composable ColumnScope.() -> Unit) {
     val shape = sectionItemShape(index, total)
     Column(
         modifier = Modifier
@@ -761,7 +765,9 @@ private fun PinnedTaskRow(
                     )
                 }
             }
-        } else null,
+        } else {
+            null
+        },
     )
 }
 
@@ -770,7 +776,7 @@ private fun LazyListScope.recentSectionItems(
     folders: List<FolderEntity>,
     onSelect: (String) -> Unit,
     actions: ConversationListActions,
-    onCreate: () -> Unit,
+    onCreate: (() -> Unit)?,
     classic: Boolean,
 ) {
     item(key = "section_recent_title") {
@@ -782,7 +788,21 @@ private fun LazyListScope.recentSectionItems(
     if (recent.isEmpty()) {
         item(key = "section_recent_empty") {
             SectionGroupRow(index = 0, total = 1) {
-                EmptyPromptItem(onClick = onCreate)
+                if (onCreate == null) {
+                    Text(
+                        text = stringResource(R.string.chat_list_no_recent_title),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(MusePaddings.screen),
+                    )
+                } else {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.home_drawer_mode_new_task),
+                        onClick = onCreate,
+                        variant = IosCapsuleButtonVariant.Text,
+                        labelMaxLines = 2,
+                    )
+                }
             }
         }
     } else {
@@ -804,37 +824,6 @@ private fun LazyListScope.recentSectionItems(
     }
 }
 
-/** 空状态提示项(最近列表无数据时显示)。 */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun EmptyPromptItem(onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .combinedClickable(onClick = onClick)
-            .padding(horizontal = MusePaddings.screen, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TaskStatusDot(status = TaskStatus.PENDING)
-        Spacer(Modifier.width(MusePaddings.screen))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.chat_list_no_recent_title),
-                style = MaterialTheme.typography.bodyLargeStrong,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-        }
-        Spacer(Modifier.width(MusePaddings.contentGap))
-        Icon(
-            imageVector = MuseIcons.arrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TaskItem(
@@ -853,9 +842,10 @@ private fun TaskItem(
     val moreActions = stringResource(R.string.chat_list_item_more_actions, title)
     val interruptedText = stringResource(R.string.msg_interrupted_note)
     val truncatedText = stringResource(R.string.err_reply_truncated)
+    val missingReplyText = stringResource(R.string.chat_reply_missing)
     ConversationRowActions(session, title, folders, actions, pinnedIds) { openMenu ->
         if (classic) {
-            val preview = sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText)
+            val preview = sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText, missingReplyText)
             ClassicConversationRow(
                 title = title,
                 preview = preview.ifBlank { formatTaskStatus(session) },
@@ -907,7 +897,7 @@ private fun TaskItem(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.museSharedElement(key = "session-title-${session.id}"),
                         )
-                        val preview = sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText)
+                        val preview = sessionPreviewText(session.lastMessagePreview, interruptedText, truncatedText, missingReplyText)
                         val isRecentlyUpdated = System.currentTimeMillis() - session.updatedAt < TimeUnit.HOURS.toMillis(24)
                         Text(
                             text = if (preview.isNotBlank()) preview else formatTaskStatus(session),
@@ -1221,12 +1211,7 @@ internal fun ChatFolderRow(
 
 /** 文件夹长按菜单。 */
 @Composable
-private fun FolderActionMenu(
-    onDismiss: () -> Unit,
-    onRename: () -> Unit,
-    onMove: (() -> Unit)?,
-    onDelete: () -> Unit,
-) {
+private fun FolderActionMenu(onDismiss: () -> Unit, onRename: () -> Unit, onMove: (() -> Unit)?, onDelete: () -> Unit) {
     MuseAnchoredMenu(expanded = true, onDismissRequest = onDismiss, alignEnd = true) {
         MuseActionSheetRow(
             icon = MuseIcons.edit,

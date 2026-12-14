@@ -2,8 +2,7 @@
 
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.theme.bodyLargeStrong
-import androidx.compose.foundation.clickable
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +16,8 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -30,26 +31,32 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.image.ImageModelCatalog
+import io.zer0.ai.image.ImageService
 import io.zer0.muse.R
-import io.zer0.muse.data.media.MediaGenerationRoute
-import io.zer0.muse.data.media.MediaGenerationRouting
 import io.zer0.muse.data.ImageGenConfig
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.media.MediaGenerationRoute
+import io.zer0.muse.data.media.MediaGenerationRouting
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -61,9 +68,16 @@ import org.koin.compose.koinInject
  * 模型选择改为从已配置的 OPENAI / GEMINI 供应商中挑选。
  */
 @Composable
-fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: CoroutineScope) {
+fun ImageGenSection(
+    settings: SettingsRepository = koinInject(),
+    scope: CoroutineScope,
+    onOpenProviders: (() -> Unit)? = null,
+) {
     val config by settings.imageGenConfigFlow.collectAsStateWithLifecycle(initialValue = ImageGenConfig())
-    var localConfig by remember(config) { mutableStateOf(config) }
+    val localConfig = config
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val imageService: ImageService = koinInject()
+    var saving by remember { mutableStateOf(false) }
     var showModelSelector by remember { mutableStateOf(false) }
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = null)
     val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -74,16 +88,30 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
     }
     val ready = route as? MediaGenerationRoute.Ready
     val selectedProvider = ready?.provider ?: providers?.firstOrNull { it.id == localConfig.providerId }
-    val selectedModelName = ready?.let { current ->
-        current.provider.models.firstOrNull { it.id == current.modelId }?.name ?: current.modelId
-    }
+    val effectiveModelId = ready?.let { current ->
+        current.modelId.ifBlank { imageService.defaultModelFor(current.provider).orEmpty() }
+            .takeUnless { it in current.provider.hiddenModelIds }.orEmpty()
+    }.orEmpty()
+    val selectedModelName = ready?.provider?.models?.firstOrNull { it.id == effectiveModelId }?.name ?: effectiveModelId
+    val meta = remember(effectiveModelId) { ImageModelCatalog.resolveById(effectiveModelId) }
 
     fun update(change: (ImageGenConfig) -> ImageGenConfig) {
+        if (saving) return
+        saving = true
         val updated = change(localConfig)
-        localConfig = updated
-        scope.launch { settings.saveImageGenConfig(updated) }
+        scope.launch {
+            try {
+                io.zer0.common.resultOf { settings.saveImageGenConfig(updated) }
+                    .onSuccess { showModelSelector = false }
+                    .onError { _, cause ->
+                        io.zer0.common.Logger.w("MediaSettings", "Could not save default model", cause)
+                        io.zer0.muse.ui.common.feedback.MuseToast.show(resources.getString(R.string.common_save_failed))
+                    }
+            } finally {
+                saving = false
+            }
+        }
     }
-
 
     CardGroup(title = { Text(stringResource(R.string.settings_image_gen_section)) }) {
         if (providers == null) {
@@ -101,13 +129,13 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
         } else {
             item(
                 key = "image_gen_model",
-                onClick = { showModelSelector = true },
+                onClick = { if (!saving) showModelSelector = true },
                 leadingContent = {
                     ProviderLogo(selectedProvider, size = MuseIconSizes.iconMedium)
                 },
                 headlineContent = {
                     Text(
-                        selectedModelName?.takeIf { it.isNotBlank() }
+                        selectedModelName.takeIf { it.isNotBlank() }
                             ?: stringResource(if (ready != null) R.string.media_creation_service_default else R.string.settings_image_gen_select_model),
                     )
                 },
@@ -122,17 +150,70 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
                 },
                 trailingContent = { ChevronRight() },
             )
+            if (ready != null && effectiveModelId.isNotBlank()) {
+                val sizes = meta?.supportedSizes?.takeIf { it.isNotEmpty() } ?: listOf("1024x1024", "16:9", "9:16", "4:3")
+                val qualities = meta?.supportedQualities.orEmpty()
+                val styles = meta?.supportedStyles.orEmpty()
+                val counts = (1..(meta?.maxN ?: 4).coerceIn(1, 4)).map { it.toString() }
+                content(key = "image_gen_size") {
+                    ImageDefaultOption(
+                        title = stringResource(R.string.media_studio_size_label),
+                        options = sizes,
+                        current = localConfig.size,
+                        fallback = meta?.defaultSize.orEmpty(),
+                        enabled = !saving,
+                        onSelect = { size -> update { it.copy(size = size) } },
+                    )
+                }
+                if (qualities.isNotEmpty()) {
+                    content(key = "image_gen_quality") {
+                        ImageDefaultOption(
+                            title = stringResource(R.string.media_studio_quality_label),
+                            options = qualities,
+                            current = localConfig.quality,
+                            fallback = meta?.defaultQuality.orEmpty(),
+                            enabled = !saving,
+                            onSelect = { quality -> update { it.copy(quality = quality) } },
+                        )
+                    }
+                }
+                if (styles.isNotEmpty()) {
+                    content(key = "image_gen_style") {
+                        ImageDefaultOption(
+                            title = stringResource(R.string.media_studio_style_label),
+                            options = styles,
+                            current = localConfig.style,
+                            fallback = meta?.defaultStyle.orEmpty(),
+                            enabled = !saving,
+                            onSelect = { style -> update { it.copy(style = style) } },
+                        )
+                    }
+                }
+                content(key = "image_gen_count") {
+                    ImageDefaultOption(
+                        title = stringResource(R.string.media_studio_count_label),
+                        options = counts,
+                        current = localConfig.n.coerceIn(1, counts.size).toString(),
+                        fallback = counts.first(),
+                        enabled = !saving,
+                        onSelect = { count -> update { it.copy(n = count.toInt()) } },
+                    )
+                }
+            }
         }
     }
 
     if (showModelSelector) {
         ImageModelSelectorDialog(
             providers = imageProviders,
+            unavailableReason = (route as? MediaGenerationRoute.Unavailable)?.issue?.messageRes
+                ?.takeIf { localConfig.providerId.isNotBlank() || localConfig.modelId.isNotBlank() },
+            onOpenProviders = onOpenProviders,
+            saving = saving,
             selectedProviderId = localConfig.providerId,
             selectedModelId = localConfig.modelId,
             onSelect = { providerId, modelId ->
                 update { it.copy(providerId = providerId, modelId = modelId) }
-                showModelSelector = false
             },
             onDismiss = { showModelSelector = false },
         )
@@ -140,10 +221,32 @@ fun ImageGenSection(settings: SettingsRepository = koinInject(), scope: Coroutin
 }
 
 @Composable
+private fun ImageDefaultOption(
+    title: String,
+    options: List<String>,
+    current: String,
+    fallback: String,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+    MuseDropdown(
+        label = title,
+        value = current.takeIf { it in options } ?: fallback.takeIf { it in options } ?: options.first(),
+        options = options.map { it to it },
+        onValueChange = onSelect,
+        enabled = enabled,
+        modifier = Modifier.padding(MusePaddings.cardInner),
+    )
+}
+
+@Composable
 private fun ImageModelSelectorDialog(
     providers: List<ProviderConfig>,
+    @StringRes unavailableReason: Int?,
+    onOpenProviders: (() -> Unit)?,
     selectedProviderId: String,
     selectedModelId: String,
+    saving: Boolean,
     onSelect: (String, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -163,9 +266,12 @@ private fun ImageModelSelectorDialog(
         title = stringResource(R.string.settings_image_gen_select_model),
         onDismissRequest = onDismiss,
     ) {
-        MuseListItem(
+        MuseChoiceRow(
+            title = stringResource(R.string.media_creation_follow_active),
+            modifier = Modifier.fillMaxWidth(),
+            selected = selectedProviderId.isBlank() && selectedModelId.isBlank(),
+            enabled = !saving,
             onClick = { onSelect("", "") },
-            headlineContent = { Text(stringResource(R.string.media_creation_follow_active)) },
         )
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -173,10 +279,11 @@ private fun ImageModelSelectorDialog(
         ) {
             val provider = currentProvider
             if (provider == null) {
-                Text(
-                    text = stringResource(R.string.settings_image_gen_no_provider),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                MediaModelPickerEmptyState(
+                    message = unavailableReason ?: R.string.settings_image_gen_no_provider,
+                    onConfigureProviders = onOpenProviders,
+                    onDismiss = onDismiss,
+                    enabled = !saving,
                 )
             } else {
                 Text(
@@ -185,11 +292,13 @@ private fun ImageModelSelectorDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 LazyRow(
+                    modifier = Modifier.selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(horizontal = 2.dp),
                 ) {
                     items(providers, key = { it.id }) { p ->
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             selected = p.id == currentProviderId,
                             onClick = { currentProviderId = p.id },
                             label = p.displayName,
@@ -204,15 +313,19 @@ private fun ImageModelSelectorDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (models.isEmpty()) {
-                    MuseListItem(
+                    MuseChoiceRow(
+                        title = stringResource(R.string.media_creation_service_default),
+                        modifier = Modifier.fillMaxWidth(),
+                        selected = provider.id == selectedProviderId && selectedModelId.isBlank(),
+                        enabled = !saving,
                         onClick = { onSelect(provider.id, "") },
-                        headlineContent = { Text(stringResource(R.string.media_creation_service_default)) },
                     )
                 } else {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .selectableGroup()
                             .heightIn(max = 360.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -222,6 +335,7 @@ private fun ImageModelSelectorDialog(
                             ModelGridCard(
                                 model = model,
                                 selected = selected,
+                                enabled = !saving,
                                 onClick = { onSelect(provider.id, model.id) },
                             )
                         }
@@ -233,11 +347,11 @@ private fun ImageModelSelectorDialog(
 }
 
 @Composable
-private fun ModelGridCard(model: Model, selected: Boolean, onClick: () -> Unit) {
+private fun ModelGridCard(model: Model, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         color = if (selected) {
             MaterialTheme.colorScheme.primaryContainer
         } else {
@@ -262,7 +376,7 @@ private fun ModelGridCard(model: Model, selected: Boolean, onClick: () -> Unit) 
             if (selected) {
                 Icon(
                     imageVector = MuseIcons.check,
-                    contentDescription = stringResource(R.string.settings_image_gen_selected),
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(18.dp),
                 )

@@ -5,8 +5,15 @@ data class AgentReconnectFeedback(
     val receipt: Receipt? = null,
 ) {
     enum class CardState(val pending: Boolean = false) {
-        CHECKING(true), QUEUING(true), DISMISSING(true),
-        NODE_OFFLINE, NODE_UNAVAILABLE, TASK_UNAVAILABLE, CHANGED, RETRY_FAILED, DISMISS_FAILED,
+        CHECKING(true),
+        QUEUING(true),
+        DISMISSING(true),
+        NODE_OFFLINE,
+        NODE_UNAVAILABLE,
+        TASK_UNAVAILABLE,
+        CHANGED,
+        RETRY_FAILED,
+        DISMISS_FAILED,
     }
 
     sealed interface Receipt {

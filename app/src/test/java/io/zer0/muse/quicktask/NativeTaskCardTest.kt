@@ -13,13 +13,21 @@ import org.junit.Test
 class NativeTaskCardTest {
     @Test
     fun resolvesJsonLineUpdatesAndKeepsSurfacesSeparate() {
-        val first = envelope("createSurface", """{"surfaceId":"notes","catalogId":"${NativeTaskCard.CATALOG}","components":[
+        val first =
+            envelope(
+                "createSurface",
+                """{"surfaceId":"notes","catalogId":"${NativeTaskCard.CATALOG}","components":[
             {"id":"root","component":"Material","title":{"@path":"/subject"},"body":{"@path":"/notes/topic~1name"}}
-        ],"dataModel":{"subject":"Packing","notes":{"topic/name":"Old"}}}""".replace("\n", ""))
+        ],"dataModel":{"subject":"Packing","notes":{"topic/name":"Old"}}}""".replace("\n", ""),
+            )
         val update = envelope("updateDataModel", """{"surfaceId":"notes","path":"/notes/topic~1name","value":"Carry boots"}""")
-        val other = envelope("createSurface", """{"surfaceId":"other","catalogId":"${NativeTaskCard.CATALOG}","components":[
+        val other =
+            envelope(
+                "createSurface",
+                """{"surfaceId":"other","catalogId":"${NativeTaskCard.CATALOG}","components":[
             {"id":"root","component":"Material","title":"Other","body":"Other notes"}
-        ]}""".replace("\n", ""))
+        ]}""".replace("\n", ""),
+            )
         val delete = envelope("deleteSurface", """{"surfaceId":"other"}""")
 
         val card = ready(listOf(first, other, update, delete).joinToString("\n"))
@@ -32,15 +40,22 @@ class NativeTaskCardTest {
     @Test
     fun componentUpdatesCanCompleteAReadOnlyBasicCatalogTree() {
         val create = envelope("createSurface", """{"surfaceId":"basic"}""")
-        val updates = envelope("updateComponents", """{"surfaceId":"basic","components":[
+        val updates =
+            envelope(
+                "updateComponents",
+                """{"surfaceId":"basic","components":[
             {"id":"root","component":"Column","children":["label","missing"],"@catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"},
             {"id":"label","component":"Text","text":"Useful label","@catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"}
-        ]}""")
+        ]}""",
+            )
         val root = ready("[$create,$updates]").surfaces.single().root
-        assertEquals(NativeTaskNode.Group(
-            listOf(NativeTaskNode.Text("Useful label"), NativeTaskNode.Unavailable),
-            NativeTaskNode.Group.Layout.COLUMN,
-        ), root)
+        assertEquals(
+            NativeTaskNode.Group(
+                listOf(NativeTaskNode.Text("Useful label"), NativeTaskNode.Unavailable),
+                NativeTaskNode.Group.Layout.COLUMN,
+            ),
+            root,
+        )
     }
 
     @Test
@@ -51,9 +66,18 @@ class NativeTaskCardTest {
         val button = proposal(ready(surface(template)))
         assertEquals(NativeTaskKind.MATERIAL, button.kind)
         assertEquals(NativeTaskNode.Unavailable, ready(surface(template.replace("save_material", "install_plugin"))).surfaces.single().root)
-        assertEquals(NativeTaskNode.Unavailable, ready(surface(template.replace("\"child\":\"label\"", "\"disabled\":true"))).surfaces.single().root)
-        assertEquals(NativeTaskCardResult.Unsupported, NativeTaskCard.parse(envelope("callRendererFunction", """{"functionCallId":"request"}""")))
-        assertEquals(NativeTaskCardResult.Unsupported, NativeTaskCard.parse(surface(template).replace("muse://task-cards/v1", "remote-catalog")))
+        assertEquals(
+            NativeTaskNode.Unavailable,
+            ready(surface(template.replace("\"child\":\"label\"", "\"disabled\":true"))).surfaces.single().root,
+        )
+        assertEquals(
+            NativeTaskCardResult.Unsupported,
+            NativeTaskCard.parse(envelope("callRendererFunction", """{"functionCallId":"request"}""")),
+        )
+        assertEquals(
+            NativeTaskCardResult.Unsupported,
+            NativeTaskCard.parse(surface(template).replace("muse://task-cards/v1", "remote-catalog")),
+        )
         assertEquals(NativeTaskCardResult.Invalid, NativeTaskCard.parse("[".repeat(25) + "]".repeat(25)))
         assertEquals(NativeTaskCardResult.Invalid, NativeTaskCard.parse(" ".repeat(32_769)))
     }
@@ -129,6 +153,5 @@ class NativeTaskCardTest {
 
     private fun ready(raw: String) = checkNotNull(NativeTaskCard.parse(raw) as? NativeTaskCardResult.Ready)
 
-    private fun proposal(card: NativeTaskCardResult.Ready) =
-        checkNotNull(card.surfaces.single().root as? NativeTaskNode.Proposal).value
+    private fun proposal(card: NativeTaskCardResult.Ready) = checkNotNull(card.surfaces.single().root as? NativeTaskNode.Proposal).value
 }

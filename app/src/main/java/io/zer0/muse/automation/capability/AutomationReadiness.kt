@@ -5,13 +5,18 @@ import io.zer0.muse.automation.core.ScreenInfo
 import io.zer0.muse.tools.system.ShizukuAuthorizer
 
 internal enum class AutomationReadiness {
-    INACTIVE, DISCONNECTED, STARTS_ON_DEMAND, CONNECTED, ACTION_READY, READABLE, PARTIAL, PROTECTED, FAILED,
+    INACTIVE,
+    DISCONNECTED,
+    STARTS_ON_DEMAND,
+    CONNECTED,
+    ACTION_READY,
+    READABLE,
+    PARTIAL,
+    PROTECTED,
+    FAILED,
 }
 
-internal fun accessibilityReadiness(
-    permissions: AutomationManager.PermissionState,
-    disconnected: Boolean,
-): AutomationReadiness = when {
+internal fun accessibilityReadiness(permissions: AutomationManager.PermissionState, disconnected: Boolean): AutomationReadiness = when {
     disconnected -> AutomationReadiness.DISCONNECTED
     permissions.accessibilityEnabled -> AutomationReadiness.ACTION_READY
     else -> AutomationReadiness.INACTIVE

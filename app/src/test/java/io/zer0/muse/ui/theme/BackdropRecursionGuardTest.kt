@@ -1,9 +1,9 @@
 package io.zer0.muse.ui.theme
 
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class BackdropRecursionGuardTest {
     @Test

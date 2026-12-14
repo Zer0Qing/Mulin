@@ -39,11 +39,7 @@ import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 @Composable
-internal fun ArtifactMermaidPreview(
-    artifact: ArtifactEntity,
-    onDismiss: () -> Unit,
-    onOpenSource: (() -> Unit)?,
-) {
+internal fun ArtifactMermaidPreview(artifact: ArtifactEntity, onDismiss: () -> Unit, onOpenSource: (() -> Unit)?) {
     val repository = koinInject<ArtifactRepository>()
     val copyId = mermaidCopyId(artifact.id)
     val copyFlow = remember(repository, copyId) { repository.observeById(copyId) }
@@ -53,6 +49,7 @@ internal fun ArtifactMermaidPreview(
     val generation = remember(artifact.id) { ProcessWriteGate.generation }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val publicWrite = io.zer0.muse.ui.media.rememberPublicMediaWrite()
     var expected by rememberSaveable(artifact.id) { mutableStateOf<String?>(null) }
     var draft by rememberSaveable(artifact.id) { mutableStateOf<String?>(null) }
     var layoutBase by rememberSaveable(artifact.id) { mutableStateOf<String?>(null) }
@@ -102,10 +99,14 @@ internal fun ArtifactMermaidPreview(
             draft = shown.content
             error = null
         },
-        renderedContent = if (positionedGraph == null) null else {
+        renderedContent = if (positionedGraph == null) {
+            null
+        } else {
             { ArtifactFlowchartCanvas(positionedGraph, Modifier.fillMaxSize()) }
         },
-        renderedActions = if (graph == null) null else {
+        renderedActions = if (graph == null) {
+            null
+        } else {
             {
                 Row(
                     Modifier.fillMaxWidth().padding(MusePaddings.screen),
@@ -125,7 +126,7 @@ internal fun ArtifactMermaidPreview(
                             text = stringResource(R.string.mermaid_export_svg),
                             modifier = Modifier.weight(1f),
                             variant = IosCapsuleButtonVariant.Secondary,
-                            onClick = { scope.launch { downloadHtml(context, positionedGraph.svg(), "svg", shown.title) } },
+                            onClick = { publicWrite { scope.launch { downloadHtml(context, positionedGraph.svg(), "svg", shown.title) } } },
                         )
                     }
                 }

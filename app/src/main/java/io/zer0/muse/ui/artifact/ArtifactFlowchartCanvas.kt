@@ -80,7 +80,11 @@ internal fun ArtifactFlowchartEditor(
     ) { mutableStateOf(graph.positions) }
     var discard by rememberSaveable { mutableStateOf(false) }
     val changed = positions != graph.positions
-    val close = { if (!busy) { if (changed) discard = true else onClose() } }
+    val close = {
+        if (!busy) {
+            if (changed) discard = true else onClose()
+        }
+    }
     BackHandler(onBack = close)
     val encoded = remember(graph, positions) { if (changed) graph.encode(positions) else null }
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).navigationBarsPadding()) {
@@ -201,21 +205,25 @@ internal fun ArtifactFlowchartCanvas(
                     val position = graph.positions.getValue(node.id)
                     val currentPosition by rememberUpdatedState(position)
                     val moveNode by rememberUpdatedState(onMove)
-                    val drag = if (canMove) Modifier.pointerInput(node.id) {
-                        var origin = Offset.Zero
-                        var delta = Offset.Zero
-                        detectDragGestures(
-                            onDragStart = {
-                                origin = Offset(currentPosition.x.toFloat(), currentPosition.y.toFloat())
-                                delta = Offset.Zero
-                            },
-                            onDrag = { change, movement ->
-                                change.consume()
-                                delta += movement / density
-                                moveNode?.invoke(node.id, boundedPoint(origin.x + delta.x, origin.y + delta.y))
-                            },
-                        )
-                    } else Modifier
+                    val drag = if (canMove) {
+                        Modifier.pointerInput(node.id) {
+                            var origin = Offset.Zero
+                            var delta = Offset.Zero
+                            detectDragGestures(
+                                onDragStart = {
+                                    origin = Offset(currentPosition.x.toFloat(), currentPosition.y.toFloat())
+                                    delta = Offset.Zero
+                                },
+                                onDrag = { change, movement ->
+                                    change.consume()
+                                    delta += movement / density
+                                    moveNode?.invoke(node.id, boundedPoint(origin.x + delta.x, origin.y + delta.y))
+                                },
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
                     Box(
                         Modifier.absoluteOffset {
                             IntOffset(((position.x - viewX) * density).roundToInt(), ((position.y - viewY) * density).roundToInt())

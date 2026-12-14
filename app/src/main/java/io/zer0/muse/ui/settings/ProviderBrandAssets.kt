@@ -17,8 +17,8 @@ import io.zer0.muse.R
 import io.zer0.muse.data.preset.PresetProviders
 import io.zer0.muse.ui.common.icons.ProviderMark
 import io.zer0.muse.ui.theme.MuseIconSizes
-import java.net.URI
 import org.koin.compose.koinInject
+import java.net.URI
 
 internal fun providerMark(config: ProviderConfig, presets: PresetProviders): ProviderMark {
     if (config.displayName.isBlank() || config.category == ProviderCategory.CUSTOM) return ProviderMark.Node
@@ -74,8 +74,7 @@ private fun serviceOrigin(address: String): ServiceOrigin? {
     return ServiceOrigin(scheme, host, port)
 }
 
-internal fun providerMarkTint(containerColor: Color): Color =
-    // This is where black and white produce equal contrast against the container.
+internal fun providerMarkTint(containerColor: Color): Color = // This is where black and white produce equal contrast against the container.
     if (containerColor.luminance() >= 0.179f) Color.Black else Color.White
 
 @Composable

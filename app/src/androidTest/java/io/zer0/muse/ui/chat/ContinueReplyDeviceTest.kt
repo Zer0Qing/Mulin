@@ -47,7 +47,12 @@ class ContinueReplyDeviceTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun lengthLimitedReplyCanRetryAFailedContinuationAndAppendInPlace() {
+    fun lengthLimitedReplyCanBeExtendedByExplicitRequest() = checkContinuation(interrupted = false)
+
+    @Test
+    fun interruptedReplyIsKeptWhenASeparateAnswerIsRequested() = checkContinuation(interrupted = true)
+
+    private fun checkContinuation(interrupted: Boolean) {
         val koin = GlobalContext.get()
         val database = koin.get<MuseDb>()
         val repository = koin.get<SessionRepository>()
@@ -58,22 +63,27 @@ class ContinueReplyDeviceTest {
         val providerId = UUID.randomUUID().toString()
         val model = Model(id = "continue-reply-fixture", providerId = providerId)
         val prefix = "Already written."
-        val tail = " Next paragraph follows and completes the second half of this reply."
-        val expected = prefix + tail
-        val reply = UIMessage(role = MessageRole.ASSISTANT, content = prefix + MessageMarkers.truncatedSuffix)
-        val buttonLabel = ApplicationProvider.getApplicationContext<Context>().getString(R.string.chat_tool_resume_action)
+        val answer = if (interrupted) "A separate complete answer." else " Next paragraph completes this reply."
+        val expected = if (interrupted) answer else prefix + answer
+        val original = prefix + if (interrupted) MessageMarkers.interruptedSuffix else MessageMarkers.truncatedSuffix
+        val reply = UIMessage(role = MessageRole.ASSISTANT, content = original)
+        val buttonLabel = ApplicationProvider.getApplicationContext<Context>().getString(
+            if (interrupted) R.string.ux89_reply_rewrite_body else R.string.chat_tool_resume_action,
+        )
         try {
-            ChatReplyTestServer(listOf(null, tail)).use { server ->
+            ChatReplyTestServer(listOf(answer)).use { server ->
                 val requestBodies = server.requests
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        id = providerId,
-                        displayName = "Continue reply fixture",
-                        type = ProviderType.OPENAI,
-                        baseUrl = server.baseUrl,
-                        apiKey = "fixture",
-                        models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Continue reply fixture",
+                            type = ProviderType.OPENAI,
+                            baseUrl = server.baseUrl,
+                            apiKey = "fixture",
+                            models = listOf(model),
+                        ),
+                    )
                     settings.saveSessionProviderOverride(sessionId, providerId)
                     settings.saveSessionModelOverride(sessionId, model.id)
                     database.sessionDao().insert(SessionEntity(sessionId, "Continue reply fixture", 1, 1))
@@ -89,28 +99,31 @@ class ContinueReplyDeviceTest {
                         viewModel.messages.value.lastOrNull()?.id == reply.id
                 }
 
-                val button = compose.onNodeWithText(buttonLabel).assertIsDisplayed()
-                button.performClick()
+                compose.onNodeWithText(buttonLabel).assertIsDisplayed().performClick()
                 compose.waitUntil(15_000) {
-                    requestBodies.isNotEmpty() && !viewModel.snapshot.isStreaming &&
-                        viewModel.messages.value.any { it.id == reply.id && it.content == MessageMarkers.markInterrupted(prefix) }
+                    requestBodies.size == 1 && !viewModel.snapshot.isStreaming &&
+                        viewModel.messages.value.lastOrNull()?.content == expected
                 }
-                button.assertIsDisplayed().performClick()
-                compose.waitUntil(15_000) {
-                    requestBodies.size == 2 && !viewModel.snapshot.isStreaming &&
-                        viewModel.messages.value.any { it.id == reply.id && it.content == expected }
-                }
-                button.assertDoesNotExist()
+                compose.onNodeWithText(buttonLabel).assertDoesNotExist()
                 server.awaitResponses()
 
-                assertEquals(expected, runBlocking { repository.getMessageById(reply.id.toString()) }?.content)
-                assertEquals(listOf(reply.id), viewModel.messages.value.filter { it.role == MessageRole.ASSISTANT }.map { it.id })
-                requestBodies.forEach { body ->
-                    val request = Json.parseToJsonElement(body).jsonObject
-                    val last = request.getValue("messages").jsonArray.last().jsonObject
+                val displayed = viewModel.messages.value.last { it.role == MessageRole.ASSISTANT }
+                val originalFromStore = runBlocking { repository.getMessageById(reply.id.toString()) }
+                val request = Json.parseToJsonElement(requestBodies.single()).jsonObject
+                val sent = request.getValue("messages").jsonArray
+                assertTrue(request["tools"]?.jsonArray.orEmpty().isEmpty())
+                if (interrupted) {
+                    assertTrue(displayed.id != reply.id)
+                    assertEquals(original, originalFromStore?.content)
+                    val reusedPartialRoles = sent.filter { prefix in it.toString() }
+                        .map { it.jsonObject.getValue("role").jsonPrimitive.content }
+                    assertTrue("The previous partial reply was sent in roles $reusedPartialRoles", reusedPartialRoles.isEmpty())
+                } else {
+                    assertEquals(reply.id, displayed.id)
+                    assertEquals(expected, originalFromStore?.content)
+                    val last = sent.last().jsonObject
                     assertEquals("assistant", last.getValue("role").jsonPrimitive.content)
                     assertEquals(prefix, last.getValue("content").jsonPrimitive.content)
-                    assertTrue(request["tools"]?.jsonArray.orEmpty().isEmpty())
                 }
             }
         } finally {
@@ -132,22 +145,33 @@ internal class ChatReplyTestServer(
     dropResponse: (Int) -> Boolean = { false },
     afterStreamFrame: ((responseIndex: Int, frameIndex: Int) -> Unit)? = null,
     jsonResponse: (Int) -> String? = { null },
+    expectMemoryExtraction: Boolean = false,
+    includeDoneFrame: (Int) -> Boolean = { true },
     beforeResponse: (Int) -> Unit = {},
 ) : Closeable {
     private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     private val listener = Executors.newSingleThreadExecutor()
     val baseUrl = "http://127.0.0.1:${server.localPort}/v1"
     val requests = CopyOnWriteArrayList<String>()
+    val memoryRequests = CopyOnWriteArrayList<String>()
     private val responses = listener.submit {
-        replies.forEachIndexed { index, reply ->
+        repeat(replies.size + if (expectMemoryExtraction) 1 else 0) {
             server.accept().use { connection ->
                 connection.soTimeout = 5_000
                 val input = DataInputStream(connection.getInputStream().buffered())
                 val requestBody = readBody(input)
-                requests.add(requestBody)
                 val streaming = (io.zer0.common.AppJson.parseToJsonElement(requestBody).jsonObject["stream"] as? JsonPrimitive)
                     ?.booleanOrNull == true
-                beforeResponse(index)
+                val index = requests.size
+                val reply = if (expectMemoryExtraction && !streaming) {
+                    check(memoryRequests.isEmpty()) { "Duplicate memory extraction" }
+                    memoryRequests.add(requestBody)
+                    """{"extractedEntities":[]}"""
+                } else {
+                    requests.add(requestBody)
+                    beforeResponse(index)
+                    replies[index]
+                }
                 if (dropResponse(index)) return@use
                 val status = if (reply == null) "400 Bad Request" else "200 OK"
                 val contentType = if (reply != null && streaming) "text/event-stream" else "application/json"
@@ -157,14 +181,17 @@ internal class ChatReplyTestServer(
                         val frames = streamFrames(index).ifEmpty {
                             listOf("""{"choices":[{"delta":{"content":${JsonPrimitive(reply)}},"finish_reason":"stop"}]}""")
                         }
-                        (frames + "[DONE]").joinToString("") { "data: $it\n\n" }
+                        val events = if (includeDoneFrame(index)) frames + "[DONE]" else frames
+                        events.joinToString("") { "data: $it\n\n" }
                     }
                     else -> jsonResponse(index)
                         ?: """{"choices":[{"message":{"role":"assistant","content":${JsonPrimitive(reply)}},"finish_reason":"stop"}]}"""
                 }
                 val bytes = body.toByteArray()
                 connection.getOutputStream().apply {
-                    write("HTTP/1.1 $status\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    write(
+                        "HTTP/1.1 $status\r\nContent-Type: $contentType\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(),
+                    )
                     if (contentType == "text/event-stream" && afterStreamFrame != null) {
                         body.split("\n\n").filter(String::isNotEmpty).forEachIndexed { frameIndex, frame ->
                             write("$frame\n\n".toByteArray())

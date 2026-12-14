@@ -60,17 +60,19 @@ class AcceptanceGStopCancelTest {
 
     @Test
     fun `cancel task goes through the scheduler`() {
-        val at = vm.indexOf("fun cancelTask(")
-        assertTrue(at > 0)
-        val body = vm.substring(at, minOf(at + 400, vm.length))
-        assertTrue("取消任务必须走调度器（它要判副作用）", body.contains("scheduler.cancel"))
+        val body = vm.substringAfter("fun cancelTask(", missingDelimiterValue = "")
+            .substringBefore("fun retryTask(")
+        assertTrue(body.isNotEmpty())
+        assertTrue("已有原生任务必须走接管控制", body.contains("liveConversation.control(liveTask, BotLiveCommandKind.CANCEL)"))
+        assertTrue("取消任务必须走调度器（它要判副作用）", body.contains("scheduler.cancel(task, generation)"))
     }
 
     @Test
     fun `G3 cancellation does not pretend to roll back`() {
         // 清单 G3：已产生的改动不被回滚，也不假装回滚。
-        val at = vm.indexOf("fun cancelTask(")
-        val body = vm.substring(at, minOf(at + 400, vm.length))
+        val body = vm.substringAfter("fun cancelTask(", missingDelimiterValue = "")
+            .substringBefore("fun retryTask(")
+        assertTrue(body.isNotEmpty())
         assertTrue(
             "取消不能做任何回滚动作",
             !body.contains("rollback") && !body.contains("revert"),

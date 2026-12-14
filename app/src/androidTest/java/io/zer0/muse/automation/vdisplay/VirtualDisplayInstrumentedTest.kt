@@ -18,7 +18,8 @@ import java.io.File
  *
  * 前置(由外部脚本准备,缺失时 assume 跳过,不判失败):
  *  1. 服务端 jar 已部署到 /data/local/tmp/muse-vd-server.jar 且以 shell uid 启动;
- *  2. binder 已通过广播手递手到达本应用(注册表非空)。
+ *  2. 用同一个一次性 UUID 启动服务端，并用 vdFixtureGeneration 传给本测试。
+ *     仅隔离测试进程接收该参数，正式应用仍自行生成并校验交接标识。
  *
  * 该用例不依赖 Shizuku(启动部分由 adb 以同等命令代替,验证服务端/契约/截图全链)。
  */
@@ -26,6 +27,17 @@ import java.io.File
 class VirtualDisplayInstrumentedTest {
     @Test
     fun server_handoff_display_and_screenshot_work() = runBlocking {
+        val generation = InstrumentationRegistry.getArguments().getString("vdFixtureGeneration")
+            ?.let { java.util.UUID.fromString(it).toString() }
+        if (generation != null) VirtualDisplayBinderRegistry.setExpectedHandoffToken(generation)
+        try {
+            verifyHandoff(generation != null)
+        } finally {
+            if (generation != null) VirtualDisplayBinderRegistry.cancel(generation)
+        }
+    }
+
+    private fun verifyHandoff(fixtureStarted: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         // 服务端每 5s 重发布一次 binder;instrument 重启应用后注册表为空,
         // 这里轮询等待下一轮广播到达(最多 10s)。
@@ -35,7 +47,11 @@ class VirtualDisplayInstrumentedTest {
             Thread.sleep(250)
             binder = VirtualDisplayBinderRegistry.current()
         }
-        assumeTrue("虚拟屏服务端 binder 未在 10s 内就位(前置未启动),跳过", binder != null)
+        if (fixtureStarted) {
+            assertNotNull("启动服务端后未收到本次交接", binder)
+        } else {
+            assumeTrue("虚拟屏服务端 binder 未在 10s 内就位(前置未启动),跳过", binder != null)
+        }
 
         val proxy = IVirtualDisplayService.Stub.asInterface(binder)
         assertTrue("服务端存活探测失败(isAlive=false)", proxy.isAlive)

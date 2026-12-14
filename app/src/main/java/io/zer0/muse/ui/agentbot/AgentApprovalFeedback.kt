@@ -18,11 +18,7 @@ data class AgentApprovalFeedback(
         Submission.FAILED, null -> copy(submissions = submissions + (approvalId to Submission.SAVING))
     }
 
-    internal fun finish(
-        row: ApprovalRow,
-        outcome: ApprovalService.Outcome?,
-        stillVisible: Boolean,
-    ): AgentApprovalFeedback {
+    internal fun finish(row: ApprovalRow, outcome: ApprovalService.Outcome?, stillVisible: Boolean): AgentApprovalFeedback {
         val approvalId = row.approvalId
         val decision = when (outcome) {
             is ApprovalService.Outcome.Expired -> Decision.EXPIRED

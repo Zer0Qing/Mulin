@@ -137,8 +137,7 @@ internal class A2aDurableLedger(
 ) {
     private val dao = database.a2aLedgerDao()
 
-    suspend fun get(owner: String, taskId: String): A2aTask? =
-        dao.receipt(owner, taskId)?.let { visibleTask(it) }
+    suspend fun get(owner: String, taskId: String): A2aTask? = dao.receipt(owner, taskId)?.let { visibleTask(it) }
 
     suspend fun list(owner: String, query: A2aTaskQuery, generation: Long): A2aTaskPage = database.withTransaction {
         checkRestoreGeneration(generation)
@@ -160,18 +159,19 @@ internal class A2aDurableLedger(
         A2aTaskPage(visible.map { A2aTaskPageEntry(visibleTask(it), A2aTaskCursor(it.updatedAt, it.taskId)) }, total, next)
     }
 
-    suspend fun claim(
-        owner: String,
-        task: A2aTask,
-        requestHash: String,
-        generation: Long,
-        bindNewContext: Boolean = false,
-    ): A2aTask? =
+    suspend fun claim(owner: String, task: A2aTask, requestHash: String, generation: Long, bindNewContext: Boolean = false): A2aTask? =
         database.withTransaction {
             checkRestoreGeneration(generation)
             dao.pruneReceipts(now() - RETENTION_MS)
             val receipt = A2aTaskReceipt(
-                owner, task.id, requestHash, workerAt(generation), task.state, encode(task), now(), task.contextId,
+                owner,
+                task.id,
+                requestHash,
+                workerAt(generation),
+                task.state,
+                encode(task),
+                now(),
+                task.contextId,
             )
             val inserted = dao.insertReceipt(receipt) != -1L
             if (inserted && bindNewContext) createContext(owner, checkNotNull(task.contextId), generation)
@@ -197,27 +197,26 @@ internal class A2aDurableLedger(
 
     suspend fun expiredSessions(): List<String> = dao.expiredSessions(now() - RETENTION_MS, limit = 16)
 
-    suspend fun createContext(owner: String, contextId: String, generation: Long): String =
-        database.withTransaction {
-            checkRestoreGeneration(generation)
-            dao.sessionId(owner, contextId)?.let { return@withTransaction it }
-            val sessionId = UUID.randomUUID().toString()
-            val createdAt = now()
-            database.sessionDao().insert(
-                SessionEntity(
-                    id = sessionId,
-                    title = "A2A",
-                    createdAt = createdAt,
-                    updatedAt = createdAt,
-                    isAgentSession = true,
-                    ignoreMemory = true,
-                    externalA2aSession = true,
-                ),
-            )
-            dao.bindContext(A2aContextBinding(owner, contextId, sessionId, createdAt))
-            checkRestoreGeneration(generation)
-            sessionId
-        }
+    suspend fun createContext(owner: String, contextId: String, generation: Long): String = database.withTransaction {
+        checkRestoreGeneration(generation)
+        dao.sessionId(owner, contextId)?.let { return@withTransaction it }
+        val sessionId = UUID.randomUUID().toString()
+        val createdAt = now()
+        database.sessionDao().insert(
+            SessionEntity(
+                id = sessionId,
+                title = "A2A",
+                createdAt = createdAt,
+                updatedAt = createdAt,
+                isAgentSession = true,
+                ignoreMemory = true,
+                externalA2aSession = true,
+            ),
+        )
+        dao.bindContext(A2aContextBinding(owner, contextId, sessionId, createdAt))
+        checkRestoreGeneration(generation)
+        sessionId
+    }
 
     suspend fun finish(owner: String, terminal: A2aTask, generation: Long): Boolean = database.withTransaction {
         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return@withTransaction false
@@ -233,26 +232,26 @@ internal class A2aDurableLedger(
         started
     }
 
-    suspend fun complete(
-        owner: String,
-        completed: A2aTask,
-        generation: Long,
-        appendMessages: suspend () -> Boolean,
-    ): A2aTask = database.withTransaction {
-        checkRestoreGeneration(generation)
-        val receipt = dao.receipt(owner, completed.id) ?: error("A2A task receipt missing")
-        if (receipt.state != A2aTaskState.WORKING || receipt.workerId != workerAt(generation)) {
-            return@withTransaction visibleTask(receipt)
+    suspend fun complete(owner: String, completed: A2aTask, generation: Long, appendMessages: suspend () -> Boolean): A2aTask =
+        database.withTransaction {
+            checkRestoreGeneration(generation)
+            val receipt = dao.receipt(owner, completed.id) ?: error("A2A task receipt missing")
+            if (receipt.state != A2aTaskState.WORKING || receipt.workerId != workerAt(generation)) {
+                return@withTransaction visibleTask(receipt)
+            }
+            val terminal = if (appendMessages()) {
+                completed
+            } else {
+                completed.copy(
+                    state = A2aTaskState.FAILED,
+                    error = "message commit failed",
+                    artifacts = emptyList(),
+                )
+            }
+            checkRestoreGeneration(generation)
+            check(writeTerminal(owner, terminal, generation))
+            terminal
         }
-        val terminal = if (appendMessages()) completed else completed.copy(
-            state = A2aTaskState.FAILED,
-            error = "message commit failed",
-            artifacts = emptyList(),
-        )
-        checkRestoreGeneration(generation)
-        check(writeTerminal(owner, terminal, generation))
-        terminal
-    }
 
     private suspend fun writeTerminal(owner: String, task: A2aTask, generation: Long): Boolean =
         dao.finishReceipt(owner, task.id, workerAt(generation), task.state, encode(task), now()) == 1

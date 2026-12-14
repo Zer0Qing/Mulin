@@ -41,7 +41,13 @@ internal class KnowledgeDocumentMetadataEditor(
                 currentCover == fileName -> Outcome.SAVED
                 currentCover != target.previousFileName -> Outcome.CHANGED
                 generatedFrom != null && !hasSameCoverInput(current, generatedFrom) -> Outcome.CHANGED
-                else -> outcomeOf(dao.updateMetadata(current.id, KnowledgeDocumentCover.update(current.metadataJson, fileName), System.currentTimeMillis()))
+                else -> outcomeOf(
+                    dao.updateMetadata(
+                        current.id,
+                        KnowledgeDocumentCover.update(current.metadataJson, fileName),
+                        System.currentTimeMillis(),
+                    ),
+                )
             }
         }
 
@@ -49,20 +55,16 @@ internal class KnowledgeDocumentMetadataEditor(
         current.title == original.title && current.contentHash == original.contentHash &&
             current.content == original.content && current.filePath == original.filePath
 
-    private suspend fun edit(
-        id: String,
-        kbId: String,
-        generation: Long,
-        operation: suspend (KnowledgeDocEntity) -> Outcome,
-    ): Outcome = database.withTransaction {
-        if (ProcessWriteGate.restoring) return@withTransaction Outcome.RESTORING
-        if (ProcessWriteGate.generation != generation) return@withTransaction Outcome.CHANGED
-        val current = dao.getLibraryDocument(id)?.takeIf { it.kbId == kbId }
-            ?: return@withTransaction Outcome.UNAVAILABLE
-        if (ProcessWriteGate.restoring) return@withTransaction Outcome.RESTORING
-        if (ProcessWriteGate.generation != generation) return@withTransaction Outcome.CHANGED
-        operation(current)
-    }
+    private suspend fun edit(id: String, kbId: String, generation: Long, operation: suspend (KnowledgeDocEntity) -> Outcome): Outcome =
+        database.withTransaction {
+            if (ProcessWriteGate.restoring) return@withTransaction Outcome.RESTORING
+            if (ProcessWriteGate.generation != generation) return@withTransaction Outcome.CHANGED
+            val current = dao.getLibraryDocument(id)?.takeIf { it.kbId == kbId }
+                ?: return@withTransaction Outcome.UNAVAILABLE
+            if (ProcessWriteGate.restoring) return@withTransaction Outcome.RESTORING
+            if (ProcessWriteGate.generation != generation) return@withTransaction Outcome.CHANGED
+            operation(current)
+        }
 
     private fun outcomeOf(rows: Int): Outcome = if (rows == 1) Outcome.SAVED else Outcome.UNAVAILABLE
 }

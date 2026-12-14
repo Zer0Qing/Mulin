@@ -3,12 +3,12 @@ package io.zer0.muse.automation.localadb
 import android.util.Xml
 import io.zer0.common.Logger
 import io.zer0.muse.tools.ToolOutcome
-import io.zer0.muse.tools.ToolResultJudge
 import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.tools.ToolResultJudge
 import io.zer0.muse.tools.ToolRiskLevel
-import java.io.IOException
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
+import java.io.IOException
 
 internal const val LOCAL_ADB_UI_TOOL = "screen_muse_local_debug"
 
@@ -33,10 +33,7 @@ internal sealed interface LocalAdbUiCommand {
     }
 }
 
-internal fun registerLocalAdbUiTool(
-    registry: ToolRegistry,
-    debugging: LocalWirelessDebugging,
-) {
+internal fun registerLocalAdbUiTool(registry: ToolRegistry, debugging: LocalWirelessDebugging) {
     registry.registerOutcomeWithContext(
         ToolRegistry.ToolDef(
             name = LOCAL_ADB_UI_TOOL,

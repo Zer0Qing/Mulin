@@ -7,9 +7,12 @@ class OnboardingProgressTest {
     @Test
     fun `legacy steps resume at the corresponding part of setup`() {
         val expected = listOf(0, 2, 2, 5, 5, 5, 5, 9, 9, 9)
-        assertEquals(expected, expected.indices.map { oldPage ->
-            OnboardingProgress.resumablePage(oldPage, providerSkipped = false)
-        })
+        assertEquals(
+            expected,
+            expected.indices.map { oldPage ->
+                OnboardingProgress.resumablePage(oldPage, providerSkipped = false)
+            },
+        )
         assertEquals(listOf(0, 2, 5, 9), OnboardingProgress.pages)
     }
 

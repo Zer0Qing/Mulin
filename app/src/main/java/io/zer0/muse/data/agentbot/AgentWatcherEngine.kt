@@ -6,7 +6,9 @@ import io.zer0.ai.core.ChatRequestMode
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.computenode.ComputeTargetRouter
 import io.zer0.muse.computenode.MuseNodeClient
@@ -17,12 +19,14 @@ import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
 import io.zer0.muse.tools.NodeScriptTool
 import io.zer0.muse.tools.PythonScriptTool
+import io.zer0.muse.tools.ToolDataPrivacy
 import io.zer0.muse.tools.script.SkillEngineResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -96,6 +100,13 @@ class AgentWatcherEngine(
     fun observeByBot(botId: String): Flow<List<AgentWatcherEntity>> = dao.observeByBot(botId)
 
     fun observeBySession(sessionId: String): Flow<List<AgentWatcherEntity>> = dao.observeBySession(sessionId)
+
+    internal fun observeHistory(watcher: AgentWatcherEntity): Flow<List<WatcherObservation>> =
+        dao.observeHistory(watcher.watcherId, watcher.createdAt, watcher.botId, watcher.originSessionId)
+            .map { rows ->
+                rows.map { row -> AppJson.decodeFromString(WatcherObservation.serializer(), row.payloadRef) }
+            }
+
 
     /** 启动后台巡检；重复调用无副作用。 */
     fun start(scope: CoroutineScope) {
@@ -194,13 +205,13 @@ class AgentWatcherEngine(
                     nextCheckAt = if (isGitHub) ts else ts + interval * 60_000L,
                     createdAt = ts,
                     updatedAt = ts,
-                ).also { dao.upsert(it) }
+                ).takeIf { dao.createIfAvailable(it) }
             }
         } ?: return null
         if (target == ComputeTargetRouter.TARGET_CLOUD && entity.remoteWatcherId.isBlank()) {
             syncCloudWatcher(entity)
         }
-        return dao.getById(entity.watcherId) ?: entity
+        return dao.getById(entity.watcherId)
     }
 
     /**
@@ -234,33 +245,18 @@ class AgentWatcherEngine(
             } else {
                 val spec = watcher.toWatcherSpec()
                 val expectedRemoteId = existingBinding?.remoteId ?: watcher.watcherId
-                dao.upsert(
-                    watcher.copy(
-                        remoteWatcherId = RemoteWatcherBinding(node.nodeId, expectedRemoteId).encode(),
-                        updatedAt = clock(),
-                    ),
+                val bound = watcher.copy(
+                    remoteWatcherId = RemoteWatcherBinding(node.nodeId, expectedRemoteId).encode(),
+                    updatedAt = clock(),
                 )
+                if (!dao.saveExisting(bound)) return false
                 val remoteId = upsertCloudWatcherSpec(host, node, spec)
-                if (remoteId == null || remoteId != expectedRemoteId) {
-                    false
-                } else {
-                    val ts = clock()
-                    dao.upsert(
-                        watcher.copy(
-                            remoteWatcherId = RemoteWatcherBinding(node.nodeId, remoteId).encode(),
-                            updatedAt = ts,
-                        ),
-                    )
-                    true
-                }
+                remoteId == expectedRemoteId && dao.saveExisting(bound.copy(updatedAt = clock()))
             }
         }
     }
 
-    private suspend fun findCloudNode(
-        host: WatcherCloudHost,
-        binding: RemoteWatcherBinding?,
-    ): RemoteComputeNodeEntity? = try {
+    private suspend fun findCloudNode(host: WatcherCloudHost, binding: RemoteWatcherBinding?): RemoteComputeNodeEntity? = try {
         if (binding == null) host.findOnlineNode() else host.findNode(binding.nodeId)
     } catch (e: CancellationException) {
         throw e
@@ -269,11 +265,7 @@ class AgentWatcherEngine(
         null
     }
 
-    private suspend fun upsertCloudWatcherSpec(
-        host: WatcherCloudHost,
-        node: RemoteComputeNodeEntity,
-        spec: WatcherSpec,
-    ): String? = try {
+    private suspend fun upsertCloudWatcherSpec(host: WatcherCloudHost, node: RemoteComputeNodeEntity, spec: WatcherSpec): String? = try {
         host.upsert(node, spec)
     } catch (e: CancellationException) {
         throw e
@@ -317,7 +309,8 @@ class AgentWatcherEngine(
             }
             if (hasPendingNotification(current)) {
                 return@withLock WatcherCheckOutcome.NotificationRetry(
-                    watcherId, delivery = retryPendingNotification(current, manual = force),
+                    watcherId,
+                    delivery = retryPendingNotification(current, manual = force),
                 )
             }
             if (!force && !mayDeliverNotification(current)) {
@@ -343,13 +336,21 @@ class AgentWatcherEngine(
         }
     }
 
-    private suspend fun checkLocalWatcher(
-        watcher: AgentWatcherEntity,
-        at: Long,
-        nextCheckAt: Long,
-        manual: Boolean,
-    ): WatcherCheckOutcome {
-
+    private suspend fun checkLocalWatcher(watcher: AgentWatcherEntity, at: Long, nextCheckAt: Long, manual: Boolean): WatcherCheckOutcome {
+        val generation = ProcessWriteGate.generation
+        suspend fun record(
+            fingerprint: String,
+            result: String,
+            status: WatcherObservation.Status,
+            error: String = "",
+        ): Boolean {
+            val reading = if (status == WatcherObservation.Status.FAILED) "" else ToolDataPrivacy.redactText(result)
+            return dao.recordObservation(
+                watcher, fingerprint, result, at, nextCheckAt, error, WatcherObservation(at, status, reading), generation,
+            )
+        }
+        val skipped = WatcherCheckOutcome.Skipped(watcher.watcherId, "SCOPE_CHANGED")
+        if (ProcessWriteGate.restoring) return skipped
         val rawOutput = try {
             collector.collect(watcher)
         } catch (e: CancellationException) {
@@ -357,40 +358,22 @@ class AgentWatcherEngine(
         } catch (e: Exception) {
             val reason = (e.message ?: e.javaClass.simpleName).take(MAX_ERROR_CHARS)
             Logger.w(TAG, "collect watcher failed: " + watcher.watcherId + ": " + reason)
-            dao.recordCheck(
-                watcherId = watcher.watcherId,
-                fingerprint = watcher.lastFingerprint,
-                result = watcher.lastResult,
-                checkedAt = at,
-                nextCheckAt = nextCheckAt,
-                error = reason,
-            )
+            if (!record(watcher.lastFingerprint, watcher.lastResult, WatcherObservation.Status.FAILED, reason)) return skipped
             return WatcherCheckOutcome.Failed(watcher.watcherId, reason)
         }
 
+        if (dao.getById(watcher.watcherId)?.status != AgentWatcherStatus.ACTIVE) {
+            return WatcherCheckOutcome.Skipped(watcher.watcherId, "ENDED")
+        }
         val normalized = normalizeOutput(rawOutput)
         val fingerprint = sha256(normalized)
         if (watcher.lastFingerprint.isBlank()) {
             // 第一次检查只建立基线，不播报：用户刚创建时看到的现状不算“变化”。
-            dao.recordCheck(
-                watcherId = watcher.watcherId,
-                fingerprint = fingerprint,
-                result = normalized.take(MAX_RESULT_CHARS),
-                checkedAt = at,
-                nextCheckAt = nextCheckAt,
-                error = "",
-            )
+            if (!record(fingerprint, normalized.take(MAX_RESULT_CHARS), WatcherObservation.Status.BASELINE)) return skipped
             return WatcherCheckOutcome.Baseline(watcher.watcherId, fingerprint)
         }
         if (fingerprint == watcher.lastFingerprint) {
-            dao.recordCheck(
-                watcherId = watcher.watcherId,
-                fingerprint = watcher.lastFingerprint,
-                result = watcher.lastResult,
-                checkedAt = at,
-                nextCheckAt = nextCheckAt,
-                error = "",
-            )
+            if (!record(fingerprint, watcher.lastResult, WatcherObservation.Status.UNCHANGED)) return skipped
             return WatcherCheckOutcome.Unchanged(watcher.watcherId, at)
         }
 
@@ -415,21 +398,9 @@ class AgentWatcherEngine(
             normalized.take(MAX_NOTIFICATION_CHARS).ifBlank { watcher.title }
         }
         val pendingMarker = pendingNotificationMarker(fingerprint, at, message)
-        dao.recordCheck(
-            watcherId = watcher.watcherId,
-            fingerprint = fingerprint,
-            result = normalized.take(MAX_RESULT_CHARS),
-            checkedAt = at,
-            nextCheckAt = nextCheckAt,
-            error = pendingMarker,
-        )
-        val updatedWatcher = dao.getById(watcher.watcherId) ?: watcher.copy(
-            lastFingerprint = fingerprint,
-            lastResult = normalized.take(MAX_RESULT_CHARS),
-            lastCheckedAt = at,
-            nextCheckAt = nextCheckAt,
-            lastError = pendingMarker,
-        )
+        if (!record(fingerprint, normalized.take(MAX_RESULT_CHARS), WatcherObservation.Status.CHANGED, pendingMarker)) return skipped
+        val updatedWatcher = dao.getById(watcher.watcherId)?.takeIf { it.status == AgentWatcherStatus.ACTIVE }
+            ?: return WatcherCheckOutcome.Skipped(watcher.watcherId, "ENDED")
         retryPendingNotification(updatedWatcher, manual)
         return WatcherCheckOutcome.Changed(
             watcherId = watcher.watcherId,
@@ -445,7 +416,7 @@ class AgentWatcherEngine(
         changeWatcher(watcherId, scope) { watcher ->
             if (watcher.status != AgentWatcherStatus.ACTIVE) return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             val paused = watcher.copy(status = AgentWatcherStatus.PAUSED, updatedAt = clock())
-            dao.upsert(paused)
+            if (!dao.saveExisting(paused)) return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             stopRemoteCheck(paused)
         }
 
@@ -457,7 +428,8 @@ class AgentWatcherEngine(
             if (!revokeRemoteIfPresent(watcher)) return@changeWatcher WatcherChangeOutcome.REMOTE_PENDING
             val current = dao.getById(watcherId) ?: return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             val ts = clock()
-            dao.upsert(current.copy(status = AgentWatcherStatus.ACTIVE, nextCheckAt = ts + intervalMillis(current), updatedAt = ts))
+            val active = current.copy(status = AgentWatcherStatus.ACTIVE, nextCheckAt = ts + intervalMillis(current), updatedAt = ts)
+            if (!dao.saveExisting(active)) return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             WatcherChangeOutcome.SAVED
         }
 
@@ -465,7 +437,7 @@ class AgentWatcherEngine(
         changeWatcher(watcherId, scope) { watcher ->
             if (watcher.status == AgentWatcherStatus.ENDED) return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             val ended = watcher.copy(status = AgentWatcherStatus.ENDED, updatedAt = clock())
-            dao.upsert(ended)
+            if (!dao.saveExisting(ended)) return@changeWatcher WatcherChangeOutcome.UNAVAILABLE
             stopRemoteCheck(ended)
         }
 
@@ -486,7 +458,7 @@ class AgentWatcherEngine(
 
     private suspend fun stopRemoteCheck(watcher: AgentWatcherEntity): WatcherChangeOutcome {
         if (!revokeRemoteIfPresent(watcher)) return WatcherChangeOutcome.REMOTE_PENDING
-        if (watcher.status == AgentWatcherStatus.ENDED) dao.deleteById(watcher.watcherId)
+        if (watcher.status == AgentWatcherStatus.ENDED && !dao.confirmStop(watcher)) return WatcherChangeOutcome.UNAVAILABLE
         return WatcherChangeOutcome.SAVED
     }
 
@@ -495,11 +467,11 @@ class AgentWatcherEngine(
         return when {
             watcher.remoteWatcherId.isBlank() -> true
             binding == null -> {
-                dao.upsert(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_BINDING_UNKNOWN, updatedAt = clock()))
+                dao.saveExisting(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_BINDING_UNKNOWN, updatedAt = clock()))
                 false
             }
             cloudHost == null -> {
-                dao.upsert(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING, updatedAt = clock()))
+                dao.saveExisting(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING, updatedAt = clock()))
                 false
             }
             else -> {
@@ -513,7 +485,7 @@ class AgentWatcherEngine(
                     null
                 }
                 if (node == null) {
-                    dao.upsert(
+                    dao.saveExisting(
                         watcher.copy(
                             lastError = AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING,
                             updatedAt = clock(),
@@ -534,22 +506,27 @@ class AgentWatcherEngine(
         remoteId: String,
     ): Boolean = try {
         if (host.remove(node, remoteId)) {
-            dao.upsert(watcher.copy(remoteWatcherId = "", lastError = "", updatedAt = clock()))
+            if (watcher.status != AgentWatcherStatus.ENDED) {
+                dao.saveExisting(watcher.copy(remoteWatcherId = "", lastError = "", updatedAt = clock()))
+            }
             true
         } else {
-            dao.upsert(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING, updatedAt = clock()))
+            dao.saveExisting(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING, updatedAt = clock()))
             false
         }
     } catch (e: CancellationException) {
         throw e
     } catch (e: java.io.IOException) {
         Logger.w(TAG, "revoke remote watcher failed: " + e.message)
-        dao.upsert(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING, updatedAt = clock()))
+        dao.saveExisting(watcher.copy(lastError = AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING, updatedAt = clock()))
         false
     }
 
     suspend fun reconcilePendingRemoteRevocations() {
-        dao.listPendingRemoteRevocation().forEach { watcher -> retryRemoteStop(watcher.watcherId) }
+        dao.listPendingRemoteRevocation().forEach { watcher ->
+            io.zer0.common.resultOf { retryRemoteStop(watcher.watcherId) }
+                .onError { _, cause -> Logger.w(TAG, "Remote stop deferred until the next check", cause) }
+        }
     }
 
     private suspend fun retryPendingNotifications(githubOnly: Boolean) {
@@ -562,9 +539,8 @@ class AgentWatcherEngine(
         }
     }
 
-    private suspend fun mayDeliverNotification(watcher: AgentWatcherEntity): Boolean =
-        watcher.status == AgentWatcherStatus.ACTIVE &&
-            (watcher.scriptKind != GitHubPullRequestWatcher.KIND || githubScheduleEnabled())
+    private suspend fun mayDeliverNotification(watcher: AgentWatcherEntity): Boolean = watcher.status == AgentWatcherStatus.ACTIVE &&
+        (watcher.scriptKind != GitHubPullRequestWatcher.KIND || githubScheduleEnabled())
 
     private suspend fun retryPendingNotification(watcher: AgentWatcherEntity, manual: Boolean = false): WatcherReminderDelivery {
         val marker = watcher.lastError
@@ -719,14 +695,16 @@ class AgentWatcherEngine(
         if (node == null) return WatcherCheckOutcome.Failed(watcher.watcherId, "bound cloud node unavailable")
         val expectedRemoteId = binding?.remoteId ?: watcher.watcherId
         val remoteBinding = RemoteWatcherBinding(node.nodeId, expectedRemoteId).encode()
-        if (binding == null) dao.upsert(watcher.copy(remoteWatcherId = remoteBinding, updatedAt = at))
+        if (!dao.saveExisting(watcher.copy(remoteWatcherId = remoteBinding, updatedAt = at))) {
+            return WatcherCheckOutcome.Skipped(watcher.watcherId, "ENDED")
+        }
         val remoteId = upsertCloudWatcher(host, node, watcher.copy(remoteWatcherId = remoteBinding))
         return when {
             remoteId == null -> WatcherCheckOutcome.Failed(watcher.watcherId, "remote watcher upsert failed")
             remoteId != expectedRemoteId ->
                 WatcherCheckOutcome.Failed(watcher.watcherId, "remote watcher returned a different id")
             else -> {
-                dao.upsert(
+                val saved = dao.saveExisting(
                     watcher.copy(
                         remoteWatcherId = RemoteWatcherBinding(node.nodeId, remoteId).encode(),
                         lastCheckedAt = at,
@@ -735,23 +713,24 @@ class AgentWatcherEngine(
                         updatedAt = at,
                     ),
                 )
-                WatcherCheckOutcome.Delegated(watcher.watcherId, node.nodeId, remoteId)
+                if (saved) {
+                    WatcherCheckOutcome.Delegated(watcher.watcherId, node.nodeId, remoteId)
+                } else {
+                    WatcherCheckOutcome.Skipped(watcher.watcherId, "ENDED")
+                }
             }
         }
     }
 
-    private suspend fun upsertCloudWatcher(
-        host: WatcherCloudHost,
-        node: RemoteComputeNodeEntity,
-        watcher: AgentWatcherEntity,
-    ): String? = try {
-        host.upsert(node, watcher.toWatcherSpec())
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: java.io.IOException) {
-        Logger.w(TAG, "upsert remote watcher failed; local execution refused: " + e.message)
-        null
-    }
+    private suspend fun upsertCloudWatcher(host: WatcherCloudHost, node: RemoteComputeNodeEntity, watcher: AgentWatcherEntity): String? =
+        try {
+            host.upsert(node, watcher.toWatcherSpec())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.io.IOException) {
+            Logger.w(TAG, "upsert remote watcher failed; local execution refused: " + e.message)
+            null
+        }
 
     private fun intervalMillis(watcher: AgentWatcherEntity): Long {
         val minimum = if (watcher.scriptKind == GitHubPullRequestWatcher.KIND) {

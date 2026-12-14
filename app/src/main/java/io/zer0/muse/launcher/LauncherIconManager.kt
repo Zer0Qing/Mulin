@@ -48,9 +48,11 @@ private class PackageLauncherIconComponents(context: Context) : LauncherIconComp
         }
         val flags = PackageManager.DONT_KILL_APP
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            packageManager.setComponentEnabledSettings(changes.map { (icon, state) ->
-                PackageManager.ComponentEnabledSetting(components.getValue(icon), state, flags)
-            })
+            packageManager.setComponentEnabledSettings(
+                changes.map { (icon, state) ->
+                    PackageManager.ComponentEnabledSetting(components.getValue(icon), state, flags)
+                },
+            )
         } else {
             for ((icon, state) in changes) {
                 packageManager.setComponentEnabledSetting(components.getValue(icon), state, flags)

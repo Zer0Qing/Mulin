@@ -1,5 +1,6 @@
 package io.zer0.muse.data.plugin.market
 
+import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -18,11 +19,15 @@ data class PluginInstallPlan(
     val preview: PluginSecurityGate.InstallPreview,
     val createdAtEpochMs: Long,
     val expiresAtEpochMs: Long,
+    internal val installedBaseline: MarketInstallBaseline? = null,
 ) {
+    private val installing = AtomicBoolean(false)
+
+    internal fun claimCommit(): Boolean = installing.compareAndSet(false, true)
+
     fun isExpired(nowEpochMs: Long): Boolean = nowEpochMs >= expiresAtEpochMs
 
-    fun matchesCatalog(catalog: SignedPluginCatalog?): Boolean =
-        catalog?.payload?.installableEntries?.any(::matchesCatalogEntry) == true
+    fun matchesCatalog(catalog: SignedPluginCatalog?): Boolean = catalog?.payload?.installableEntries?.any(::matchesCatalogEntry) == true
 
     /**
      * 目录刷新后，原计划是否仍对应当前条目。
@@ -37,6 +42,26 @@ data class PluginInstallPlan(
         preview.catalogSha256.equals(entry.manifestSha256, ignoreCase = true) &&
         preview.capabilities.toSet() == entry.capabilities.toSet() &&
         preview.permissions.toSet() == entry.permissions.toSet()
+}
+
+class MarketInstallBaseline internal constructor(
+    private val id: String,
+    registry: List<PluginManager.InstalledPlugin>,
+) {
+    private val installed = registry.firstOrNull { it.id == id }
+    private val registryWhenAbsent = registry.takeIf { installed == null }
+    internal val installedVersion: String? get() = installed?.version
+    internal val reviewedInstalled: PluginManager.InstalledPlugin? get() = installed
+
+    internal fun matches(pluginId: String, current: List<PluginManager.InstalledPlugin>): Boolean {
+        if (pluginId != id) return false
+        // The row is replaced on reinstall even when its bytes and timestamp happen to match.
+        return if (installed == null) {
+            registryWhenAbsent === current
+        } else {
+            installed === current.firstOrNull { it.id == id }
+        }
+    }
 }
 
 /** Carries one host approval in memory. A model call cannot construct or replay it. */
@@ -80,6 +105,7 @@ class PluginInstallCoordinator(
         artifactSha256: String,
         reviewedPackage: PluginPackageReview,
         nowEpochMs: Long = System.currentTimeMillis(),
+        installedBaseline: MarketInstallBaseline? = null,
     ): InstallPlanResult {
         val verification = PluginCatalogVerifier.verify(
             signed = signedCatalog,
@@ -127,9 +153,10 @@ class PluginInstallCoordinator(
                 entry = entry,
                 stagedFile = stagedFile,
                 artifactSha256 = artifactSha256,
-                preview = reviewedPackage.preview,
+                preview = reviewedPackage.preview.copy(marketInstalledVersion = installedBaseline?.installedVersion),
                 createdAtEpochMs = nowEpochMs,
                 expiresAtEpochMs = minOf(nowEpochMs + planTtlMs, signedCatalog.payload.expiresAtEpochMs),
+                installedBaseline = installedBaseline,
             ),
         )
     }

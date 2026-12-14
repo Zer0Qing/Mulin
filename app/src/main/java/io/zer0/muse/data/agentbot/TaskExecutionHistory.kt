@@ -31,6 +31,7 @@ internal data class TaskHistorySnapshot(
     val latestRun: TaskRunEntity?,
     val latestReview: ReviewDecision?,
     val entries: List<TaskHistoryEntry>,
+    val verifiedChecks: List<String> = emptyList(),
 )
 
 internal fun buildTaskHistory(
@@ -86,14 +87,27 @@ internal fun buildTaskHistory(
                 else -> TaskHistoryStepStatus.UNCONFIRMED
             }
             val recordedAt = step.startedAt.takeIf { it > 0L } ?: step.finishedAt
-            append(recordedAt, TaskHistoryEvent.Step(
-                run.attempt, step.stepIndex + 1, historySource(step.toolName), status, elapsed(step.startedAt, step.finishedAt),
-            ))
+            append(
+                recordedAt,
+                TaskHistoryEvent.Step(
+                    run.attempt,
+                    step.stepIndex + 1,
+                    historySource(step.toolName),
+                    status,
+                    elapsed(step.startedAt, step.finishedAt),
+                ),
+            )
         }
         for (run in runIndex.values) {
-            append(run.finishedAt, TaskHistoryEvent.RunFinished(
-                run.attempt, run.status, elapsed(run.startedAt, run.finishedAt), run.modelUsage,
-            ))
+            append(
+                run.finishedAt,
+                TaskHistoryEvent.RunFinished(
+                    run.attempt,
+                    run.status,
+                    elapsed(run.startedAt, run.finishedAt),
+                    run.modelUsage,
+                ),
+            )
         }
         for (event in orderedEvents) {
             when (event.kind) {
@@ -122,7 +136,8 @@ private fun historySource(tool: String): TaskHistorySource = when {
     else -> TaskHistorySource.OTHER
 }
 
-private val workspaceTools = setOf(WorkspaceTool.NAME_READ, WorkspaceTool.NAME_WRITE, WorkspaceTool.NAME_EDIT, WorkspaceTool.NAME_LIST, WorkspaceTool.NAME_GREP, WorkspaceTool.NAME_DELETE, WorkspaceTool.NAME_MKDIR, WorkspaceTool.NAME_MOVE, WorkspaceTool.NAME_COPY, WorkspaceTool.NAME_MOUNTS)
+private val workspaceTools =
+    setOf(WorkspaceTool.NAME_READ, WorkspaceTool.NAME_WRITE, WorkspaceTool.NAME_EDIT, WorkspaceTool.NAME_LIST, WorkspaceTool.NAME_GREP, WorkspaceTool.NAME_DELETE, WorkspaceTool.NAME_MKDIR, WorkspaceTool.NAME_MOVE, WorkspaceTool.NAME_COPY, WorkspaceTool.NAME_MOUNTS)
 private val knowledgeTools = setOf("knowledge_search", "knowledge_list", "knowledge_read", "knowledge_read_chunk")
 private val networkTools = setOf("web_search", "web_fetch", "fetch_url", "web_read")
 private val phoneTools = setOf("app_launch", "ui_agent", "automation_workflow")

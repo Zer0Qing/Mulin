@@ -3,14 +3,14 @@ package io.zer0.muse.web.a2a
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.agentbot.AgentBotRepository
 import io.zer0.muse.data.agentbot.BotRoutineEntity
-import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.agentbot.BotTaskScheduler
+import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.agentbot.RemoteRoutineAccess
 import io.zer0.muse.data.agentbot.RoutineWorkflowPlan
 import io.zer0.muse.data.agentbot.RoutineWorkflowStatus
 import io.zer0.muse.data.agentbot.hasSameWorkflowPlan
-import io.zer0.muse.data.agentbot.isSkillBacked
 import io.zer0.muse.data.agentbot.isScopedSkillRoutine
+import io.zer0.muse.data.agentbot.isSkillBacked
 import io.zer0.muse.tools.ToolDataPrivacy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -84,7 +84,10 @@ internal class A2aWorkflowRunService(
         }
         return A2aTaskPageEntry(
             A2aTask(
-                id = task.id, contextId = task.id, state = status, error = message,
+                id = task.id,
+                contextId = task.id,
+                state = status,
+                error = message,
                 workflowRunId = run.runId.takeIf { includeRunId && connection.workflowRunGrant == task.grant },
             ),
             A2aTaskCursor(maxOf(task.updatedAt, run.updatedAt, step?.updatedAt ?: 0L), task.id),
@@ -102,6 +105,5 @@ internal class A2aWorkflowRunService(
 
     fun wakeScheduler() = scheduler.requestImmediateTick()
 
-    private fun runId(task: A2aPhoneTask): String =
-        UUID.nameUUIDFromBytes("a2a-workflow:${task.id}".toByteArray(Charsets.UTF_8)).toString()
+    private fun runId(task: A2aPhoneTask): String = UUID.nameUUIDFromBytes("a2a-workflow:${task.id}".toByteArray(Charsets.UTF_8)).toString()
 }

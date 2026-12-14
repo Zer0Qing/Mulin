@@ -6,11 +6,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
@@ -21,9 +21,9 @@ import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.util.launchSafely
+import kotlinx.coroutines.Job
 import java.io.File
 import java.io.Serializable
-import kotlinx.coroutines.Job
 
 internal data class VisualAttachmentRequest(
     val recipient: String,
@@ -34,29 +34,25 @@ internal data class VisualAttachmentRequest(
 
 @Composable
 internal fun rememberVisualAttachmentPicker(
-    maxItems: Int,
     currentRecipient: () -> String?,
     onSelected: (VisualAttachmentRequest, List<Uri>) -> Unit,
 ): (Boolean, Boolean) -> Unit {
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     var pending by rememberSaveable { mutableStateOf<VisualAttachmentRequest?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems)) { result ->
+    val contract = remember { OrderedVisualAttachmentContract() }
+    val launcher = rememberLauncherForActivityResult(contract) { result ->
         val request = pending
         pending = null
         if (request != null && result.isNotEmpty()) {
             if (!request.belongsTo(currentRecipient())) {
                 MuseToast.show(localizedResources.getString(R.string.chat_media_selection_expired))
             } else {
-                val selected = visualAttachmentUris(result, maxItems)
-                if (selected.isEmpty()) {
+                val selected = visualAttachmentUris(result)
+                if (result.any { it.scheme != ContentResolver.SCHEME_CONTENT }) {
                     MuseToast.show(localizedResources.getString(R.string.err_image_gen_read_failed))
-                } else {
-                    onSelected(request, selected.take(maxItems))
-                    if (selected.size > maxItems) {
-                        MuseToast.show(localizedResources.getString(R.string.chat_media_selection_limit, maxItems))
-                    }
                 }
+                if (selected.isNotEmpty()) onSelected(request, selected)
             }
         }
     }
@@ -64,13 +60,8 @@ internal fun rememberVisualAttachmentPicker(
         if (pending != null) return@launch
         val recipient = currentRecipient() ?: return@launch
         pending = VisualAttachmentRequest(recipient, asOcr)
-        val mediaType = if (includeVideos && !asOcr) {
-            ActivityResultContracts.PickVisualMedia.ImageAndVideo
-        } else {
-            ActivityResultContracts.PickVisualMedia.ImageOnly
-        }
         val launched = launcher.launchSafely(
-            PickVisualMediaRequest(mediaType),
+            includeVideos && !asOcr,
             context,
             localizedResources.getString(R.string.chat_media_picker_unavailable),
         )
@@ -78,12 +69,9 @@ internal fun rememberVisualAttachmentPicker(
     }
 }
 
-// The document picker fallback may return more results than requested.
-internal fun visualAttachmentUris(uris: List<Uri>, maxItems: Int): List<Uri> = uris.asSequence()
+internal fun visualAttachmentUris(uris: List<Uri>): List<Uri> = uris
     .filter { it.scheme == ContentResolver.SCHEME_CONTENT }
     .distinct()
-    .take(maxItems + 1)
-    .toList()
 
 @Composable
 internal fun rememberDocumentAttachmentPicker(

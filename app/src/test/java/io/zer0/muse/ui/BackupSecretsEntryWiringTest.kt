@@ -14,24 +14,29 @@ class BackupSecretsEntryWiringTest {
 
         assertTrue(backupSection.contains("var includeSecrets by rememberSaveable { mutableStateOf(false) }"))
         assertTrue(backupSection.contains("onOpenCloudBackup(includeSecrets)"))
-        assertTrue(cloudPage.contains("exportToCloud(includeSecrets = includeSecrets)"))
+        assertTrue(cloudPage.contains("exportToCloud(includeSecrets = includeSecrets, expected = current)"))
+        val upload = cloudPage.substringBefore("val outcome = if (categories.isEmpty())")
+            .substringAfterLast("val current = resultOf {")
+        assertTrue(upload.contains("val saved = settings.cloudBackupConfigFlow.first()"))
+        assertTrue(upload.contains("saved.operationConfig() != target"))
+        assertTrue(upload.contains("if (current == null)"))
+        assertTrue(upload.contains("return@launch"))
         assertFalse(cloudPage.contains("cloud_backup_include_secrets"))
         assertTrue(destinations.contains("data class SettingsCloudBackupRoute(val includeSecrets: Boolean = false)"))
     }
 
     @Test
-    fun localPlaintextWarningIsBeforeCreateDocumentAndChoiceSurvivesSafCallback() {
-        val backupSection = source("ui/settings/BackupSection.kt")
-        val warningIndex = backupSection.indexOf("plainExportConfirmVisible = true")
-        val confirmDialog = backupSection.substring(backupSection.indexOf("if (plainExportConfirmVisible)"))
-        val confirmIndex = confirmDialog.indexOf("plainExportConfirmVisible = false")
-        val launchIndex = confirmDialog.indexOf("launchExport()", confirmIndex)
-
-        assertTrue(warningIndex >= 0)
-        assertTrue(confirmIndex >= 0)
-        assertTrue(launchIndex > confirmIndex)
-        assertTrue(backupSection.contains("var pendingExportSecrets by rememberSaveable"))
-        assertTrue(backupSection.contains("startExport(it, pendingExportSecrets)"))
+    fun localExportConfirmsBeforeCreateDocumentAndRequiresEncryptionForSecrets() {
+        val section = source("ui/settings/BackupSection.kt")
+        val dialog = source("ui/settings/BackupScopeDialog.kt")
+        val service = source("backup/BackupService.kt")
+        val confirmed = section.substringAfter("if (exportScopeVisible)")
+            .substringBefore("pendingImportUri?.let")
+        assertTrue(confirmed.indexOf("pendingExport = request") in 0 until confirmed.indexOf("launchExport()"))
+        assertTrue(dialog.contains("settings_backup_plaintext_export_message"))
+        assertTrue(dialog.contains("password.length >= 8"))
+        assertTrue(section.contains("startExport(uri, request, pendingExportSecrets)"))
+        assertTrue(service.contains("require(!includeSecrets || (categories.isEmpty() && password.length >= 8))"))
     }
 
     private fun source(relative: String): String = File("src/main/java/io/zer0/muse/$relative").readText()

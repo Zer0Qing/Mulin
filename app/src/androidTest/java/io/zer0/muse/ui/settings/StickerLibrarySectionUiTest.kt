@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.net.Uri
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,6 +17,8 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.sticker.StickerDraft
+import io.zer0.muse.data.sticker.StickerDraftEntry
 import io.zer0.muse.data.sticker.StickerLibraryRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -84,6 +88,46 @@ class StickerLibrarySectionUiTest {
         compose.setContent {
             StickerLibrarySection(settings = settings, scope = androidx.compose.runtime.rememberCoroutineScope())
         }
+    }
+
+    @Test
+    fun previewRendersWithOneArgumentAndDeselectingDisablesBothActions() {
+        val file = makePng("review.png", android.graphics.Color.RED)
+        val draft = StickerDraft(
+            id = "ui-review",
+            category = "preview",
+            items = listOf(StickerDraftEntry("image", file.name, null, file, "https://example.invalid/image")),
+        )
+        compose.setContent {
+            StickerReviewDialog(
+                draft,
+                repository,
+                androidx.compose.runtime.rememberCoroutineScope(),
+                onDraftChange = {},
+                onImported = { error("Unexpected import") },
+            )
+        }
+        compose.onNodeWithText(context.getString(R.string.settings_sticker_review_hint, draft.category)).assertExists()
+        val link = context.getString(R.string.settings_sticker_download_originals, 1)
+        compose.onNodeWithText(link).assertIsEnabled()
+        compose.onNodeWithContentDescription(file.name).performClick()
+        compose.onNodeWithText(context.getString(R.string.settings_sticker_review_import, 0)).assertIsNotEnabled()
+        compose.onNodeWithText(link).assertDoesNotExist()
+        compose.onNodeWithContentDescription(file.name).performClick()
+        compose.onNodeWithText(context.getString(R.string.settings_sticker_review_import, 1)).assertIsEnabled()
+        compose.onNodeWithText(link).assertIsEnabled()
+    }
+
+    @Test
+    fun cancelLastBatchSelectionRemovesDeleteAction() {
+        val name = runBlocking { repository.listStickers().first().fileName }
+        showSection()
+        compose.onNodeWithText(context.getString(R.string.settings_sticker_batch_delete)).performClick()
+        compose.onNodeWithContentDescription(name).performClick()
+        compose.onNodeWithText(context.getString(R.string.settings_sticker_delete_selected, 1)).assertExists()
+        compose.onNodeWithContentDescription(name).performClick()
+        compose.onNodeWithText(context.getString(R.string.settings_sticker_delete_selected, 0)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.settings_sticker_delete_selected, 1)).assertDoesNotExist()
     }
 
     @Test

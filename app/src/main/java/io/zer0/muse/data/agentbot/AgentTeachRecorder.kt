@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.update
  * 用户开启示范模式后，记录其在手机或对话中演示的关键步骤（点击应用、输入动作或口述步骤），
  * 结束时整理成结构化草稿，供用户核对后保存为技能与惯例。
  */
-class AgentTeachRecorder {
+class AgentTeachRecorder(private val now: () -> Long = System::currentTimeMillis) {
 
     data class RecordedStep(
         val index: Int,
@@ -37,29 +37,59 @@ class AgentTeachRecorder {
         val botId: String = "",
         val startedAt: Long = 0L,
         val steps: List<RecordedStep> = emptyList(),
-    )
+        val paused: Boolean = false,
+        val limitReached: Boolean = false,
+        val manualOnly: Boolean = true,
+    ) {
+        val canRecord: Boolean get() = recording && !paused && !limitReached
+    }
 
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
-    fun start(botId: String, titleDraft: String = "") {
-        _state.value = State(
-            recording = true,
-            titleDraft = titleDraft.trim(),
-            botId = botId,
-            startedAt = System.currentTimeMillis(),
-            steps = emptyList(),
-        )
+    fun start(botId: String, titleDraft: String = ""): Boolean {
+        val startedAt = now()
+        return !_state.getAndUpdate { current ->
+            if (current.recording) current else State(
+                recording = true,
+                titleDraft = titleDraft.trim(),
+                botId = botId,
+                startedAt = startedAt,
+                manualOnly = current.manualOnly,
+            )
+        }.recording
     }
 
-    fun resume(snapshot: State) {
-        if (!snapshot.recording) return
-        _state.value = snapshot
+    fun resume(snapshot: State): Boolean {
+        if (!snapshot.recording) return false
+        return !_state.getAndUpdate { current ->
+            if (current.recording) current else snapshot.copy(manualOnly = current.manualOnly)
+        }.recording
     }
 
-    fun recordStep(action: String, targetApp: String = "") {
-        recordStructuredStep(action = action, targetApp = targetApp)
+    fun setEventSource(connected: Boolean) {
+        _state.update { it.copy(manualOnly = !connected) }
     }
+
+    fun remainingMillis(state: State): Long = (TeachEventSanitizer.MAX_DURATION_MS - (now() - state.startedAt))
+        .coerceIn(0L, TeachEventSanitizer.MAX_DURATION_MS)
+
+    private fun State.checkLimit(): State = if (recording && !limitReached &&
+        (steps.size >= TeachEventSanitizer.MAX_STEPS || remainingMillis(this) == 0L)
+    ) {
+        copy(limitReached = true)
+    } else {
+        this
+    }
+
+    fun refreshLimit() = _state.update { it.checkLimit() }
+
+    fun togglePause() = _state.update {
+        val current = it.checkLimit()
+        if (current.recording && !current.limitReached) current.copy(paused = !current.paused) else current
+    }
+
+    fun recordStep(action: String, targetApp: String = ""): Boolean = recordStructuredStep(action = action, targetApp = targetApp)
 
     /** 记录带结构化无障碍线索的一步操作；字段全可选，保留无障碍节点包名、文案与控件标识。 */
     @Suppress("LongParameterList")
@@ -75,13 +105,15 @@ class AgentTeachRecorder {
         selectorMatchCount: Int? = null,
         activityName: String = "",
         viewId: String = "",
-    ) {
+    ): Boolean {
         val cleaned = ToolDataPrivacy.redactText(action.trim())
-        if (cleaned.isBlank()) return
-        _state.update { current ->
-            if (!current.recording || current.steps.size >= TeachEventSanitizer.MAX_STEPS ||
-                System.currentTimeMillis() - current.startedAt >= TeachEventSanitizer.MAX_DURATION_MS
-            ) return@update current
+        if (cleaned.isBlank()) return false
+        while (true) {
+            val current = _state.value
+            if (!current.checkLimit().canRecord) {
+                refreshLimit()
+                return false
+            }
             val next = RecordedStep(
                 index = current.steps.size + 1,
                 action = cleaned.take(180),
@@ -96,22 +128,28 @@ class AgentTeachRecorder {
                 activityName = activityName.take(240),
                 viewId = viewId.take(240),
             )
-            current.copy(steps = current.steps + next)
+            if (_state.compareAndSet(current, current.copy(steps = current.steps + next).checkLimit())) return true
         }
     }
 
     fun updateTitle(title: String) {
-        _state.update { it.copy(titleDraft = title.take(60)) }
+        _state.update { if (it.recording) it.copy(titleDraft = title.take(60)) else it }
     }
 
     fun cancel() {
-        _state.value = State()
+        _state.update { State(manualOnly = it.manualOnly) }
     }
 
+    /** 清空活动状态并取走同一次录制的快照，避免漏掉结束前刚写入的步骤。 */
+    internal fun stop(): State? = _state.getAndUpdate {
+        if (it.recording) State(manualOnly = it.manualOnly) else it
+    }.takeIf { it.recording }
+
     /** 结束录制并产出可供惯例引擎直接保存的摘要与目标模板。 */
-    fun finish(): FinishedDraft? {
-        val current = _state.getAndUpdate { State() }
-        if (!current.recording || current.steps.isEmpty()) return null
+    fun finish(): FinishedDraft? = stop()?.let(::draftFrom)
+
+    internal fun draftFrom(current: State): FinishedDraft? {
+        if (current.steps.isEmpty()) return null
         val title = current.titleDraft.ifBlank {
             current.steps.firstOrNull()?.action?.take(24).orEmpty().ifBlank { "自动流程" }
         }

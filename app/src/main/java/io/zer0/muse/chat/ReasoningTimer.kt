@@ -30,7 +30,8 @@ internal class ReasoningTimer(private val now: () -> Long = SystemClock::elapsed
                 }
             is ChatStreamEvent.ContentDelta -> if (event.delta.isNotEmpty()) finishSegment()
             is ChatStreamEvent.ImageDelta, is ChatStreamEvent.ToolCallDelta, is ChatStreamEvent.Done,
-            is ChatStreamEvent.Error, is ChatStreamEvent.StreamInterrupted, is ChatStreamEvent.FallbackNotice -> finishSegment()
+            is ChatStreamEvent.Error, is ChatStreamEvent.StreamInterrupted, is ChatStreamEvent.FallbackNotice,
+            -> finishSegment()
             else -> Unit
         }
     }

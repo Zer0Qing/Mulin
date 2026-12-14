@@ -1,25 +1,30 @@
 package io.zer0.muse.automation.agent
 
-import io.zer0.muse.automation.core.DeviceDispatchDenied
-import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
-
 import android.graphics.BitmapFactory
 import android.util.Base64
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.accessibility.VolumeAbort
 import io.zer0.muse.automation.appcontrol.AppControlCore
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.DeviceCommandPolicy
+import io.zer0.muse.automation.core.DeviceDispatchDenied
 import io.zer0.muse.automation.core.ScreenInfo
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
 import io.zer0.muse.automation.vdisplay.UiAgentDisplayControl
 import io.zer0.muse.automation.vdisplay.VirtualDisplayClient
 import io.zer0.muse.automation.vdisplay.VirtualDisplayInputCommand
 import io.zer0.muse.automation.vdisplay.VirtualDisplaySemanticActions
 import io.zer0.muse.automation.vdisplay.VirtualDisplayServerManager
+import io.zer0.muse.tools.BotLiveRunControl
+import io.zer0.muse.tools.BotLiveYield
+import io.zer0.muse.tools.system.AccessibilityClient
+import io.zer0.muse.tools.system.AccessibilityClient.AbortRegistration
 import io.zer0.muse.vision.VisionAnalysisException
 import io.zer0.muse.vision.VisionBridge
-import io.zer0.muse.vision.VisionPreflight
 import io.zer0.muse.vision.VisionImagePreprocessor
+import io.zer0.muse.vision.VisionPreflight
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -52,6 +57,9 @@ class UiAgentRunner(
     private val vision: VisionBridge,
     private val virtualDisplayClient: VirtualDisplayClient? = null,
     private val virtualDisplayManager: VirtualDisplayServerManager? = null,
+    private val accessibilityClient: () -> AccessibilityClient? = {
+        org.koin.core.context.GlobalContext.getOrNull()?.getOrNull<AccessibilityClient>()
+    },
 ) {
 
     enum class DisplayMode { AUTO, FOREGROUND, VIRTUAL }
@@ -75,6 +83,7 @@ class UiAgentRunner(
         val taskId: String,
         val mayExecute: (suspend () -> Boolean)?,
         val pollSteeringInstructions: (suspend () -> List<String>)?,
+        val liveControl: BotLiveRunControl?,
     )
 
     /**
@@ -106,6 +115,7 @@ class UiAgentRunner(
         taskId: String = "",
         mayExecute: (suspend () -> Boolean)? = null,
         pollSteeringInstructions: (suspend () -> List<String>)? = null,
+        liveControl: BotLiveRunControl? = null,
     ): RunResult {
         // 先确认视觉链路能解析出供应商/模型/能力，再创建虚拟屏或截第一张图。
         // 预检只读配置，不发起模型请求；失败时把修复入口直接回给模型。
@@ -125,7 +135,8 @@ class UiAgentRunner(
             return RunResult(false, "虚拟屏模式必须提供有效 package_name。")
         }
         val request = RunRequest(
-            task, maxSteps, onProgress, mode, targetPackage, budgetMs, handoffOnFinish, taskId, mayExecute, pollSteeringInstructions,
+            task, maxSteps, onProgress, mode, targetPackage, budgetMs, handoffOnFinish, taskId, mayExecute,
+            pollSteeringInstructions, liveControl,
         )
         return appLocks.withApp(targetPackage, APP_WAIT_TIMEOUT_MS, {
             onProgress("正在等待同一应用中的任务结束。")
@@ -137,8 +148,8 @@ class UiAgentRunner(
     @Suppress("ReturnCount")
     private suspend fun runOnSurface(request: RunRequest, appRun: UiAgentAppLocks.Run): RunResult {
         val (task, maxSteps, onProgress, displayMode, targetPackage, budgetMs, handoffOnFinish, taskId) = request
-        val mayExecute = request.mayExecute
-        if (mayExecute?.invoke() == false) return RunResult(false, "执行授权已撤回。")
+        val live = request.liveControl
+        if (!mayProceed(request)) return RunResult(false, "执行授权已撤回。")
         val effectiveBudgetMs = budgetMs.coerceIn(MIN_BUDGET_MS, MAX_BUDGET_MS)
         val startedAt = TimeSource.Monotonic.markNow()
         val steps = maxSteps.coerceIn(3, HARD_MAX_STEPS)
@@ -155,10 +166,17 @@ class UiAgentRunner(
         var virtualDisplayRefreshes = 0
         val runJob = currentCoroutineContext()[kotlinx.coroutines.Job]
         val realContext = runCatching { manager.appContext.applicationContext }.getOrNull()
-        val statusOverlay = if (virtualDisplayId == null && realContext != null) {
-            io.zer0.muse.automation.ui.AutomationStatusOverlay(realContext).also { ov ->
-                ov.show("AI 自动操作进行中") { runJob?.cancel() }
+        val armed = java.util.concurrent.atomic.AtomicBoolean(true)
+        val stop: () -> Boolean = {
+            if (runJob?.isActive == true && armed.compareAndSet(true, false)) {
+                runJob.cancel()
+                true
+            } else {
+                false
             }
+        }
+        val statusOverlay = if (virtualDisplayId == null && realContext != null) {
+            io.zer0.muse.automation.ui.AutomationStatusOverlay(realContext)
         } else {
             null
         }
@@ -167,11 +185,9 @@ class UiAgentRunner(
                 io.zer0.muse.data.agentbot.LiveMissionProgressBus::class.java,
             )
         }.getOrNull()
-        if (virtualDisplayId == null) {
-            io.zer0.muse.accessibility.MuseAccessibilityService.setVolumeDownAbortHandler {
-                runJob?.cancel()
-            }
-        } else {
+        val localStop = if (virtualDisplayId == null) VolumeAbort.subscribe(stop) else null
+        var remoteStop: AutoCloseable? = null
+        if (virtualDisplayId != null) {
             progressBus?.reportVirtualDisplay(
                 displayId = virtualDisplayId,
                 packageName = targetPackage.orEmpty(),
@@ -189,6 +205,7 @@ class UiAgentRunner(
         var userInstructions = emptyList<String>()
 
         suspend fun refreshUserInstructions(): Boolean {
+            if (live != null) return false
             val additions = request.pollSteeringInstructions?.invoke().orEmpty()
             if (additions.isEmpty()) return false
             userInstructions = (userInstructions + additions.map { it.take(MAX_STEERING_CHARS) }).takeLast(MAX_STEERING_MESSAGES)
@@ -202,6 +219,7 @@ class UiAgentRunner(
         )
 
         suspend fun commitDecision(decision: VisionDecision, shot: ByteArray, width: Int, height: Int): StepOutcome {
+            if (live != null) mayProceed(request)
             if (refreshUserInstructions()) return StepOutcome.ObserveAgain
             val stepNo = index + 1
             val action = when (decision) {
@@ -241,23 +259,60 @@ class UiAgentRunner(
                 stagnantSteps = 0
             }
             if (stagnantSteps >= MAX_STAGNANT_STEPS) {
-                return StepOutcome.Stop(RunResult(
-                    false,
-                    "检测到连续 $MAX_STAGNANT_STEPS 步画面无变化且重复动作($actionSig)，" +
-                        "已安全中止以避免空耗步数。\n动作记录:\n$history",
-                ))
+                return StepOutcome.Stop(
+                    RunResult(
+                        false,
+                        "检测到连续 $MAX_STAGNANT_STEPS 步画面无变化且重复动作($actionSig)，" +
+                            "已安全中止以避免空耗步数。\n动作记录:\n$history",
+                    ),
+                )
             }
 
             virtualDisplayId?.let { vdId ->
-                progressBus?.reportVirtualDisplay(vdId, targetPackage.orEmpty(), taskId, actionSig, displayControl)
+                progressBus?.reportVirtualDisplay(
+                    vdId,
+                    targetPackage.orEmpty(),
+                    taskId,
+                    if (live == null) actionSig else "",
+                    displayControl,
+                )
             }
-            if (mayExecute?.invoke() == false) return StepOutcome.Stop(RunResult(false, "执行授权已撤回。"))
+            if (!mayProceed(request)) return StepOutcome.Stop(RunResult(false, "执行授权已撤回。"))
             checkDeviceAutomationDispatch()
-            runAction(action, virtualDisplayId, width, height, stepNo, history, onProgress)
+            runAction(action, virtualDisplayId, width, height, stepNo, history, onProgress, live)
             return StepOutcome.Continue
         }
 
         try {
+            if (localStop != null && realContext != null && statusOverlay != null) {
+                val overlayReady = statusOverlay.show(realContext.getString(io.zer0.muse.R.string.automation_guard_running)) { stop() }
+                val registration = withContext(Dispatchers.IO) {
+                    val attempt = resultOf {
+                        accessibilityClient()?.registerVolumeAbort(stop) ?: AbortRegistration.Disabled
+                    }.onError { _, error -> Logger.w(TAG, "Provider stop shortcut unavailable", error) }
+                        .getOrNull() ?: AbortRegistration.Unavailable
+                    remoteStop = (attempt as? AbortRegistration.Active)?.handle
+                    attempt
+                }
+                val fallback = foregroundAbortFallback(
+                    registration,
+                    io.zer0.muse.automation.executors.MuseAccessibilityService.isConnected(),
+                    overlayReady,
+                )
+                if (fallback != null) {
+                    val message = realContext.getString(fallback.message)
+                    onProgress(message)
+                    withContext(Dispatchers.Main.immediate) {
+                        android.widget.Toast.makeText(realContext, message, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    if (fallback == AbortFallback.BLOCKED) return RunResult(false, message)
+                }
+            }
+            surface.launchOnForeground?.let { pkg ->
+                if (!mayProceed(request)) return RunResult(false, "执行授权已撤回。")
+                checkDeviceAutomationDispatch()
+                if (!manager.launchApp(pkg)) return RunResult(false, "无法在当前前台启动目标应用:$pkg")
+            }
             while (index < steps) {
                 val remainingMs = effectiveBudgetMs - startedAt.elapsedNow().inWholeMilliseconds
                 if (remainingMs <= 0) return budgetExceeded()
@@ -266,7 +321,7 @@ class UiAgentRunner(
                 } else {
                     null
                 }
-                if (mayExecute?.invoke() == false) return RunResult(false, "执行授权已撤回。")
+                if (!mayProceed(request)) return RunResult(false, "执行授权已撤回。")
                 checkDeviceAutomationDispatch()
                 refreshUserInstructions()
                 val stepNo = index + 1
@@ -300,6 +355,7 @@ class UiAgentRunner(
                 }
                 lastObservedRevision = permit?.revision
                 if (permit != null && displayControl?.state?.value != permit) continue
+                if (live != null) mayProceed(request)
                 val observationBudget = effectiveBudgetMs - startedAt.elapsedNow().inWholeMilliseconds
                 if (observationBudget <= 0) return budgetExceeded()
                 val screenInfo = withTimeoutOrNull(observationBudget) {
@@ -309,6 +365,7 @@ class UiAgentRunner(
                     }.getOrNull()
                 }
                 if (permit != null && displayControl?.state?.value != permit) continue
+                if (live != null) mayProceed(request)
                 if (screenInfo?.requiresUserAction() == true) {
                     val message = "当前屏幕有受保护的输入或系统确认，请本人处理后继续。"
                     onProgress(message)
@@ -333,6 +390,7 @@ class UiAgentRunner(
                         },
                     )
                 val (width, height) = screenSize(shot)
+                val currentInstructions = if (live == null) userInstructions else live.beforeModel()
                 val stepContext = StepContext(
                     task = task,
                     stepNo = stepNo,
@@ -343,17 +401,30 @@ class UiAgentRunner(
                     height = height,
                     displayMode = resolvedDisplayMode,
                     virtualDisplayId = virtualDisplayId,
-                    userInstructions = userInstructions,
+                    userInstructions = currentInstructions,
                     screenInfo = screenInfo,
+                    beforeDispatch = if (live == null) {
+                        null
+                    } else {
+                        suspend {
+                            mayProceed(request)
+                            checkDeviceAutomationDispatch()
+                        }
+                    },
                 )
                 val decisionBudget = effectiveBudgetMs - startedAt.elapsedNow().inWholeMilliseconds
                 if (decisionBudget <= 0) return budgetExceeded()
-                if (mayExecute?.invoke() == false) return RunResult(false, "执行授权已撤回。")
+                if (!mayProceed(request)) return RunResult(false, "执行授权已撤回。")
                 checkDeviceAutomationDispatch()
                 val decision = withTimeoutOrNull(decisionBudget) {
-                    if (displayControl != null && permit != null) decideWhileAssistantControls(stepContext, displayControl, permit)
-                    else decideNextAction(stepContext)
+                    if (displayControl != null && permit != null) {
+                        decideWhileAssistantControls(stepContext, displayControl, permit)
+                    } else {
+                        decideNextAction(stepContext)
+                    }
                 } ?: continue
+                live?.afterModel()
+                if (live != null) mayProceed(request)
                 if (startedAt.elapsedNow().inWholeMilliseconds >= effectiveBudgetMs) return budgetExceeded()
                 val outcome = if (displayControl != null && permit != null) {
                     displayControl.runForAssistant(permit) { commitDecision(decision, shot, width, height) }
@@ -375,24 +446,45 @@ class UiAgentRunner(
                     "② 把任务拆成更小的子任务；③ 先用 screen_read 看当前停在哪一步。\n动作记录:\n$history",
             )
         } finally {
+            armed.set(false)
             statusOverlay?.dismiss()
-            if (virtualDisplayId == null) {
-                io.zer0.muse.accessibility.MuseAccessibilityService.setVolumeDownAbortHandler(null)
+            localStop?.close()
+            remoteStop?.let { registration ->
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { registration.close() }
+                        .onFailure { Logger.w(TAG, "Cannot release provider stop shortcut", it) }
+                }
             }
             val displayId = virtualDisplayId
-            if (displayId != null) withContext(NonCancellable) {
-                displayControl?.close()
-                progressBus?.clearVirtualDisplay(displayId, displayControl)
-                val handedOff = !shouldDestroyOnFinish(displayId, handoffOnFinish && finished) &&
-                    virtualDisplayClient?.offerHandoff(displayId, targetPackage.orEmpty()) == true
-                if (handedOff) {
-                    Logger.i(TAG, "虚拟屏已交接给用户: displayId=$displayId")
-                } else {
-                    runCatching { virtualDisplayClient?.destroy(displayId) }
-                        .onFailure { Logger.w(TAG, "虚拟屏未能关闭: displayId=$displayId", it) }
+            if (displayId != null) {
+                withContext(NonCancellable) {
+                    displayControl?.close()
+                    progressBus?.clearVirtualDisplay(displayId, displayControl)
+                    val handedOff = live == null && !shouldDestroyOnFinish(displayId, handoffOnFinish && finished) &&
+                        virtualDisplayClient?.offerHandoff(displayId, targetPackage.orEmpty()) == true
+                    if (handedOff) {
+                        Logger.i(TAG, "虚拟屏已交接给用户: displayId=$displayId")
+                    } else {
+                        runCatching { virtualDisplayClient?.destroy(displayId) }
+                            .onFailure { Logger.w(TAG, "虚拟屏未能关闭: displayId=$displayId", it) }
+                    }
                 }
             }
         }
+    }
+
+    private suspend fun mayProceed(request: RunRequest): Boolean {
+        val allowed = request.mayExecute?.invoke() != false
+        val live = request.liveControl ?: return allowed
+        if (!allowed) throw BotLiveYield("authorization_withdrawn")
+        checkLiveDeviceRun(live)
+        return true
+    }
+
+    private suspend fun checkLiveDeviceRun(live: BotLiveRunControl) {
+        currentCoroutineContext().ensureActive()
+        if (!live.current()) throw BotLiveYield("stale_execution")
+        currentCoroutineContext().ensureActive()
     }
 
     /**
@@ -431,6 +523,7 @@ class UiAgentRunner(
         stepNo: Int,
         history: StringBuilder,
         onProgress: (String) -> Unit,
+        live: BotLiveRunControl?,
     ) {
         val outcome = try {
             execute(action, virtualDisplayId, width, height)
@@ -439,10 +532,11 @@ class UiAgentRunner(
         } catch (denied: DeviceDispatchDenied) {
             throw denied
         } catch (error: Exception) {
-            "动作执行异常:${error.message ?: "unknown"}"
+            "动作执行异常:${if (live == null) error.message ?: "unknown" else error.javaClass.simpleName}"
         }
+        if (live != null) checkLiveDeviceRun(live)
         history.append("[$stepNo] ${UiAgentProtocol.describe(action)} -> $outcome\n")
-        onProgress("第 $stepNo 步:${UiAgentProtocol.describe(action)} -> $outcome")
+        if (live == null) onProgress("第 $stepNo 步:${UiAgentProtocol.describe(action)} -> $outcome")
         // 给界面一点响应时间(连续快速动作常导致下一次截屏还是旧状态)
         delay(STEP_SETTLE_MS)
     }
@@ -479,6 +573,7 @@ class UiAgentRunner(
         val virtualDisplayId: Int?,
         val userInstructions: List<String>,
         val screenInfo: ScreenInfo?,
+        val beforeDispatch: (suspend () -> Unit)?,
     )
 
     private suspend fun decideWhileAssistantControls(
@@ -526,11 +621,15 @@ class UiAgentRunner(
                 try {
                     vision.askWithImage(
                         prompt = buildPrompt(
-                            if (ctx.userInstructions.isEmpty()) ctx.task else buildString {
-                                appendLine(ctx.task)
-                                appendLine()
-                                appendLine("用户在任务运行时补充了以下要求：")
-                                ctx.userInstructions.forEach { appendLine(it) }
+                            if (ctx.userInstructions.isEmpty()) {
+                                ctx.task
+                            } else {
+                                buildString {
+                                    appendLine(ctx.task)
+                                    appendLine()
+                                    appendLine("用户在任务运行时补充了以下要求：")
+                                    ctx.userInstructions.forEach { appendLine(it) }
+                                }
                             },
                             ctx.stepNo,
                             ctx.steps,
@@ -544,6 +643,7 @@ class UiAgentRunner(
                         imageBase64 = prepared.base64,
                         systemPrompt = AGENT_SYSTEM_PROMPT,
                         deviceControl = true,
+                        beforeDispatch = ctx.beforeDispatch,
                     )
                 } finally {
                     keepalive?.cancel()
@@ -552,9 +652,11 @@ class UiAgentRunner(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: VisionAnalysisException) {
+            if (ctx.beforeDispatch != null) return privateDecisionFailure(e)
             Logger.w(TAG, "视觉决策失败: ${e.message}")
             return VisionDecision.Failed("视觉决策失败:${e.message}")
         } catch (e: Exception) {
+            if (ctx.beforeDispatch != null) return privateDecisionFailure(e)
             Logger.w(TAG, "视觉决策异常: ${e.message}", e)
             return VisionDecision.Failed("视觉决策异常:${e.message}")
         }
@@ -563,6 +665,11 @@ class UiAgentRunner(
             ?: return VisionDecision.Unparsable
         val scaled = scaleActionForScreen(parsed, imgWidth, imgHeight, ctx.width, ctx.height)
         return VisionDecision.Act(scaled)
+    }
+
+    private fun privateDecisionFailure(error: Exception): VisionDecision.Failed {
+        Logger.w(TAG, "Task vision request failed: ${error.javaClass.simpleName}")
+        return VisionDecision.Failed("视觉决策失败")
     }
 
     internal fun scaleActionForScreen(
@@ -648,7 +755,11 @@ class UiAgentRunner(
     }
 
     /** 已经确定好的执行面。 */
-    private class ExecutionSurface(val displayMode: DisplayMode, val virtualDisplayId: Int?)
+    private class ExecutionSurface(
+        val displayMode: DisplayMode,
+        val virtualDisplayId: Int?,
+        val launchOnForeground: String? = null,
+    )
 
     /**
      * 决定这次任务在哪儿跑：独立虚拟屏 / 用户前台 / 自动选择（失败再降级）。
@@ -695,9 +806,7 @@ class UiAgentRunner(
         targetPackage: String?,
         history: StringBuilder,
     ): Result<ExecutionSurface> {
-        var resolvedDisplayMode = displayMode
-        var virtualDisplayId: Int? = null
-        when (displayMode) {
+        return when (displayMode) {
             DisplayMode.VIRTUAL -> {
                 if (virtualDisplayClient == null || virtualDisplayManager == null) {
                     return Result.failure(IllegalStateException("虚拟屏 Agent 未初始化。"))
@@ -707,20 +816,17 @@ class UiAgentRunner(
                         IllegalStateException("无法在独立虚拟屏启动目标应用:${error.message ?: "权限或服务不可用"}"),
                     )
                 }
-                virtualDisplayId = display
                 history.appendLine("执行面: 独立虚拟屏(displayId=$display)")
+                Result.success(ExecutionSurface(DisplayMode.VIRTUAL, display))
             }
             DisplayMode.FOREGROUND -> {
                 // 已在前台就不重启：launchApp 会把用户正在看的页面重建一遍（可能丢状态）。
                 val alreadyThere = targetPackage != null && manager.currentPackage() == targetPackage
-                if (targetPackage != null && !alreadyThere && !manager.launchApp(targetPackage)) {
-                    return Result.failure(IllegalStateException("无法在当前前台启动目标应用:$targetPackage"))
-                }
                 history.appendLine("执行面: 用户前台" + if (alreadyThere) "（目标已在前台，原地操作）" else "")
+                Result.success(ExecutionSurface(DisplayMode.FOREGROUND, null, targetPackage?.takeUnless { alreadyThere }))
             }
-            DisplayMode.AUTO -> return prepareAutoSurface(targetPackage, history)
+            DisplayMode.AUTO -> prepareAutoSurface(targetPackage, history)
         }
-        return Result.success(ExecutionSurface(resolvedDisplayMode, virtualDisplayId))
     }
 
     /**
@@ -756,13 +862,13 @@ class UiAgentRunner(
                     Result.success(ExecutionSurface(DisplayMode.VIRTUAL, displayId))
                 } else {
                     val reason = dedicated.exceptionOrNull()?.message ?: "未知原因"
-                    if (pkg == null || !manager.launchApp(pkg)) {
+                    if (pkg == null) {
                         Result.failure(
                             IllegalStateException("虚拟屏不可用($reason)，且无法在当前前台启动目标应用:$pkg"),
                         )
                     } else {
                         history.appendLine("自动降级到用户前台:虚拟屏不可用($reason)")
-                        Result.success(ExecutionSurface(DisplayMode.FOREGROUND, null))
+                        Result.success(ExecutionSurface(DisplayMode.FOREGROUND, null, pkg))
                     }
                 }
             }
@@ -1216,3 +1322,19 @@ class UiAgentRunner(
                 "- 若上一步动作没有生效，换一种方式；只有从当前画面确认用户目标已达成才能输出 success=true，否则输出 success=false 说明阻碍。"
     }
 }
+
+internal enum class AbortFallback(val message: Int) {
+    LOCAL(io.zer0.muse.R.string.automation_guard_abort_local),
+    OVERLAY(io.zer0.muse.R.string.automation_guard_abort_overlay),
+    BLOCKED(io.zer0.muse.R.string.automation_guard_abort_blocked),
+}
+
+internal fun foregroundAbortFallback(registration: AbortRegistration, localReady: Boolean, overlayReady: Boolean): AbortFallback? =
+    when (registration) {
+        AbortRegistration.Disabled, is AbortRegistration.Active -> null
+        AbortRegistration.Outdated, AbortRegistration.Unavailable -> when {
+            localReady -> AbortFallback.LOCAL
+            overlayReady -> AbortFallback.OVERLAY
+            else -> AbortFallback.BLOCKED
+        }
+    }

@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.common.form.MuseTextAction
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -25,8 +24,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
-import io.zer0.muse.R
 import io.zer0.muse.MainActivity
+import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.RoutineWorkflowPlan
 import io.zer0.muse.data.agentbot.RoutineWorkflowStatus
 import io.zer0.muse.notification.MuseNotificationTarget
@@ -34,6 +33,7 @@ import io.zer0.muse.ui.agentbot.agentStatusLabel
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.findActivity
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
@@ -96,10 +96,17 @@ internal fun A2aPhoneTaskApprovals(server: WebServer, running: Boolean) {
         when (task.access) {
             PhoneTaskAccess.APP_LAUNCH -> A2aPhoneTaskDialog(task, owner, server, running, onClose = close)
             PhoneTaskAccess.WORKFLOW_RESULT -> A2aPreviewApprovalDialog(
-                task, owner, server, running, close,
+                task,
+                owner,
+                server,
+                running,
+                close,
                 labels = PhonePreviewLabels(
-                    R.string.a2a_workflow_share_effect, R.string.a2a_workflow_share_approve, R.string.a2a_workflow_share_sent,
-                    R.string.a2a_workflow_share_unavailable, R.string.a2a_workflow_share_changed,
+                    R.string.a2a_workflow_share_effect,
+                    R.string.a2a_workflow_share_approve,
+                    R.string.a2a_workflow_share_sent,
+                    R.string.a2a_workflow_share_unavailable,
+                    R.string.a2a_workflow_share_changed,
                 ),
                 load = { server.previewA2aWorkflowResult(task) },
                 approve = { preview, ready ->
@@ -111,14 +118,24 @@ internal fun A2aPhoneTaskApprovals(server: WebServer, running: Boolean) {
                 },
             ) { preview ->
                 val file = preview.result.file
-                if (file == null) Text(preview.result.text)
-                else A2aSharedFilePreview(preview.result.name, file)
+                if (file == null) {
+                    Text(preview.result.text)
+                } else {
+                    A2aSharedFilePreview(preview.result.name, file)
+                }
             }
             PhoneTaskAccess.WORKFLOW_RUN -> A2aPreviewApprovalDialog(
-                task, owner, server, running, close,
+                task,
+                owner,
+                server,
+                running,
+                close,
                 labels = PhonePreviewLabels(
-                    R.string.a2a_workflow_run_effect, R.string.a2a_workflow_run_approve, R.string.a2a_workflow_run_started,
-                    R.string.a2a_workflow_run_unavailable, R.string.a2a_workflow_run_changed,
+                    R.string.a2a_workflow_run_effect,
+                    R.string.a2a_workflow_run_approve,
+                    R.string.a2a_workflow_run_started,
+                    R.string.a2a_workflow_run_unavailable,
+                    R.string.a2a_workflow_run_changed,
                 ),
                 load = { server.previewA2aWorkflowRun(task) },
                 approve = { preview, ready ->
@@ -182,7 +199,9 @@ private fun A2aSharedFilePreview(name: String, file: SharedWorkflowFile) {
                             val uri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", cached)
                             val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, file.mimeType)
                                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            activity.startActivity(Intent.createChooser(view, localizedResources.getString(R.string.a2a_workflow_preview_file)))
+                            activity.startActivity(
+                                Intent.createChooser(view, localizedResources.getString(R.string.a2a_workflow_preview_file)),
+                            )
                         }
                     }.onError { _, cause ->
                         Logger.w("A2aPhoneTasks", "Unable to open a local file preview: ${cause?.javaClass?.simpleName}")
@@ -220,7 +239,12 @@ internal fun A2aWorkflowRuns(server: WebServer) {
                 },
                 onClick = {
                     val activity = context.findActivity() ?: return@navigationItem
-                    val intent = Intent(Intent.ACTION_VIEW, MuseNotificationTarget.Session(run.sessionId).deepLink, activity, MainActivity::class.java)
+                    val intent = Intent(
+                        Intent.ACTION_VIEW,
+                        MuseNotificationTarget.Session(run.sessionId).deepLink,
+                        activity,
+                        MainActivity::class.java,
+                    )
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                     resultOf { activity.startActivity(intent) }.onError { _, error ->
                         Logger.w("A2aPhoneTasks", "Unable to open automation session: ${error?.javaClass?.simpleName}")
@@ -259,9 +283,11 @@ private fun A2aPhoneTaskDialog(task: A2aPhoneTask, owner: A2aConnection, server:
             try {
                 resultOf {
                     if (approve) {
-                        when (server.approveA2aPhoneTask(task) { packageName ->
-                            launchApprovedApp(context.findActivity(), lifecycle, packageName)
-                        }) {
+                        when (
+                            server.approveA2aPhoneTask(task) { packageName ->
+                                launchApprovedApp(context.findActivity(), lifecycle, packageName)
+                            }
+                        ) {
                             true -> null
                             false -> R.string.a2a_phone_launch_failed
                             null -> R.string.a2a_phone_task_unavailable
@@ -391,7 +417,9 @@ private fun <T : Any> A2aPreviewApprovalDialog(
                 scope.launch {
                     try {
                         resultOf { server.denyA2aPhoneTask(task) }
-                            .onSuccess { onClose() }
+                            .onSuccess { denied ->
+                                if (denied) onClose() else feedback = R.string.a2a_phone_task_unavailable
+                            }
                             .onError { _, error ->
                                 Logger.w("A2aPhoneTasks", "Unable to deny phone task", error)
                                 feedback = R.string.a2a_phone_decision_failed

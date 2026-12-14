@@ -2,10 +2,10 @@ package io.zer0.muse.backup
 
 import io.zer0.common.AppJson
 import io.zer0.common.Hashing
+import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
-import kotlinx.serialization.Serializable
 
 @Serializable
 internal data class DeviceBackupArchive(val id: String, val bytes: Long, val sha256: String) {
@@ -91,8 +91,12 @@ internal class DeviceBackupVerifiedHead private constructor(
                 verifyChange(previous, manifest)
             }
             val payload = AppJson.encodeToString(manifest).encodeToByteArray()
-            val encoded = AppJson.encodeToString(SignedDeviceBackupAccess(encodeBackupBase64(payload),
-                encodeBackupBase64(author.sign(signingMessage(payload))))).encodeToByteArray()
+            val encoded = AppJson.encodeToString(
+                SignedDeviceBackupAccess(
+                    encodeBackupBase64(payload),
+                    encodeBackupBase64(author.sign(signingMessage(payload))),
+                ),
+            ).encodeToByteArray()
             require(encoded.size <= DEVICE_BACKUP_HEAD_LIMIT)
             return encoded
         }
@@ -135,7 +139,9 @@ internal class DeviceBackupVerifiedHead private constructor(
             var child = head
             while (child.manifest.generation > floor) {
                 val parentDigest = requireNotNull(child.manifest.previous)
-                val parent = if (checkpoint != null && parentDigest == checkpoint.digest) checkpoint else {
+                val parent = if (checkpoint != null && parentDigest == checkpoint.digest) {
+                    checkpoint
+                } else {
                     val parentBytes = requireNotNull(archived(parentDigest)) { "Backup authorization history is missing" }
                     parse(parentBytes).also { require(it.digest == parentDigest) }
                 }
@@ -152,7 +158,9 @@ internal class DeviceBackupVerifiedHead private constructor(
             val signature = decodeBackupBase64(wire.signature, 80)
             val manifest = AppJson.decodeFromString<DeviceBackupAccessManifest>(payload.decodeToString(throwOnInvalidSequence = true))
             validateManifest(manifest)
-            val publisher = if (manifest.author == manifest.recovery.identity.fingerprint) manifest.recovery.identity else {
+            val publisher = if (manifest.author == manifest.recovery.identity.fingerprint) {
+                manifest.recovery.identity
+            } else {
                 requireNotNull(manifest.devices.find { it.identity.fingerprint == manifest.author }).identity
             }
             require(publisher.verify(signingMessage(payload), signature)) { "Invalid backup authorization signature" }
@@ -185,8 +193,10 @@ internal class DeviceBackupVerifiedHead private constructor(
                 it.identity.validate()
                 require(decodeBackupBase64(it.wrappedKey, BACKUP_RSA_BITS / Byte.SIZE_BITS).size == BACKUP_RSA_BITS / Byte.SIZE_BITS)
             }
-            require(manifest.devices.any { it.identity.fingerprint == manifest.author } ||
-                manifest.author == manifest.recovery.identity.fingerprint)
+            require(
+                manifest.devices.any { it.identity.fingerprint == manifest.author } ||
+                    manifest.author == manifest.recovery.identity.fingerprint,
+            )
             if (manifest.generation == 1L) require(manifest.devices.single().identity.fingerprint == manifest.author)
         }
 
@@ -208,7 +218,11 @@ internal class DeviceBackupDataKey private constructor(private val value: ByteAr
     fun wrapFor(recipient: DeviceBackupPublicIdentity, binding: ByteArray): String {
         check(!destroyed)
         val packet = value + binding
-        return try { recipient.wrap(packet) } finally { packet.fill(0) }
+        return try {
+            recipient.wrap(packet)
+        } finally {
+            packet.fill(0)
+        }
     }
 
     override fun close() {
@@ -235,6 +249,12 @@ private fun signingMessage(payload: ByteArray): ByteArray = "muse-device-backup-
 
 private fun wrapContext(manifest: DeviceBackupAccessManifest, recipient: DeviceBackupPublicIdentity): ByteArray =
     MessageDigest.getInstance("SHA-256").digest(
-        listOf("muse-device-backup-key-v1", manifest.vaultId, manifest.generation.toString(), manifest.archive.id,
-            manifest.archive.sha256, recipient.fingerprint).joinToString("\n").encodeToByteArray(),
+        listOf(
+            "muse-device-backup-key-v1",
+            manifest.vaultId,
+            manifest.generation.toString(),
+            manifest.archive.id,
+            manifest.archive.sha256,
+            recipient.fingerprint,
+        ).joinToString("\n").encodeToByteArray(),
     )

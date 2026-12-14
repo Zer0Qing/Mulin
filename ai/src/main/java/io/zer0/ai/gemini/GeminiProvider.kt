@@ -23,7 +23,9 @@ import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.ToolCall
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.invalidToolCompletion
 import io.zer0.ai.core.malformedStreamFrameError
+import io.zer0.ai.core.missingStreamTerminal
 import io.zer0.ai.core.toProviderException
 import io.zer0.common.AppJson
 import io.zer0.common.ErrorCode
@@ -32,6 +34,7 @@ import io.zer0.common.resultOf
 import io.zer0.common.toMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -61,10 +64,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
-/** A final usage-only Gemini frame is terminal only after visible content was emitted. */
-internal fun shouldCompleteUsageOnlyFrame(hasEmittedContent: Boolean, candidateCount: Int, finished: Boolean): Boolean =
-    !finished && candidateCount == 0 && hasEmittedContent
-
 /**
  * Google Gemini Provider(同时支持 generativelanguage API + Vertex AI)。
  *
@@ -82,7 +81,6 @@ internal fun shouldCompleteUsageOnlyFrame(hasEmittedContent: Boolean, candidateC
  *  - systemInstruction 是顶层字段(从 UIMessage SYSTEM 抽出)
  *  - 流式: alt=sse 返回标准 SSE,每个 data: 是一个 GenerateContentResponse
  *  - assistant 在 Gemini 里叫 "model"
- *  - Gemini 无原生思考链公开 API,reasoning 走无(留空)
  *
  * Phase 9.4 (M10): 加 [vertexAiAuthToken] 字段。当 [ProviderSpecificConfig.Gemini.useVertexAI]
  * 为 true 且 [ProviderSpecificConfig.Gemini.useServiceAccount] 为 true 时,
@@ -137,7 +135,6 @@ class GeminiProvider(
     private fun isStreamClosed(request: ChatRequest, scope: kotlinx.coroutines.channels.ProducerScope<ChatStreamEvent>): Boolean =
         request.abortSignal.aborted || scope.isClosedForSend
 
-    private fun allowsRateLimitRetry(request: ChatRequest, code: Int?): Boolean = !request.singleAttempt && code == 429
 
     override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = channelFlow {
         val scope = this
@@ -197,11 +194,6 @@ class GeminiProvider(
         //   重试前检查 !anyDeltaSent.get(),避免已流出内容被重发(与 OpenAI/Anthropic 对齐)。
         //   原 Gemini 仅用 generation 计数器区分新旧流,但未防止"重连后重新发送已发内容"。
         val anyDeltaSent = AtomicBoolean(false)
-        // B-42: 标记本流是否真正发出过 answer content(与 anyDeltaSent 的"防止重发"语义分离)。
-        //   Gemini 无原生公开 reasoning,thinking 文本也走 content parts;若流在 finishReason 到来前
-        //   从未发出 Content/Image/ToolCall delta(只有 reasoning/思考无实质回答),则视为虚假结束。
-        val hasEmittedContent = AtomicBoolean(false)
-
         /** 思考参数已从 token 预算回退到档位：只容错一次，避免死循环。 */
         var forceThinkingLevel = false
 
@@ -237,6 +229,18 @@ class GeminiProvider(
             val call = httpClient.newCall(httpRequest)
             currentCall.set(call)
             val listener = object : EventSourceListener() {
+                private var finishReason: String? = null
+                private var finishTimeout: Job? = null
+                private val toolIds = mutableSetOf<String>()
+
+                private fun finishStream() {
+                    finishTimeout?.cancel()
+                    if (!finished.compareAndSet(false, true)) return
+                    val reason = finishReason
+                    trySend(if (reason == null) missingStreamTerminal() else ChatStreamEvent.Done(reason))
+                    close()
+                }
+
                 override fun onOpen(eventSource: EventSource, response: Response) {
                     if (myGen != generation.get()) return // H-GEM1: 旧流回调,忽略
                     if (response.isSuccessful) request.reportAcceptedModelRequest(config, ProviderType.GEMINI, body)
@@ -266,7 +270,7 @@ class GeminiProvider(
                             return
                         }
                         // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景),立即重试无需 backoff
-                        if (allowsRateLimitRetry(request, code) && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
+                        if (mayRotateAfterRateLimit(request, response) && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
                             !isStreamClosed(request, scope) && switchToNextKey()
                         ) {
                             attempt.incrementAndGet()
@@ -286,7 +290,7 @@ class GeminiProvider(
                         }
                         // v1.0.1 (P1): anyDeltaSent 保护 — 已流出内容则不重试(避免重复发送)
                         // M-GEM2: 可重试错误(5xx/429)重试
-                        if (attempt.get() < MAX_RETRIES && !anyDeltaSent.get() && isRetryableError(code, null)) {
+                        if (!request.singleAttempt && attempt.get() < MAX_RETRIES && !anyDeltaSent.get() && isRetryableError(code, null)) {
                             attempt.incrementAndGet()
                             // H-GEM1: 推进 generation 使旧流的后续 onClosed/onFailure 失效
                             generation.incrementAndGet()
@@ -332,25 +336,36 @@ class GeminiProvider(
                 }
 
                 override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
-                    if (myGen != generation.get()) return // H-GEM1: 旧流回调,忽略
+                    if (myGen != generation.get() || finished.get() || request.abortSignal.aborted) return
                     if (data.isBlank()) return
+                    if (data == "[DONE]") {
+                        finishStream()
+                        return
+                    }
                     val parsedFrame = decodeGeminiStreamFrame(data)
                     val chunk = parsedFrame.getOrNull()
                     if (chunk == null) {
                         val cause = (parsedFrame as? io.zer0.common.Result.Error)?.throwable
                         val error = malformedStreamFrameError("Gemini", data, cause)
-                        Logger.w(TAG, error.message, cause)
+                        Logger.w(TAG, error.message)
                         trySend(error)
                         finished.set(true)
                         close()
                         return
                     }
 
-                    // H-GEM4: promptFeedback 提示级安全拦截
-                    chunk.promptFeedback?.blockReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                    chunk.error?.let {
+                        val failure = geminiFrameError(it)
                         finished.set(true)
-                        trySend(ChatStreamEvent.Error(ErrorCode.PERMISSION_DENIED.toMessage("safety", reason)))
+                        trySend(ChatStreamEvent.Error(failure.providerError.displayMessage, failure))
                         close()
+                        return
+                    }
+                    if (!chunk.promptFeedback?.blockReason.isNullOrBlank()) {
+                        finished.set(true)
+                        trySend(ChatStreamEvent.Error(ErrorCode.PERMISSION_DENIED.toMessage("safety")))
+                        close()
+                        return
                     }
 
                     // A5: usageMetadata 是累计值,末 chunk(含 finishReason,可能无 candidates)
@@ -358,13 +373,18 @@ class GeminiProvider(
                     chunk.usageMetadata?.let { usage ->
                         trySend(ChatStreamEvent.UsageDelta(usage.toUsageTokens()))
                     }
-                    val candidate = chunk.candidates.firstOrNull()
-                    if (candidate == null) {
-                        if (shouldCompleteUsageOnlyFrame(hasEmittedContent.get(), chunk.candidates.size, finished.get())) {
-                            finished.set(true)
-                            trySend(ChatStreamEvent.Done("STOP"))
-                            close()
-                        }
+                    val candidate = chunk.candidates.firstOrNull() ?: return
+                    val reason = candidate.finishReason
+                    if (reason in SAFETY_FINISH_REASONS) {
+                        finished.set(true)
+                        trySend(ChatStreamEvent.Error(ErrorCode.PERMISSION_DENIED.toMessage("safety")))
+                        close()
+                        return
+                    }
+                    if (reason in INVALID_FINISH_REASONS) {
+                        finished.set(true)
+                        trySend(invalidToolCompletion())
+                        close()
                         return
                     }
                     if (request.nativeWebSearch) {
@@ -379,25 +399,23 @@ class GeminiProvider(
                         if (part.thought == true) {
                             if (part.text.isNotEmpty() || !part.thoughtSignature.isNullOrBlank()) {
                                 anyDeltaSent.set(true)
-                                hasEmittedContent.set(true)
                                 trySend(
                                     ChatStreamEvent.ReasoningDelta(
                                         delta = part.text,
                                         signature = part.thoughtSignature,
+                                        isPublicSummary = true,
                                     ),
                                 )
                             }
                         } else if (part.text.isNotEmpty()) {
                             // v1.0.1 (P1): 标记已发出内容,防止重连后重发
                             anyDeltaSent.set(true)
-                            hasEmittedContent.set(true)
                             trySend(ChatStreamEvent.ContentDelta(part.text))
                         }
                         // Phase 8.6: Gemini 绘图返回的 inlineData(base64)
-                        val inline = part.inlineData
-                        if (inline != null && inline.data.isNotEmpty()) {
+                        val inline = part.inlineData?.takeUnless { part.thought == true }
+                        if (inline != null && inline.data.isNotEmpty() && inline.mimeType.startsWith("image/")) {
                             anyDeltaSent.set(true)
-                            hasEmittedContent.set(true)
                             trySend(
                                 ChatStreamEvent.ImageDelta(
                                     imageBase64 = inline.data,
@@ -410,51 +428,60 @@ class GeminiProvider(
                         val fc = part.functionCall
                         if (fc != null) {
                             val callIdx = toolCallIndex.getAndIncrement()
-                            val callId = "gemini_${callIdx}_${fc.name}"
-                            val argsJson = fc.args?.let { AppJson.encodeToString(it) } ?: "{}"
+                            val call = fc.toToolCall(callIdx)
+                            if (call == null || !toolIds.add(call.id)) {
+                                finished.set(true)
+                                trySend(invalidToolCompletion())
+                                close()
+                                return
+                            }
                             anyDeltaSent.set(true)
-                            hasEmittedContent.set(true)
                             if (!part.thoughtSignature.isNullOrBlank()) {
                                 trySend(ChatStreamEvent.ReasoningDelta(delta = "", signature = part.thoughtSignature))
                             }
                             trySend(
                                 ChatStreamEvent.ToolCallDelta(
                                     index = callIdx,
-                                    id = callId,
-                                    name = fc.name,
-                                    argumentsDelta = argsJson,
+                                    id = call.id,
+                                    name = call.name,
+                                    argumentsDelta = call.arguments,
                                 ),
                             )
                         } else if (part.thought != true && !part.thoughtSignature.isNullOrBlank()) {
+                            anyDeltaSent.set(true)
                             trySend(ChatStreamEvent.ReasoningDelta(delta = "", signature = part.thoughtSignature))
                         }
                     }
-                    handleGeminiFinish(
-                        reason = candidate.finishReason,
-                        hasEmittedContent = hasEmittedContent,
-                        finished = finished,
-                        emit = { event -> trySend(event) },
-                        close = { close() },
-                    )
+                    if (reason != null && finishReason == null) {
+                        finishReason = reason
+                        finishTimeout = scope.launch {
+                            delay(STREAM_TAIL_GRACE_MS)
+                            if (myGen == generation.get() && !request.abortSignal.aborted) eventSource.cancel()
+                        }
+                    }
                 }
 
                 override fun onClosed(eventSource: EventSource) {
                     // H-GEM1: 旧流的 onClosed(generation 已推进)直接忽略,避免重试过渡期虚假 Error
                     if (myGen != generation.get()) return
-                    close()
+                    if (request.abortSignal.aborted) close() else finishStream()
                 }
 
                 override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
                     // H-GEM1: 旧流的 onFailure(generation 已推进)直接忽略
-                    if (myGen != generation.get()) return
+                    if (myGen != generation.get() || finished.get()) return
                     if (request.abortSignal.aborted) {
                         finished.set(true)
                         close()
                         return
                     }
+                    if (t is java.io.IOException && finishReason != null) {
+                        finishStream()
+                        return
+                    }
                     val code = response?.code
                     // v1.0.1 (P0): 429 限流时先尝试切换 key(多 key 场景),立即重试无需 backoff
-                    if (allowsRateLimitRetry(request, code) && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
+                    if (mayRotateAfterRateLimit(request, response) && !anyDeltaSent.get() && attempt.get() < MAX_RETRIES &&
                         !isStreamClosed(request, scope) && switchToNextKey()
                     ) {
                         attempt.incrementAndGet()
@@ -473,7 +500,7 @@ class GeminiProvider(
                     }
                     // v1.0.1 (P1): anyDeltaSent 保护 — 已流出内容则不重试(避免重复发送)
                     // M-GEM2: 可重试错误(网络异常/5xx/429/UNAVAILABLE)指数退避
-                    if (attempt.get() < MAX_RETRIES && !anyDeltaSent.get() && isRetryableError(code, t)) {
+                    if (!request.singleAttempt && attempt.get() < MAX_RETRIES && !anyDeltaSent.get() && isRetryableError(code, t)) {
                         attempt.incrementAndGet()
                         // H-GEM1: 推进 generation 使旧流的后续 onClosed 失效
                         generation.incrementAndGet()
@@ -521,7 +548,11 @@ class GeminiProvider(
                 }
             }
 
-            val eventSourceFactory = if (request.hasPrivateFacts) EventSources.createFactory(generationClient(request)) else sseFactory
+            val eventSourceFactory = if (request.singleAttempt || hasCustomGenerationTimeout) {
+                EventSources.createFactory(generationClient(request, streaming = true))
+            } else {
+                sseFactory
+            }
             val eventSource = eventSourceFactory.newChatEventSource(httpRequest, request, listener)
             currentEventSource.set(eventSource)
         }
@@ -588,7 +619,7 @@ class GeminiProvider(
                     val code = resp.code
                     // v1.0.1 (P0): 429 切换 key 重试(多 key 场景);buildUrl 内部用 effectiveApiKey(),
                     //   递归调用 completeText 会用新 key 重新构建 URL(?key= 参数更新)
-                    if (!request.singleAttempt && code == 429 && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
+                    if (mayRotateAfterRateLimit(request, resp) && keySwitchDepth < MAX_KEY_SWITCHES && switchToNextKey()) {
                         Logger.i(TAG, "completeText 429 限流,已切换到下一个 key,重试 ($keySwitchDepth/$MAX_KEY_SWITCHES)")
                         return@withContext completeTextImpl(request, keySwitchDepth + 1)
                     }
@@ -608,39 +639,40 @@ class GeminiProvider(
                 }
                 val raw = resp.body.string()
                 val parsed = AppJson.decodeFromString<GeminiResponse>(raw)
-                // H-GEM4: promptFeedback 安全过滤
-                parsed.promptFeedback?.blockReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                    throw ErrorCode.PERMISSION_DENIED.toProviderException("safety", reason)
+                parsed.error?.let { throw geminiFrameError(it) }
+                if (!parsed.promptFeedback?.blockReason.isNullOrBlank()) {
+                    throw ErrorCode.PERMISSION_DENIED.toProviderException("safety")
                 }
                 val candidate = parsed.candidates.firstOrNull()
                     ?: throw ErrorCode.INVALID_RESPONSE.toProviderException("empty_candidates")
-                // H-GEM2: 收集 functionCall → toolCalls
-                // M-GEM6: 用 takeIf { it.isNotEmpty() } 确保无工具调用时返回 null(原返回空列表)
-                val toolCalls = candidate.content?.parts?.mapIndexedNotNull { idx, part ->
-                    val fc = part.functionCall ?: return@mapIndexedNotNull null
-                    ToolCall(
-                        id = "gemini_${idx}_${fc.name}",
-                        name = fc.name,
-                        arguments = fc.args?.let { AppJson.encodeToString(it) } ?: "{}",
-                    )
-                }?.takeIf { it.isNotEmpty() }
-                // Phase 8.6: 合并所有正文 text part(跳过思考与图片 part)
-                val text = candidate.content?.parts
-                    ?.filter { it.thought != true }
-                    ?.joinToString("") { it.text }
-                    ?: ""
-                // M-GEM4: 安全相关 finishReason 抛错
                 val reason = candidate.finishReason
-                if (reason in SAFETY_FINISH_REASONS) {
-                    throw ErrorCode.PERMISSION_DENIED.toProviderException("safety", reason)
+                if (reason in SAFETY_FINISH_REASONS) throw ErrorCode.PERMISSION_DENIED.toProviderException("safety")
+                if (reason in INVALID_FINISH_REASONS) throw ErrorCode.INVALID_RESPONSE.toProviderException("incomplete_tool_call")
+
+                val parts = candidate.content?.parts.orEmpty()
+                val toolCalls = parts.mapIndexedNotNull { idx, part ->
+                    val call = part.functionCall ?: return@mapIndexedNotNull null
+                    call.toToolCall(idx) ?: throw ErrorCode.INVALID_RESPONSE.toProviderException("incomplete_tool_call")
                 }
-                if (text.isBlank() && toolCalls.isNullOrEmpty()) {
-                    throw ErrorCode.INVALID_RESPONSE.toProviderException("empty_text")
+                if (toolCalls.distinctBy { it.id }.size != toolCalls.size) {
+                    throw ErrorCode.INVALID_RESPONSE.toProviderException("duplicate_tool_call")
                 }
+                val visibleParts = parts.filterNot { it.thought == true }
+                val images = visibleParts.mapNotNull { part ->
+                    part.inlineData?.takeIf { it.data.isNotEmpty() && it.mimeType.startsWith("image/") }
+                        ?.let { ChatStreamEvent.ImageDelta(it.data, it.mimeType) }
+                }
+                if (reason == null && parts.isEmpty()) throw ErrorCode.INVALID_RESPONSE.toProviderException("empty_candidate")
                 ChatCompletion(
-                    text = text,
+                    text = visibleParts.joinToString("") { it.text },
                     finishReason = reason,
-                    toolCalls = toolCalls,
+                    toolCalls = toolCalls.takeIf { it.isNotEmpty() },
+                    images = images,
+                    reasoningContent = parts.filter { it.thought == true }.joinToString("") { it.text }
+                        .takeIf { it.isNotBlank() },
+                    isReasoningPublicSummary = true,
+                    thinkingSignature = parts.firstNotNullOfOrNull { it.thoughtSignature?.takeIf(String::isNotBlank) },
+                    reasoningOrigin = config.reasoningReplayIdentity(request.model.id),
                     usageTokens = parsed.usageMetadata?.toUsageTokens(),
                     citationUrls = candidate.groundingMetadata?.groundingChunks.orEmpty()
                         .mapNotNull { it.web?.uri }
@@ -657,7 +689,7 @@ class GeminiProvider(
             } else if (isKnownGeminiError(t)) {
                 // 已记录的 HTTP/业务错误,不重复 log
             } else {
-                Logger.e(TAG, "completeText 异常", t)
+                Logger.w(TAG, "completeText failure: cause=${t.javaClass.simpleName}")
             }
             throw t
         } finally {
@@ -871,7 +903,7 @@ class GeminiProvider(
                                     .getOrNull() ?: JsonNull
                                 add(
                                     GeminiPart(
-                                        functionCall = GeminiFunctionCall(name = tc.name, args = args),
+                                        functionCall = GeminiFunctionCall(name = tc.name, args = args, id = upstreamToolId(tc.id, tc.name)),
                                         thoughtSignature = if (idx == 0) sig else null,
                                     ),
                                 )
@@ -895,6 +927,7 @@ class GeminiProvider(
                                     functionResponse = GeminiFunctionResponse(
                                         name = fnName,
                                         response = respJson,
+                                        id = msg.toolCallId?.takeIf { it in callNamesById }?.let { upstreamToolId(it, fnName) },
                                     ),
                                 ),
                             )
@@ -926,8 +959,7 @@ class GeminiProvider(
                                     ),
                                 )
                             }
-                            // 文本(即使是空也添加,避免空 parts 数组)
-                            add(GeminiPart(text = msg.content))
+                            if (msg.content.isNotBlank() || isEmpty()) add(GeminiPart(text = msg.content))
                         }
                     }
                 }
@@ -1313,32 +1345,28 @@ class GeminiProvider(
         return listOf("Gemini", "HTTP", "Gemini 安全过滤", "Vertex AI").any(message::contains)
     }
 
-    private fun handleGeminiFinish(
-        reason: String?,
-        hasEmittedContent: AtomicBoolean,
-        finished: AtomicBoolean,
-        emit: (ChatStreamEvent) -> Unit,
-        close: () -> Unit,
-    ) {
-        if (reason == null) return
-        if (reason in SAFETY_FINISH_REASONS) {
-            finished.set(true)
-            emit(ChatStreamEvent.Error(ErrorCode.PERMISSION_DENIED.toMessage("safety", reason)))
-            close()
-            return
+    private fun GeminiFunctionCall.toToolCall(index: Int): ToolCall? {
+        if (name.isBlank() || (args != null && args !is JsonObject)) return null
+        return ToolCall(
+            id = id?.takeIf { it.isNotBlank() } ?: "gemini_${index}_${name}",
+            name = name,
+            arguments = args?.let { AppJson.encodeToString(it) } ?: "{}",
+        )
+    }
+
+    private fun upstreamToolId(id: String, name: String): String? {
+        // Older turns stored a synthesized identifier for receipt routing inside the app.
+        val index = id.removePrefix("gemini_").removeSuffix("_$name").toIntOrNull()
+        return id.takeUnless { index != null && it == "gemini_${index}_$name" }
+    }
+
+    private fun geminiFrameError(detail: GeminiErrorDetail): ProviderException {
+        val error = when {
+            detail.code == 429 || detail.status == "RESOURCE_EXHAUSTED" ->
+                ProviderError.RateLimit(displayMessage = "请求过于频繁，请稍后重试")
+            else -> ProviderError.Unknown(displayMessage = "服务未能完成回复，请重试")
         }
-        finished.set(true)
-        if (!hasEmittedContent.get()) {
-            Logger.w(
-                TAG,
-                "B-42: Gemini 流式 emptyContentButFinished(仅 reasoning 无 content," +
-                    " finishReason=$reason),发 StreamInterrupted 触发非流式回退",
-            )
-            emit(ChatStreamEvent.StreamInterrupted(ErrorCode.STREAM_INTERRUPTED.toMessage("gemini")))
-        } else {
-            emit(ChatStreamEvent.Done(reason))
-        }
-        close()
+        return ProviderException(error)
     }
 
     private companion object {
@@ -1359,7 +1387,12 @@ class GeminiProvider(
         const val MAX_KEY_SWITCHES = 3
 
         /** M-GEM4: 安全相关 finishReason,发 Error 而非 Done。 */
-        val SAFETY_FINISH_REASONS = setOf("SAFETY", "RECITATION", "BLOCKLIST")
+        val SAFETY_FINISH_REASONS = setOf(
+            "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR",
+        )
+        val INVALID_FINISH_REASONS = setOf("MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS")
+        const val STREAM_TAIL_GRACE_MS = 1_200L
 
         /** V-GEM1: Files API 状态轮询总超时(60s,覆盖常见视频处理时长)。 */
         const val FILE_POLL_TIMEOUT_MS = 60_000L

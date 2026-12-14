@@ -129,7 +129,9 @@ object MuseActionColors {
 
 internal val ColorScheme.menuOutline: Color
     @Composable
-    get() = if (LocalLiquidGlass.current.highContrast) outlineVariant else {
+    get() = if (LocalLiquidGlass.current.highContrast) {
+        outlineVariant
+    } else {
         val ink = if (LocalIsDarkTheme.current) Color.White else Ink
         ink.copy(alpha = MuseAlpha.hairlineStrong)
     }

@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.screen
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +17,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,9 +40,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -48,11 +55,13 @@ import io.zer0.muse.ui.common.focus.SafeAutoFocusEffect
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MusePageScaffold
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.semiLarge
+import io.zer0.muse.ui.theme.accentColors
+import io.zer0.muse.ui.theme.pill
 
 @Composable
 internal fun SearchPageScaffold(
@@ -68,6 +77,7 @@ internal fun SearchPageScaffold(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val focusRequester = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
     var hasFocused by rememberSaveable { mutableStateOf(false) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     SafeAutoFocusEffect(
@@ -90,8 +100,12 @@ internal fun SearchPageScaffold(
                         onClick = onBack,
                     )
                     Surface(
-                        shape = MuseShapes.semiLarge,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MuseShapes.pill,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(
+                            MuseBorderWidth.hairline,
+                            if (focused) MaterialTheme.accentColors.accent else MaterialTheme.colorScheme.outlineVariant,
+                        ),
                         modifier = Modifier.weight(1f),
                     ) {
                         Row(
@@ -99,6 +113,7 @@ internal fun SearchPageScaffold(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                         ) {
+                            Icon(MuseIcons.search, null, Modifier.size(MuseIconSizes.iconSmall), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             BasicTextField(
                                 value = query,
                                 onValueChange = onQueryChange,
@@ -107,7 +122,10 @@ internal fun SearchPageScaffold(
                                     .heightIn(min = MuseIconSizes.touchTarget)
                                     .semantics { contentDescription = placeholder }
                                     .focusRequester(focusRequester)
-                                    .onFocusChanged { if (it.isFocused) hasFocused = true },
+                                    .onFocusChanged {
+                                        focused = it.isFocused
+                                        if (it.isFocused) hasFocused = true
+                                    },
                                 singleLine = true,
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 keyboardOptions = KeyboardOptions(imeAction = imeAction),
@@ -121,8 +139,11 @@ internal fun SearchPageScaffold(
                                         if (query.isEmpty()) {
                                             Text(
                                                 text = placeholder,
+                                                modifier = Modifier.clearAndSetSemantics { hideFromAccessibility() },
                                                 style = MaterialTheme.typography.bodyLarge,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                         innerTextField()
@@ -136,6 +157,7 @@ internal fun SearchPageScaffold(
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     enabled = clearEnabled,
                                     iconSize = MuseIconSizes.iconMedium,
+                                    size = MuseIconSizes.touchTarget,
                                     onClick = onClear,
                                 )
                             } else {
@@ -163,20 +185,28 @@ internal fun SearchEmptyHint(text: String) {
 }
 
 @Composable
-internal fun SearchNoResults(modifier: Modifier = Modifier, title: String = stringResource(R.string.search_no_result)) {
+internal fun SearchNoResults(
+    modifier: Modifier = Modifier,
+    title: String = stringResource(R.string.search_no_result),
+    showSearchTip: Boolean = true,
+) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
             )
-            Text(
-                text = stringResource(R.string.search_try_other),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = MuseSpacing.xs),
-            )
+            if (showSearchTip) {
+                Text(
+                    text = stringResource(R.string.search_try_other),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = MuseSpacing.xs),
+                    textAlign = TextAlign.Center,
+                )
+            }
         }
     }
 }

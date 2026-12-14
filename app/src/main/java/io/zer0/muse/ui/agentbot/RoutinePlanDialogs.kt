@@ -1,12 +1,10 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.settings.SettingsSwitchRow
-import androidx.compose.foundation.layout.PaddingValues
-import io.zer0.muse.ui.common.form.MuseTextAction
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,23 +23,25 @@ import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.BotRoutineEntity
 import io.zer0.muse.data.agentbot.BotTaskEntity
 import io.zer0.muse.data.agentbot.RoutineDispatchSource
-import io.zer0.muse.data.agentbot.RoutinePlanEdit
 import io.zer0.muse.data.agentbot.RoutineEventMatch
+import io.zer0.muse.data.agentbot.RoutinePlanEdit
 import io.zer0.muse.data.agentbot.RoutineWorkflowPlan
 import io.zer0.muse.data.agentbot.RoutineWorkflowRun
-import io.zer0.muse.data.agentbot.isSkillBacked
 import io.zer0.muse.data.agentbot.isScopedSkillRoutine
+import io.zer0.muse.data.agentbot.isSkillBacked
 import io.zer0.muse.data.agentbot.parseRoutineTaskLink
 import io.zer0.muse.data.agentbot.routineDispatchSource
 import io.zer0.muse.data.agentbot.triggerSettings
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseSpacing
-import java.util.Date
 import kotlinx.coroutines.launch
+import java.util.Date
 
 @Composable
 internal fun RoutineStepsField(value: String, onChange: (String) -> Unit, enabled: Boolean, stepByStep: Boolean) {
@@ -70,11 +70,7 @@ internal fun RoutineStepModeSwitch(value: Boolean, enabled: Boolean, onChange: (
 }
 
 @Composable
-internal fun RoutinePlanEditorDialog(
-    routine: BotRoutineEntity,
-    onDismiss: () -> Unit,
-    onSave: suspend (RoutinePlanEdit) -> Boolean,
-) {
+internal fun RoutinePlanEditorDialog(routine: BotRoutineEntity, onDismiss: () -> Unit, onSave: suspend (RoutinePlanEdit) -> Boolean) {
     var title by remember(routine.routineId) { mutableStateOf(routine.title) }
     var goal by remember(routine.routineId) { mutableStateOf(routine.goalPrompt) }
     var steps by remember(routine.routineId) { mutableStateOf(routine.stepsSummary) }
@@ -150,7 +146,9 @@ internal fun RoutineRunHistoryDialog(
     onDismiss: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
-    val tasks by remember(routine.routineId) { viewModel.observeRoutineRuns(routine) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val tasks by remember(
+        routine.routineId,
+    ) { viewModel.observeRoutineRuns(routine) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val workflows by remember(routine.routineId) { viewModel.observeRoutineWorkflows(routine) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     var selectedId by remember(routine.routineId) { mutableStateOf<String?>(null) }
@@ -166,8 +164,12 @@ internal fun RoutineRunHistoryDialog(
     }
     val query = runSearch.trim()
     val shown = remember(history, query) {
-        if (query.isEmpty()) history else history.filter {
-            it is RoutineHistoryItem.Workflow && it.run.runId.contains(query, ignoreCase = true)
+        if (query.isEmpty()) {
+            history
+        } else {
+            history.filter {
+                it is RoutineHistoryItem.Workflow && it.run.runId.contains(query, ignoreCase = true)
+            }
         }
     }
     MuseDialog(
@@ -186,9 +188,11 @@ internal fun RoutineRunHistoryDialog(
                     )
                 }
                 if (shown.isEmpty()) {
-                    Text(stringResource(
-                        if (query.isEmpty()) R.string.agent_hub_routine_runs_empty else R.string.routine_workflow_lookup_no_match,
-                    ))
+                    Text(
+                        stringResource(
+                            if (query.isEmpty()) R.string.agent_hub_routine_runs_empty else R.string.routine_workflow_lookup_no_match,
+                        ),
+                    )
                 }
                 shown.forEach { entry ->
                     when (entry) {

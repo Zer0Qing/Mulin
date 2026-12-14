@@ -68,7 +68,7 @@ object PhoneContextTool {
     }
 
     /** 日历：复用 [CalendarSemantics] 的 Instances 查询，重复日程会按实例展开。 */
-    private fun loadCalendar(context: Context, days: Int): PhoneContextDispatcher.Loaded {
+    internal fun loadCalendar(context: Context, days: Int): PhoneContextDispatcher.Loaded {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -76,21 +76,44 @@ object PhoneContextTool {
         }
         val now = System.currentTimeMillis()
         val start = now - days.coerceAtLeast(0) * 24L * 60 * 60 * 1000
-        val uri = CalendarSemantics.instancesUri(start, now)
+        val zone = java.time.ZoneId.systemDefault()
+        val firstDay = java.time.Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
+        val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val window = CalendarSemantics.ReadWindow(firstDay, (today.toEpochDay() - firstDay.toEpochDay()).toInt(), zone)
+        val uri = CalendarSemantics.instancesUri(window.queryStart, window.queryEnd)
         val formatter = MuseDateFormats.dateTimeShort()
         val items = mutableListOf<String>()
         var truncated = false
         runCatching {
-            context.contentResolver.query(uri, CalendarSemantics.INSTANCE_PROJECTION, null, null, null)?.use { cursor ->
+            val rows = context.contentResolver.query(
+                uri, CalendarSemantics.INSTANCE_PROJECTION,
+                "${android.provider.CalendarContract.Calendars.VISIBLE} = 1 AND " +
+                    "(${android.provider.CalendarContract.Events.STATUS} IS NULL OR ${android.provider.CalendarContract.Events.STATUS} <> ?)",
+                arrayOf(android.provider.CalendarContract.Events.STATUS_CANCELED.toString()), null,
+            ) ?: return PhoneContextDispatcher.Loaded.unavailable("无法读取日历")
+            rows.use { cursor ->
                 val titleIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.TITLE)
                 val beginIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.BEGIN)
+                val endIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.END)
+                val dayIdx = cursor.getColumnIndexOrThrow(android.provider.CalendarContract.Instances.ALL_DAY)
                 while (cursor.moveToNext()) {
+                    val begin = cursor.getLong(beginIdx)
+                    val end = if (cursor.isNull(endIdx)) begin else cursor.getLong(endIdx)
+                    val allDay = cursor.getInt(dayIdx) == 1
+                    if (allDay) {
+                        if (!window.includes(begin, end, true)) continue
+                    } else if (begin >= now || (if (end > begin) end <= start else begin < start)) continue
                     if (items.size >= MAX_ITEMS) {
                         truncated = true
                         break
                     }
                     val title = cursor.getString(titleIdx) ?: "(无标题)"
-                    items += "${formatter.format(Date(cursor.getLong(beginIdx)))} $title"
+                    val whenText = if (allDay) {
+                        context.getString(io.zer0.muse.R.string.tool_calendar_all_day, CalendarSemantics.allDayDates(begin, end))
+                    } else {
+                        formatter.format(Date(begin))
+                    }
+                    items += "$whenText $title"
                 }
             }
         }.onFailure {

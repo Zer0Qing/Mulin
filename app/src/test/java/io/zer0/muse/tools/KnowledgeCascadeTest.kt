@@ -8,6 +8,7 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantExtensionKind
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.knowledge.KnowledgeBaseEntity
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
@@ -19,6 +20,7 @@ import io.zer0.muse.knowledge.storage.KnowledgeLibraryEditor
 import io.zer0.muse.rag.KnowledgeFolderBrowser
 import io.zer0.muse.rag.RagConfig
 import io.zer0.muse.rag.RagService
+import io.zer0.muse.ui.assistant.hasUnavailableKnowledgeSelection
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
@@ -126,6 +128,19 @@ class KnowledgeCascadeTest {
         )
     }
 
+    @Test
+    fun deletionDeniedAtWriteBoundaryLeavesBindingsAndRowsIntact() = runBlocking {
+        seedKb("kb-a")
+        seedDoc("doc-1", "kb-a")
+        seedAssistant("as-1", listOf("kb-a"), emptyList())
+        val outcome = cascade.deleteKnowledgeBase("kb-a") { it.none { doc -> doc.id == "doc-1" } }
+        assertTrue(outcome.isError)
+        assertEquals("kb-a", db.knowledgeDocDao().getById("doc-1")?.kbId)
+        val assistant = requireNotNull(db.assistantDao().getById("as-1"))
+        assertEquals(listOf("kb-a"), assistantRepo.parseKnowledgeBaseIds(assistant))
+        coVerify(exactly = 0) { ragService.deleteDocuments(any()) }
+    }
+
     // ---------- 删库 ----------
 
     @Test
@@ -195,6 +210,10 @@ class KnowledgeCascadeTest {
             "助手的 folder scopes 不得残留已删库",
             assistantRepo.parseKnowledgeFolderScopes(as1).none { it.first == "kb-a" },
         )
+        val kind = AssistantExtensionKind.KNOWLEDGE_BASE
+        assertTrue(as1.hasUnavailableKnowledgeSelection(kind, assistantRepo.extensionIds(as1, kind).size))
+        val restored = as1.copy(knowledgeBaseIdsJson = "[]", knowledgeFolderScopesJson = "[]")
+        assertTrue(!restored.hasUnavailableKnowledgeSelection(kind, 0))
         val as2 = db.assistantDao().getById("as-2") ?: error("as-2 丢失")
         assertEquals("无关助手不得被改", listOf("default"), assistantRepo.parseKnowledgeBaseIds(as2))
     }

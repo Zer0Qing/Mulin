@@ -20,8 +20,7 @@ internal class SystemPromptCache {
         staticPrompt = StaticPrompt(key, text)
     }
 
-    fun staticPromptFor(key: String): String? =
-        staticPrompt?.takeIf { it.key == key && it.text.isNotBlank() }?.text
+    fun staticPromptFor(key: String): String? = staticPrompt?.takeIf { it.key == key && it.text.isNotBlank() }?.text
 
     private data class StaticPrompt(val key: String, val text: String)
 }

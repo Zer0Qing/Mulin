@@ -3,10 +3,14 @@ package io.zer0.muse.ui.groupchat
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -14,20 +18,27 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.groupchat.groupMemberLabel
 import io.zer0.muse.schedule.GroupMeetingIssue
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseAvatarSize
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.accentColors
 import io.zer0.muse.ui.theme.MusePaddings
 
 @StringRes
@@ -42,12 +53,7 @@ internal fun GroupMeetingIssue.messageRes(): Int = when (this) {
 }
 
 @Composable
-internal fun GroupVoteDialog(
-    chatId: String,
-    hasParticipants: Boolean,
-    onDismiss: () -> Unit,
-    onStart: (String) -> GroupMeetingIssue?,
-) {
+internal fun GroupVoteDialog(chatId: String, hasParticipants: Boolean, onDismiss: () -> Unit, onStart: (String) -> GroupMeetingIssue?) {
     var topic by rememberSaveable(chatId) { mutableStateOf("") }
     var issue by rememberSaveable(chatId) { mutableStateOf<GroupMeetingIssue?>(null) }
     MuseDialog(
@@ -74,7 +80,6 @@ internal fun GroupVoteDialog(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GroupSummaryDialog(
     chatId: String,
@@ -105,19 +110,37 @@ internal fun GroupSummaryDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = MuseShapes.medium,
                     ) {
-                        candidates.forEach { assistant ->
-                            MuseChip(
-                                label = assistant.name,
-                                selected = selectedId == assistant.id,
-                                onClick = {
-                                    chosenId = assistant.id
-                                    issue = null
-                                },
-                            )
+                        Column(Modifier.selectableGroup()) {
+                            candidates.forEachIndexed { index, assistant ->
+                                if (index > 0) HorizontalDivider(thickness = MuseBorderWidth.hairline)
+                                val selected = selectedId == assistant.id
+                                MuseListItem(
+                                    modifier = Modifier
+                                        .testTag("ui106-group-summary-member-${assistant.id}")
+                                        .selectable(selected = selected, role = Role.RadioButton) {
+                                            chosenId = assistant.id
+                                            issue = null
+                                        },
+                                    headlineContent = { Text(groupMemberLabel(assistant, candidates)) },
+                                    leadingContent = { GroupMentionAvatar(assistant) },
+                                    trailingContent = if (selected) {
+                                        {
+                                            Icon(
+                                                imageVector = MuseIcons.check,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.accentColors.accent,
+                                                modifier = Modifier.size(MuseIconSizes.iconSmall),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -145,11 +168,12 @@ internal fun GroupMemberPickerDialog(
             } else {
                 members.forEach { member ->
                     MuseListItem(
+                        modifier = Modifier.testTag("ui106-group-pick-member-${member.id}"),
                         onClick = {
                             onPick(member)
                             onDismiss()
                         },
-                        headlineContent = { Text(member.name) },
+                        headlineContent = { Text(groupMemberLabel(member, members)) },
                         leadingContent = if (showMentionAvatars) {
                             { GroupMentionAvatar(member) }
                         } else {

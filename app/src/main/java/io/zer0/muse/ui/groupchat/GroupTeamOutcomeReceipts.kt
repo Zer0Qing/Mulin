@@ -3,12 +3,12 @@ package io.zer0.muse.ui.groupchat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import io.zer0.ai.core.DelegationCallReceipt
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
@@ -16,12 +16,12 @@ import io.zer0.muse.R
 import io.zer0.muse.data.groupchat.GROUP_ROUND_CHECKPOINT_PREFIX
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.schedule.GROUP_TEAM_OUTCOME_SUFFIX
-import io.zer0.muse.schedule.GroupTeamWorkflowJournal
 import io.zer0.muse.schedule.GroupChatScheduler
+import io.zer0.muse.schedule.GroupTeamWorkflowJournal
 import io.zer0.muse.tools.TeamDelegationHistory
-import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.tools.WorkflowJournal
 import io.zer0.muse.tools.memberReceipts
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.taskcard.DelegationReceiptsCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -38,7 +38,7 @@ internal fun GroupTeamOutcomeReceipts(
     journal: WorkflowJournal = koinInject(),
     scheduler: GroupChatScheduler = koinInject(),
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     var submitted by remember(message.id) { mutableStateOf(false) }
     val runId = message.id.removeSuffix(GROUP_TEAM_OUTCOME_SUFFIX)
@@ -66,16 +66,21 @@ internal fun GroupTeamOutcomeReceipts(
         }
     }
     DelegationReceiptsCard(
-        receipts, modifier,
-        onRetryMember = if (submitted) null else { nodeId ->
-            submitted = true
-            scope.launch {
-                val queued = resultOf { scheduler.submitTeamMemberRetry(message.chatId, message.id, nodeId) }
-                    .onError { _, error -> Logger.w("GroupTeamOutcomeReceipts", "Could not queue member retry", error) }
-                    .getOrNull() == true
-                if (!queued) {
-                    submitted = false
-                    MuseToast.show(context.getString(R.string.delegation_retry_unavailable))
+        receipts,
+        modifier,
+        onRetryMember = if (submitted) {
+            null
+        } else {
+            { nodeId ->
+                submitted = true
+                scope.launch {
+                    val queued = resultOf { scheduler.submitTeamMemberRetry(message.chatId, message.id, nodeId) }
+                        .onError { _, error -> Logger.w("GroupTeamOutcomeReceipts", "Could not queue member retry", error) }
+                        .getOrNull() == true
+                    if (!queued) {
+                        submitted = false
+                        MuseToast.show(resources.getString(R.string.delegation_retry_unavailable))
+                    }
                 }
             }
         },

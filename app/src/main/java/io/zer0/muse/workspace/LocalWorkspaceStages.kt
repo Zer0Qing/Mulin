@@ -254,26 +254,29 @@ internal class LocalWorkspaceStages(
 
 internal fun removeWorkspaceCopyTree(stage: Path, checkActive: () -> Unit = {}) {
     if (Files.notExists(stage, LinkOption.NOFOLLOW_LINKS)) return
-    Files.walkFileTree(stage, object : SimpleFileVisitor<Path>() {
-        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-            checkActive()
-            if (dir.toRealPath() != dir) throw IOException("暂存目录已变化")
-            return FileVisitResult.CONTINUE
-        }
+    Files.walkFileTree(
+        stage,
+        object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                checkActive()
+                if (dir.toRealPath() != dir) throw IOException("暂存目录已变化")
+                return FileVisitResult.CONTINUE
+            }
 
-        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-            checkActive()
-            if (file.parent.toRealPath() != file.parent) throw IOException("暂存路径已变化")
-            Files.deleteIfExists(file)
-            return FileVisitResult.CONTINUE
-        }
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                checkActive()
+                if (file.parent.toRealPath() != file.parent) throw IOException("暂存路径已变化")
+                Files.deleteIfExists(file)
+                return FileVisitResult.CONTINUE
+            }
 
-        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-            checkActive()
-            if (exc != null) throw exc
-            if (dir.toRealPath() != dir) throw IOException("暂存目录已变化")
-            Files.deleteIfExists(dir)
-            return FileVisitResult.CONTINUE
-        }
-    })
+            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                checkActive()
+                if (exc != null) throw exc
+                if (dir.toRealPath() != dir) throw IOException("暂存目录已变化")
+                Files.deleteIfExists(dir)
+                return FileVisitResult.CONTINUE
+            }
+        },
+    )
 }

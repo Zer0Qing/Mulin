@@ -39,7 +39,7 @@ object SearchMemoryTool {
         name = "search_memory",
         description = "在用户长期记忆里搜索关于他的事实。当答案可能取决于他的偏好、经历、身份、目标" +
             "或早前对话时使用。多条关键词用空格分开,会先按“全部命中”再按“任一命中”两轮检索;" +
-            "每条结果都带 fact id,可直接传给 delete_memory。" +
+            "仅本助手的事实带可用于 delete_memory 的编号。共享记忆只读，不可按编号或内容删除。" +
             "部分早期记忆可能已按使用频率退出自动召回(不再自动注入上下文),显式检索仍能找回它们;" +
             "所以搜不到时不要直接断定记忆里没有。",
         parameters = mapOf(
@@ -119,8 +119,10 @@ object SearchMemoryTool {
                     includeSuppressed = true,
                 ),
             )
-            if (result is MemorySearchResult.Found) return renderFactHits(result.facts)
+            if (executionContext.mayUseMemory?.invoke() == false) break
+            if (result is MemorySearchResult.Found) return renderFactHits(result.facts, shared = target != scope)
             val hits = compiledSearch?.search(query, target.scope, target.spaceId, limit).orEmpty()
+            if (executionContext.mayUseMemory?.invoke() == false) break
             if (hits.isNotEmpty()) return renderCompiledHits(hits)
         }
         return "No matching memories found."
@@ -161,12 +163,13 @@ object SearchMemoryTool {
         return renderFactHits(facts)
     }
 
-    private fun renderFactHits(facts: List<FactStore.Fact>): String = buildString {
+    private fun renderFactHits(facts: List<FactStore.Fact>, shared: Boolean = false): String = buildString {
+        if (shared) appendLine("Shared memory (default assistant, read-only). Do not delete or modify these results.")
         appendLine("Found ${facts.size} memory fact(s):")
         appendLine()
         facts.forEachIndexed { index, fact ->
-            appendLine("${index + 1}. ${fact.fact}")
-            appendLine("   ID: ${fact.id}")
+            if (shared) appendLine("- ${fact.fact}") else appendLine("${index + 1}. ${fact.fact}")
+            if (!shared) appendLine("   ID: ${fact.id}")
             if (fact.tags.isNotEmpty()) {
                 appendLine("   Tags: ${fact.tags.joinToString(", ")}")
             }

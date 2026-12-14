@@ -37,3 +37,11 @@ internal fun connectorRequestUrl(url: String, origin: HttpUrl?): HttpUrl? {
             it.encodedUsername.isEmpty() && it.encodedPassword.isEmpty()
     }
 }
+
+internal fun validConnectorEndpoint(raw: String): Boolean {
+    val value = raw.trim()
+    val uri = runCatching { URI(value) }.getOrNull() ?: return false
+    val authority = uri.rawAuthority ?: return false
+    return uri.rawFragment == null && '@' !in authority && !authority.endsWith(':') &&
+        connectorApiOrigin("", value) != null
+}

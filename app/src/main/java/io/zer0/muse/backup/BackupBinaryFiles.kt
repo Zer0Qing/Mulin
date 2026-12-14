@@ -110,7 +110,9 @@ internal object BackupBinaryFiles {
         val inbox = "${io.zer0.muse.quicktask.QuickTaskInboxFile.DIRECTORY}/"
         if (path.startsWith(inbox) &&
             !io.zer0.muse.quicktask.QuickTaskInboxFile.acceptsFileName(path.removePrefix(inbox))
-        ) return null
+        ) {
+            return null
+        }
         return allowedPrefixes.firstOrNull { path.startsWith(it) }
     }
 

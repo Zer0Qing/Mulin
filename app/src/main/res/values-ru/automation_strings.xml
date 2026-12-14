@@ -11,7 +11,6 @@
     <string name="automation_permission_a11y">UI-автоматизация Mulin</string>
     <string name="automation_settings_unavailable">Не удалось открыть системные настройки. Откройте их вручную, чтобы включить разрешение.</string>
     <!-- Страница разрешений автоматизации UI (v1.x): карточки уровней, запрос Root и автотест -->
-    <string name="automation_settings_intro">Позвольте Mulin видеть экран и управлять устройством за вас, автоматизируя задачи между приложениями</string>
     <string name="automation_tier_level">Уровень %1$d</string>
     <string name="automation_tier_accessibility">Служба специальных возможностей</string>
     <string name="automation_tier_accessibility_desc">Читает содержимое экрана и имитирует касания и свайпы. Самый простой уровень; рекомендуется включить.</string>

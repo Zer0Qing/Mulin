@@ -43,7 +43,10 @@ class AgentReconnectCardDeviceTest {
                     AgentReconnectCard(
                         card = notice(ReconnectTarget.TASK),
                         fixActions = mapOf(ReconnectActionKind.COMPUTE_NODE to { error("Generic connection error opened cloud settings") }),
-                        onRetry = { dispatched++; pendingCard = false },
+                        onRetry = {
+                            dispatched++
+                            pendingCard = false
+                        },
                         onDismiss = {},
                     )
                 } else {

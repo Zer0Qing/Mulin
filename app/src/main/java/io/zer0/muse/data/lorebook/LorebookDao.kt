@@ -27,6 +27,18 @@ interface LorebookDao {
     @Query("SELECT * FROM lorebooks WHERE id IN (:ids) AND enabled = 1 ORDER BY priority DESC, name ASC")
     suspend fun getByIdsEnabled(ids: List<String>): List<LorebookEntity>
 
+    @Transaction
+    suspend fun resolveEnabled(ids: List<String>): List<LorebookEntity> {
+        val explicitlyBound = ids.distinct().chunked(LorebookRepository.DAO_BATCH_SIZE).flatMap { getByIdsEnabled(it) }
+        val memberIds = explicitlyBound.filter { LorebookRepository.isVolume(it.id) }
+            .flatMap { LorebookRepository.parseKeywords(it.keywordsJson) }
+            .filterNot { LorebookRepository.isVolume(it) }
+            .distinct()
+        return (explicitlyBound.filterNot { LorebookRepository.isVolume(it.id) } +
+            memberIds.chunked(LorebookRepository.DAO_BATCH_SIZE).flatMap { getByIdsEnabled(it) })
+            .distinctBy { it.id }
+    }
+
     @Query("SELECT * FROM lorebooks WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): LorebookEntity?
 

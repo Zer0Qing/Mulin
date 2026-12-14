@@ -1,5 +1,6 @@
 package io.zer0.muse.knowledge.study
 
+import io.zer0.muse.knowledge.retrieval.allowsAssistantLookup
 import androidx.room.withTransaction
 import io.zer0.ai.core.RagCitation
 import io.zer0.common.AppJson
@@ -12,12 +13,12 @@ import io.zer0.muse.data.knowledge.KnowledgeStudyTopicEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.rag.SessionAttachment
 import io.zer0.muse.ui.knowledge.KnowledgeParsedArtifact
-import java.util.UUID
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.UUID
 
 internal enum class StudyTopicAvailability { NO_SOURCES, SOURCE_MISSING, SOURCE_NO_TEXT, NEEDS_GENERATION, SOURCES_CHANGED, READY }
 
@@ -37,16 +38,27 @@ internal class StudyTopicStore(private val database: MuseDb, private val now: ()
     private val documents = database.knowledgeDocDao()
     private val chunks = database.knowledgeChunkDao()
     private val v2 = database.knowledgeV2Dao()
+    private val jobs = database.knowledgeJobDao()
     private val sourceIdsSerializer = ListSerializer(String.serializer())
 
     fun observeTopics(kbId: String) = topics.observeByKnowledgeBase(kbId)
 
     fun observeSources(kbId: String) = documents.observeStudySources(kbId, SessionAttachment.FILE_TYPE).map { rows ->
-        rows.filterNot { SessionAttachment.isSessionAttachmentDocId(it.id) }
+        val enabled = rows.map { it.id }.chunked(800).flatMap { documents.getByIds(it) }
+            .filter { it.allowsAssistantLookup() }.mapTo(mutableSetOf()) { it.id }
+        rows.filter { it.id in enabled && !SessionAttachment.isSessionAttachmentDocId(it.id) }
     }
 
     fun observeTopic(id: String) = database.invalidationTracker.createFlow(
-        "knowledge_study_topics", "knowledge_docs", "knowledge_chunks", "knowledge_v2_docs", "knowledge_v2_revisions",
+        "knowledge_study_topics",
+        "knowledge_docs",
+        "knowledge_bases",
+        "knowledge_v2_active_generation",
+        "knowledge_v2_generations",
+        "knowledge_v2_gen_chunks",
+        "knowledge_chunks",
+        "knowledge_v2_docs",
+        "knowledge_v2_revisions",
     ).map { detail(id) }
 
     private suspend fun detail(id: String): StudyTopicDetail? = database.withTransaction {
@@ -63,12 +75,7 @@ internal class StudyTopicStore(private val database: MuseDb, private val now: ()
         StudyTopicDetail(topic, ids, status, material.takeIf { status == StudyTopicAvailability.READY })
     }
 
-    suspend fun create(
-        kbId: String,
-        title: String,
-        sourceIds: List<String>,
-        id: String = UUID.randomUUID().toString(),
-    ): String = write {
+    suspend fun create(kbId: String, title: String, sourceIds: List<String>, id: String = UUID.randomUUID().toString()): String = write {
         val sources = validateSelection(kbId, title, sourceIds)
         val saved = topics.get(id)
         if (saved != null) {
@@ -107,10 +114,14 @@ internal class StudyTopicStore(private val database: MuseDb, private val now: ()
             val latest = capture(topic, sourceIds(topic))
             if (latest.availability != StudyTopicAvailability.READY || !material.isCurrent(latest.input) ||
                 !canWrite(generation.restoreGeneration)
-            ) return@withTransaction false
-            val previous = readMaterial(topic)?.cards.orEmpty().associateBy { it.id }
+            ) {
+                return@withTransaction false
+            }
+            val previous = readMaterial(topic)?.takeIf { it.isCurrent(latest.input) }?.cards.orEmpty().associateBy { it.id }
             val cards = material.cards.map { card ->
-                previous[card.id]?.let { card.copy(dueAt = it.dueAt, intervalDays = it.intervalDays) } ?: card
+                previous[card.id]?.let {
+                    card.copy(dueAt = it.dueAt, intervalDays = it.intervalDays, lastReviewedAt = it.lastReviewedAt)
+                } ?: card
             }
             saveMaterial(topic, material.copy(cards = cards))
         }
@@ -150,8 +161,11 @@ internal class StudyTopicStore(private val database: MuseDb, private val now: ()
 
     private suspend fun capture(topic: KnowledgeStudyTopicEntity, ids: List<String>): Capture {
         if (ids.isEmpty()) return Capture(StudyTopicAvailability.NO_SOURCES)
+        if (topic.kbId != "default" && database.knowledgeBaseDao().getById(topic.kbId) == null) {
+            return Capture(StudyTopicAvailability.SOURCE_MISSING)
+        }
         check(ids.size <= MAX_SOURCES && ids.distinct().size == ids.size)
-        val selected = documents.getByIds(ids).filter { belongsTo(it, topic.kbId) }.associateBy { it.id }
+        val selected = documents.getByIds(ids).filter { belongsTo(it, topic.kbId) && it.allowsAssistantLookup() }.associateBy { it.id }
         if (selected.size != ids.size) return Capture(StudyTopicAvailability.SOURCE_MISSING)
         val versions = mutableListOf<StudySourceVersion>()
         val excerpts = mutableListOf<StudyExcerpt>()
@@ -200,11 +214,32 @@ internal class StudyTopicStore(private val database: MuseDb, private val now: ()
         if (doc.content.isNotBlank() && (legacyInline || Hashing.sha256Hex(doc.content) == doc.contentHash)) {
             return Evidence(mirror?.currentRevisionId?.takeIf(String::isNotBlank), inlineFragments(doc.content))
         }
+        val activeId = jobs.getActiveGeneration(doc.id)
+        if (activeId != null) {
+            val active = jobs.getGeneration(activeId)
+            if (active == null || active.docId != doc.id || active.state != "ACTIVE" ||
+                revision == null || active.revisionId != revision.revisionId || revision.docId != doc.id ||
+                revision.contentHash != doc.contentHash
+            ) {
+                return Evidence(null, emptyList())
+            }
+            val fragments = sampleOffsets(active.chunkCount).mapNotNull { index ->
+                val chunk = jobs.getActiveCitationChunk(doc.id, revision.revisionId, activeId, index)
+                    ?: return@mapNotNull null
+                Fragment(chunk.text, chunk.locator.ifBlank { "chunk:${index + 1}" }, "$activeId#$index", index)
+            }.bounded()
+            return Evidence(revision.revisionId, fragments, activeId)
+        }
         val count = chunks.studyChunkCount(doc.id)
         if (count <= 0 || count != doc.chunkCount) return Evidence(null, emptyList())
         val samples = sampleOffsets(count).mapNotNull { offset ->
             val chunk = chunks.studyChunk(doc.id, offset) ?: return@mapNotNull null
-            val meta = runCatching { AppJson.decodeFromString(JsonObject.serializer(), chunk.metadata) }.getOrDefault(JsonObject(emptyMap()))
+            val meta = runCatching {
+                AppJson.decodeFromString(
+                    JsonObject.serializer(),
+                    chunk.metadata,
+                )
+            }.getOrDefault(JsonObject(emptyMap()))
             val location = (meta["locator"] as? JsonPrimitive)?.content?.takeIf(String::isNotBlank) ?: "chunk:${chunk.position + 1}"
             Fragment(chunk.excerpt, location, chunk.id, chunk.position)
         }.bounded()

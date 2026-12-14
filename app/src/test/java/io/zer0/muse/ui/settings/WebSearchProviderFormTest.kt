@@ -2,18 +2,18 @@ package io.zer0.muse.ui.settings
 
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.web.WebSearchConfig
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -45,7 +45,7 @@ class WebSearchProviderFormTest {
                     providerKey = providerKey,
                     config = config,
                     settings = repo,
-                    scope = CoroutineScope(SupervisorJob()),
+                    scope = rememberCoroutineScope(),
                     webSearchClient = OkHttpClient(),
                     onBack = {},
                 )
@@ -169,12 +169,40 @@ class WebSearchProviderFormTest {
         // mockk 存储不会重发 flow，重组断言在测试夹具里不可观测；
         // 改为断言落库参数：剩余池恰好是第二把，且双写兼容位同步为首把。
         io.mockk.coVerify {
-            settings.saveWebSearchConfig(
-                match { cfg ->
+            settings.updateWebSearchConfig(
+                match { change ->
+                    val cfg = change(seededConfig)
                     val entry = cfg.providerEntries.first { it.type == "Tavily" }
                     entry.apiKeys == listOf("tvly-beta444555666") && cfg.apiKeys["Tavily"] == "tvly-beta444555666"
                 },
             )
         }
+    }
+
+    @Test
+    fun deletingSavedKeyKeepsUnrelatedDraft() {
+        show(config = seededConfig)
+        val field = composeTestRule.onNode(androidx.compose.ui.test.hasSetTextAction())
+        field.performScrollTo().performTextInput("new-fixture")
+        composeTestRule.onAllNodes(
+            androidx.compose.ui.test.hasContentDescription("Delete this key"),
+        )[0].performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertVisible("new-fixture")
+    }
+
+    @Test
+    fun noKeyReportsIncompleteSetupAndEditingClearsTheProbe() {
+        show()
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val missing = context.getString(R.string.settings_web_search_provider_status_needs_key)
+        composeTestRule.onNodeWithText(context.getString(R.string.settings_web_search_key_verify))
+            .performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertVisible(missing)
+        assertEquals(0, countOf(context.getString(R.string.settings_web_search_key_verify_empty)))
+        composeTestRule.onNode(androidx.compose.ui.test.hasSetTextAction()).performScrollTo().performTextInput("fixture")
+        composeTestRule.waitForIdle()
+        assertEquals(0, countOf(missing))
     }
 }

@@ -22,7 +22,7 @@ import java.io.File
 /**
  * P0 收尾：MCP stdio server 端到端验证（模拟器 connected 测试）。
  *
- * 链路：npm install @modelcontextprotocol/server-filesystem → 用内置 node 启动
+ * 链路：npm install @modelcontextprotocol/server-filesystem → 用已安装的 Node 启动
  * server（stdio）→ JSON-RPC initialize 握手 → tools/list。
  *
  * 验证目标：市面上的 npm 系 MCP server 能在 Muse 沙盒里完整运行
@@ -36,7 +36,8 @@ class McpStdioRuntimeTest {
     @Test
     fun npmInstallAndMcpHandshake() {
         runBlocking {
-            MuseRuntime.ensureData(ctx).getOrThrow()
+            assertTrue("请先安装 Ubuntu + Node 运行环境并完成自检", NodeLauncher.isAvailable(ctx))
+            if (!RuntimeBridge.isReady(ctx)) MuseRuntime.ensureData(ctx).getOrThrow()
 
             val work = File(MuseRuntime.runtimeDir(ctx), "mcp-e2e").apply {
                 deleteRecursively()
@@ -48,7 +49,11 @@ class McpStdioRuntimeTest {
             val install = MuseRuntime.execNode(
                 ctx = ctx,
                 args = listOf(
-                    MuseRuntime.npmCli(ctx).absolutePath,
+                    if (RuntimeBridge.isReady(ctx)) {
+                        "/usr/local/lib/node_modules/npm/bin/npm-cli.js"
+                    } else {
+                        MuseRuntime.npmCli(ctx).absolutePath
+                    },
                     "install",
                     "--no-audit",
                     "--no-fund",
@@ -70,17 +75,9 @@ class McpStdioRuntimeTest {
 
             // 3) 启动 server 并完成 MCP 握手
             val serverErr = StringBuilder()
-            val proc = ProcessBuilder(
-                MuseRuntime.nodeBinary(ctx).absolutePath,
-                entry!!.absolutePath,
-                work.absolutePath,
-            )
-                .directory(work)
-                .apply {
-                    environment().clear()
-                    environment().putAll(MuseRuntime.buildEnv(ctx))
-                }
-                .start()
+            val launch = NodeLauncher.prepareNode(ctx, listOf(requireNotNull(entry).absolutePath, work.absolutePath), work)
+            require(launch is NodeLauncher.Launch.Ready)
+            val proc = launch.builder.start()
             Thread {
                 runCatching {
                     proc.errorStream.bufferedReader().useLines { lines ->
@@ -121,7 +118,8 @@ class McpStdioRuntimeTest {
     fun mcpClientStdioEndToEnd() {
         runBlocking {
             // P1-A 端到端：McpClient(STDIO) → 启动 npx server → initialize → listTools
-            MuseRuntime.ensureData(ctx).getOrThrow()
+            assertTrue("请先安装 Ubuntu + Node 运行环境并完成自检", NodeLauncher.isAvailable(ctx))
+            if (!RuntimeBridge.isReady(ctx)) MuseRuntime.ensureData(ctx).getOrThrow()
 
             val config = McpServerConfig(
                 id = "e2e-stdio",

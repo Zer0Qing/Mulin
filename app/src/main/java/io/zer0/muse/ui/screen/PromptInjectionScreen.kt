@@ -1,26 +1,21 @@
 package io.zer0.muse.ui.screen
 
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,20 +27,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.promptinjection.DEFAULT_PROMPT_INJECTION_MODE
 import io.zer0.muse.data.promptinjection.MAX_PROMPT_INJECTION_RULE_LENGTH
 import io.zer0.muse.data.promptinjection.PromptInjectionEntity
@@ -67,14 +64,16 @@ import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MusePageScaffold
-import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import java.util.UUID
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
@@ -84,13 +83,19 @@ private val promptInjectionSaver = Saver<PromptInjectionEntity?, String>(
 )
 
 @Composable
-fun PromptInjectionScreen(
-    onBack: () -> Unit,
-    repository: PromptInjectionRepository = koinInject(),
-) {
+fun PromptInjectionScreen(onBack: () -> Unit, repository: PromptInjectionRepository = koinInject()) {
     val modeLabels = presetPromptInjectionModes.mapValues { (_, label) -> stringResource(label) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val assistantRepository: AssistantRepository = koinInject()
+    val allowedRulesFlow = remember(assistantRepository) {
+        assistantRepository.observeAll
+            .map { assistants ->
+                assistants.map { assistant -> assistant.name to assistantRepository.parseModeInjectionIds(assistant).toSet() }
+            }
+            .catch { cause -> Logger.w("PromptInjections", "Could not load assistant rule scopes", cause) }
+    }
+    val allowedRules by allowedRulesFlow.collectAsStateWithLifecycle(initialValue = null)
     var entries by remember { mutableStateOf<List<PromptInjectionEntity>?>(null) }
     var loadFailed by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableStateOf(0) }
@@ -109,12 +114,7 @@ fun PromptInjectionScreen(
             }
     }
 
-    fun write(
-        @StringRes error: Int,
-        action: suspend () -> Boolean,
-        onSuccess: () -> Unit = {},
-        @StringRes missingError: Int = error,
-    ) {
+    fun write(@StringRes error: Int, action: suspend () -> Boolean, onSuccess: () -> Unit = {}, @StringRes missingError: Int = error) {
         if (writing) return
         writing = true
         writeError = null
@@ -185,6 +185,9 @@ fun PromptInjectionScreen(
 
     BackHandler(enabled = writing) {}
     val messages = entries
+    val byPosition = remember(messages) {
+        messages.orEmpty().partition { it.insertionPosition == PromptInjectionEntity.INSERTION_BEFORE_SYSTEM }
+    }
     MusePageScaffold(
         topBar = {
             MuseTopBar(
@@ -224,26 +227,44 @@ fun PromptInjectionScreen(
                         top = MuseSpacing.sm,
                         bottom = MuseIconSizes.touchTarget + MuseSpacing.lg,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
                 ) {
-                    items(messages, key = { it.id }) { entry ->
-                        PromptInjectionCard(
-                            entry = entry,
-                            modeLabel = modeLabels[entry.mode] ?: entry.mode,
-                            writing = writing || deleteTarget != null,
-                            onEdit = {
-                                writeError = null
-                                isNew = false
-                                editing = entry
-                            },
-                            onDelete = {
-                                writeError = null
-                                deleteTarget = entry
-                            },
-                            onToggleEnabled = { enabled ->
-                                write(R.string.prompt_injection_toggle_failed, { repository.setEnabled(entry.id, enabled) })
-                            },
+                    item(key = "injection_scope") {
+                        Ui106RolebookSummary(
+                            title = stringResource(R.string.ui106_rolebook_enabled_count, messages.count { it.enabled }),
+                            detail = stringResource(R.string.prompt_injection_intro),
                         )
+                    }
+                    if (writing && deleteTarget == null) item(key = "injection_writing") { MuseSpinner() }
+                    val sections = listOf(
+                        R.string.lorebook_insertion_before_system to byPosition.first,
+                        R.string.lorebook_insertion_after_system to byPosition.second,
+                    )
+                    sections.forEach { (position, section) ->
+                        if (section.isNotEmpty()) {
+                            item(key = "injection_position_$position") { Ui106RolebookHeading(stringResource(position)) }
+                        }
+                        items(section.sortedByDescending { it.priority }, key = { "injection_entry_${it.id}" }) { entry ->
+                            PromptInjectionCard(
+                                entry = entry,
+                                modeLabel = modeLabels[entry.mode] ?: entry.mode,
+                                applicableAssistants = allowedRules?.filter { (_, ruleIds) ->
+                                    ruleIds.isEmpty() || entry.id in ruleIds
+                                }?.map { it.first },
+                                writing = writing || deleteTarget != null,
+                                onEdit = {
+                                    writeError = null
+                                    isNew = false
+                                    editing = entry
+                                },
+                                onDelete = {
+                                    writeError = null
+                                    deleteTarget = entry
+                                },
+                                onToggleEnabled = { enabled ->
+                                    write(R.string.prompt_injection_toggle_failed, { repository.setEnabled(entry.id, enabled) })
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -289,6 +310,7 @@ private fun PromptInjectionError(@StringRes error: Int, modifier: Modifier = Mod
 private fun PromptInjectionCard(
     entry: PromptInjectionEntity,
     modeLabel: String,
+    applicableAssistants: List<String>?,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     writing: Boolean,
@@ -306,55 +328,38 @@ private fun PromptInjectionCard(
     val moreCd = stringResource(R.string.prompt_injection_more_label, displayName)
     var menuExpanded by remember { mutableStateOf(false) }
 
-    MuseSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MuseShapes.medium,
-        color = if (entry.enabled) {
-            MaterialTheme.colorScheme.surfaceVariant
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = MuseSpacing.lg, vertical = MuseSpacing.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = MuseIcons.bolt,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconLarge),
+    Ui106RolebookResourceRow(
+        title = displayName,
+        onOpen = onEdit,
+        openLabel = editCd,
+        enabled = !writing,
+        detail = {
+            Text(
+                stringResource(R.string.prompt_injection_mode_label, modeLabel),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Spacer(Modifier.size(MuseSpacing.md))
-            Column(
-                modifier = Modifier.weight(1f).clickable(
-                    enabled = !writing,
-                    onClickLabel = editCd,
-                    onClick = onEdit,
-                ),
-            ) {
+            applicableAssistants?.let { names ->
+                val scopeLabel = if (names.isEmpty()) {
+                    stringResource(R.string.ui106_rolebook_no_assistants_scope)
+                } else {
+                    stringResource(R.string.ui106_rolebook_assistants_scope, names.joinToString(", "))
+                }
                 Text(
-                    text = displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = modeLabel,
+                    scopeLabel,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (entry.content.isNotBlank()) {
-                    Text(
-                        text = entry.content.lineSequence().first(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
+            Text(
+                stringResource(R.string.ui106_rolebook_priority, entry.priority),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        controls = {
             MuseSwitch(
                 checked = entry.enabled,
                 onCheckedChange = if (writing) null else onToggleEnabled,
@@ -371,8 +376,8 @@ private fun PromptInjectionCard(
                 iconSize = MuseIconSizes.iconMedium,
                 enabled = !writing,
             )
-        }
-    }
+        },
+    )
 
     if (menuExpanded) {
         MuseDialog(
@@ -424,9 +429,11 @@ private fun PromptInjectionEditPage(
     var displayName by rememberSaveable { mutableStateOf(initial.displayName) }
     var priority by rememberSaveable { mutableStateOf(initial.priority.toString()) }
     var position by rememberSaveable {
-        mutableStateOf(initial.insertionPosition.takeIf {
-            it in PromptInjectionEntity.VALID_INSERTION_POSITIONS
-        } ?: PromptInjectionEntity.INSERTION_AFTER_SYSTEM)
+        mutableStateOf(
+            initial.insertionPosition.takeIf {
+                it in PromptInjectionEntity.VALID_INSERTION_POSITIONS
+            } ?: PromptInjectionEntity.INSERTION_AFTER_SYSTEM,
+        )
     }
     var enabled by rememberSaveable { mutableStateOf(initial.enabled) }
     var validate by rememberSaveable { mutableStateOf(false) }
@@ -507,7 +514,7 @@ private fun PromptInjectionEditPage(
         },
     ) { innerPadding ->
         Column(
-            modifier = Modifier.fillMaxSize().museBottomBarInsets().padding(innerPadding)
+            modifier = Modifier.fillMaxSize().museBottomBarInsets().padding(innerPadding).imePadding()
                 .padding(horizontal = MusePaddings.pageMargin),
         ) {
             val error = if (validate && validationError != null) validationError else writeError

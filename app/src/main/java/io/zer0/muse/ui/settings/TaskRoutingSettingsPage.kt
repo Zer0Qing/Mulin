@@ -1,48 +1,45 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.zer0.muse.R
+import io.zer0.ai.core.ModelReference
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.hasProviderCredentials
-import io.zer0.muse.data.provider.canCheckTextReply
+import io.zer0.common.resultOf
+import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.provider.ProviderProbeFailure
-import io.zer0.muse.data.routing.ModelCallHealthStore
-import io.zer0.muse.data.routing.ModelCallRole
-import io.zer0.muse.data.routing.ModelCallState
+import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.muse.data.routing.UtilityModelBinding
 import io.zer0.muse.data.routing.UtilityModelHealth
 import io.zer0.muse.data.routing.UtilityTier
-import io.zer0.muse.ui.assistant.ModelSwitchSheet
+import io.zer0.muse.ui.assistant.ChatModelPickerSelection
+import io.zer0.muse.ui.assistant.Ui106ModelPicker
+import io.zer0.muse.ui.chat.ListActionFeedback
+import io.zer0.muse.ui.chat.rememberListAction
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
@@ -72,66 +69,48 @@ fun TaskRoutingSettingsPage(
     onOpenVision: () -> Unit = {},
 ) {
     val settings: SettingsRepository = koinInject()
-    val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val providerSnapshot by settings.providersFlow.collectAsStateWithLifecycle(initialValue = null)
+    val providers = providerSnapshot.orEmpty()
     val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
     // v2.x: 全局默认模型(主对话/Agent 共用)
     val selectedModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val defaultBinding by settings.defaultChatBindingFlow.collectAsStateWithLifecycle(initialValue = null)
+    val choices = remember(providers) { routingChoices(providers) }
     val currentProvider = if (defaultBinding != null) {
-        providers.firstOrNull { it.id == defaultBinding?.providerId }
+        choices.firstOrNull { it.id == defaultBinding?.providerId }
     } else {
-        providers.firstOrNull { it.id == activeProviderId } ?: providers.firstOrNull()
+        val provider = providers.firstOrNull { it.enabled && it.id == activeProviderId }
+            ?: providers.firstOrNull { it.enabled && it.allowImplicitChatSelection }
+        choices.firstOrNull { it.id == provider?.id }
     }
     val currentModel = if (defaultBinding != null) {
         currentProvider?.takeIf { it.enabled }?.models?.firstOrNull { it.id == defaultBinding?.modelId }
     } else {
         currentProvider?.models?.firstOrNull { it.id == selectedModelId } ?: currentProvider?.models?.firstOrNull()
     }
-    val healthEntries by ModelCallHealthStore.entries.collectAsStateWithLifecycle()
-    val actualCall = remember(healthEntries, currentProvider?.id, currentModel?.id) {
-        ModelCallHealthStore.stateFor(currentProvider?.id, currentModel?.id, ModelCallRole.CHAT)
-    }
-    val providerCheck = remember(healthEntries, currentProvider?.id) {
-        currentProvider?.id?.let { ModelCallHealthStore.providerTestSummary(it) }
-    }
     var showMainModelPicker by remember { mutableStateOf(false) }
     // v2.x: 辅助模型(小工具/大工具)绑定状态 + 视觉模型展示
     val utilityBinding by settings.utilityModelBindingFlow.collectAsStateWithLifecycle(initialValue = null)
     val utilityLargeBinding by settings.utilityLargeModelBindingFlow.collectAsStateWithLifecycle(initialValue = null)
-    val visionModelId by settings.visionModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
-    val visionProviderId by settings.visionProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
+    val visionSelection by settings.visionSelectionFlow.collectAsStateWithLifecycle(initialValue = null to null)
+    val (visionProviderId, visionModelId) = visionSelection
     val scope = rememberCoroutineScope()
-    var editingProviderId by remember { mutableStateOf<String?>(null) }
     // v2.x: 辅助模型编辑态(null=无;否则正在编辑的档位)
     var editingUtilityTier by remember { mutableStateOf<UtilityTier?>(null) }
     // v2.x: 辅助模型显示名(绑定带 provider 时优先精确命中)
-    val utilitySmallLabel = remember(utilityBinding, providers) {
-        utilityBinding?.let { b ->
-            providers.firstOrNull { it.id == b.providerId }?.models?.firstOrNull { it.id == b.modelId }?.name
-                ?: providers.flatMap { it.models }.firstOrNull { it.id == b.modelId }?.name
-        }
+    val unavailable = stringResource(R.string.provider_reselect_model)
+    val utilitySmallLabel = utilityBinding?.let { routingLabel(choices, it) ?: unavailable }
+    val utilityLargeLabel = utilityLargeBinding?.let { routingLabel(choices, it) ?: unavailable }
+    val visionLabel = visionModelId?.takeIf { it.isNotBlank() }?.let { modelId ->
+        val binding = UtilityModelBinding(visionProviderId.orEmpty(), modelId)
+        routingLabel(providers, binding) ?: unavailable
     }
-    val utilityLargeLabel = remember(utilityLargeBinding, providers) {
-        utilityLargeBinding?.let { b ->
-            providers.firstOrNull { it.id == b.providerId }?.models?.firstOrNull { it.id == b.modelId }?.name
-                ?: providers.flatMap { it.models }.firstOrNull { it.id == b.modelId }?.name
-        }
-    }
-    val visionLabel = remember(visionModelId, visionProviderId, providers) {
-        if (visionModelId.isNullOrBlank()) {
-            null
-        } else {
-            providers.firstOrNull { it.id == visionProviderId }?.models?.firstOrNull { it.id == visionModelId }?.name
-                ?: providers.flatMap { it.models }.firstOrNull { it.id == visionModelId }?.name
-        }
-    }
-    // v2.x: 自定义压缩提示词(自记忆页归位)
     val customCompressPrompt by settings.customCompressPromptFlow.collectAsStateWithLifecycle(initialValue = null)
     // 默认深度思考：主对话是否默认开推理
     val chatPrefs by settings.chatPreferencesFlow
         .collectAsStateWithLifecycle(initialValue = ChatPreferences())
-    var showCompressPromptDialog by remember { mutableStateOf(false) }
-    var compressPromptDraft by remember(customCompressPrompt) { mutableStateOf(customCompressPrompt.orEmpty()) }
+    var showCompressPromptDialog by rememberSaveable { mutableStateOf(false) }
+    var compressPromptDraft by rememberSaveable { mutableStateOf(customCompressPrompt.orEmpty()) }
     val utilitySmallInheritText = stringResource(R.string.settings_agent_tool_model_not_set_inherit)
     val utilityLargeInheritText = stringResource(R.string.settings_agent_utility_large_not_set_inherit)
     // 辅助模型挂了聊天照常，不在这里摆出来，用户只能翻日志才发现——
@@ -139,81 +118,52 @@ fun TaskRoutingSettingsPage(
     val utilityFailures by UtilityModelHealth.failures.collectAsStateWithLifecycle()
     val utilityFailure = remember(utilityFailures, utilityLargeBinding, utilityBinding) {
         listOfNotNull(utilityLargeBinding, utilityBinding)
-            .firstNotNullOfOrNull { binding -> utilityFailures["${binding.providerId}|${binding.modelId}"] }
+            .mapNotNull { binding -> UtilityModelHealth.lastFor(binding.providerId, binding.modelId) }
+            .maxByOrNull { it.at }
     }
 
     SettingsSubPageScaffold(
-        title = stringResource(R.string.settings_task_routing_aux_section),
+        title = stringResource(R.string.ui106_models_task_routing),
         onBack = onBack,
     ) {
+        if (providerSnapshot == null) {
+            item(key = "loading_models") { MuseSpinner() }
+            return@SettingsSubPageScaffold
+        }
         item(key = "main_models_group") {
-            val mainSubtitle = if (defaultBinding != null && currentModel == null) {
-                stringResource(R.string.provider_edit_model_unavailable)
-            } else listOfNotNull(
-                currentModel?.name,
-                currentProvider?.displayName,
-                stringResource(R.string.settings_agent_current_model_hint),
-            ).joinToString(" · ")
-            CardGroup(title = { Text(stringResource(R.string.settings_task_routing_main_models_label)) }) {
-                navigationItem(
-                    key = "main_model",
-                    title = stringResource(R.string.settings_agent_current_model),
-                    subtitle = mainSubtitle,
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.chat,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    onClick = { showMainModelPicker = true },
-                )
-                if (currentModel != null) {
-                    item(
-                        key = "main_model_health",
-                        headlineContent = {
-                            Text(
-                                when (actualCall) {
-                                    ModelCallState.NotChecked -> stringResource(R.string.model_call_health_unchecked)
-                                    is ModelCallState.Success -> stringResource(R.string.model_call_health_success)
-                                    is ModelCallState.Failed -> stringResource(
-                                        R.string.model_call_health_failed,
-                                        stringResource(modelCallFailureResource(actualCall.kind)),
-                                    )
-                                },
+            val mainSubtitle = when {
+                currentModel != null -> listOfNotNull(
+                    currentModel.name.ifBlank { currentModel.id },
+                    currentProvider?.displayName,
+                ).joinToString(" · ")
+                defaultBinding != null -> stringResource(R.string.provider_edit_model_unavailable)
+                else -> stringResource(R.string.settings_agent_no_models_hint)
+            }
+            key(currentProvider?.id, currentModel?.id) {
+                MainModelSettingsGroup(
+                    providerId = currentProvider?.id,
+                    modelId = currentModel?.id,
+                ) { hasFailure ->
+                    navigationItem(
+                        key = "main_model",
+                        title = stringResource(R.string.settings_shared_default_model),
+                        subtitle = mainSubtitle,
+                        value = if (hasFailure || (currentModel == null && defaultBinding != null)) {
+                            stringResource(R.string.settings_main_model_switch)
+                        } else {
+                            null
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = MuseIcons.chat,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
                             )
                         },
-                        supportingContent = {
-                            Text(
-                                when {
-                                    providerCheck == null -> stringResource(R.string.settings_provider_last_check_none)
-                                    providerCheck.lastFailureAt != null -> stringResource(
-                                        R.string.settings_provider_last_check_failed,
-                                        stringResource(modelCallFailureResource(providerCheck.lastErrorKind)),
-                                    )
-                                    else -> stringResource(R.string.settings_provider_last_check_ok)
-                                },
-                            )
-                        },
+                        onClick = { showMainModelPicker = true },
                     )
                 }
-                switchItem(
-                    key = "default_deep_thinking",
-                    title = stringResource(R.string.settings_chat_default_deep_thinking),
-                    checked = chatPrefs.defaultDeepThinking,
-                    onCheckedChange = { v ->
-                        scope.launch { settings.updateChatPreferences { it.copy(defaultDeepThinking = v) } }
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.atom,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
             }
         }
         utilityFailure?.let { failure ->
@@ -230,9 +180,9 @@ fun TaskRoutingSettingsPage(
                     )
                     Text(
                         text = stringResource(
-                            R.string.settings_task_routing_utility_failed_desc,
+                            R.string.provider_utility_failure,
                             failure.modelId,
-                            failure.message,
+                            stringResource(modelCallFailureResource(failure.message)),
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -241,14 +191,11 @@ fun TaskRoutingSettingsPage(
             }
         }
         item(key = "aux_models_group") {
-            val compressSubtitle = customCompressPrompt?.takeIf { it.isNotBlank() }
-                ?: stringResource(R.string.settings_memory_custom_compress_prompt_default)
             val visionSubtitle = visionLabel ?: stringResource(R.string.settings_task_routing_vision_unset)
             CardGroup(title = { Text(stringResource(R.string.settings_task_routing_aux_models_label)) }) {
                 item(
                     key = "aux_small",
                     onClick = {
-                        editingProviderId = utilityBinding?.providerId ?: activeProviderId
                         editingUtilityTier = UtilityTier.SMALL
                     },
                     leadingContent = {
@@ -260,17 +207,12 @@ fun TaskRoutingSettingsPage(
                         )
                     },
                     headlineContent = { Text(stringResource(R.string.settings_agent_tool_model_title)) },
-                    trailingContent = {
-                        ModelValue(
-                            text = utilitySmallLabel ?: utilitySmallInheritText,
-                            bound = utilityBinding != null,
-                        )
-                    },
+                    supportingContent = { Text(utilitySmallLabel ?: utilitySmallInheritText) },
+                    trailingContent = { ChevronRight() },
                 )
                 item(
                     key = "aux_large",
                     onClick = {
-                        editingProviderId = utilityLargeBinding?.providerId ?: activeProviderId
                         editingUtilityTier = UtilityTier.LARGE
                     },
                     leadingContent = {
@@ -282,10 +224,42 @@ fun TaskRoutingSettingsPage(
                         )
                     },
                     headlineContent = { Text(stringResource(R.string.settings_agent_subagent_model_title)) },
-                    trailingContent = {
-                        ModelValue(
-                            text = utilityLargeLabel ?: utilityLargeInheritText,
-                            bound = utilityLargeBinding != null,
+                    supportingContent = { Text(utilityLargeLabel ?: utilityLargeInheritText) },
+                    trailingContent = { ChevronRight() },
+                )
+                navigationItem(
+                    key = "aux_vision",
+                    title = stringResource(R.string.settings_vision_title),
+                    subtitle = visionSubtitle,
+                    leadingContent = {
+                        Icon(
+                            imageVector = MuseIcons.eye,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                    onClick = onOpenVision,
+                )
+            }
+        }
+        item(key = "model_behavior_group") {
+            val compressSubtitle = customCompressPrompt?.takeIf { it.isNotBlank() }
+                ?: stringResource(R.string.settings_memory_custom_compress_prompt_default)
+            CardGroup(title = { Text(stringResource(R.string.ui106_models_behavior)) }) {
+                switchItem(
+                    key = "default_deep_thinking",
+                    title = stringResource(R.string.settings_chat_default_deep_thinking),
+                    checked = chatPrefs.defaultDeepThinking,
+                    onCheckedChange = { v ->
+                        scope.launch { settings.updateChatPreferences { it.copy(defaultDeepThinking = v) } }
+                    },
+                    leadingContent = {
+                        Icon(
+                            imageVector = MuseIcons.atom,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
                         )
                     },
                 )
@@ -306,222 +280,105 @@ fun TaskRoutingSettingsPage(
                         showCompressPromptDialog = true
                     },
                 )
-                navigationItem(
-                    key = "aux_vision",
-                    title = stringResource(R.string.settings_vision_title),
-                    subtitle = visionSubtitle,
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.eye,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                    onClick = onOpenVision,
-                )
             }
         }
     }
 
-    // v2.x: 全局默认模型选择弹窗(按 Provider 分组,点击即切 Provider 并选模型)
     if (showMainModelPicker) {
-        MainModelPickerDialog(
-            providers = providers,
-            activeProviderId = activeProviderId,
-            selectedModelId = selectedModelId,
+        val save = rememberListAction()
+        val current = currentProvider?.takeIf { it.id.isNotBlank() }?.let { provider ->
+            currentModel?.let { ModelReference(provider.id, it.id) }
+        }
+        Ui106ModelPicker(
+            providers = choices,
+            title = stringResource(R.string.settings_shared_default_model),
+            selection = ChatModelPickerSelection(globalDefault = current, current = current, hasSessionOverride = false),
+            enabled = !save.pending,
             onPick = { providerId, modelId ->
-                scope.launch {
-                    settings.saveDefaultChatModel(providerId, modelId)
+                save.submit(onSuccess = { showMainModelPicker = false }) {
+                    resultOf { settings.saveDefaultChatModel(providerId, modelId) }.isSuccess
                 }
-                showMainModelPicker = false
             },
-            onDismiss = { showMainModelPicker = false },
+            onDismiss = { if (!save.pending) showMainModelPicker = false },
+            header = { ListActionFeedback(save, R.string.common_save_failed) },
         )
     }
 
-    // v2.x: 自定义压缩提示词弹窗(自记忆页归位)
     if (showCompressPromptDialog) {
+        val save = rememberListAction()
         MuseDialog(
-            onDismissRequest = { showCompressPromptDialog = false },
+            onDismissRequest = { if (!save.pending) showCompressPromptDialog = false },
             title = stringResource(R.string.settings_memory_custom_compress_prompt),
             content = {
-                MuseTextField(
-                    value = compressPromptDraft,
-                    onValueChange = { compressPromptDraft = it },
-                    label = { Text(stringResource(R.string.settings_memory_custom_compress_prompt_hint)) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column {
+                    MuseTextField(
+                        value = compressPromptDraft,
+                        onValueChange = { compressPromptDraft = it },
+                        enabled = !save.pending,
+                        label = { Text(stringResource(R.string.settings_memory_custom_compress_prompt_hint)) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ListActionFeedback(save, R.string.provider_edit_save_failed)
+                }
             },
             confirmText = stringResource(R.string.common_save),
+            confirmEnabled = !save.pending,
             onConfirm = {
-                scope.launch { settings.saveCustomCompressPrompt(compressPromptDraft.trim().takeIf { it.isNotBlank() }) }
-                showCompressPromptDialog = false
+                val prompt = compressPromptDraft.trim().takeIf { it.isNotBlank() }
+                save.submit(onSuccess = { showCompressPromptDialog = false }) {
+                    resultOf { settings.saveCustomCompressPrompt(prompt) }.isSuccess
+                }
             },
             dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showCompressPromptDialog = false },
+            onDismiss = { if (!save.pending) showCompressPromptDialog = false },
         )
     }
 
-    // v2.x: 辅助模型编辑弹窗(小工具/大工具共用,ModelSwitchSheet 带 Provider 选择)
     editingUtilityTier?.let { tier ->
-        val currentBinding = when (tier) {
-            UtilityTier.SMALL -> utilityBinding
-            UtilityTier.LARGE -> utilityLargeBinding
-            else -> null
-        }
-        ModelSwitchSheet(
-            providers = providers,
-            activeProviderId = editingProviderId ?: activeProviderId,
-            selectedModelId = currentBinding?.modelId,
-            onPickProvider = { providerId -> editingProviderId = providerId },
-            onPickModel = { modelId ->
-                val providerId = editingProviderId ?: activeProviderId
-                val binding = if (modelId != null && providerId != null) {
-                    UtilityModelBinding(providerId = providerId, modelId = modelId)
-                } else {
-                    null
-                }
-                scope.launch { saveUtilityBinding(settings, tier, binding) }
-                editingUtilityTier = null
-                editingProviderId = null
-            },
-            // 辅助模型需要"显式绑定"与"未绑定(级联)"可区分;
-            // 普通聊天的 ModelSwitchSheet 仍保留原来的清除绑定语义。
-            onPickDefaultModel = {
-                val providerId = editingProviderId ?: activeProviderId
-                val defaultModelId = providers.firstOrNull { it.id == providerId }
-                    ?.models?.firstOrNull()?.id
-                val binding = if (providerId != null && defaultModelId != null) {
-                    UtilityModelBinding(providerId = providerId, modelId = defaultModelId)
-                } else {
-                    null
-                }
-                scope.launch { saveUtilityBinding(settings, tier, binding) }
-                editingUtilityTier = null
-                editingProviderId = null
-            },
-            onRefreshModels = { /* 模型列表由 Provider 设置页维护 */ },
-            isFetchingModels = false,
-            fetchModelsError = null,
-            onDismiss = {
-                editingUtilityTier = null
-                editingProviderId = null
-            },
-        )
-    }
-}
-
-private fun modelCallFailureResource(kind: String?): Int =
-    ProviderProbeFailure.entries.firstOrNull { it.name == kind }?.messageRes() ?: when (kind) {
-        "UnknownHostException", "ConnectException" -> R.string.err_chat_network_unresolvable
-        "SocketTimeoutException", "TimeoutCancellationException" -> R.string.err_chat_network_timeout
-        else -> R.string.err_chat_unknown
-    }
-
-/** v2.x: 按档位保存辅助模型绑定(null=清除绑定,走级联)。 */
-private suspend fun saveUtilityBinding(settings: SettingsRepository, tier: UtilityTier, binding: UtilityModelBinding?) {
-    when (tier) {
-        UtilityTier.SMALL -> settings.saveUtilityModelBinding(binding)
-        UtilityTier.LARGE -> settings.saveUtilityLargeModelBinding(binding)
-        else -> Unit
-    }
-}
-
-/**
- * v2.x: 全局默认模型选择弹窗 — 按 Provider 分组列出全部模型,
- * 点击即切换激活 Provider 并设置全局默认模型(主对话/Agent 共用)。
- */
-@Composable
-private fun MainModelPickerDialog(
-    providers: List<io.zer0.ai.core.ProviderConfig>,
-    activeProviderId: String?,
-    selectedModelId: String?,
-    onPick: (providerId: String, modelId: String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    MuseDialog(
-        onDismissRequest = onDismiss,
-        title = stringResource(R.string.settings_shared_default_model),
-        content = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                providers.filter { it.enabled && it.hasProviderCredentials() }.forEach { provider ->
-                    val choiceModels = provider.models.filter { it.canCheckTextReply() && provider.hasProviderCredentials(it.id) }
-                    if (choiceModels.isNotEmpty()) {
-                        Text(
-                            text = provider.displayName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
-                        )
-                        choiceModels.forEach { model ->
-                            val isSelected = provider.id == activeProviderId && model.id == selectedModelId
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onPick(provider.id, model.id) }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = model.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                    // LAYOUT-01: Row 内文本取宽 + 限行，防放大字号下被右侧勾选图标挤成一列
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = MuseIcons.check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (providers.isEmpty() || providers.all { it.models.isEmpty() }) {
-                    Text(
-                        text = stringResource(R.string.settings_agent_no_models_hint),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(16.dp),
-                    )
-                }
+        val save = rememberListAction()
+        val large = tier == UtilityTier.LARGE
+        val binding = if (large) utilityLargeBinding else utilityBinding
+        val current = binding?.takeIf { it.providerId.isNotBlank() && it.modelId.isNotBlank() }
+            ?.let { ModelReference(it.providerId, it.modelId) }
+        fun select(selection: UtilityModelBinding?) {
+            save.submit(onSuccess = { editingUtilityTier = null }) {
+                resultOf { settings.saveSelectedUtilityModel(selection, large) }.isSuccess
             }
-        },
-        dismissText = stringResource(R.string.common_cancel),
-        onDismiss = onDismiss,
-    )
+        }
+        Ui106ModelPicker(
+            providers = choices,
+            title = stringResource(
+                if (large) R.string.settings_agent_subagent_model_title else R.string.settings_agent_tool_model_title,
+            ),
+            selection = ChatModelPickerSelection(globalDefault = null, current = current, hasSessionOverride = false),
+            enabled = !save.pending,
+            onPick = { providerId, modelId -> select(UtilityModelBinding(providerId, modelId)) },
+            onDismiss = { if (!save.pending) editingUtilityTier = null },
+            header = {
+                MuseCapsuleButton(
+                    text = if (large) utilityLargeInheritText else utilitySmallInheritText,
+                    onClick = { select(null) },
+                    enabled = !save.pending && binding != null,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    labelMaxLines = 2,
+                )
+                ListActionFeedback(save, R.string.common_save_failed)
+            },
+        )
+    }
 }
 
-/** 尾部模型取值 — 右对齐单行值 + 标准箭头。
- *
- * v2.x: 替换原“胶囊内含长句 + 内嵌箭头”样式 — 长文本会挤压标题列,且内嵌箭头与行点击语义重复。
- * 已绑定 = 正常色;未绑定 = 弱化色("沿用/复用"提示);超长省略号。
- */
-@Composable
-private fun ModelValue(text: String, bound: Boolean) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (bound) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier.widthIn(max = 140.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        ChevronRight()
+internal fun routingChoices(providers: List<ProviderConfig>): List<ProviderConfig> =
+    providers.filter { it.enabled }.mapNotNull { provider ->
+        val models = provider.models.filter {
+            it.id !in provider.hiddenModelIds && !it.catalogUnavailable && it.canCheckTextReply() && provider.hasProviderCredentials(it.id)
+        }
+        provider.copy(models = models).takeIf { models.isNotEmpty() }
     }
+
+internal fun routingLabel(providers: List<ProviderConfig>, binding: UtilityModelBinding): String? {
+    val provider = providers.firstOrNull { it.enabled && it.id == binding.providerId } ?: return null
+    if (!provider.hasProviderCredentials(binding.modelId)) return null
+    return provider.models.firstOrNull { it.id == binding.modelId }?.name
 }

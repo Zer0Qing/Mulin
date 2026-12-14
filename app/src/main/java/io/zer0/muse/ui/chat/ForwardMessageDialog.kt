@@ -18,8 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.zer0.muse.R
-import io.zer0.muse.data.session.ForwardMessageResult
 import io.zer0.muse.data.session.FolderEntity
+import io.zer0.muse.data.session.ForwardMessageResult
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.canReceiveForwardedText
 import io.zer0.muse.data.session.displaySessionTitle
@@ -30,9 +30,9 @@ import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseDialogSizes
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.uuid.Uuid
-import kotlinx.coroutines.launch
 
 internal data class ForwardMessageDraft(
     val sourceSessionId: String,
@@ -70,7 +70,11 @@ internal fun ForwardMessageDialog(
     val destinations = remember(sessions, folders, draft.sourceSessionId, newSessionLabel) {
         val folderById = folders.associateBy(FolderEntity::id)
         sessions.filter { it.canReceiveForwardedText(draft.sourceSessionId) }.map { session ->
-            ForwardDestination(session.id, displaySessionTitle(session.title, newSessionLabel), folderDisplayPath(session.folderId, folderById))
+            ForwardDestination(
+                session.id,
+                displaySessionTitle(session.title, newSessionLabel),
+                folderDisplayPath(session.folderId, folderById),
+            )
         }
     }
     val scope = rememberCoroutineScope()
@@ -91,7 +95,9 @@ internal fun ForwardMessageDialog(
 
     fun close() {
         if (sending) return
-        if (targetId == null || error == R.string.chat_forward_source_unavailable) onDismiss() else {
+        if (targetId == null || error == R.string.chat_forward_source_unavailable) {
+            onDismiss()
+        } else {
             targetId = null
             error = null
         }

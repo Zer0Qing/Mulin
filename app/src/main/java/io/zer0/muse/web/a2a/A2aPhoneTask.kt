@@ -7,8 +7,18 @@ internal const val PHONE_TASK_ID_PREFIX = "phone-"
 
 @Serializable
 internal enum class PhoneTaskState {
-    PENDING, LAUNCHING, LAUNCH_REQUESTED, RESULT_SHARED, WORKFLOW_STARTING, WORKFLOW_STARTED, WORKFLOW_START_FAILED,
-    DENIED, CANCELED, EXPIRED, LAUNCH_FAILED, INTERRUPTED,
+    PENDING,
+    LAUNCHING,
+    LAUNCH_REQUESTED,
+    RESULT_SHARED,
+    WORKFLOW_STARTING,
+    WORKFLOW_STARTED,
+    WORKFLOW_START_FAILED,
+    DENIED,
+    CANCELED,
+    EXPIRED,
+    LAUNCH_FAILED,
+    INTERRUPTED,
 }
 
 internal sealed interface PhoneTaskAction {
@@ -67,7 +77,8 @@ internal data class A2aPhoneTask(
             PhoneTaskState.DENIED -> A2aTaskState.REJECTED
             PhoneTaskState.CANCELED -> A2aTaskState.CANCELED
             PhoneTaskState.EXPIRED, PhoneTaskState.LAUNCH_FAILED, PhoneTaskState.INTERRUPTED,
-            PhoneTaskState.WORKFLOW_START_FAILED, PhoneTaskState.WORKFLOW_STARTED -> A2aTaskState.FAILED
+            PhoneTaskState.WORKFLOW_START_FAILED, PhoneTaskState.WORKFLOW_STARTED,
+            -> A2aTaskState.FAILED
         }
         val detail = when (state) {
             PhoneTaskState.PENDING -> "Review the request in Mulin on the phone."
@@ -78,7 +89,8 @@ internal data class A2aPhoneTask(
                 "The workflow run is unavailable. Check the phone before sending another request."
             PhoneTaskState.RESULT_SHARED -> "The shared result is unavailable.".takeIf { protectedResult.isBlank() && resultFileId.isBlank() }
             PhoneTaskState.DENIED, PhoneTaskState.CANCELED, PhoneTaskState.LAUNCHING, PhoneTaskState.LAUNCH_REQUESTED,
-            PhoneTaskState.WORKFLOW_STARTING -> null
+            PhoneTaskState.WORKFLOW_STARTING,
+            -> null
         }
         val artifacts = when (state) {
             PhoneTaskState.LAUNCH_REQUESTED ->

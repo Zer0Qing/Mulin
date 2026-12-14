@@ -249,19 +249,20 @@ class MemoryEdgeRequestVolumeTest {
 
     private class TestGate : MemoryWriteGate {
         private var generation = 0L
-        fun restore() { generation++ }
+        fun restore() {
+            generation++
+        }
         override fun isBlocked(scope: MemoryScopeKey): Boolean = false
         override suspend fun <T> withWritesPaused(scope: MemoryScopeKey, block: suspend () -> T): T = block()
         override fun fence(): MemoryWriteFence = MemoryWriteFence(generation)
         override fun isStale(fence: MemoryWriteFence): Boolean = fence.generation != generation
     }
 
-    private fun response(call: JudgeCall, relation: (PairInput) -> String): String =
-        if (call.trigger == UtilityTrigger.EDGE_BATCH) {
-            call.rows.asReversed().joinToString(prefix = "[", postfix = "]") { row ->
-                """{"id":${row.id},"relation":"${relation(row)}"}"""
-            }
-        } else {
-            relation(call.rows.single())
+    private fun response(call: JudgeCall, relation: (PairInput) -> String): String = if (call.trigger == UtilityTrigger.EDGE_BATCH) {
+        call.rows.asReversed().joinToString(prefix = "[", postfix = "]") { row ->
+            """{"id":${row.id},"relation":"${relation(row)}"}"""
         }
+    } else {
+        relation(call.rows.single())
+    }
 }

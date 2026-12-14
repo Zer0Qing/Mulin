@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +57,7 @@ import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.quickCaptureWidth
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
@@ -125,6 +127,7 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
             .fillMaxSize()
             .navigationBarsPadding(),
     ) {
+        val panelWidth = quickCaptureWidth(maxWidth)
         val maxDragX = (-constraints.maxWidth * 0.65f).toInt().coerceAtMost(-100)
         val maxDragY = (constraints.maxHeight * 0.4f).toInt().coerceAtLeast(150)
         if (!expanded) {
@@ -142,8 +145,7 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
         ) {
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth(0.9f)
-                    .widthIn(max = 360.dp)
+                    .width(panelWidth)
                     .heightIn(min = 240.dp, max = 390.dp)
                     .offset { IntOffset(panelOffsetX, panelOffsetY) }
                     .shadow(
@@ -223,7 +225,7 @@ internal fun QuickCaptureEdgeOverlay(enabled: Boolean, viewModel: QuickNotesView
                     )
                     Surface(
                         onClick = ::saveDraft,
-                    enabled = draft.isNotBlank() && !saving,
+                        enabled = draft.isNotBlank() && !saving,
                         shape = MuseShapes.pill,
                         color = if (draft.isNotBlank()) {
                             MaterialTheme.colorScheme.primary

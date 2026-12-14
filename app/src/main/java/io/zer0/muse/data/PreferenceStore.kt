@@ -5,11 +5,13 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import io.zer0.common.AppJson
+import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import java.util.UUID
 
 /**
@@ -44,7 +46,18 @@ data class UserPreference(
     /** 是否启用 —— 用户可能想临时关掉某条而不删。 */
     val enabled: Boolean = true,
     val history: List<UserPreferenceRevision> = emptyList(),
+    val scope: PreferenceScope? = null,
+    val priority: PreferencePriority = PreferencePriority.NORMAL,
+    val revision: Long = 0L,
 )
+
+@Serializable
+data class PreferenceScope(val assistantId: String, val spaceId: String) {
+    internal fun isValid(): Boolean = assistantId.isNotBlank() && spaceId.isNotBlank()
+}
+
+@Serializable
+enum class PreferencePriority { HIGH, NORMAL, LOW }
 
 @Serializable
 data class UserPreferenceRevision(val rule: String, val source: String, val replacedAt: Long)
@@ -58,43 +71,45 @@ class PreferenceStore(private val context: Context) {
 
     private val store get() = context.museSettingsDataStore
 
+    // 持久化与快照读取共用设置仓库的写锁，让撤回先使已装配的提示词失效。
+    @Volatile
+    private var promptVersions = emptyMap<PreferenceScope?, Long>()
+
     /** 全部偏好（含已停用的）。 */
     val preferencesFlow: Flow<List<UserPreference>> = store.data.mapDistinct { prefs ->
         decode(prefs[KEY_PREFERENCES].orEmpty())
     }
 
-    /** 只有启用的偏好 —— 提示词注入用这个。 */
     val enabledPreferencesFlow: Flow<List<UserPreference>> = preferencesFlow.map { list ->
-        list.filter { it.enabled && it.rule.isNotBlank() }
+        list.filter { it.scope == null && it.enabled && it.rule.isNotBlank() }
     }
 
-    /**
-     * 新增一条偏好。
-     *
-     * 去重规则：正文归一化后相同则不重复添加（用户可能在不同轮次说同一件事）。
-     *
-     * @return true 表示真的新增了；false 表示已存在。
-     */
-    suspend fun add(rule: String, source: String = "", isAuthorized: () -> Boolean = { true }): Boolean {
+    suspend fun add(rule: String, source: String = "", isAuthorized: () -> Boolean = { true }): Boolean =
+        insert(rule, source, null, PreferencePriority.NORMAL, isAuthorized) == PreferenceEditResult.UPDATED
+
+    internal suspend fun insert(
+        rule: String,
+        source: String,
+        scope: PreferenceScope?,
+        priority: PreferencePriority,
+        isAuthorized: () -> Boolean,
+    ): PreferenceEditResult {
         val trimmed = rule.trim()
-        if (trimmed.isEmpty()) return false
-        var added = false
-        store.edit { prefs ->
-            val current = decode(prefs[KEY_PREFERENCES].orEmpty())
-            val normalized = normalize(trimmed)
-            if (isAuthorized() && current.none { normalize(it.rule) == normalized }) {
-                val next =
-                    current + UserPreference(
-                        id = "pref_${UUID.randomUUID()}",
-                        rule = trimmed,
-                        source = source.trim(),
-                        createdAt = System.currentTimeMillis(),
-                    )
-                prefs[KEY_PREFERENCES] = AppJson.encodeToString(serializer(), next)
-                added = true
+        if (trimmed.isBlank() || scope?.isValid() == false) return PreferenceEditResult.INVALID
+        return editPreferences(isAuthorized, PreferenceEditResult.STALE) { current ->
+            if (current.any { it.scope == scope && normalize(it.rule) == normalize(trimmed) }) {
+                current to PreferenceEditResult.DUPLICATE
+            } else {
+                current + UserPreference(
+                    id = "pref_${UUID.randomUUID()}",
+                    rule = trimmed,
+                    source = source.trim(),
+                    createdAt = System.currentTimeMillis(),
+                    scope = scope,
+                    priority = priority,
+                ) to PreferenceEditResult.UPDATED
             }
         }
-        return added
     }
 
     suspend fun replace(
@@ -103,81 +118,165 @@ class PreferenceStore(private val context: Context) {
         rule: String,
         source: String = "",
         isAuthorized: () -> Boolean = { true },
+    ): PreferenceEditResult = updateRule(rule, isAuthorized) { current ->
+        current.firstOrNull { it.id == id && it.scope == null && it.rule == expectedRule }?.let {
+            it to it.copy(rule = rule.trim(), source = source.trim())
+        }
+    }
+
+    internal suspend fun update(
+        expected: UserPreference,
+        rule: String,
+        scope: PreferenceScope?,
+        priority: PreferencePriority,
+        isAuthorized: () -> Boolean,
+    ): PreferenceEditResult = updateRule(rule, isAuthorized) { current ->
+        current.firstOrNull { it == expected }?.let {
+            it to it.copy(
+                rule = rule.trim(),
+                source = if (rule.trim() == it.rule) it.source else "",
+                scope = scope,
+                priority = priority,
+            )
+        }
+    }
+
+    internal suspend fun restore(
+        expected: UserPreference,
+        revision: UserPreferenceRevision,
+        isAuthorized: () -> Boolean,
+    ): PreferenceEditResult = updateRule(revision.rule, isAuthorized) { current ->
+        current.firstOrNull { it == expected && revision in it.history }?.let {
+            it to it.copy(rule = revision.rule, source = revision.source)
+        }
+    }
+
+    private suspend fun updateRule(
+        rule: String,
+        isAuthorized: () -> Boolean,
+        resolve: (List<UserPreference>) -> Pair<UserPreference, UserPreference>?,
     ): PreferenceEditResult {
         val trimmed = rule.trim()
         if (trimmed.isBlank() || trimmed.length > MAX_RULE_LENGTH) return PreferenceEditResult.INVALID
-        var result = PreferenceEditResult.STALE
-        store.edit { prefs ->
-            if (!isAuthorized()) return@edit
-            val current = decode(prefs[KEY_PREFERENCES].orEmpty())
-            val previous = current.firstOrNull { it.id == id && it.rule == expectedRule } ?: return@edit
-            if (trimmed == previous.rule) {
-                result = PreferenceEditResult.UNCHANGED
-                return@edit
+        return editPreferences(isAuthorized, PreferenceEditResult.STALE) { current ->
+            val (previous, draft) = resolve(current) ?: return@editPreferences current to PreferenceEditResult.STALE
+            if (draft.scope?.isValid() == false) return@editPreferences current to PreferenceEditResult.INVALID
+            if (draft.copy(source = previous.source) == previous) {
+                return@editPreferences current to PreferenceEditResult.UNCHANGED
             }
-            if (current.any { it.id != id && normalize(it.rule) == normalize(trimmed) }) {
-                result = PreferenceEditResult.DUPLICATE
-                return@edit
+            if (current.any { it.id != previous.id && it.scope == draft.scope && normalize(it.rule) == normalize(trimmed) }) {
+                return@editPreferences current to PreferenceEditResult.DUPLICATE
             }
-            val revision = UserPreferenceRevision(previous.rule, previous.source, System.currentTimeMillis())
-            val updated = previous.copy(
-                rule = trimmed,
-                source = source.trim(),
-                history = (previous.history + revision).takeLast(MAX_REVISIONS),
+            val previousVersion = UserPreferenceRevision(previous.rule, previous.source, System.currentTimeMillis())
+            val updated = draft.copy(
+                history = if (draft.rule != previous.rule) {
+                    (previous.history + previousVersion).takeLast(MAX_REVISIONS)
+                } else {
+                    previous.history
+                },
+                revision = previous.revision + 1,
             )
-            prefs[KEY_PREFERENCES] = AppJson.encodeToString(serializer(), current.map { if (it.id == id) updated else it })
-            result = PreferenceEditResult.UPDATED
+            current.map { if (it.id == previous.id) updated else it } to PreferenceEditResult.UPDATED
+        }
+    }
+
+    suspend fun remove(id: String) {
+        editPreferences({ true }, Unit) { current -> current.filterNot { it.id == id } to Unit }
+    }
+
+    internal suspend fun remove(expected: UserPreference, isAuthorized: () -> Boolean): Boolean =
+        editPreferences(isAuthorized, false) { current -> current.filterNot { it == expected } to (expected in current) }
+
+    suspend fun setEnabled(id: String, enabled: Boolean) {
+        editPreferences({ true }, Unit) { current ->
+            current.map { it.withEnabled(id, enabled) } to Unit
+        }
+    }
+
+    internal suspend fun setEnabled(expected: UserPreference, enabled: Boolean, isAuthorized: () -> Boolean): Boolean =
+        editPreferences(isAuthorized, false) { current ->
+            current.map { if (it == expected) it.withEnabled(expected.id, enabled) else it } to (expected in current)
+        }
+
+    private fun UserPreference.withEnabled(id: String, value: Boolean): UserPreference =
+        if (this.id == id && enabled != value) copy(enabled = value, revision = revision + 1) else this
+
+    suspend fun clear() {
+        store.edit { prefs ->
+            invalidatePromptScopes(decode(prefs[KEY_PREFERENCES].orEmpty()), emptyList())
+            prefs.remove(KEY_PREFERENCES)
+        }
+    }
+
+    suspend fun enabledPreferences(): List<UserPreference> = enabledPreferencesFlow.first()
+
+    internal data class PromptSnapshot(val rules: List<UserPreference>, val isCurrent: () -> Boolean)
+
+    internal suspend fun capturePrompt(scope: PreferenceScope?, includeGlobal: Boolean): PromptSnapshot =
+        store.withExclusiveWrites {
+            val generation = ProcessWriteGate.generation
+            val rules = preferencesFlow.first()
+                .filter { it.enabled && it.rule.isNotBlank() && (if (it.scope == null) includeGlobal else it.scope == scope) }
+                .sortedWith(compareBy<UserPreference> { it.priority }.thenBy { it.scope == null })
+                .distinctBy { normalize(it.rule) }
+            val versions = rules.map { it.scope }.distinct().associateWith { promptVersions[it] }
+            PromptSnapshot(rules) {
+                !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation &&
+                    versions.all { (capturedScope, version) -> promptVersions[capturedScope] == version }
+            }
+        }
+
+    private suspend fun <T> editPreferences(
+        isAuthorized: () -> Boolean,
+        aborted: T,
+        transform: (List<UserPreference>) -> Pair<List<UserPreference>, T>,
+    ): T {
+        val generation = ProcessWriteGate.generation
+        var result = aborted
+        store.edit { prefs ->
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation || !isAuthorized()) return@edit
+            val current = decode(prefs[KEY_PREFERENCES].orEmpty())
+            val (next, updatedResult) = transform(current)
+            if (next != current) {
+                val encoded = AppJson.encodeToString(PREFERENCES_SERIALIZER, next)
+                invalidatePromptScopes(current, next)
+                prefs[KEY_PREFERENCES] = encoded
+            }
+            result = updatedResult
         }
         return result
     }
 
-    /** 按 id 删除。 */
-    suspend fun remove(id: String) {
-        store.edit { prefs ->
-            val current = decode(prefs[KEY_PREFERENCES].orEmpty())
-            val next = current.filterNot { it.id == id }
-            prefs[KEY_PREFERENCES] = AppJson.encodeToString(serializer(), next)
+    private fun invalidatePromptScopes(current: List<UserPreference>, next: List<UserPreference>) {
+        val remaining = next.associateBy { it.id }
+        val affectedScopes = current.asSequence().filter { it.enabled }.filter { old ->
+            val updated = remaining[old.id]
+            updated == null || !updated.enabled || old.rule != updated.rule ||
+                old.scope != updated.scope || old.priority != updated.priority
+        }.map { it.scope }.distinct()
+        promptVersions = affectedScopes.fold(promptVersions) { versions, scope ->
+            versions + (scope to ((versions[scope] ?: 0L) + 1))
         }
     }
-
-    /** 按 id 启用/停用。 */
-    suspend fun setEnabled(id: String, enabled: Boolean) {
-        store.edit { prefs ->
-            val current = decode(prefs[KEY_PREFERENCES].orEmpty())
-            val next = current.map { if (it.id == id) it.copy(enabled = enabled) else it }
-            prefs[KEY_PREFERENCES] = AppJson.encodeToString(serializer(), next)
-        }
-    }
-
-    /** 清空（设置页「重置」用）。 */
-    suspend fun clear() {
-        store.edit { it.remove(KEY_PREFERENCES) }
-    }
-
-    /** 同步读取一次，供提示词构建（那里是 suspend 上下文）。 */
-    suspend fun enabledPreferences(): List<UserPreference> = enabledPreferencesFlow.first()
-
-    /**
-     * 归一化用于去重：去空白、去结尾标点、小写。
-     *
-     * 不做语义合并 —— 「别用鼓励」和「不要空泛表扬」在代码看来不同，那属于模型判断，
-     * 不该由字符串规则硬猜。
-     */
-    private fun normalize(text: String): String =
-        text.trim().lowercase().replace(Regex("""\s+"""), "").trimEnd('。', '.', '！', '!', '？', '?')
 
     private fun decode(json: String): List<UserPreference> {
         if (json.isBlank()) return emptyList()
-        return runCatching {
-            AppJson.decodeFromString(serializer(), json)
-        }.getOrDefault(emptyList())
+        return AppJson.decodeFromString(PREFERENCES_SERIALIZER, json)
     }
-
-    private fun serializer() = kotlinx.serialization.builtins.ListSerializer(UserPreference.serializer())
 
     companion object {
         const val MAX_RULE_LENGTH = 200
         private const val MAX_REVISIONS = 20
+        private val PREFERENCES_SERIALIZER = ListSerializer(UserPreference.serializer())
         private val KEY_PREFERENCES = stringPreferencesKey("user_preferences")
     }
 }
+
+/**
+ * 归一化用于去重：去空白、去结尾标点、小写。
+ *
+ * 不做语义合并 —— 「别用鼓励」和「不要空泛表扬」在代码看来不同，那属于模型判断，
+ * 不该由字符串规则硬猜。
+ */
+private fun normalize(text: String): String =
+    text.trim().lowercase().replace(Regex("""\s+"""), "").trimEnd('。', '.', '！', '!', '？', '?')

@@ -105,10 +105,19 @@ class McpFirstCallTest {
         var token: McpTokenInfo? = null
         val settings = mockk<SettingsRepository> {
             every { mcpServersFlow } returns configs
-            coEvery { saveMcpServers(any()) } answers { configs.value = firstArg() }
-            coEvery { saveMcpToken("fixture", any()) } answers { token = secondArg() }
-            coEvery { getMcpToken("fixture") } answers { token }
-            coEvery { clearMcpToken("fixture") } answers { token = null }
+            every { mcpServerSnapshot } returns configs
+            coEvery { saveMcpServers(any(), any()) } answers {
+                check(configs.value == secondArg<List<McpServerConfig>>())
+                val saved = firstArg<List<McpServerConfig>>()
+                if (saved.none { it.id == "fixture" }) token = null
+                configs.value = saved
+            }
+            coEvery { saveMcpToken(any(), any()) } answers {
+                token = secondArg()
+                true
+            }
+            coEvery { getMcpToken(any()) } answers { token }
+            coEvery { clearMcpToken(any()) } answers { token = null }
         }
         // ToolRegistry 的会话目录绑定表会读 filesDir；relaxed mock 的 filesDir 是 null，
         // 会让 executeFromJson 在构造 File 时抛 NPE，看起来像"首次调用失败"。
@@ -119,6 +128,7 @@ class McpFirstCallTest {
         val default = AssistantEntity(id = "default", name = "Default")
         var selected = AssistantEntity(id = "selected", name = "Selected", toolIdsJson = """["builtin_probe"]""")
         val assistants = mockk<AssistantRepository> {
+            coEvery { withMcpBindingsTransaction(any()) } coAnswers { firstArg<suspend () -> Unit>().invoke() }
             coEvery { getAll() } answers { listOf(default, selected) }
             coEvery { getById("selected") } answers { selected }
             every { parseMcpServerIds(any()) } answers {
@@ -129,13 +139,6 @@ class McpFirstCallTest {
             }
             coEvery { updateMcpServerIds("selected", any()) } answers {
                 selected = selected.copy(mcpServerIdsJson = secondArg())
-            }
-            coEvery { updateMcpTrialAccess(any(), any(), any()) } answers {
-                selected = selected.copy(
-                    mcpServerIdsJson = AppJson.encodeToString(secondArg<Set<String>>().toList()),
-                    toolIdsJson = AppJson.encodeToString(thirdArg<Set<String>>().toList()),
-                )
-                true
             }
             coEvery { removeMcpServerBinding("fixture") } answers {
                 selected = selected.copy(mcpServerIdsJson = "[]")
@@ -171,6 +174,10 @@ class McpFirstCallTest {
             releaseList.countDown()
             assertTrue(registry.awaitToolsForServers(setOf(config.id)))
             registry.setAssistantBindings(config.id, setOf(selected.id))
+            assertEquals(
+                McpRegistry.QueryResult.Failure.DISCONNECTED,
+                registry.getPrompt(config.id, "example", emptyMap(), config.copy(url = "$origin/old")),
+            )
             val toolName = "mcp_fixture__echo"
             val definitions = tools.listToolsAsToolDefinitions()
             assertFalse(ToolSchemaRules.selectLocalTools(definitions, ToolSchemaRules.criteriaFor(default)).any { it.name == toolName })
@@ -179,10 +186,13 @@ class McpFirstCallTest {
             assertEquals(McpRegistry.TrialAccess.NeedsTools(setOf(toolName)), access)
             policies.value = mapOf(toolName to ToolApprovalPolicy.ALWAYS_DENY)
             assertEquals(McpRegistry.TrialAccess.Unavailable, registry.trialAccess(config.id, selected, policies.value.keys))
-            assertTrue(runCatching { registry.prepareAssistantTrial(config.id, selected.id, access) }.isFailure)
+            assertFalse(registry.canOpenAssistantTrial(config.id, selected.id))
             assertEquals(setOf("builtin_probe"), ToolSchemaRules.criteriaFor(selected).configuredToolIds)
             policies.value = emptyMap()
-            registry.prepareAssistantTrial(config.id, selected.id, access)
+            assertFalse(registry.canOpenAssistantTrial(config.id, selected.id))
+            assertEquals(setOf("builtin_probe"), ToolSchemaRules.criteriaFor(selected).configuredToolIds)
+            selected = selected.copy(toolIdsJson = AppJson.encodeToString(listOf("builtin_probe", toolName)))
+            assertTrue(registry.canOpenAssistantTrial(config.id, selected.id))
             assertEquals(setOf("builtin_probe", toolName), ToolSchemaRules.criteriaFor(selected).configuredToolIds)
             assertTrue(ToolSchemaRules.selectLocalTools(definitions, ToolSchemaRules.criteriaFor(selected)).any { it.name == toolName })
             assertEquals("hello", tools.executeFromJson(toolName, """{"message":"hello"}"""))
@@ -190,7 +200,11 @@ class McpFirstCallTest {
                 """{"echo":{"tags":[null,7,true]}}""",
                 tools.executeFromJson(toolName, """{"message":{"tags":[null,7,true]}}"""),
             )
+            assertTrue(registry.reconnect(config.id))
             registry.setEnabled(config.id, false)
+            assertFalse(registry.reconnect(config.id))
+            val response = tools.executeFromJson("mcp_mgmt_reconnect", """{"id":"fixture"}""")
+            assertTrue(response.contains("请先启用"))
             assertFalse(tools.listToolsAsToolDefinitions().any { it.name == toolName })
             registry.removeServer(config.id)
             assertFalse(registry.servers.value.any { it.id == config.id })

@@ -32,18 +32,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.form.MuseSettingsIcon
+import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute
-import io.zer0.muse.ui.screen.SearchEmptyHint
 import io.zer0.muse.ui.screen.SearchNoResults
 import io.zer0.muse.ui.screen.SearchPageScaffold
 import io.zer0.muse.ui.theme.MusePaddings
 import org.koin.compose.koinInject
 
 @Composable
-internal fun SettingsSearchPage(onBack: () -> Unit, onNavigate: (SettingsEntryAction.Navigate) -> Unit) {
+internal fun SettingsSearchPage(onBack: () -> Unit, onNavigate: (SettingsEntryAction.Navigate, Int) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var choosingLanguage by rememberSaveable { mutableStateOf(false) }
-    val results = rememberMatchingSettings(query)
+    val results = rememberUi106SettingsResults(query)
     val resultsScroll = key(query) { rememberLazyListState() }
     val actionHost = rememberSettingsActionHost()
     val focusManager = LocalFocusManager.current
@@ -64,9 +66,36 @@ internal fun SettingsSearchPage(onBack: () -> Unit, onNavigate: (SettingsEntryAc
         },
     ) {
         when {
-            query.isBlank() -> SearchEmptyHint(stringResource(R.string.settings_search_empty_hint))
+            query.isBlank() -> {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    item("suggestions") {
+                        CardGroup(
+                            modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                            title = { Text(stringResource(R.string.ui106_settings_search_suggestions)) },
+                        ) {
+                            ui106SettingsSearchSuggestions.forEach { label ->
+                                val text = stringResource(label)
+                                navigationItem(
+                                    key = label,
+                                    title = text,
+                                    icon = MuseIcons.search,
+                                    titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+                                    onClick = {
+                                        query = text
+                                        submit()
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             results.isEmpty() -> {
-                SearchNoResults(Modifier.fillMaxSize(), title = stringResource(R.string.settings_search_no_results))
+                SearchNoResults(
+                    modifier = Modifier.fillMaxSize(),
+                    title = stringResource(R.string.settings_search_no_results),
+                    showSearchTip = false,
+                )
             }
             else -> {
                 LazyColumn(
@@ -75,20 +104,23 @@ internal fun SettingsSearchPage(onBack: () -> Unit, onNavigate: (SettingsEntryAc
                     verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                     contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
                 ) {
-                    settingsSearchItems(results) { record ->
-                        submit()
-                        when (val action = record.action) {
-                            is SettingsEntryAction.Navigate -> {
-                                if (action.route == SettingsAppearanceSectionRoute(AppearanceSection.LANGUAGE.name)) {
-                                    choosingLanguage = true
-                                } else {
-                                    onNavigate(action)
+                    item("settings-results") {
+                        Ui106SettingsSearchResults(results, actionHost.busyAction) { record ->
+                            submit()
+                            when (val action = record.action) {
+                                is SettingsEntryAction.Navigate -> {
+                                    if (action.route == SettingsAppearanceSectionRoute(AppearanceSection.LANGUAGE.name)) {
+                                        choosingLanguage = true
+                                    } else {
+                                        onNavigate(action, record.titleRes)
+                                    }
                                 }
+                                is SettingsEntryAction.Toggle -> onNavigate(
+                                    SettingsEntryAction.Navigate(SettingsDirectory.route(record.group, record.entryId)),
+                                    record.titleRes,
+                                )
+                                is SettingsEntryAction.Action -> actionHost.run(action.id)
                             }
-                            is SettingsEntryAction.Toggle -> onNavigate(
-                                SettingsEntryAction.Navigate(SettingsDirectory.route(record.group, record.entryId)),
-                            )
-                            is SettingsEntryAction.Action -> actionHost.run(action.id)
                         }
                     }
                 }
@@ -99,6 +131,28 @@ internal fun SettingsSearchPage(onBack: () -> Unit, onNavigate: (SettingsEntryAc
         val settings: SettingsRepository = koinInject()
         val language by settings.languageFlow.collectAsStateWithLifecycle(initialValue = settings.getLanguageSync())
         LanguageChoiceDialog(settings, language, onClose = { choosingLanguage = false })
+    }
+}
+
+private val ui106SearchWhitespace = Regex("\\s+")
+
+@Composable
+private fun rememberUi106SettingsResults(query: String): List<SettingsSearchRecord> {
+    val resources = LocalResources.current
+    val configuration = LocalConfiguration.current
+    return remember(query, resources, configuration) {
+        val phrase = query.trim()
+        if (phrase.isEmpty()) return@remember emptyList()
+        val records = SettingsSearchCatalog.records + ui106MemoryExperimentRecord
+        val byGroup: (SettingsGroupKind) -> String = { resources.getString(SettingsDirectory.title(it)) }
+        fun match(term: String) = filterSettingsSearch(records, term, resources::getString, byGroup)
+        val matches = phrase.split(ui106SearchWhitespace).map { word ->
+            (match(word) + records.filter { record ->
+                val labels = listOfNotNull(settingsSearchHomeSection(record), ui106SettingsSearchArea(record))
+                labels.any { resources.getString(it).contains(word, ignoreCase = true) }
+            }).toSet()
+        }
+        (match(phrase) + records.filter { record -> matches.all { record in it } }).distinct()
     }
 }
 
@@ -116,10 +170,7 @@ internal fun rememberMatchingSettings(query: String): List<SettingsSearchRecord>
     }
 }
 
-internal fun LazyListScope.settingsSearchItems(
-    results: List<SettingsSearchRecord>,
-    onSelect: (SettingsSearchRecord) -> Unit,
-) {
+internal fun LazyListScope.settingsSearchItems(results: List<SettingsSearchRecord>, onSelect: (SettingsSearchRecord) -> Unit) {
     itemsIndexed(results, key = { index, record -> "setting_${record.titleRes}_$index" }) { _, record ->
         val title = stringResource(record.displayTitleRes)
         val group = stringResource(record.breadcrumbRes ?: SettingsCatalog.group(record.group).titleRes)

@@ -3,10 +3,16 @@ package io.zer0.muse.data.agentbot
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
+import io.zer0.common.AppJson
+import io.zer0.common.Hashing
+import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
@@ -89,11 +95,120 @@ object AgentWatcherStatus {
  * 调度侧只关心「谁到点了」（[listDue]），界面侧只关心「我这条对话有哪些」（[observeBySession]）；
  * 指纹与检查时间的更新走一条窄 UPDATE，避免整行读写把并发状态覆盖掉。
  */
+@Serializable
+data class WatcherObservation(val checkedAt: Long, val status: Status, val reading: String = "") {
+    @Serializable
+    enum class Status { BASELINE, UNCHANGED, CHANGED, FAILED }
+}
+
 @Dao
 interface AgentWatcherDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertObservation(event: BotEventEntity): Long
+
+    @Query("SELECT COALESCE(MAX(sequence), 0) + 1 FROM bot_events WHERE botId = :botId")
+    suspend fun nextObservationSequence(botId: String): Long
+
+    @Query(
+        "SELECT e.* FROM bot_events e JOIN agent_watchers w ON e.taskId = w.watcherId " +
+            "JOIN sessions s ON s.id = w.originSessionId " +
+            "WHERE w.watcherId = :watcherId AND w.createdAt = :createdAt AND w.botId = :botId " +
+            "AND w.originSessionId = :sessionId AND w.status != 'ENDED' AND s.deletedAt IS NULL " +
+            "AND s.external_a2a_session = 0 " +
+            "AND EXISTS (SELECT 1 FROM assistants a WHERE a.id = s.assistantId AND a.enabled = 1) " +
+            "AND NOT EXISTS (SELECT 1 FROM bot_bindings b WHERE b.botId = s.assistantId AND b.enabled = 0) " +
+            "AND (w.botId = '' OR s.assistantId = w.botId) " +
+            "AND e.kind = 'WatcherObservation' AND e.botId = w.botId AND e.originSessionId = s.id " +
+            "AND e.runId = CAST(w.createdAt AS TEXT) ORDER BY e.createdAt DESC, e.sequence DESC LIMIT 30",
+    )
+    fun observeHistory(watcherId: String, createdAt: Long, botId: String, sessionId: String): Flow<List<BotEventEntity>>
+
+    @Transaction
+    suspend fun recordObservation(
+        watcher: AgentWatcherEntity,
+        fingerprint: String,
+        result: String,
+        checkedAt: Long,
+        nextCheckAt: Long,
+        error: String,
+        observation: WatcherObservation,
+        generation: Long,
+    ): Boolean {
+        val current = getById(watcher.watcherId) ?: return false
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation ||
+            current.status != AgentWatcherStatus.ACTIVE || current.createdAt != watcher.createdAt ||
+            current.botId != watcher.botId || current.originSessionId != watcher.originSessionId ||
+            current.lastCheckedAt != watcher.lastCheckedAt || current.scriptKind != watcher.scriptKind ||
+            current.script != watcher.script || current.instruction != watcher.instruction ||
+            (current.originSessionId.isNotBlank() && !hasOrigin(current.originSessionId))
+        ) return false
+        if (recordCheck(watcher.watcherId, fingerprint, result, checkedAt, nextCheckAt, error) != 1) return false
+        if (watcher.originSessionId.isNotBlank()) {
+            val id = "watcher-observation:" + Hashing.sha256Hex("${watcher.watcherId}/${watcher.createdAt}/$checkedAt")
+            insertObservation(
+                BotEventEntity(
+                    eventId = id,
+                    botId = watcher.botId,
+                    originSessionId = watcher.originSessionId,
+                    taskId = watcher.watcherId,
+                    runId = watcher.createdAt.toString(),
+                    kind = BotEventKind.WATCHER_OBSERVATION,
+                    sequence = nextObservationSequence(watcher.botId),
+                    payloadRef = AppJson.encodeToString(WatcherObservation.serializer(), observation),
+                    dedupeKey = id,
+                    createdAt = checkedAt,
+                    consumedAt = checkedAt.coerceAtLeast(1L),
+                ),
+            )
+        }
+        check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+        return true
+    }
 
     @Upsert
     suspend fun upsert(watcher: AgentWatcherEntity)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE id = :id AND deletedAt IS NULL)")
+    suspend fun hasOrigin(id: String): Boolean
+
+    @Transaction
+    suspend fun createIfAvailable(watcher: AgentWatcherEntity): Boolean {
+        if (watcher.originSessionId.isNotBlank() && !hasOrigin(watcher.originSessionId)) return false
+        if (getById(watcher.watcherId) != null) return false
+        upsert(watcher)
+        return true
+    }
+
+    // 清理事务可能在云端请求期间结束跟进，旧响应不能重建或激活它。
+    @Transaction
+    suspend fun saveExisting(watcher: AgentWatcherEntity): Boolean {
+        val current = getById(watcher.watcherId) ?: return false
+        if (current.createdAt != watcher.createdAt || current.originSessionId != watcher.originSessionId ||
+            current.botId != watcher.botId || current.status == AgentWatcherStatus.ENDED && watcher.status != AgentWatcherStatus.ENDED
+        ) {
+            return false
+        }
+        if (current.status == AgentWatcherStatus.ENDED) {
+            if (current.remoteWatcherId != watcher.remoteWatcherId) return false
+            upsert(current.copy(lastError = watcher.lastError, updatedAt = watcher.updatedAt))
+        } else {
+            upsert(watcher)
+        }
+        return true
+    }
+
+    @Transaction
+    suspend fun confirmStop(watcher: AgentWatcherEntity): Boolean {
+        val current = getById(watcher.watcherId) ?: return true
+        if (current.status != AgentWatcherStatus.ENDED || current.createdAt != watcher.createdAt ||
+            current.remoteWatcherId != watcher.remoteWatcherId || current.originSessionId != watcher.originSessionId ||
+            current.botId != watcher.botId
+        ) {
+            return false
+        }
+        deleteById(current.watcherId)
+        return true
+    }
 
     @Upsert
     suspend fun upsertAll(watchers: List<AgentWatcherEntity>)
@@ -130,7 +245,7 @@ interface AgentWatcherDao {
     @Query(
         "UPDATE agent_watchers SET lastFingerprint = :fingerprint, lastResult = :result, " +
             "lastCheckedAt = :checkedAt, nextCheckAt = :nextCheckAt, lastError = :error, " +
-            "updatedAt = :checkedAt WHERE watcherId = :watcherId",
+            "updatedAt = :checkedAt WHERE watcherId = :watcherId AND status = 'ACTIVE'",
     )
     suspend fun recordCheck(watcherId: String, fingerprint: String, result: String, checkedAt: Long, nextCheckAt: Long, error: String): Int
 
@@ -145,21 +260,30 @@ interface AgentWatcherDao {
         "UPDATE agent_watchers SET lastError = :nextMarker, updatedAt = :updatedAt " +
             "WHERE watcherId = :watcherId AND lastError = :expectedMarker",
     )
-    suspend fun updatePendingNotification(
-        watcherId: String,
-        expectedMarker: String,
-        nextMarker: String,
-        updatedAt: Long,
-    ): Int
+    suspend fun updatePendingNotification(watcherId: String, expectedMarker: String, nextMarker: String, updatedAt: Long): Int
 
     @Query("DELETE FROM agent_watchers WHERE watcherId = :watcherId")
     suspend fun deleteById(watcherId: String)
 
-    @Query("DELETE FROM agent_watchers WHERE originSessionId = :sessionId")
+    @Query(
+        "UPDATE agent_watchers SET status = 'ENDED', lastError = 'REMOTE_REVOCATION_PENDING', " +
+            "instruction = '', script = '', webhookUrl = '', lastResult = '', lastFingerprint = '', title = '' " +
+            "WHERE originSessionId = :sessionId AND remoteWatcherId != ''",
+    )
+    suspend fun endRemoteBySession(sessionId: String)
+
+    @Query(
+        "UPDATE agent_watchers SET status = 'ENDED', lastError = 'REMOTE_REVOCATION_PENDING', " +
+            "instruction = '', script = '', webhookUrl = '', lastResult = '', lastFingerprint = '', title = '' " +
+            "WHERE remoteWatcherId != '' AND botId IN (SELECT botId FROM bot_bindings WHERE assistantId = :assistantId)",
+    )
+    suspend fun endRemoteByAssistant(assistantId: String)
+
+    @Query("DELETE FROM agent_watchers WHERE originSessionId = :sessionId AND remoteWatcherId = ''")
     suspend fun deleteBySession(sessionId: String)
 
     @Query(
-        "DELETE FROM agent_watchers WHERE botId IN " +
+        "DELETE FROM agent_watchers WHERE remoteWatcherId = '' AND botId IN " +
             "(SELECT botId FROM bot_bindings WHERE assistantId = :assistantId)",
     )
     suspend fun deleteByAssistant(assistantId: String)

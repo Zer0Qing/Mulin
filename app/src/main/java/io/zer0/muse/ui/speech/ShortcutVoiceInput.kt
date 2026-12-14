@@ -113,7 +113,14 @@ internal fun rememberShortcutVoiceInput(viewModel: ChatViewModel): (String) -> U
         } else if (SpeechInput.isAvailable(context)) {
             systemRecipient = recipient
             val input = SpeechInput.createIntent(localizedResources.getString(R.string.speech_speak_prompt))
-            if (!recognize.launchSafely(input, context, localizedResources.getString(R.string.asr_system_unavailable))) systemRecipient = null
+            if (!recognize.launchSafely(
+                    input,
+                    context,
+                    localizedResources.getString(R.string.asr_system_unavailable),
+                )
+            ) {
+                systemRecipient = null
+            }
         } else {
             MuseToast.show(localizedResources.getString(R.string.asr_system_unavailable))
         }

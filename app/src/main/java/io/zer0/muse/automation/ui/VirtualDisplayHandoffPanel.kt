@@ -2,9 +2,6 @@ package io.zer0.muse.automation.ui
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import io.zer0.muse.automation.vdisplay.VirtualDisplayClient.ScreenshotResult
-import kotlinx.coroutines.CancellationException
-import java.util.concurrent.TimeUnit
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -35,6 +32,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import io.zer0.muse.R
 import io.zer0.muse.automation.AutomationRuntime
+import io.zer0.muse.automation.vdisplay.VirtualDisplayClient.ScreenshotResult
 import io.zer0.muse.automation.vdisplay.VirtualDisplayInputCommand
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -43,10 +41,12 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import kotlin.math.min
 
 /**
@@ -79,7 +79,7 @@ fun VirtualDisplayHandoffPanel(
     var failures by remember(displayId) { mutableIntStateOf(0) }
     var lastAction by remember(displayId) { mutableStateOf<String?>(null) }
     var actionResult by remember(displayId) { mutableStateOf<String?>(null) }
-    var textDraft by remember(displayId) { mutableStateOf("") }
+    val input = remember(displayId) { DisplayInputDraft() }
     val scope = rememberCoroutineScope()
     val localizedResources = LocalResources.current
 
@@ -185,7 +185,10 @@ fun VirtualDisplayHandoffPanel(
                         if (!inputReady) return@pointerInput
                         detectTapGestures { offset ->
                             val position = mapTapToDisplay(
-                                offset, Size(size.width.toFloat(), size.height.toFloat()), logical, encoded,
+                                offset,
+                                Size(size.width.toFloat(), size.height.toFloat()),
+                                logical,
+                                encoded,
                             )
                             if (position != null) {
                                 val (x, y) = position
@@ -267,27 +270,24 @@ fun VirtualDisplayHandoffPanel(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 MuseTextField(
-                    value = textDraft,
-                    onValueChange = { textDraft = it },
+                    value = input.text,
+                    onValueChange = input::edit,
                     placeholder = { Text(stringResource(R.string.automation_vdisplay_input_placeholder)) },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 MuseCapsuleButton(
                     text = stringResource(R.string.automation_vdisplay_input_send),
-                    enabled = inputReady,
+                    enabled = inputReady && input.canSend,
                     onClick = {
-                        val text = textDraft.trim()
-                        if (text.isNotEmpty()) {
-                            val rejection = VirtualDisplayInputCommand.textRejectionReason(text)
-                            if (rejection != null) {
-                                actionResult = localizedResources.getString(R.string.automation_vdisplay_input_rejected_non_ascii)
-                            } else {
-                                scope.launch {
-                                    if (sendIfFresh { inputText(text) }) {
-                                        textDraft = ""
-                                        actionResult = null
-                                    }
+                        val pending = input.begin()
+                        if (pending != null) {
+                            scope.launch {
+                                var sent = false
+                                try {
+                                    sent = sendIfFresh { inputText(pending.text) }
+                                } finally {
+                                    input.complete(pending, sent)
                                 }
                             }
                         }
@@ -297,6 +297,9 @@ fun VirtualDisplayHandoffPanel(
                     fillWidth = false,
                 )
             }
+        }
+        input.error?.let { message ->
+            Text(stringResource(message), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         if (!interactive || !showHandoffActions) return@Column
         // 能力边界必须写在按钮旁边：交回主屏**不保证**页面与输入状态还在。
@@ -347,12 +350,7 @@ internal fun isPreviewFrameFresh(timestampNanos: Long, nowNanos: Long): Boolean 
     timestampNanos > 0L && nowNanos - timestampNanos in 0 until PREVIEW_INPUT_AGE_NS
 
 /** Map the fitted encoded image to the logical display used by input injection. */
-internal fun mapTapToDisplay(
-    tap: Offset,
-    viewSize: Size,
-    displaySize: Size,
-    encodedSize: Size = displaySize,
-): Pair<Int, Int>? {
+internal fun mapTapToDisplay(tap: Offset, viewSize: Size, displaySize: Size, encodedSize: Size = displaySize): Pair<Int, Int>? {
     val dimensions = listOf(viewSize.width, viewSize.height, displaySize.width, displaySize.height, encodedSize.width, encodedSize.height)
     if (!tap.x.isFinite() || !tap.y.isFinite() || dimensions.any { !it.isFinite() || it <= 0f }) return null
     val scale = min(viewSize.width / encodedSize.width, viewSize.height / encodedSize.height)
@@ -372,3 +370,39 @@ private val PREVIEW_INPUT_AGE_NS = TimeUnit.MILLISECONDS.toNanos(1_500L)
 /** 预览轮询间隔：2.5 帧/秒 —— 够看清"在发生什么"，又不至于把设备压垮。 */
 private const val PREVIEW_INTERVAL_MS = 400L
 private const val MIN_SWIPE_DISTANCE_PX = 24f
+
+internal class DisplayInputDraft {
+    data class Submission(val text: String, val revision: Long)
+
+    var text by mutableStateOf("")
+        private set
+    var error by mutableStateOf<Int?>(null)
+        private set
+    private var revision = 0L
+    private var sending by mutableStateOf(false)
+    val canSend: Boolean get() = !sending && text.isNotBlank()
+
+    fun edit(value: String) {
+        revision++
+        text = value
+        error = null
+    }
+
+    fun begin(): Submission? {
+        if (!canSend) return null
+        val value = text.trim()
+        if (VirtualDisplayInputCommand.textRejectionReason(value) != null) {
+            error = if (value.length > 500) R.string.automation_guard_too_long else R.string.automation_guard_symbols
+            return null
+        }
+        sending = true
+        error = null
+        return Submission(value, revision)
+    }
+
+    fun complete(submission: Submission, sent: Boolean) {
+        sending = false
+        if (!sent) error = R.string.automation_guard_input_failed
+        if (sent && submission.revision == revision) edit("")
+    }
+}

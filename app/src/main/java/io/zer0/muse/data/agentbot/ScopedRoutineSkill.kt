@@ -53,7 +53,9 @@ internal suspend fun resolveScopedRoutineSkill(
     if (!routine.enabled || routine.botId != task.botId || routine.ownerSpaceId != spaceId ||
         routine.triggerType != RoutineTriggerType.MANUAL || routine.runStepByStep || routine.skillId != routineId ||
         !routineId.startsWith(SCOPED_SKILL_ID_PREFIX)
-    ) return null
+    ) {
+        return null
+    }
     if (!repository.canUseLocalRoutineSession(task.botId, task.originSessionId)) return null
     val skill = skills?.getOwned(SkillOwner(task.botId, spaceId), routineId) ?: return null
     return skill.takeIf { it.enabled && SkillImporter.decodePromptText(it.implementationKotlin)?.isNotBlank() == true }

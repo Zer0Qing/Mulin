@@ -68,7 +68,9 @@ internal fun MaterialSyncSendAction(material: QuickTaskInboxMaterial, receipt: Q
     val self = recipient != null && recipient == ownFingerprint
     val generation = remember { ProcessWriteGate.generation }
     val dismiss = { if (!busy) open = false }
-    LaunchedEffect(service) { resultOf { service.fingerprint() }.onSuccess { ownFingerprint = it }.onError { _, _ -> issue = R.string.material_sync_failed } }
+    LaunchedEffect(service) {
+        resultOf { service.fingerprint() }.onSuccess { ownFingerprint = it }.onError { _, _ -> issue = R.string.material_sync_failed }
+    }
 
     MuseDialog(
         title = stringResource(R.string.material_sync_send),
@@ -85,8 +87,11 @@ internal fun MaterialSyncSendAction(material: QuickTaskInboxMaterial, receipt: Q
                         resultOf { service.enqueue(node, recipient, material.id, receipt?.id, generation) }
                             .onSuccess { queued ->
                                 open = false
-                                val message = if (queued.state == MaterialSyncSendState.Delivered) R.string.material_sync_delivered
-                                else R.string.material_sync_enqueued
+                                val message = when (queued.state) {
+                                    MaterialSyncSendState.Delivered -> R.string.material_sync_delivered
+                                    MaterialSyncSendState.PairingChanged -> R.string.material_sync_pairing_changed
+                                    MaterialSyncSendState.Pending -> queued.issue?.resource() ?: R.string.material_sync_enqueued
+                                }
                                 MuseToast.show(resources.getString(message))
                             }
                             .onError { _, _ -> issue = R.string.material_sync_failed }
@@ -137,7 +142,10 @@ internal fun MaterialSyncInboxAction(library: QuickTaskLibrary, enabled: Boolean
     var open by rememberSaveable { mutableStateOf(false) }
     TaskTextButton(R.string.material_sync_title, enabled) { open = true }
     if (open) {
-        MaterialSyncInboxDialog(library, onClose = { open = false }, onImported = { result -> open = false; onImported(result) })
+        MaterialSyncInboxDialog(library, onClose = { open = false }, onImported = { result ->
+            open = false
+            onImported(result)
+        })
     }
 }
 
@@ -171,7 +179,12 @@ private fun MaterialSyncInboxDialog(library: QuickTaskLibrary, onClose: () -> Un
         }
     }
 
-    LaunchedEffect(service) { runAction { service.snapshot(); fingerprint = service.fingerprint() } }
+    LaunchedEffect(service) {
+        runAction {
+            service.snapshot()
+            fingerprint = service.fingerprint()
+        }
+    }
 
     val candidate = review
     if (candidate != null) {
@@ -183,7 +196,12 @@ private fun MaterialSyncInboxDialog(library: QuickTaskLibrary, onClose: () -> Un
             },
             confirmText = stringResource(R.string.material_package_import),
             confirmEnabled = !busy,
-            onDismissRequest = { if (!busy) { review = null; issue = null } },
+            onDismissRequest = {
+                if (!busy) {
+                    review = null
+                    issue = null
+                }
+            },
             onConfirm = {
                 runAction(R.string.material_package_import_failed) {
                     when (val result = service.confirm(candidate, candidate.archive.signerFingerprint)) {
@@ -210,7 +228,10 @@ private fun MaterialSyncInboxDialog(library: QuickTaskLibrary, onClose: () -> Un
             confirmText = stringResource(R.string.material_sync_stop),
             destructive = true,
             onDismissRequest = { stop = null },
-            onConfirm = { stop = null; runAction { service.stopSending(stopping.id) } },
+            onConfirm = {
+                stop = null
+                runAction { service.stopSending(stopping.id) }
+            },
         )
         return
     }
@@ -248,9 +269,22 @@ private fun MaterialSyncInboxDialog(library: QuickTaskLibrary, onClose: () -> Un
                             switchItem(
                                 title = node.relayLabel(),
                                 checked = receiving,
-                                subtitle = if (changed) stringResource(R.string.material_sync_pairing_changed)
-                                else receiveIssue?.let { stringResource(it.resource()) },
-                                onCheckedChange = { enabled -> runAction { if (enabled) service.watch(node) else service.unwatch(binding) } },
+                                subtitle = if (changed) {
+                                    stringResource(R.string.material_sync_pairing_changed)
+                                } else {
+                                    receiveIssue?.let { stringResource(it.resource()) }
+                                },
+                                onCheckedChange = { enabled ->
+                                    runAction {
+                                        if (enabled) {
+                                            service.watch(
+                                                node,
+                                            )
+                                        } else {
+                                            service.unwatch(binding)
+                                        }
+                                    }
+                                },
                                 key = node.nodeId,
                                 enabled = !busy,
                             )
@@ -265,8 +299,11 @@ private fun MaterialSyncInboxDialog(library: QuickTaskLibrary, onClose: () -> Un
                             val matching = nodes.firstOrNull { delivery.binding.matches(it) }
                             navigationItem(
                                 title = matching?.relayLabel() ?: stringResource(R.string.material_sync_pairing_changed),
-                                subtitle = stringResource(R.string.material_sync_sender_size, delivery.receipt.sender.take(12),
-                                    Formatter.formatShortFileSize(context, delivery.receipt.bytes)),
+                                subtitle = stringResource(
+                                    R.string.material_sync_sender_size,
+                                    delivery.receipt.sender.take(12),
+                                    Formatter.formatShortFileSize(context, delivery.receipt.bytes),
+                                ),
                                 key = delivery.id,
                                 enabled = matching != null && !busy,
                                 onClick = { runAction(R.string.material_package_invalid) { review = service.review(delivery) } },
@@ -292,8 +329,11 @@ private fun MaterialSyncInboxDialog(library: QuickTaskLibrary, onClose: () -> Un
                                     Text(stringResource(state))
                                     nodes.firstOrNull { item.delivery.binding.matches(it) }?.let { Text(it.relayLabel()) }
                                 },
-                                trailingContent = if (item.state == MaterialSyncSendState.Delivered) null
-                                else { { TaskTextButton(R.string.material_sync_stop, !busy) { stop = item } } },
+                                trailingContent = if (item.state == MaterialSyncSendState.Delivered) {
+                                    null
+                                } else {
+                                    { TaskTextButton(R.string.material_sync_stop, !busy) { stop = item } }
+                                },
                             )
                         }
                     }

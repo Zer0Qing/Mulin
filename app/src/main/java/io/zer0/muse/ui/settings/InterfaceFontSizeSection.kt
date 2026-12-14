@@ -101,8 +101,8 @@ private fun FontSizePreview(previewFactor: Float) {
             modifier = Modifier.padding(MusePaddings.cardInner),
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
-            Text(stringResource(R.string.settings_theme_font_preview_title), style = typography.titleMedium)
-            Text(stringResource(R.string.settings_theme_font_preview_body), style = typography.bodyLarge)
+            Text(stringResource(R.string.settings_theme_font_preview_title), Modifier.fillMaxWidth(), style = typography.titleMedium)
+            Text(stringResource(R.string.settings_theme_font_preview_body), Modifier.fillMaxWidth(), style = typography.bodyLarge)
         }
     }
 }

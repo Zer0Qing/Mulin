@@ -15,10 +15,14 @@ import io.zer0.muse.R
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 前台服务型插件（`runtime.service`）的宿主。
@@ -39,7 +43,9 @@ import org.koin.core.context.GlobalContext
  */
 class PluginServiceHostService : Service() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + GlobalCoroutineExceptionHandler)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
+    private var activeToolPkg: Job? = null
+    private var legacyRunning = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -48,6 +54,7 @@ class PluginServiceHostService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification())
         if (intent?.action == ACTION_STOP) {
             Logger.i(TAG, "用户停止插件服务")
+            scope.cancel()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -59,7 +66,15 @@ class PluginServiceHostService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        scope.launch { runEligiblePlugins() }
+        when (intent?.action) {
+            ACTION_START_TOOLPKG -> startToolPkgSession(intent)
+            ACTION_STOP_TOOLPKG -> {
+                val identity = intent.toolPkgIdentity()
+                if (identity != null && sessions.containsKey(identity)) activeToolPkg?.cancel()
+                if (activeToolPkg == null && !legacyRunning) stopSelf()
+            }
+            else -> scope.launch { runEligiblePlugins() }
+        }
         // 不 sticky：被系统回收后由启动路径（前台/开机）重新拉，不在后台静默复活
         return START_NOT_STICKY
     }
@@ -67,6 +82,48 @@ class PluginServiceHostService : Service() {
     override fun onDestroy() {
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun startToolPkgSession(intent: Intent) {
+        val identity = intent.toolPkgIdentity()
+        if (identity == null || !scope.isActive || !hasVisibleToolPkgNotification(this)) {
+            identity?.let { statuses[it] = "failed" }
+            if (!legacyRunning && activeToolPkg == null) stopSelf()
+            return
+        }
+        if (activeToolPkg != null) {
+            if (!sessions.containsKey(identity)) statuses[identity] = "busy"
+            return
+        }
+        val session = ToolPkgBackgroundSession(identity)
+        sessions[identity] = session
+        statuses[identity] = "starting"
+        val task = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val host = checkNotNull(ToolPkgHost.current()) { "ToolPkg host unavailable" }
+                withContext(session) { host.runBackground(identity) }
+                statuses[identity] = "stopped"
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                statuses[identity] = "stopped"
+                throw cancelled
+            } catch (error: Exception) {
+                statuses[identity] = "failed"
+                Logger.w(TAG, "ToolPkg background execution ended with an error (${error.javaClass.simpleName})")
+            } finally {
+                session.close()
+                sessions.remove(identity, session)
+                activeToolPkg = null
+                if (!legacyRunning) stopSelf()
+            }
+        }
+        activeToolPkg = task
+        task.start()
+    }
+
+    private fun Intent.toolPkgIdentity(): ToolPkgIdentity? {
+        val id = getStringExtra(EXTRA_PLUGIN_ID) ?: return null
+        val hash = getStringExtra(EXTRA_PLUGIN_SIGNATURE) ?: return null
+        return ToolPkgIdentity(id, hash)
     }
 
     private suspend fun runEligiblePlugins() {
@@ -78,10 +135,11 @@ class PluginServiceHostService : Service() {
             ledger.isApproved(pluginId, PluginCapabilityGateway.RUNTIME_SERVICE)
         }
         Logger.i(TAG, "插件服务启动：${eligible.size} 个插件")
+        legacyRunning = eligible.isNotEmpty()
         eligible.forEach { plugin ->
             runner.invokeServiceStart(plugin.id)
         }
-        if (eligible.isEmpty()) stopSelf()
+        if (!legacyRunning && activeToolPkg == null) stopSelf()
     }
 
     private fun buildNotification(): Notification {
@@ -124,6 +182,46 @@ class PluginServiceHostService : Service() {
         private const val CHANNEL_ID = "plugin_service"
         private const val NOTIFICATION_ID = 1017
         private const val ACTION_STOP = "io.zer0.muse.action.STOP_PLUGIN_SERVICE"
+        private const val ACTION_START_TOOLPKG = "io.zer0.muse.action.START_TOOLPKG_SERVICE"
+        private const val ACTION_STOP_TOOLPKG = "io.zer0.muse.action.STOP_TOOLPKG_SERVICE"
+        private const val EXTRA_PLUGIN_ID = "toolpkgId"
+        private const val EXTRA_PLUGIN_SIGNATURE = "toolpkgSignature"
+        private val sessions = ConcurrentHashMap<ToolPkgIdentity, ToolPkgBackgroundSession>()
+        private val statuses = ConcurrentHashMap<ToolPkgIdentity, String>()
+
+        internal fun toolPkgSession(identity: ToolPkgIdentity) = sessions[identity]
+
+        internal fun toolPkgStatus(identity: ToolPkgIdentity) = statuses[identity] ?: "stopped"
+
+        internal fun markToolPkgRunning(identity: ToolPkgIdentity) {
+            if (sessions.containsKey(identity)) statuses[identity] = "running"
+        }
+
+        internal fun hasVisibleToolPkgNotification(context: Context): Boolean {
+            val notifications = context.getSystemService(NotificationManager::class.java) ?: return false
+            return notifications.areNotificationsEnabled() &&
+                notifications.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+        }
+
+        internal fun requestToolPkg(context: Context, identity: ToolPkgIdentity, start: Boolean) {
+            if (!start && !sessions.containsKey(identity)) return
+            if (start) {
+                check(hasVisibleToolPkgNotification(context)) { "Background execution needs enabled notifications" }
+                if (sessions.containsKey(identity)) return
+                if (statuses.size >= 64) statuses.keys.removeIf { !sessions.containsKey(it) }
+            }
+            val intent = Intent(context, PluginServiceHostService::class.java)
+                .setAction(if (start) ACTION_START_TOOLPKG else ACTION_STOP_TOOLPKG)
+                .putExtra(EXTRA_PLUGIN_ID, identity.id)
+                .putExtra(EXTRA_PLUGIN_SIGNATURE, identity.signature)
+            if (start) statuses[identity] = "starting"
+            try {
+                context.startForegroundService(intent)
+            } catch (error: Exception) {
+                if (start) statuses[identity] = "failed"
+                throw error
+            }
+        }
 
         fun start(context: Context) {
             runCatching {

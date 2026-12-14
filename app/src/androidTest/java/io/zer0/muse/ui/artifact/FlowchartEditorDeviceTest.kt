@@ -15,12 +15,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
 import io.zer0.muse.data.artifact.FlowchartLayout
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class FlowchartEditorDeviceTest {
@@ -37,8 +37,15 @@ class FlowchartEditorDeviceTest {
         val restorationTester = StateRestorationTester(compose)
         restorationTester.setContent {
             MuseTheme {
-                ArtifactFlowchartEditor(graph, busy = false, conflicted = false, error = null, saveCopy = true,
-                    onClose = {}, onSave = saved::set)
+                ArtifactFlowchartEditor(
+                    graph,
+                    busy = false,
+                    conflicted = false,
+                    error = null,
+                    saveCopy = true,
+                    onClose = {},
+                    onSave = saved::set,
+                )
             }
         }
 

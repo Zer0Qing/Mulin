@@ -3,6 +3,7 @@ package io.zer0.muse.ui.chat
 import io.zer0.ai.core.MessageRole
 import io.zer0.common.AppJson
 import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.data.decodeChatDisplayPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,10 +12,16 @@ import org.junit.Test
 class QuickActionPreferencesTest {
     @Test
     fun `legacy preferences retain their assistant flags and the user defaults`() {
-        val prefs = AppJson.decodeFromString(ChatPreferences.serializer(), """{"quickActionCopy":false,"quickActionDelete":true}""")
-        assertEquals(listOf(QuickAction.TRANSLATE, QuickAction.SHARE, QuickAction.REGENERATE, QuickAction.DELETE), prefs.quickActionsInSettings())
+        val prefs = AppJson.decodeFromString(ChatPreferences.serializer(), """{"quickActionCopy":false,"quickActionReasoning":true,"quickActionDelete":true}""")
+        assertEquals(
+            listOf(QuickAction.TRANSLATE, QuickAction.SHARE, QuickAction.REGENERATE, QuickAction.DELETE),
+            prefs.quickActionsInSettings(),
+        )
         assertEquals(prefs.quickActionsInSettings(), prefs.messageActions(MessageRole.ASSISTANT))
-        assertEquals(listOf(QuickAction.COPY, QuickAction.REGENERATE, QuickAction.EDIT, QuickAction.DELETE), prefs.messageActions(MessageRole.USER))
+        assertEquals(
+            listOf(QuickAction.COPY, QuickAction.REGENERATE, QuickAction.EDIT, QuickAction.DELETE),
+            prefs.messageActions(MessageRole.USER),
+        )
     }
 
     @Test
@@ -27,18 +34,37 @@ class QuickActionPreferencesTest {
         assertTrue(restored.quickActionsInSettings().isEmpty())
         assertTrue(restored.messageActions(MessageRole.ASSISTANT).isEmpty())
         assertTrue(restored.messageActions(MessageRole.USER).isEmpty())
-        assertEquals(listOf(QuickAction.REASONING), restored.addQuickAction(QuickAction.REASONING).quickActionsInSettings())
+        assertEquals(listOf(QuickAction.COPY), restored.addQuickAction(QuickAction.COPY).quickActionsInSettings())
     }
 
     @Test
-    fun `new arrangements use the message capabilities and can copy reasoning beside a reply`() {
-        val prefs = ChatPreferences(quickActionOrder = listOf("reasoning", "edit", "multi_select", "regenerate"))
-        assertEquals(listOf(QuickAction.REASONING, QuickAction.EDIT, QuickAction.REGENERATE), prefs.messageActions(MessageRole.ASSISTANT))
-        assertEquals(listOf(QuickAction.EDIT, QuickAction.REGENERATE), prefs.messageActions(MessageRole.USER))
-        assertEquals(
-            listOf(QuickAction.REASONING),
-            ChatPreferences().messageActions(MessageRole.ASSISTANT, hasText = false, canRegenerate = false),
+    fun `old arrangements drop the reasoning shortcut and retain the other actions`() {
+        val prefs = decodeChatDisplayPreferences(
+            """{"quickActionOrder":["copy","reasoning","edit","multi_select","regenerate","future-action"]}""",
+            legacy = false,
         )
+        assertEquals(listOf("copy", "edit", "multi_select", "regenerate", "future-action"), prefs.quickActionOrder)
+        assertEquals(
+            listOf(QuickAction.COPY, QuickAction.EDIT, QuickAction.MULTI_SELECT, QuickAction.REGENERATE),
+            prefs.quickActionsInSettings(),
+        )
+        assertEquals(listOf(QuickAction.COPY, QuickAction.EDIT, QuickAction.REGENERATE), prefs.messageActions(MessageRole.ASSISTANT))
+        assertEquals(listOf(QuickAction.COPY, QuickAction.EDIT, QuickAction.REGENERATE), prefs.messageActions(MessageRole.USER))
+        assertTrue(ChatPreferences().messageActions(MessageRole.ASSISTANT, hasText = false, canRegenerate = false).isEmpty())
+        assertTrue(QuickAction.entries.none { it.id == "reasoning" })
+    }
+
+    @Test
+    fun `old arrangements containing only reasoning stay custom and empty`() {
+        val prefs = decodeChatDisplayPreferences("""{"quickActionOrder":["reasoning"]}""", legacy = false)
+        val encoded = AppJson.encodeToString(ChatPreferences.serializer(), prefs)
+        val restored = decodeChatDisplayPreferences(encoded, legacy = false)
+
+        assertTrue(restored.hasCustomQuickActions)
+        assertTrue(restored.quickActionOrder.isEmpty())
+        assertTrue(restored.quickActionsInSettings().isEmpty())
+        assertTrue(restored.messageActions(MessageRole.ASSISTANT).isEmpty())
+        assertTrue(restored.messageActions(MessageRole.USER).isEmpty())
     }
 
     @Test
@@ -77,6 +103,12 @@ class QuickActionPreferencesTest {
         hasText: Boolean = true,
         canRegenerate: Boolean = true,
         canSaveChecklist: Boolean = false,
-    ) = quickActionsForMessage(role, hasText, hasReasoning = true, canRegenerate = canRegenerate,
-        canSelect = false, canSaveChecklist = canSaveChecklist)
+    ) = quickActionsForMessage(
+        role,
+        hasText,
+        hasReasoning = true,
+        canRegenerate = canRegenerate,
+        canSelect = false,
+        canSaveChecklist = canSaveChecklist,
+    )
 }

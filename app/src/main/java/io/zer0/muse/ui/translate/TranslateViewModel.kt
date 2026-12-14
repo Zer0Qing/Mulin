@@ -7,31 +7,36 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatRequestMode
-import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ProviderError
 import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
-import io.zer0.ai.core.providerError
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.speech.PlaybackState
 import io.zer0.muse.ui.speech.TtsManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * v1.97 gap8: 独立翻译页 ViewModel。
@@ -124,6 +129,9 @@ class TranslateViewModel(
     private val _state = MutableStateFlow(State())
     val state: StateFlow<State> = _state.asStateFlow()
 
+    private val _historyDeletion = MutableStateFlow<TranslateHistoryDeletion>(TranslateHistoryDeletion.Idle)
+    internal val historyDeletion = _historyDeletion.asStateFlow()
+
     /** 缓存按实际提示词匹配，术语或风格经过编辑后需重新翻译。 */
     private data class TranslationCacheKey(val sourceText: String, val instructions: String)
 
@@ -158,6 +166,10 @@ class TranslateViewModel(
     }
 
     /** 当前翻译协程,支持取消。 */
+    private val speechPrefix = "translation:${UUID.randomUUID()}:"
+    internal val activeSpeech = ttsManager.playbackState
+        .map { translationSpeechSource(it, speechPrefix) }
+        .distinctUntilChanged()
     private var translateJob: Job? = null
 
     /** v1.0.30 gap4.4: 批量翻译协程,支持取消。 */
@@ -277,17 +289,79 @@ class TranslateViewModel(
         }
     }
 
-    /** v1.97: 清空翻译历史。 */
-    fun clearHistory() {
+    internal suspend fun restoreHistoryEntry(item: TranslateHistoryItem, sourceOnly: Boolean): Boolean =
+        resultOf {
+            val stored = translateHistoryDao.findHistoryItem(item.id) ?: return@resultOf false
+            val live = stored.toHistoryItem()
+            if (live.copy(favorite = item.favorite) != item) return@resultOf false
+            loadHistoryItem(if (sourceOnly) live.copy(translatedText = "") else live)
+            true
+        }.onError { _, error ->
+            Logger.w("TranslateViewModel", "Could not restore translation history entry", error)
+        }.getOrNull() == true
+
+    internal suspend fun removeHistoryEntry(item: TranslateHistoryItem, generation: Long): Boolean =
+        resultOf {
+            val stored = translateHistoryDao.findHistoryItem(item.id) ?: return@resultOf false
+            if (stored.toHistoryItem() != item ||
+                ProcessWriteGate.restoring || ProcessWriteGate.generation != generation
+            ) return@resultOf false
+            translateHistoryDao.deleteConfirmedHistoryItem(stored)
+        }.onError { _, error ->
+            Logger.w("TranslateViewModel", "Could not delete translation history entry", error)
+        }.getOrNull() == true
+
+    internal fun observeHistoryMatches(keyword: String, favoritesOnly: Boolean): Flow<Result<List<TranslateHistoryItem>>> =
+        translateHistoryDao.observeHistoryMatches(keyword, favoritesOnly)
+            .map { entities -> Result.success(entities.map { it.toHistoryItem() }) }
+            .catch { error ->
+                Logger.w(TAG, "搜索翻译历史失败", error)
+                emit(Result.failure(error))
+            }
+
+    internal fun prepareHistoryDeletion(scope: TranslateHistoryDeletionScope) {
+        if (!_historyDeletion.compareAndSet(TranslateHistoryDeletion.Idle, TranslateHistoryDeletion.Loading)) return
         viewModelScope.launch {
-            resultOf { translateHistoryDao.deleteAll() }
-                .onSuccess {
-                    translateCache.evictAll()
-                    MuseToast.show(appContext.getString(R.string.translate_page_history_cleared))
+            resultOf { translateHistoryDao.readDeletionRows() }
+                .onSuccess { rows ->
+                    _historyDeletion.value = TranslateHistoryDeletion.Preview(scope, rows)
                 }
                 .onError { _, error ->
-                    Logger.w(TAG, "清空翻译历史失败", error)
-                    MuseToast.show(appContext.getString(R.string.common_save_failed))
+                    _historyDeletion.value = TranslateHistoryDeletion.Idle
+                    Logger.w(TAG, "读取翻译历史删除范围失败", error)
+                    MuseToast.show(appContext.getString(R.string.ux89_trans_delete_preview_failed))
+                }
+        }
+    }
+
+    internal fun dismissHistoryDeletion() {
+        val current = _historyDeletion.value
+        if (current is TranslateHistoryDeletion.Preview) {
+            _historyDeletion.compareAndSet(current, TranslateHistoryDeletion.Idle)
+        }
+    }
+
+    internal fun confirmHistoryDeletion(preview: TranslateHistoryDeletion.Preview) {
+        if (preview.deletionCount == 0) return
+        if (!_historyDeletion.compareAndSet(preview, TranslateHistoryDeletion.Submitting(preview))) return
+        viewModelScope.launch {
+            resultOf { translateHistoryDao.deleteIfMatching(preview.rows, preview.scope.includesFavorites) }
+                .onSuccess { result ->
+                    when (result) {
+                        TranslateHistoryDeletionResult.Deleted -> {
+                            translateCache.evictAll()
+                            _historyDeletion.value = TranslateHistoryDeletion.Idle
+                            MuseToast.show(appContext.getString(R.string.ux89_trans_deleted_count, preview.deletionCount))
+                        }
+                        is TranslateHistoryDeletionResult.Changed -> {
+                            _historyDeletion.value = preview.copy(rows = result.rows, refreshed = true)
+                        }
+                    }
+                }
+                .onError { _, error ->
+                    _historyDeletion.value = preview
+                    Logger.w(TAG, "删除翻译历史失败", error)
+                    MuseToast.show(appContext.getString(R.string.ux89_trans_delete_failed))
                 }
         }
     }
@@ -412,7 +486,7 @@ class TranslateViewModel(
     fun speakSource(): Boolean {
         val text = _state.value.inputText.trim()
         if (text.isBlank()) return false
-        return ttsManager.speak(text, utteranceId = "translate_source_${System.currentTimeMillis()}")
+        return speak(text, TranslationSpeechSource.SOURCE)
     }
 
     /** 朗读当前译文。 */
@@ -421,12 +495,18 @@ class TranslateViewModel(
         if (current.translating) return false
         val text = current.translatedText.trim()
         if (text.isBlank()) return false
-        return ttsManager.speak(text, utteranceId = "translate_result_${System.currentTimeMillis()}")
+        return speak(text, TranslationSpeechSource.RESULT)
     }
 
-    /** 停止朗读。 */
-    fun stopSpeaking() {
-        ttsManager.stop()
+    private fun speak(text: String, source: TranslationSpeechSource): Boolean =
+        ttsManager.speak(text, utteranceId = "$speechPrefix${source.name}:${UUID.randomUUID()}")
+
+    internal fun stopSpeaking(source: TranslationSpeechSource? = null) {
+        val playback = ttsManager.playbackState.value
+        val activeSource = translationSpeechSource(playback, speechPrefix) ?: return
+        if (source == null || source == activeSource) {
+            playback.utteranceId?.let(ttsManager::stopUtterance)
+        }
     }
 
     /**
@@ -490,16 +570,18 @@ class TranslateViewModel(
                 }
 
                 val saved = resultOf {
-                    translateHistoryDao.insertAll(results.map { result ->
-                        TranslateHistoryEntity(
-                            id = java.util.UUID.randomUUID().toString(),
-                            sourceText = result.original,
-                            translatedText = result.translated,
-                            sourceLanguage = current.sourceLanguage,
-                            targetLanguage = targetLanguage,
-                            style = current.translationStyle,
-                        )
-                    })
+                    translateHistoryDao.insertAll(
+                        results.map { result ->
+                            TranslateHistoryEntity(
+                                id = java.util.UUID.randomUUID().toString(),
+                                sourceText = result.original,
+                                translatedText = result.translated,
+                                sourceLanguage = current.sourceLanguage,
+                                targetLanguage = targetLanguage,
+                                style = current.translationStyle,
+                            )
+                        },
+                    )
                 }.onError { _, error -> Logger.w(TAG, "批量翻译成功但无法保存历史", error) }
                 currentCoroutineContext().ensureActive()
                 val warning = appContext.getString(R.string.translation_history_save_failed).takeIf { saved.isError }
@@ -611,22 +693,25 @@ class TranslateViewModel(
     // ── gap4.6 术语表 ──
 
     /** 添加术语映射到 [GlossaryStore]。 */
-    fun addGlossaryEntry(original: String, translated: String) {
-        glossaryStore.add(original, translated)
-        refreshGlossary()
+    fun addGlossaryEntry(original: String, translated: String): Boolean {
+        if (original.isBlank() || translated.isBlank()) return false
+        return runCatching {
+            glossaryStore.add(original, translated)
+            refreshGlossary()
+        }.getOrDefault(false)
     }
 
-    /** 删除术语映射;返回是否实际删除。 */
-    fun removeGlossaryEntry(original: String): Boolean {
-        val removed = glossaryStore.remove(original)
-        if (removed) refreshGlossary()
-        return removed
-    }
+    fun removeGlossaryEntry(original: String): Boolean = runCatching {
+        glossaryStore.remove(original) && refreshGlossary()
+    }.getOrDefault(false)
 
-    /** 从 [GlossaryStore] 刷新术语表到 state。 */
-    fun refreshGlossary() {
+    fun refreshGlossary(): Boolean = try {
         val glossary = glossaryStore.list()
         invalidateResultWhenChanged { it.copy(glossary = glossary) }
+        true
+    } catch (e: Exception) {
+        Logger.w(TAG, "Glossary could not be read, retaining the previous entries")
+        false
     }
 
     // ── gap4.7 OCR 翻译 ──
@@ -663,28 +748,15 @@ class TranslateViewModel(
     }
 
     private suspend fun collectStream(messages: List<UIMessage>, onPreview: ((String) -> Unit)?): String {
-        val buffer = StringBuilder()
-        chatService.streamChat(
+        return chatService.streamChat(
             messages = messages,
             reasoningLevel = ReasoningLevel.OFF,
             mode = ChatRequestMode.UTILITY,
             utilityPurpose = io.zer0.ai.core.UtilityPurpose.TRANSLATE,
             utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
-        ).collect { event ->
-            currentCoroutineContext().ensureActive()
-            when (event) {
-                is ChatStreamEvent.ContentDelta -> {
-                    buffer.append(event.delta)
-                    if (onPreview != null) onPreview(io.zer0.muse.transformer.stripThinkTags(buffer.toString()).trim())
-                }
-                is ChatStreamEvent.Error -> throw ProviderException(
-                    providerError = event.providerError ?: ProviderError.Unknown(displayMessage = event.message),
-                    cause = event.throwable,
-                )
-                else -> Unit
-            }
-        }
-        return buffer.toString()
+        ).collectCompletedText(
+            onPreview?.let { preview -> { value -> preview(io.zer0.muse.transformer.stripThinkTags(value).trim()) } },
+        ).text
     }
 
     /**
@@ -1027,4 +1099,12 @@ internal fun translateLanguageDisplay(option: String, autoLabel: String): String
         else -> return option
     }
     return androidx.compose.ui.res.stringResource(res)
+}
+
+internal enum class TranslationSpeechSource { SOURCE, RESULT }
+
+internal fun translationSpeechSource(playback: PlaybackState, prefix: String): TranslationSpeechSource? {
+    if (!playback.isActive) return null
+    val id = playback.utteranceId ?: return null
+    return TranslationSpeechSource.entries.firstOrNull { id.startsWith("$prefix${it.name}:") }
 }

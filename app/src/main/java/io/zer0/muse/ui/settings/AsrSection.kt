@@ -1,15 +1,12 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -18,24 +15,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.asr.AsrConfig
 import io.zer0.muse.asr.AsrProviderType
+import io.zer0.muse.asr.FileTranscription
+import io.zer0.muse.asr.canSubmitFile
+import io.zer0.muse.asr.local.LocalModelStore
+import io.zer0.muse.asr.local.LocalModelStoreBridge
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.SpeechProviderResolver
 import io.zer0.muse.data.SpeechModelPurpose
-import io.zer0.muse.ui.speech.SpeechInput
+import io.zer0.muse.data.SpeechProviderResolver
+import io.zer0.muse.data.withResolvedEndpoint
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -45,11 +48,11 @@ import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
-import io.zer0.muse.ui.theme.MuseCornerRadius
+import io.zer0.muse.ui.speech.SpeechInput
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -71,60 +74,79 @@ internal fun AsrSection(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var enginePickerOpen by remember { mutableStateOf(false) }
-    var providerPickerOpen by remember { mutableStateOf(false) }
+    val localizedResources by rememberUpdatedState(LocalResources.current)
+    var enginePickerOpen by rememberSaveable { mutableStateOf(false) }
+    var providerPickerOpen by rememberSaveable { mutableStateOf(false) }
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    // 切换 Provider 时，若仍保留上一个 Provider 的默认模型，请求会带错模型名；
-    // 只有用户明确改过自定义模型时才保留，否则切到目标 Provider 的默认模型。
-    fun configForProvider(provider: AsrProviderType): AsrConfig {
-        val next = asrConfig.copy(provider = provider)
-        val knownDefaults = AsrProviderType.values()
-            .map { candidate -> AsrConfig(provider = candidate).defaultModel() }
-            .filter { it.isNotBlank() }
-            .toSet()
-        val model = asrConfig.model
-            .takeIf { it.isNotBlank() && it !in knownDefaults }
-            ?: next.defaultModel()
-        return next.copy(model = model)
+    suspend fun saveChange(transform: (AsrConfig) -> AsrConfig): Boolean = try {
+        settings.updateAsrConfig { current ->
+            check(current.provider == asrConfig.provider)
+            transform(current)
+        }
+        true
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        io.zer0.common.Logger.w("ASR", "Settings write failed (${failure.javaClass.simpleName})")
+        MuseToast.show(context.getString(R.string.output_setting_save_failed))
+        false
     }
 
     fun switchProvider(provider: AsrProviderType) {
-        scope.launch { settings.saveAsrConfig(configForProvider(provider)) }
+        scope.launch { saveChange { it.switchEngine(provider) } }
     }
 
-    Text(
-        text = stringResource(R.string.settings_asr_provider_hint),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = MuseSpacing.xs),
-    )
-
-    // ---- 引擎卡片 ----
-    CardGroup(modifier = Modifier.padding(top = MusePaddings.itemGap)) {
-        item(
+    CardGroup {
+        navigationItem(
             key = "asr_engine",
+            title = stringResource(R.string.settings_asr_engine_title),
+            subtitle = asrProviderName(asrConfig.provider),
+            icon = asrProviderIcon(asrConfig.provider),
             onClick = { enginePickerOpen = true },
-            leadingContent = { EngineIconTile(asrConfig.provider, size = 44.dp) },
-            headlineContent = { Text(asrProviderName(asrConfig.provider)) },
-            supportingContent = { Text(asrProviderDesc(asrConfig.provider)) },
-            trailingContent = {
-                Text(
-                    text = stringResource(R.string.settings_asr_engine_change),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            },
+        )
+    }
+    val localFiles by LocalModelStoreBridge.files.collectAsStateWithLifecycle()
+    val localStatus = localFiles?.status
+    val localReady = localStatus == LocalModelStore.ModelStatus.READY
+    if (asrConfig.provider == AsrProviderType.LOCAL_SENSEVOICE) {
+        if (localReady) Ui106SearchModelFootnote(stringResource(R.string.asr_local_download_ready_desc))
+    } else if (asrConfig.provider != AsrProviderType.SYSTEM) {
+        Ui106SearchModelFootnote(stringResource(R.string.ui106_searchmodel_speech_cloud_notice))
+    }
+    LocalModelEntryRow(onClick = onOpenLocalModel)
+    var systemRecognizerAvailable by remember(context) { mutableStateOf(SpeechInput.isAvailable(context)) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        systemRecognizerAvailable = SpeechInput.isAvailable(context)
+    }
+    val systemUnavailableMessage = systemAsrUnavailableMessage(localStatus)
+    if (asrConfig.provider == AsrProviderType.SYSTEM && !systemRecognizerAvailable) {
+        Ui106SearchModelNote(
+            text = stringResource(systemUnavailableMessage),
+            modifier = Modifier.padding(top = MusePaddings.itemGap),
+            isError = true,
+            announce = true,
         )
     }
 
-    // ---- 本地模型入口 ----
-    // 不挂在引擎选中状态上：用户先看见「模型下载」才可能去下模型。
-    LocalModelEntryRow(onClick = onOpenLocalModel)
-    val systemRecognizerAvailable = remember(context) { SpeechInput.isAvailable(context) }
-    if (asrConfig.provider == AsrProviderType.SYSTEM && !systemRecognizerAvailable) {
-        InlineError(stringResource(R.string.asr_system_unavailable))
+    val sampleConfig = remember(asrConfig, providers) {
+        asrConfig.withResolvedEndpoint(SpeechProviderResolver.resolveAsr(asrConfig, providers))
     }
+    val sampleHost = android.net.Uri.parse(
+        if (sampleConfig.provider == AsrProviderType.DASHSCOPE) sampleConfig.asrEndpoint
+        else sampleConfig.baseUrl.ifBlank { sampleConfig.defaultBaseUrl() },
+    ).host
+    SettingsAsrSampleCard(
+        config = sampleConfig,
+        localReady = asrConfig.provider == AsrProviderType.LOCAL_SENSEVOICE && localReady,
+        providerName = sampleHost ?: asrProviderName(asrConfig.provider),
+        systemRecognizerAvailable = systemRecognizerAvailable,
+        systemUnavailableMessage = systemUnavailableMessage,
+        currentConfig = {
+            val current = settings.asrConfigFlow.first()
+            current.withResolvedEndpoint(SpeechProviderResolver.resolveAsr(current, settings.getAllProviders()))
+        },
+    )
 
     if (asrConfig.provider != AsrProviderType.SYSTEM && asrConfig.provider != AsrProviderType.LOCAL_SENSEVOICE) {
         // ---- 连接 ----
@@ -134,7 +156,8 @@ internal fun AsrSection(
         val followProvider = providers.firstOrNull { it.id == asrConfig.providerId }
         val needsBaseUrl = asrConfig.provider == AsrProviderType.OPENAI_WHISPER ||
             asrConfig.provider == AsrProviderType.OPENAI_REALTIME ||
-            asrConfig.provider == AsrProviderType.AGNES
+            asrConfig.provider == AsrProviderType.AGNES || asrConfig.provider == AsrProviderType.STEP ||
+            asrConfig.provider == AsrProviderType.DASHSCOPE_FILE
         // DashScope 实时识别走内置 wss 端点，供应商地址不参与：该引擎下不提供跟随开关
         val followAvailable = SpeechProviderResolver.canFollowAsr(asrConfig.provider)
         val followActive = followAvailable && asrConfig.followProvider
@@ -143,8 +166,11 @@ internal fun AsrSection(
         }
         val usesManualConnection = !followActive || resolvedFollow.isProviderFallback
         val modelProvider = remember(providers, asrConfig.providerId, followActive) {
-            if (followActive) providers.firstOrNull { it.id == asrConfig.providerId }
-            else SpeechModelPicker.candidateProvider(providers, asrConfig.providerId)
+            if (followActive) {
+                providers.firstOrNull { it.id == asrConfig.providerId }
+            } else {
+                SpeechModelPicker.candidateProvider(providers, asrConfig.providerId)
+            }
         }
         val currentModelId = if (SpeechModelPicker.asrFollowActive(asrConfig)) {
             asrConfig.modelId
@@ -162,7 +188,7 @@ internal fun AsrSection(
                     title = stringResource(R.string.settings_asr_follow_provider),
                     checked = asrConfig.followProvider,
                     onCheckedChange = { follow ->
-                        scope.launch { settings.saveAsrConfig(asrConfig.copy(followProvider = follow)) }
+                        scope.launch { saveChange { it.copy(followProvider = follow) } }
                     },
                     leadingContent = {
                         Icon(
@@ -208,55 +234,6 @@ internal fun AsrSection(
                 }
             }
 
-            content(key = "asr_credentials") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(MusePaddings.cardInner),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                ) {
-                    if (usesManualConnection && asrApiKey.isBlank()) {
-                        InlineError(stringResource(R.string.asr_missing_api_key_error))
-                    }
-                    MuseSecretTextField(
-                        value = asrApiKey,
-                        onValueChange = { asrApiKey = it },
-                        label = stringResource(R.string.settings_asr_api_key),
-                        enabled = usesManualConnection,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    if (needsBaseUrl) {
-                        MuseTextField(
-                            value = asrBaseUrl,
-                            onValueChange = { asrBaseUrl = it },
-                            label = { Text(stringResource(R.string.settings_asr_base_url)) },
-                            placeholder = { Text(asrConfig.defaultBaseUrl().ifBlank { "https://api.openai.com/v1" }) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            enabled = usesManualConnection,
-                        )
-                    }
-                }
-            }
-
-            if (usesManualConnection) {
-                actionItem(
-                    key = "asr_save_connection",
-                    title = stringResource(R.string.settings_asr_save_connection),
-                    onClick = {
-                        scope.launch {
-                            settings.saveAsrConfig(
-                                asrConfig.copy(
-                                    apiKey = asrApiKey.trim(),
-                                    baseUrl = asrBaseUrl.trim(),
-                                ),
-                            )
-                            MuseToast.show(context.getString(R.string.settings_asr_saved))
-                        }
-                    },
-                )
-            }
-
             content(key = "asr_model") {
                 SpeechModelSection(
                     title = stringResource(R.string.settings_asr_model),
@@ -265,9 +242,59 @@ internal fun AsrSection(
                     purpose = SpeechModelPurpose.RECOGNITION,
                     emptyLabel = asrConfig.defaultModel(),
                     onPick = { modelId ->
-                        scope.launch { settings.saveAsrConfig(SpeechModelPicker.applyToAsr(asrConfig, modelId)) }
+                        scope.launch {
+                            saveChange {
+                                check(it.providerId == asrConfig.providerId && it.followProvider == asrConfig.followProvider)
+                                SpeechModelPicker.applyToAsr(it, modelId)
+                            }
+                        }
                     },
                     onOpenProviders = onOpenProviderSettings,
+                )
+            }
+
+            if (usesManualConnection) {
+                content(key = "asr_credentials") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(MusePaddings.cardInner),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+                    ) {
+                        if (asrApiKey.isBlank()) {
+                            InlineError(stringResource(R.string.asr_missing_api_key_error))
+                        }
+                        MuseSecretTextField(
+                            value = asrApiKey,
+                            onValueChange = { asrApiKey = it },
+                            label = stringResource(R.string.settings_asr_api_key),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (needsBaseUrl) {
+                            MuseTextField(
+                                value = asrBaseUrl,
+                                onValueChange = { asrBaseUrl = it },
+                                label = { Text(stringResource(R.string.settings_asr_base_url)) },
+                                placeholder = { Text(asrConfig.defaultBaseUrl()) },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                            )
+                        }
+                    }
+                }
+
+                actionItem(
+                    key = "asr_save_connection",
+                    title = stringResource(R.string.settings_asr_save_connection),
+                    onClick = {
+                        scope.launch {
+                            val saved = saveChange {
+                                it.copy(apiKey = asrApiKey.trim(), baseUrl = asrBaseUrl.trim())
+                            }
+                            if (!saved) return@launch
+                            MuseToast.show(context.getString(R.string.settings_asr_saved))
+                        }
+                    },
                 )
             }
         }
@@ -277,33 +304,28 @@ internal fun AsrSection(
         var asrHotwords by remember(asrConfig.provider) {
             mutableStateOf(asrConfig.hotwords.joinToString(", "))
         }
-        var vadThreshold by remember(asrConfig.vadEnabled) {
+        var vadThreshold by remember(asrConfig.provider, asrConfig.vadEnabled) {
             mutableStateOf(asrConfig.vadThreshold.toString())
         }
-        var vadSilence by remember(asrConfig.vadEnabled) {
+        var vadSilence by remember(asrConfig.provider, asrConfig.vadEnabled) {
             mutableStateOf(asrConfig.vadSilenceDurationMs.toString())
         }
 
+        val localVad = asrConfig.supportsLocalVad()
+        var advancedOpen by rememberSaveable(asrConfig.provider) { mutableStateOf(false) }
+        fun validatedConfig(): AsrConfig? {
+            if (!localVad || !asrConfig.vadEnabled) return asrConfig
+            val validated = asrConfig.withVadInput(vadThreshold, vadSilence)
+            if (validated == null) {
+                advancedOpen = true
+                MuseToast.show(context.getString(R.string.audio_invalid_silence))
+            }
+            return validated
+        }
         CardGroup(
             title = { Text(stringResource(R.string.settings_asr_group_recognition)) },
             modifier = Modifier.padding(top = MusePaddings.cardGap),
         ) {
-            item(
-                key = "asr_sample_rate",
-                leadingContent = {
-                    Icon(
-                        imageVector = MuseIcons.waveSine,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                    )
-                },
-                headlineContent = { Text(stringResource(R.string.settings_asr_sample_rate)) },
-                supportingContent = {
-                    Text(stringResource(R.string.settings_asr_sample_rate_subtitle, asrConfig.sampleRate))
-                },
-            )
-
             content(key = "asr_recognition_fields") {
                 Column(
                     modifier = Modifier
@@ -318,15 +340,17 @@ internal fun AsrSection(
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                     )
-                    MuseTextField(
-                        value = asrHotwords,
-                        onValueChange = { asrHotwords = it },
-                        label = { Text(stringResource(R.string.settings_asr_hotwords)) },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = false,
-                        minLines = 1,
-                        maxLines = 3,
-                    )
+                    if (asrConfig.supportsHotwords()) {
+                        MuseTextField(
+                            value = asrHotwords,
+                            onValueChange = { asrHotwords = it },
+                            label = { Text(stringResource(R.string.settings_asr_hotwords)) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = false,
+                            minLines = 1,
+                            maxLines = 3,
+                        )
+                    }
                 }
             }
 
@@ -338,93 +362,28 @@ internal fun AsrSection(
                         val list = asrHotwords.split(",")
                             .map { it.trim() }
                             .filter { it.isNotBlank() }
-                        settings.saveAsrConfig(
-                            asrConfig.copy(
+                        val validated = validatedConfig() ?: return@launch
+                        val saved = saveChange {
+                            it.copy(
                                 language = asrLang.trim().ifBlank { null },
-                                hotwords = list,
-                                vadThreshold = vadThreshold.trim().toFloatOrNull() ?: asrConfig.vadThreshold,
-                                vadSilenceDurationMs = vadSilence.trim().toLongOrNull()
-                                    ?: asrConfig.vadSilenceDurationMs,
-                            ),
-                        )
+                                hotwords = if (it.supportsHotwords()) list else it.hotwords,
+                                vadThreshold = validated.vadThreshold,
+                                vadSilenceDurationMs = validated.vadSilenceDurationMs,
+                            )
+                        }
+                        if (!saved) return@launch
                         MuseToast.show(context.getString(R.string.settings_asr_saved))
                     }
                 },
             )
 
-            if (asrConfig.provider != AsrProviderType.OPENAI_REALTIME) {
-                switchItem(
-                    key = "asr_vad_toggle",
-                    title = stringResource(R.string.settings_asr_vad),
-                    checked = asrConfig.vadEnabled,
-                    onCheckedChange = { v ->
-                        scope.launch { settings.saveAsrConfig(asrConfig.copy(vadEnabled = v)) }
-                    },
-                )
-                if (asrConfig.vadEnabled) {
-                    content(key = "asr_vad_fields") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(MusePaddings.cardInner),
-                            verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                        ) {
-                            MuseTextField(
-                                value = vadThreshold,
-                                onValueChange = { v ->
-                                    vadThreshold = v.filter { c -> c.isDigit() || c == '.' }
-                                },
-                                label = { Text(stringResource(R.string.settings_asr_vad_threshold)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                            )
-                            MuseTextField(
-                                value = vadSilence,
-                                onValueChange = { v -> vadSilence = v.filter { c -> c.isDigit() } },
-                                label = { Text(stringResource(R.string.settings_asr_vad_silence)) },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                            )
-                        }
-                    }
-                    actionItem(
-                        key = "asr_save_vad",
-                        title = stringResource(R.string.settings_asr_save_vad),
-                        onClick = {
-                            scope.launch {
-                                settings.saveAsrConfig(
-                                    asrConfig.copy(
-                                        vadThreshold = vadThreshold.trim().toFloatOrNull() ?: 0.05f,
-                                        vadSilenceDurationMs = vadSilence.trim().toLongOrNull() ?: 1_500L,
-                                    ),
-                                )
-                                MuseToast.show(context.getString(R.string.settings_asr_saved_vad))
-                            }
-                        },
-                    )
-                }
-            } else {
-                content(key = "asr_vad_realtime_note") {
-                    Text(
-                        text = stringResource(R.string.settings_asr_vad_realtime_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MusePaddings.cardInner),
-                    )
-                }
-            }
-
-            if (asrConfig.provider == AsrProviderType.DASHSCOPE ||
-                asrConfig.provider == AsrProviderType.DASHSCOPE_FILE
-            ) {
+            if (asrConfig.provider == AsrProviderType.DASHSCOPE) {
                 switchItem(
                     key = "asr_punctuation",
                     title = stringResource(R.string.settings_asr_punctuation),
                     checked = asrConfig.enablePunctuation,
                     onCheckedChange = { v ->
-                        scope.launch { settings.saveAsrConfig(asrConfig.copy(enablePunctuation = v)) }
+                        scope.launch { saveChange { it.copy(enablePunctuation = v) } }
                     },
                 )
                 switchItem(
@@ -433,10 +392,97 @@ internal fun AsrSection(
                     checked = asrConfig.enableInverseTextNormalization,
                     onCheckedChange = { v ->
                         scope.launch {
-                            settings.saveAsrConfig(asrConfig.copy(enableInverseTextNormalization = v))
+                            saveChange { it.copy(enableInverseTextNormalization = v) }
                         }
                     },
                 )
+            }
+        }
+
+        CardGroup(modifier = Modifier.padding(top = MusePaddings.cardGap)) {
+            navigationItem(
+                key = "asr_advanced",
+                title = stringResource(R.string.settings_common_advanced),
+                expanded = advancedOpen,
+                onClick = { advancedOpen = !advancedOpen },
+            )
+            if (advancedOpen) {
+                item(
+                    key = "asr_sample_rate",
+                    leadingContent = {
+                        Icon(
+                            imageVector = MuseIcons.waveSine,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconMedium),
+                        )
+                    },
+                    headlineContent = { Text(stringResource(R.string.settings_asr_sample_rate)) },
+                    supportingContent = {
+                        Text(stringResource(R.string.settings_asr_sample_rate_subtitle, asrConfig.sampleRate))
+                    },
+                )
+
+                if (localVad) {
+                    switchItem(
+                        key = "asr_vad_toggle",
+                        title = stringResource(R.string.settings_asr_vad),
+                        checked = asrConfig.vadEnabled,
+                        onCheckedChange = { v ->
+                            scope.launch { saveChange { it.copy(vadEnabled = v) } }
+                        },
+                    )
+                    if (asrConfig.vadEnabled) {
+                        content(key = "asr_vad_fields") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(MusePaddings.cardInner),
+                                verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+                            ) {
+                                MuseTextField(
+                                    value = vadThreshold,
+                                    onValueChange = { vadThreshold = it },
+                                    label = { Text(stringResource(R.string.settings_asr_vad_threshold)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                )
+                                MuseTextField(
+                                    value = vadSilence,
+                                    onValueChange = { vadSilence = it },
+                                    label = { Text(stringResource(R.string.settings_asr_vad_silence)) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true,
+                                )
+                            }
+                        }
+                        actionItem(
+                            key = "asr_save_vad",
+                            title = stringResource(R.string.settings_asr_save_vad),
+                            onClick = {
+                                scope.launch {
+                                    val validated = validatedConfig() ?: return@launch
+                                    val saved = saveChange {
+                                        it.copy(vadThreshold = validated.vadThreshold, vadSilenceDurationMs = validated.vadSilenceDurationMs)
+                                    }
+                                    if (!saved) return@launch
+                                    MuseToast.show(localizedResources.getString(R.string.settings_asr_saved_vad))
+                                }
+                            },
+                        )
+                    }
+                } else if (asrConfig.provider == AsrProviderType.OPENAI_REALTIME) {
+                    content(key = "asr_vad_realtime_note") {
+                        Text(
+                            text = stringResource(R.string.settings_asr_vad_realtime_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(MusePaddings.cardInner),
+                        )
+                    }
+                }
             }
         }
 
@@ -448,6 +494,24 @@ internal fun AsrSection(
             }
             var pollTimeout by remember(asrConfig.provider) {
                 mutableStateOf(asrConfig.pollTimeoutMs.toString())
+            }
+            var running by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+            var outcome by remember { mutableStateOf<FileTranscription?>(null) }
+            val request = asrConfig.withResolvedEndpoint(resolvedFollow).copy(
+                fileAudioUrl = fileUrl.trim(),
+                pollIntervalMs = pollInterval.toLongOrNull() ?: 0L,
+                pollTimeoutMs = pollTimeout.toLongOrNull() ?: 0L,
+            )
+            val valid = request.canSubmitFile() && (
+                !usesManualConnection ||
+                    asrApiKey.trim() == asrConfig.apiKey && asrBaseUrl.trim() == asrConfig.baseUrl
+                )
+            androidx.compose.runtime.DisposableEffect(request) {
+                onDispose {
+                    running?.cancel()
+                    running = null
+                    outcome = null
+                }
             }
             CardGroup(
                 title = { Text(stringResource(R.string.settings_asr_group_transcription)) },
@@ -462,7 +526,11 @@ internal fun AsrSection(
                     ) {
                         MuseTextField(
                             value = fileUrl,
-                            onValueChange = { fileUrl = it },
+                            enabled = running == null,
+                            onValueChange = {
+                                fileUrl = it
+                                outcome = null
+                            },
                             label = { Text(stringResource(R.string.settings_asr_audio_url)) },
                             placeholder = { Text("https://example.com/audio.mp3") },
                             modifier = Modifier.fillMaxWidth(),
@@ -470,6 +538,7 @@ internal fun AsrSection(
                         )
                         MuseTextField(
                             value = pollInterval,
+                            enabled = running == null,
                             onValueChange = { v -> pollInterval = v.filter { c -> c.isDigit() } },
                             label = { Text(stringResource(R.string.settings_asr_poll_interval)) },
                             modifier = Modifier.fillMaxWidth(),
@@ -477,6 +546,7 @@ internal fun AsrSection(
                         )
                         MuseTextField(
                             value = pollTimeout,
+                            enabled = running == null,
                             onValueChange = { v -> pollTimeout = v.filter { c -> c.isDigit() } },
                             label = { Text(stringResource(R.string.settings_asr_poll_timeout)) },
                             modifier = Modifier.fillMaxWidth(),
@@ -489,18 +559,58 @@ internal fun AsrSection(
                     title = stringResource(R.string.settings_asr_save_transcription),
                     onClick = {
                         scope.launch {
-                            settings.saveAsrConfig(
-                                asrConfig.copy(
-                                    fileAudioUrl = fileUrl.trim(),
-                                    pollIntervalMs = pollInterval.trim().toLongOrNull()
-                                        ?.coerceIn(500L, 60_000L)
-                                        ?: 3_000L,
-                                    pollTimeoutMs = pollTimeout.trim().toLongOrNull()
-                                        ?.coerceIn(10_000L, 900_000L)
-                                        ?: 300_000L,
-                                ),
-                            )
-                            MuseToast.show(context.getString(R.string.settings_asr_saved))
+                            if (request.pollIntervalMs !in 500L..60_000L || request.pollTimeoutMs !in 10_000L..900_000L ||
+                                request.pollIntervalMs > request.pollTimeoutMs
+                            ) {
+                                MuseToast.show(localizedResources.getString(R.string.audio_poll_invalid))
+                                return@launch
+                            }
+                            val saved = saveChange {
+                                it.copy(
+                                    fileAudioUrl = request.fileAudioUrl,
+                                    pollIntervalMs = request.pollIntervalMs,
+                                    pollTimeoutMs = request.pollTimeoutMs,
+                                )
+                            }
+                            if (!saved) return@launch
+                            MuseToast.show(localizedResources.getString(R.string.settings_asr_saved))
+                        }
+                    },
+                )
+                content(key = "file_status") {
+                    val status = outcome
+                    val message = when {
+                        running != null -> stringResource(R.string.audio_file_pending)
+                        status is FileTranscription.Done -> status.text
+                        status == FileTranscription.Timeout -> stringResource(R.string.audio_file_timeout)
+                        status == FileTranscription.Failed -> stringResource(R.string.audio_file_failed)
+                        !valid -> stringResource(R.string.audio_file_invalid)
+                        else -> stringResource(R.string.audio_file_notice)
+                    }
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(message, modifier = Modifier.padding(MusePaddings.cardInner))
+                    }
+                }
+                actionItem(
+                    key = "file_submit",
+                    title = stringResource(if (running == null) R.string.audio_file_submit else R.string.audio_file_cancel),
+                    enabled = valid || running != null,
+                    onClick = {
+                        val job = running
+                        if (job != null) {
+                            job.cancel()
+                            running = null
+                        } else {
+                            outcome = null
+                            val task = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                                try {
+                                    outcome = io.zer0.muse.asr.transcribeLink(request)
+                                } finally {
+                                    if (running == coroutineContext[kotlinx.coroutines.Job]) running = null
+                                }
+                            }
+                            running = task
+                            task.start()
                         }
                     },
                 )
@@ -519,9 +629,7 @@ internal fun AsrSection(
                     onClick = {
                         // 换供应商时清空模型选择，避免带着上一个供应商的模型发请求
                         scope.launch {
-                            settings.saveAsrConfig(
-                                asrConfig.copy(providerId = provider.id, modelId = ""),
-                            )
+                            saveChange { it.selectProvider(provider.id) }
                         }
                         providerPickerOpen = false
                     },
@@ -545,80 +653,50 @@ internal fun AsrSection(
 
     // ---- 引擎选择面板 ----
     if (enginePickerOpen) {
-        MuseBottomSheet(onDismissRequest = { enginePickerOpen = false }) {
-            Text(
-                text = stringResource(R.string.settings_asr_pick_title),
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(bottom = MusePaddings.itemGap),
-            )
-            AsrProviderType.values().forEach { provider ->
-                EnginePickerRow(
-                    provider = provider,
-                    selected = asrConfig.provider == provider,
-                    onClick = {
-                        enginePickerOpen = false
-                        if (asrConfig.provider != provider) switchProvider(provider)
-                    },
-                )
+        MuseSelectionSheet(
+            title = stringResource(R.string.settings_asr_pick_title),
+            onDismissRequest = { enginePickerOpen = false },
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+            ) {
+                val local = listOf(AsrProviderType.LOCAL_SENSEVOICE, AsrProviderType.SYSTEM)
+                val groups = listOf(local, AsrProviderType.entries.filterNot { it in local })
+                groups.forEachIndexed { index, engines ->
+                    Text(
+                        text = stringResource(
+                            if (index == 0) R.string.ui106_searchmodel_speech_device
+                            else R.string.ui106_searchmodel_speech_cloud,
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(vertical = MuseSpacing.xs),
+                    )
+                    engines.forEach { provider ->
+                        MuseChoiceRow(
+                            title = asrProviderName(provider),
+                            supportingText = asrProviderDesc(provider),
+                            modifier = Modifier.fillMaxWidth(),
+                            selected = asrConfig.provider == provider,
+                            onClick = {
+                                enginePickerOpen = false
+                                if (asrConfig.provider != provider) switchProvider(provider)
+                            },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-/** 引擎选择面板中的单个 Provider 行：图标砖 + 名称 + 描述 + 选中勾。 */
-@Composable
-private fun EnginePickerRow(provider: AsrProviderType, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(MuseShapes.large)
-            .clickable(onClick = onClick)
-            .padding(vertical = MuseSpacing.sm, horizontal = MuseSpacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-    ) {
-        EngineIconTile(provider, size = 40.dp)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = asrProviderName(provider),
-                style = MaterialTheme.typography.titleMedium,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = asrProviderDesc(provider),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (selected) {
-            Icon(
-                imageVector = MuseIcons.check,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
-        }
-    }
-}
-
-/** Provider 图标砖 — 主色浅底圆角方块 + 线性图标。 */
-@Composable
-private fun EngineIconTile(provider: AsrProviderType, size: androidx.compose.ui.unit.Dp) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(MuseCornerRadius.SEMI_LARGE.dp))
-            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = asrProviderIcon(provider),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(size * 0.5f),
-        )
-    }
+@StringRes
+internal fun systemAsrUnavailableMessage(localStatus: LocalModelStore.ModelStatus?): Int = when (localStatus) {
+    LocalModelStore.ModelStatus.READY -> R.string.settings_asr_system_unavailable_local_ready
+    LocalModelStore.ModelStatus.INCOMPLETE,
+    LocalModelStore.ModelStatus.NOT_DOWNLOADED,
+    -> R.string.settings_asr_system_unavailable_local_missing
+    null -> R.string.settings_asr_system_unavailable_local_checking
 }
 
 @Composable
@@ -664,4 +742,15 @@ private fun InlineError(message: String) {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.error,
     )
+}
+
+internal fun AsrConfig.supportsLocalVad() = provider == AsrProviderType.DASHSCOPE ||
+    provider == AsrProviderType.OPENAI_WHISPER || provider == AsrProviderType.AGNES
+
+internal fun AsrConfig.supportsHotwords() = supportsLocalVad() || provider == AsrProviderType.OPENAI_REALTIME
+
+internal fun AsrConfig.withVadInput(threshold: String, duration: String): AsrConfig? {
+    val level = threshold.trim().toFloatOrNull()?.takeIf { it in 0f..1f } ?: return null
+    val millis = duration.trim().toLongOrNull()?.takeIf { it > 0L } ?: return null
+    return copy(vadThreshold = level, vadSilenceDurationMs = millis)
 }

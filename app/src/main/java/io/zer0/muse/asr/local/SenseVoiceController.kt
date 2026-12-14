@@ -1,6 +1,7 @@
 package io.zer0.muse.asr.local
 
 import android.content.Context
+import android.media.AudioRecord
 import io.zer0.common.Logger
 import io.zer0.muse.asr.ASRController
 import io.zer0.muse.asr.ASRState
@@ -20,12 +21,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import android.media.AudioRecord
 
 /**
  * 本地 SenseVoice 识别控制器（整段识别，非流式）。
@@ -175,8 +175,7 @@ internal class SenseVoiceController(
         }
     }
 
-    private fun isCapturing(): Boolean =
-        _state.value.status == ASRStatus.Connecting || _state.value.status == ASRStatus.Listening
+    private fun isCapturing(): Boolean = _state.value.status == ASRStatus.Connecting || _state.value.status == ASRStatus.Listening
 
     private fun finishWithError(message: String) {
         active = null

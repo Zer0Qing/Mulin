@@ -36,6 +36,8 @@ class ShareIntentHandler(private val context: Context) {
 
     /** 解析结果。 */
     sealed class ShareResult {
+        internal data class OpenWidgetChat(val request: io.zer0.muse.widget.WidgetChatRequest) : ShareResult()
+
         /** 打开指定会话。 */
         data class OpenSession(
             val sessionId: String,
@@ -44,6 +46,8 @@ class ShareIntentHandler(private val context: Context) {
             val routineWorkflowRunId: String? = null,
             val agentTaskId: String? = null,
             val agentTaskRunId: String? = null,
+            val approvalCallId: String? = null,
+            val liveProgressEventId: String? = null,
         ) : ShareResult()
 
         /**
@@ -55,13 +59,18 @@ class ShareIntentHandler(private val context: Context) {
          * [startVoice] 为真时新建后立即进入语音输入 —— 桌面小组件的「快速语音输入」
          * 此前只新建会话、并不开麦，名不副实。开麦逻辑复用 Launcher 快捷方式那一条。
          */
-        data class NewSession(val assistantId: String? = null, val startVoice: Boolean = false, val desktopPet: Boolean = false) : ShareResult()
+        data class NewSession(
+            val assistantId: String? = null,
+            val startVoice: Boolean = false,
+            val desktopPet: Boolean = false,
+        ) : ShareResult()
 
         /** 打开 Assistant 管理页。 */
         object OpenAssistants : ShareResult()
 
         /** 从深链安装插件（P5）：携带已通过校验的仓库地址。 */
         data class InstallPlugin(val url: String) : ShareResult()
+        data object InvalidSkillLink : ShareResult()
 
         /** 打开设置页。 */
         object OpenSettings : ShareResult()
@@ -74,6 +83,7 @@ class ShareIntentHandler(private val context: Context) {
         object OpenUserInbox : ShareResult()
         object OpenDailyBriefing : ShareResult()
         object OpenWorkspace : ShareResult()
+        internal data object OpenGlobalSearch : ShareResult()
 
         data class OpenScheduledTask(val taskId: String, val executionId: String? = null) : ShareResult()
 
@@ -123,7 +133,6 @@ class ShareIntentHandler(private val context: Context) {
 
         /** Launcher 快捷方式:打开翻译页(来自 ACTION_TRANSLATE)。 */
         object OpenTranslate : ShareResult()
-
 
         /** v1.0.18: Launcher 快捷方式:打开快速记录页(来自 ACTION_QUICK_NOTES)。 */
         object OpenQuickNotes : ShareResult()
@@ -175,9 +184,16 @@ class ShareIntentHandler(private val context: Context) {
         val segments = uri.pathSegments
         return when (host) {
             "session" -> {
-                val id = segments.firstOrNull()
+                val id = segments.singleOrNull()
                 // M4: sessionId 格式校验 — 防注入,只允许字母/数字/下划线/短横线,长度 1-64
                 if (id != null && SESSION_ID_REGEX.matches(id)) {
+                    val progressKey = io.zer0.muse.notification.BotLiveProgressNotificationTarget.EVENT_QUERY_PARAMETER
+                    if (progressKey in uri.queryParameterNames) {
+                        val event = uri.getQueryParameters(progressKey).singleOrNull()
+                            ?.takeIf(SESSION_ID_REGEX::matches) ?: return ShareResult.None
+                        if (uri.queryParameterNames != setOf(progressKey)) return ShareResult.None
+                        return ShareResult.OpenSession(id, liveProgressEventId = event)
+                    }
                     val outcomeId =
                         uri.getQueryParameter("proactiveOutcomeId")
                             ?.takeIf { SESSION_ID_REGEX.matches(it) }
@@ -188,7 +204,10 @@ class ShareIntentHandler(private val context: Context) {
                         ?.takeIf { SESSION_ID_REGEX.matches(it) }
                     val taskId = uri.getQueryParameters("agentTaskId").singleOrNull()?.takeIf(SESSION_ID_REGEX::matches)
                     val taskRunId = uri.getQueryParameters("agentTaskRunId").singleOrNull()?.takeIf(SESSION_ID_REGEX::matches)
-                    ShareResult.OpenSession(id, outcomeId, decisionTaskId, workflowRunId, taskId, taskRunId)
+                    val calls = uri.getQueryParameters("approvalCallId")
+                    val callId = calls.singleOrNull()?.takeIf { it.isNotBlank() && it.length <= 512 && it.none(Char::isISOControl) }
+                    if (calls.isNotEmpty() && (callId == null || workflowRunId != null)) return ShareResult.None
+                    ShareResult.OpenSession(id, outcomeId, decisionTaskId, workflowRunId, taskId, taskRunId, callId)
                 } else {
                     if (id != null) Logger.w(TAG, "Deep link sessionId 格式非法,已忽略: $id")
                     ShareResult.None
@@ -213,8 +232,7 @@ class ShareIntentHandler(private val context: Context) {
             "plugin" -> when (val link = io.zer0.muse.data.plugin.PluginInstallLink.parse(uri.toString())) {
                 is io.zer0.muse.data.plugin.PluginInstallLink.Parsed.Target -> ShareResult.InstallPlugin(link.url)
                 is io.zer0.muse.data.plugin.PluginInstallLink.Parsed.Invalid -> {
-                    Logger.w(TAG, "插件安装深链被拒绝: ${link.reason}")
-                    ShareResult.None
+                    ShareResult.InvalidSkillLink
                 }
             }
             "quick-notes" -> ShareResult.OpenQuickNotes
@@ -228,7 +246,9 @@ class ShareIntentHandler(private val context: Context) {
                     ShareResult.None
                 }
             }
+            "inbox" -> if (segments.isEmpty() && uri.queryParameterNames.isEmpty()) ShareResult.OpenUserInbox else ShareResult.None
             "chat" -> ShareResult.OpenChat
+            "daily-briefing" -> ShareResult.OpenDailyBriefing
             "home" -> ShareResult.OpenHome
             "settings-data" -> ShareResult.OpenSettingsData
             "connection-service" -> ShareResult.OpenConnectionService
@@ -248,11 +268,16 @@ class ShareIntentHandler(private val context: Context) {
     }
 
     private fun parseShareSend(intent: Intent): ShareResult = resultOf {
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty().take(MAX_SHARE_TEXT_LEN)
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.toString()
+            ?: intent.clipData?.let { clip ->
+                (0 until clip.itemCount).asSequence().mapNotNull { clip.getItemAt(it).text }
+                    .filter { it.isNotBlank() }.joinToString("\n")
+            }.orEmpty()
+        val caption = text.take(MAX_SHARE_TEXT_LEN)
         val files = intent.sharedStreamUris()
         when {
-            files.isNotEmpty() -> ShareResult.PrefillFiles(text, files)
-            text.isNotBlank() -> ShareResult.PrefillText(text)
+            files.isNotEmpty() -> ShareResult.PrefillFiles(caption, files)
+            caption.isNotBlank() -> ShareResult.PrefillText(caption)
             else -> ShareResult.None
         }
     }.onError { _, error ->
@@ -261,7 +286,7 @@ class ShareIntentHandler(private val context: Context) {
 
     /** 解析 ACTION_PROCESS_TEXT(长按选中文本 → 在 muse 中发送)。 */
     private fun parseProcessText(intent: Intent): ShareResult {
-        val text = intent.getStringExtra(Intent.EXTRA_PROCESS_TEXT)
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
         return if (text.isNullOrBlank()) {
             ShareResult.None
         } else {

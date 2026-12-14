@@ -1,12 +1,12 @@
 package io.zer0.muse.data.agentdm
 
+import io.zer0.muse.data.milestone.CompanionshipMilestones
+import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.tools.TeamReplyKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
-import io.zer0.muse.data.milestone.CompanionshipMilestones
-import io.zer0.muse.data.session.MuseDb
-import io.zer0.muse.tools.TeamReplyKey
 import java.util.UUID
 
 /**
@@ -21,7 +21,9 @@ class AgentDmRepository(private val dao: AgentMessageDao, private val database: 
 
     internal suspend fun markInboxRead() = dao.markInboxRead()
 
-    internal data class UserInbox(val messages: List<AgentMessageEntity>, val hasMore: Boolean)
+    internal data class UserInbox(val messages: List<AgentMessageEntity>, val hasMore: Boolean) {
+        val isEmpty: Boolean get() = messages.isEmpty() && !hasMore
+    }
 
     internal fun observeUserInbox(senderId: String?, unreadOnly: Boolean, limit: Int) =
         dao.observeUserInbox(senderId, unreadOnly, limit + 1).map { rows ->
@@ -41,7 +43,6 @@ class AgentDmRepository(private val dao: AgentMessageDao, private val database: 
         val retired = CompanionshipMilestones.retiredMessageIds(db, messageIds)
         return rows.filterNot { it.sourceMessageId in retired }
     }
-
 
     internal suspend fun legacyParentTaskId(message: AgentMessageEntity): String? {
         val request = TeamReplyKey.requestId(message.requestId) ?: return null

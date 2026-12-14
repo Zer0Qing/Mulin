@@ -1,16 +1,17 @@
 package io.zer0.muse.ui.chat
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -22,6 +23,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.MuseTooltip
@@ -60,70 +64,88 @@ internal fun InChatFindBar(
         shape = RoundedCornerShape(MuseCornerRadius.SEMI_LARGE.dp),
         modifier = modifier,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = MusePaddings.itemGap, vertical = MusePaddings.tinyGap),
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = MuseIcons.search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconMedium),
-            )
-            Spacer(Modifier.width(MusePaddings.tightGap))
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = MaterialTheme.colorScheme.onSurface,
-                ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.weight(1f),
-                decorationBox = { innerTextField ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.chat_find_placeholder),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        innerTextField()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FindQueryField(query, onQueryChange, Modifier.weight(1f))
+                MuseTooltip(text = stringResource(R.string.chat_find_close)) {
+                    FindNavIconButton(
+                        icon = MuseIcons.x,
+                        description = stringResource(R.string.chat_find_close),
+                        enabled = true,
+                        onClick = onClose,
+                    )
+                }
+            }
+            if (result != ChatFindResult.Empty) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        FindStatusLabel(result, currentIndex, onRetry, onOpenMatch)
                     }
-                },
-            )
-            Spacer(Modifier.width(MusePaddings.tightGap))
-            FindStatusLabel(result = result, currentIndex = currentIndex, onRetry = onRetry, onOpenMatch = onOpenMatch)
-            // E4 (H8): 纯图标导航按钮加 hover 提示(桌面);移动端无 hover 事件不显示
-            MuseTooltip(text = stringResource(R.string.chat_find_prev)) {
-                FindNavIconButton(
-                    icon = MuseIcons.chevronUp,
-                    description = stringResource(R.string.chat_find_prev),
-                    enabled = hasMatches,
-                    onClick = onPrev,
-                )
-            }
-            MuseTooltip(text = stringResource(R.string.chat_find_next)) {
-                FindNavIconButton(
-                    icon = MuseIcons.chevronDown,
-                    description = stringResource(R.string.chat_find_next),
-                    enabled = hasMatches,
-                    onClick = onNext,
-                )
-            }
-            MuseTooltip(text = stringResource(R.string.chat_find_close)) {
-                FindNavIconButton(
-                    icon = MuseIcons.x,
-                    description = stringResource(R.string.chat_find_close),
-                    enabled = true,
-                    onClick = onClose,
-                )
+                    MuseTooltip(text = stringResource(R.string.chat_find_prev)) {
+                        FindNavIconButton(
+                            icon = MuseIcons.chevronUp,
+                            description = stringResource(R.string.chat_find_prev),
+                            enabled = hasMatches,
+                            onClick = onPrev,
+                        )
+                    }
+                    MuseTooltip(text = stringResource(R.string.chat_find_next)) {
+                        FindNavIconButton(
+                            icon = MuseIcons.chevronDown,
+                            description = stringResource(R.string.chat_find_next),
+                            enabled = hasMatches,
+                            onClick = onNext,
+                        )
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun FindQueryField(query: String, onQueryChange: (String) -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val textStyle = MaterialTheme.typography.bodyMedium
+    val placeholder = stringResource(R.string.chat_find_placeholder)
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        singleLine = true,
+        textStyle = textStyle.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.primary),
+        modifier = modifier.semantics { contentDescription = placeholder },
+        decorationBox = { innerTextField ->
+            Row(
+                modifier = Modifier.heightIn(min = MusePaddings.touchTarget),
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = MuseIcons.search,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                )
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = textStyle,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    innerTextField()
+                }
+            }
+        },
+    )
 }
 
 // A1: 查找状态标签 — 无命中显示"无匹配"(红色),有命中显示"第 x / y 条"
@@ -140,11 +162,16 @@ private fun FindStatusLabel(result: ChatFindResult, currentIndex: Int, onRetry: 
             if (result.messageIds.isNotEmpty()) {
                 Box(
                     modifier = Modifier.defaultMinSize(minHeight = MuseIconSizes.touchTarget).clickable(
-                        role = Role.Button, onClickLabel = stringResource(R.string.quote_open_source), onClick = onOpenMatch,
+                        role = Role.Button,
+                        onClickLabel = stringResource(R.string.quote_open_source),
+                        onClick = onOpenMatch,
                     ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(stringResource(R.string.chat_find_count, currentIndex, result.messageIds.size), style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        stringResource(R.string.chat_find_count, currentIndex, result.messageIds.size),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
                 return
             }

@@ -77,7 +77,10 @@ class ChannelInboundAttachmentTest {
         assertTrue(result.modelText().contains("\"truncated\":true"))
         assertEquals(ChannelAttachmentExcerpt.Unsupported, readChannelAttachmentExcerpt(temporary.root, binary.absolutePath))
         assertEquals(ChannelAttachmentExcerpt.Unavailable, readChannelAttachmentExcerpt(temporary.root, outside.absolutePath))
-        assertEquals(ChannelAttachmentExcerpt.Unavailable, readChannelAttachmentExcerpt(temporary.root, File(directory, "missing.txt").path))
+        assertEquals(
+            ChannelAttachmentExcerpt.Unavailable,
+            readChannelAttachmentExcerpt(temporary.root, File(directory, "missing.txt").path),
+        )
     }
 
     @Test

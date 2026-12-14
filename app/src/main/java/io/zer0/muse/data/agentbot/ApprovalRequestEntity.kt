@@ -57,6 +57,7 @@ data class ApprovalRequestEntity(
     /** 谁做的决定：user / system-expired / system-invalidated。 */
     @ColumnInfo(defaultValue = "") val decisionActor: String = "",
     @ColumnInfo(defaultValue = "") val decisionReason: String = "",
+    @ColumnInfo(name = "native_live_state_version") val nativeLiveStateVersion: Long? = null,
 )
 
 /**

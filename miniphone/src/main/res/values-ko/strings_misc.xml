@@ -49,4 +49,11 @@
     <string name="mp_ringtone_name_hint">벨소리 이름</string>
     <string name="mp_ringtone_uri_hint">오디오 또는 영상 URL</string>
     <string name="mp_ringtone_add">추가</string>
+    <string name="mp_holiday_name_label">이름</string>
+    <string name="mp_holiday_date_label">날짜</string>
+    <string name="mp_holiday_select_date">날짜 선택</string>
+    <string name="mp_holiday_picker_year">연도</string>
+    <string name="mp_holiday_picker_month">월</string>
+    <string name="mp_holiday_picker_confirm">확인</string>
+    <string name="mp_holiday_picker_other_years">다른 연도</string>
 </resources>

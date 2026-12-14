@@ -76,9 +76,11 @@ class ChannelReplyGatePriorityTest {
             text = "@Muse",
             isGroup = true,
             isMentioned = true,
-        ).copy(feishuMentionedOpenIds = FeishuBotIdentity.webhookMentions(
-            """{"event":{"message":{"mentions":[{"id":{"open_id":"ou_other"}}]}}}""",
-        ))
+        ).copy(
+            feishuMentionedOpenIds = FeishuBotIdentity.webhookMentions(
+                """{"event":{"message":{"mentions":[{"id":{"open_id":"ou_other"}}]}}}""",
+            ),
+        )
         val identity = "ou_current"
         FeishuBotIdentity.remember(cfg, identity)
         try {

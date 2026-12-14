@@ -5,18 +5,13 @@ import android.util.Size
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-internal fun petShortcutSide(frame: Rect, pet: Rect, rightEdge: Boolean, gap: Int): Rect =
-    if (rightEdge) Rect(frame.left, frame.top, pet.left - gap, frame.bottom)
-    else Rect(pet.right + gap, frame.top, frame.right, frame.bottom)
+internal fun petShortcutSide(frame: Rect, pet: Rect, rightEdge: Boolean, gap: Int): Rect = if (rightEdge) {
+    Rect(frame.left, frame.top, pet.left - gap, frame.bottom)
+} else {
+    Rect(pet.right + gap, frame.top, frame.right, frame.bottom)
+}
 
-internal fun petShortcutArc(
-    side: Rect,
-    petCenterY: Int,
-    rightEdge: Boolean,
-    buttons: List<Size>,
-    gap: Int,
-    maxSweep: Int,
-): List<Rect> {
+internal fun petShortcutArc(side: Rect, petCenterY: Int, rightEdge: Boolean, buttons: List<Size>, gap: Int, maxSweep: Int): List<Rect> {
     if (buttons.isEmpty()) return emptyList()
     val extraWidth = side.width() - buttons.maxOf { it.width }
     val extraHeight = side.height() - buttons.sumOf { it.height }

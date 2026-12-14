@@ -3,7 +3,6 @@ package io.zer0.muse.data.session
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -17,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.Executor
 
 /**
  * 收藏查询口径（审计 §11-3 / §11-4）。
@@ -151,11 +151,13 @@ class MessageDaoFavoriteQueryTest {
         val dao = database.messageDao()
         val fresh = dao.observeAllFavorites().first().single()
         val newer = MessageEntity("v2", "live", "ASSISTANT", "newer", createdAt = 3_000L, variantGroupId = "v0", variantIndex = 2)
-        dao.upsertAll(listOf(
-            newer.copy(id = "foreign", sessionId = "other"),
-            newer.copy(id = "wrong-role", role = "USER"),
-            newer.copy(id = "deleted", deletedAt = 4_000L),
-        ))
+        dao.upsertAll(
+            listOf(
+                newer.copy(id = "foreign", sessionId = "other"),
+                newer.copy(id = "wrong-role", role = "USER"),
+                newer.copy(id = "deleted", deletedAt = 4_000L),
+            ),
+        )
         assertFalse(dao.observeAllFavorites().first().single().hasNewerVersion)
 
         val updated = async(start = CoroutineStart.UNDISPATCHED) {

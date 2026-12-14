@@ -1,9 +1,11 @@
 package io.zer0.muse.ui.settings
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -47,10 +49,31 @@ class CenterPagesDeviceTest {
         compose.waitUntil(timeoutMillis = 15_000) {
             compose.onAllNodesWithText(models).fetchSemanticsNodes().isNotEmpty()
         }
+        val runtime = text(R.string.onboarding_runtime_ubuntu)
+        compose.onAllNodesWithText(runtime).assertCountEquals(1)
         compose.onNodeWithText(models).performClick()
         compose.onNodeWithText(models).assertIsSelected()
-        compose.onNodeWithText(LocalTextModelStore.DISPLAY_NAME, substring = true).assertExists()
-        compose.onNodeWithText(text(R.string.resource_model_asr), substring = true).assertExists()
+        compose.onAllNodesWithText(LocalTextModelStore.DISPLAY_NAME, substring = true).onFirst().assertExists()
+        compose.onAllNodesWithText(text(R.string.resource_model_asr), substring = true).onFirst().assertExists()
+    }
+
+    @Test
+    fun offlineSpeechEntryStartsWithOnlyTheSpeechRecognitionModel() {
+        compose.setContent {
+            MuseTheme {
+                RuntimeSettingsPage(onBack = {}, onOpenTerminal = {}, initialSpeechFilter = true)
+            }
+        }
+        val speech = text(R.string.resource_model_asr)
+        compose.waitUntil(timeoutMillis = 15_000) {
+            compose.onAllNodesWithText(speech).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        compose.onNodeWithText(text(R.string.resource_models_tab)).assertIsSelected()
+        compose.onNodeWithText(speech).assertExists()
+        compose.onNodeWithText(text(R.string.onboarding_runtime_ubuntu)).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.resource_model_speaker)).assertDoesNotExist()
+        compose.onNodeWithText(LocalTextModelStore.DISPLAY_NAME, substring = true).assertDoesNotExist()
     }
 
     private fun text(id: Int): String = compose.activity.getString(id)

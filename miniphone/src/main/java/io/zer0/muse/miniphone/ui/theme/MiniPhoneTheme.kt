@@ -7,7 +7,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -107,6 +109,7 @@ fun MiniPhoneTheme(
 ) {
     val scheme = MaterialTheme.colorScheme
     val hostTypography = MaterialTheme.typography
+    val motionScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val colors = remember(scheme, darkTheme, switchAccent) {
         MiniPhoneColors(
             isDark = darkTheme,
@@ -141,6 +144,7 @@ fun MiniPhoneTheme(
         LocalMiniPhoneColors provides colors,
         LocalMiniPhoneTypography provides typography,
         LocalMiniPhoneDimens provides MiniPhoneDimens(),
+        LocalMiniPhoneMotionEnabled provides ((motionScale?.scaleFactor ?: 1f) > 0f),
         content = content,
     )
 }

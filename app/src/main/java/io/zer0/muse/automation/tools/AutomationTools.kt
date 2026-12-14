@@ -25,7 +25,7 @@ import java.util.UUID
  * - 操作类(点击/滑动/输入/按键/启动App): HIGH/NORMAL，受 ToolRiskLevel 管控。
  * - 等待原语(screen_wait): NORMAL —— 不改变设备状态。
  *
- * AI 调用这些工具后可以实现跨 App 的任务自动化(类似豆包手机的系统级助手)。
+ * 助手可在工具授权和风险策略允许时跨应用执行操作。
  */
 class AutomationTools(
     private val manager: AutomationManager,
@@ -626,7 +626,11 @@ class AutomationTools(
             when {
                 recovery != null && owner != null -> {
                     val result = workflow.runManaged(
-                        steps, runId, owner, requestedRun != null, recovery,
+                        steps,
+                        runId,
+                        owner,
+                        requestedRun != null,
+                        recovery,
                         beforeSteps = executionContext?.onDeviceWorkflowStarted,
                         mayExecute = executionContext?.mayExecute,
                         onProgress = progress,

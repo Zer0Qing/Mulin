@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -25,9 +27,12 @@ import io.zer0.muse.automation.tools.DeviceWorkflowPause
 import io.zer0.muse.automation.tools.DeviceWorkflowRecovery
 import io.zer0.muse.automation.ui.WorkflowResolutionDialog
 import io.zer0.muse.data.agentbot.AgentBotUiState
+import io.zer0.muse.data.agentbot.BotGoalPlanRun
 import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.agentbot.TASK_DECISION_MAX_CHARS
 import io.zer0.muse.data.agentbot.TaskDecisionStatus
+import io.zer0.muse.data.agentbot.TaskHistoryEvent
+import io.zer0.muse.data.agentbot.TaskRunStatus
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -37,7 +42,13 @@ import io.zer0.muse.ui.theme.MuseSpacing
 import org.koin.core.context.GlobalContext
 
 @Composable
-internal fun AgentTaskDetailsDialog(details: AgentBotUiState.TaskDetails, viewModel: AgentBotViewModel) {
+internal fun AgentTaskDetailsDialog(
+    details: AgentBotUiState.TaskDetails,
+    viewModel: AgentBotViewModel,
+    onHidePlan: (() -> Unit)? = null,
+    onResultDraftReady: () -> Unit = {},
+    goalPlan: BotGoalPlanRun? = null,
+) {
     val submission by viewModel.taskDecisionStatus.collectAsStateWithLifecycle()
     val output by viewModel.taskOutputRequest.collectAsStateWithLifecycle()
     val submitting = submission == TaskDecisionStatus.SUBMITTING
@@ -58,30 +69,49 @@ internal fun AgentTaskDetailsDialog(details: AgentBotUiState.TaskDetails, viewMo
     var decisionDraft by rememberSaveable(details.originSessionId, details.taskId) { mutableStateOf("") }
     val tooLong = needsDecision && workflowId.isBlank() && decisionDraft.trim().length > TASK_DECISION_MAX_CHARS
     val close = { if (!submitting) viewModel.closeTaskDetails() }
+    var viewingPlan by rememberSaveable(details.originSessionId, details.taskId, details.taskRevision, goalPlan?.runId) {
+        mutableStateOf(false)
+    }
+    if (viewingPlan && goalPlan != null) {
+        BotTaskPlanStepsDialog(goalPlan) { viewingPlan = false }
+        return
+    }
+
     MuseDialog(
         onDismissRequest = close,
         title = stringResource(R.string.agent_screen_task_details),
         content = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-                Text(details.goal, style = MaterialTheme.typography.bodyMedium)
-                Text(agentStatusLabel(details.status), style = MaterialTheme.typography.labelMedium)
+                key(details.originSessionId, details.taskId) {
+                    TaskDetailGoal(details.goal)
+                }
+                TaskReviewOverview(details)
                 if (workflowId.isNotBlank()) {
                     WorkflowCheckpointSection(checkpoint, onReview = { selectedPause = it })
                 } else if (needsDecision || decisionDraft.isNotBlank()) {
                     TaskDecisionEditor(decisionDraft, { decisionDraft = it }, tooLong, readOnly = submitting || !needsDecision)
                 }
                 TaskDecisionFeedback(submission)
-                TaskReviewSections(details)
-                AgentTaskHistory(details, output, viewModel::openTaskOutput)
+                TaskDetailPrimaryActions(
+                    details = details,
+                    enabled = !submitting,
+                    onContinueResult = { viewModel.continueFromTaskResult(details, onResultDraftReady) },
+                    onOpenPlan = goalPlan?.let { { viewingPlan = true } },
+                )
+                AgentTaskOutputs(details.outputRefs, output, viewModel::openTaskOutput)
+                key(details.originSessionId, details.taskId) {
+                    AgentTaskExecutionRecord(details, viewModel)
+                }
+                if (onHidePlan != null) {
+                    MuseTextAction(
+                        text = stringResource(R.string.mu317_oldfix_dismiss_task_card),
+                        onClick = onHidePlan,
+                        enabled = !submitting,
+                    )
+                }
             }
         },
-        confirmText = stringResource(when {
-            submitting -> R.string.agent_task_decision_submitting
-            workflowId.isNotBlank() -> R.string.workflow_recovery_continue
-            needsDecision && decisionDraft.isNotBlank() -> R.string.agent_task_decision_continue
-            needsDecision -> R.string.agent_bot_continue
-            else -> R.string.common_close
-        }),
+        confirmText = stringResource(taskDetailConfirmLabel(submitting, workflowId, needsDecision, decisionDraft)),
         confirmEnabled = !submitting && !tooLong &&
             (workflowId.isBlank() || checkpoint == DeviceWorkflowCheckpointState.Ready),
         onConfirm = {
@@ -100,6 +130,40 @@ internal fun AgentTaskDetailsDialog(details: AgentBotUiState.TaskDetails, viewMo
     }
 }
 
+@StringRes
+private fun taskDetailConfirmLabel(submitting: Boolean, workflowId: String, needsDecision: Boolean, decisionDraft: String): Int =
+    when {
+        submitting -> R.string.agent_task_decision_submitting
+        workflowId.isNotBlank() -> R.string.workflow_recovery_continue
+        needsDecision && decisionDraft.isNotBlank() -> R.string.agent_task_decision_continue
+        needsDecision -> R.string.agent_bot_continue
+        else -> R.string.common_close
+    }
+
+@Composable
+private fun TaskDetailPrimaryActions(
+    details: AgentBotUiState.TaskDetails,
+    enabled: Boolean,
+    onContinueResult: () -> Unit,
+    onOpenPlan: (() -> Unit)?,
+) {
+    if (details.status == BotTaskStatus.SUCCEEDED && details.summary.isNotBlank()) {
+        Ui106BotDeskRow(
+            title = stringResource(R.string.ui107_bot_result_continue),
+            enabled = enabled,
+            onClick = onContinueResult,
+        )
+    }
+    if (onOpenPlan != null) {
+        Ui106BotDeskRow(
+            title = stringResource(R.string.bot98_planbar_view_plan),
+            modifier = Modifier.testTag("agent_task_view_plan"),
+            enabled = enabled,
+            onClick = onOpenPlan,
+        )
+    }
+}
+
 @Composable
 private fun TaskDecisionEditor(value: String, onChange: (String) -> Unit, tooLong: Boolean, readOnly: Boolean) {
     MuseTextField(
@@ -111,7 +175,9 @@ private fun TaskDecisionEditor(value: String, onChange: (String) -> Unit, tooLon
         placeholder = { Text(stringResource(R.string.agent_task_decision_input_hint)) },
         supportingText = if (tooLong) {
             { Text(stringResource(R.string.agent_task_decision_limit, TASK_DECISION_MAX_CHARS)) }
-        } else null,
+        } else {
+            null
+        },
         isError = tooLong,
         maxLines = 4,
     )
@@ -133,10 +199,7 @@ private fun TaskDecisionFeedback(status: TaskDecisionStatus) {
 }
 
 @Composable
-private fun WorkflowCheckpointSection(
-    checkpoint: DeviceWorkflowCheckpointState?,
-    onReview: (DeviceWorkflowPause) -> Unit,
-) {
+private fun WorkflowCheckpointSection(checkpoint: DeviceWorkflowCheckpointState?, onReview: (DeviceWorkflowPause) -> Unit) {
     when (checkpoint) {
         is DeviceWorkflowCheckpointState.Pending -> MuseTextAction(
             text = stringResource(R.string.workflow_recovery_review_step),
@@ -149,17 +212,44 @@ private fun WorkflowCheckpointSection(
 }
 
 @Composable
-private fun TaskReviewSections(details: AgentBotUiState.TaskDetails) {
-    TaskDetailList(R.string.agent_screen_acceptance, listOf(details.acceptanceCriteria).filter(String::isNotBlank))
-    if (details.summary.isNotBlank()) {
-        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
-            Text(stringResource(R.string.agent_screen_review_summary), style = MaterialTheme.typography.titleSmall)
-            MarkdownText(text = details.summary, style = MaterialTheme.typography.bodySmall)
+private fun TaskReviewOverview(details: AgentBotUiState.TaskDetails) {
+    val latestRunEvent = remember(details.history) {
+        details.history.lastOrNull {
+            it.event is TaskHistoryEvent.RunStarted || it.event is TaskHistoryEvent.RunFinished
+        }?.event
+    }
+    val timedOut = (details.status == BotTaskStatus.UNKNOWN || details.status == BotTaskStatus.FAILED) &&
+        (latestRunEvent as? TaskHistoryEvent.RunFinished)?.status == TaskRunStatus.TIMED_OUT
+
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+        TaskDetailStatus(agentStatusLabel(details.status))
+        if (timedOut) {
+            BotLivePanelNote(stringResource(R.string.agent_bot_status_timed_out))
+        }
+        if (details.summary.isNotBlank()) {
+            SelectionContainer {
+                MarkdownText(text = details.summary, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        TaskDetailList(
+            R.string.agent_screen_unverified,
+            details.findings.distinct().filter { it.isNotBlank() && it.trim() != details.summary.trim() },
+        )
+    }
+}
+
+@Composable
+private fun AgentTaskExecutionRecord(details: AgentBotUiState.TaskDetails, viewModel: AgentBotViewModel) {
+    Ui106BotDeskDisclosure(title = stringResource(R.string.agent_history_title), animateExpansion = true) {
+        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+            TaskDetailList(R.string.agent_screen_acceptance, listOf(details.acceptanceCriteria).filter(String::isNotBlank))
+            TaskDetailList(R.string.agent_screen_side_effects, details.sideEffects)
+            TaskDetailList(R.string.agent_task_candidate_files, details.candidateRefs)
+            TaskDetailList(R.string.ui107_bot_observations, details.verifiedChecks)
+            AgentTeamReceipts(details, viewModel::openTeamMemberRetryDetails)
+            AgentTaskHistory(details)
         }
     }
-    TaskDetailList(R.string.agent_screen_unverified, details.findings)
-    TaskDetailList(R.string.agent_screen_side_effects, details.sideEffects)
-    TaskDetailList(R.string.agent_task_candidate_files, details.candidateRefs)
 }
 
 @Composable
@@ -167,6 +257,10 @@ private fun TaskDetailList(@StringRes title: Int, entries: List<String>) {
     if (entries.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
         Text(stringResource(title), style = MaterialTheme.typography.titleSmall)
-        entries.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+                entries.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            }
+        }
     }
 }

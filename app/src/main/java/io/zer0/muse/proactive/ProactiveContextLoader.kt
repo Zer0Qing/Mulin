@@ -96,7 +96,7 @@ class ProactiveContextLoader internal constructor(
             .takeLast(RECENT_MESSAGE_COUNT)
         val budgeted = applyCharBudget(recent)
         val lastUserAt = budgeted.lastOrNull { it.role == MessageRole.USER }?.createdAt ?: 0L
-        return SessionContext(sessionId, budgeted, lastUserAt, recentProactiveTexts(all, assistantId))
+        return SessionContext(sessionId, budgeted, lastUserAt, recentProactiveTexts(all, assistantId, sessionId))
     }
 
     /**
@@ -137,18 +137,22 @@ class ProactiveContextLoader internal constructor(
      *
      * 全部失败就返回空列表 —— 防重复是锦上添花，拿不到不该让整轮巡检停下。
      */
-    private suspend fun recentProactiveTexts(allMessages: List<UIMessage>, assistantId: String): List<String> {
+    private suspend fun recentProactiveTexts(
+        allMessages: List<UIMessage>,
+        assistantId: String,
+        sessionId: String,
+    ): List<String> {
         if (assistantId.isBlank()) return emptyList()
-        return runCatching {
-            val ids = stores.outcomes.getRecent(assistantId, RECENT_PROACTIVE_COUNT)
-                .mapNotNull { it.messageId }
-                .toSet()
-            if (ids.isEmpty()) {
-                emptyList()
-            } else {
-                allMessages.filter { it.id.toString() in ids }.map { it.content }
+        return io.zer0.common.resultOf {
+            val conversationMessages = allMessages.associateBy { it.id.toString() }
+            stores.outcomes.getRecent(assistantId, RECENT_PROACTIVE_COUNT).asReversed().mapNotNull { outcome ->
+                val id = outcome.messageId ?: return@mapNotNull null
+                if (outcome.sessionId != sessionId) return@mapNotNull null
+                conversationMessages[id]?.content ?: runtime.sessions.getProactiveInboxContent(assistantId, sessionId, id)
             }
-        }.getOrDefault(emptyList())
+        }.onError { _, cause ->
+            Logger.w(TAG, "Could not load recent proactive delivery context", cause)
+        }.getOrNull().orEmpty()
     }
 
     /** 主动消息会话的来源。排查「消息到底发去了哪个房间」时先看这个字段。 */
@@ -226,10 +230,14 @@ class ProactiveContextLoader internal constructor(
             runtime.settings.memoryEnabledFlow.first() && assistant.memoryEnabled &&
                 session?.ignoreMemory == false && session.deletedAt == null && it.isCurrent()
         }
-        val keys = if (allowed != null) buildList {
-            if (assistant.id != "default") add(io.zer0.memory.runtime.MemoryScopeKey(assistant.id, assistant.id, spaceId))
-            if (assistant.useGlobalMemory) add(io.zer0.memory.runtime.MemoryScopeKey("default", "main", spaceId))
-        } else emptyList()
+        val keys = if (allowed != null) {
+            buildList {
+                if (assistant.id != "default") add(io.zer0.memory.runtime.MemoryScopeKey(assistant.id, assistant.id, spaceId))
+                if (assistant.useGlobalMemory) add(io.zer0.memory.runtime.MemoryScopeKey("default", "main", spaceId))
+            }
+        } else {
+            emptyList()
+        }
         val revisions = keys.associateWith { store(it).scopedMutationVersion(it.scope, it.spaceId) }
         val authorizedSince = maxOf(
             runtime.settings.memoryPolicyChangedAtFlow.first(),
@@ -253,7 +261,7 @@ class ProactiveContextLoader internal constructor(
         if (io.zer0.muse.data.proactive.FollowUpEvidence.isPresent(ref)) {
             val evidence = io.zer0.muse.data.proactive.FollowUpEvidence.fromSourceRef(ref) ?: return false
             return isMemoryCurrent(selection) && thought.assistantId == selection.assistant.id &&
-                runtime.settings.dailyBriefingsFlow.first().none { it.followUpId == thought.id } &&
+                runtime.settings.dailyBriefingsFlow.first().none { it.slotKey != null && it.followUpId == thought.id } &&
                 briefings?.sourceExcerpt(evidence.source, thought.assistantId, selection.spaceId) != null
         }
         val summary = ref.startsWith("summary:") || ref.startsWith("summary2:")
@@ -276,8 +284,10 @@ class ProactiveContextLoader internal constructor(
         return selection.revisions.keys.any { key ->
             store(key).getByScopeAndSpace(key.scope, key.spaceId, includeSuppressed = false).any { fact ->
                 ref == reference(key, fact) ||
-                    (key.assistantId == "default" && key.spaceId == "default" &&
-                        ref == "fact_${fact.id}" && thought.seed == fact.fact.trim().take(200))
+                    (
+                        key.assistantId == "default" && key.spaceId == "default" &&
+                            ref == "fact_${fact.id}" && thought.seed == fact.fact.trim().take(200)
+                        )
             }
         }
     }
@@ -293,7 +303,9 @@ class ProactiveContextLoader internal constructor(
                     val facts = store(key).getByScopeAndSpace(key.scope, key.spaceId, includeSuppressed = false)
                     ThoughtDeriver.fromFacts(facts, assistantId, now, tracked) { fact -> reference(key, fact) }
                 }
-            } else emptyList()
+            } else {
+                emptyList()
+            }
             if (selection != null && isMemoryCurrent(selection)) fromFacts.forEach { stores.thoughts.note(it) }
 
             val milestones = runCatching { sources.milestoneDao.getAll() }.getOrDefault(emptyList())

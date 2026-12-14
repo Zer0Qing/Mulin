@@ -140,12 +140,7 @@ object ModelCallHealthStore {
         }
     }
 
-    fun lastFor(
-        providerId: String?,
-        modelId: String?,
-        role: ModelCallRole,
-        now: Long = System.currentTimeMillis(),
-    ): ModelCallHealth? {
+    fun lastFor(providerId: String?, modelId: String?, role: ModelCallRole, now: Long = System.currentTimeMillis()): ModelCallHealth? {
         if (modelId.isNullOrBlank()) return null
         val hit = _entries.value[key(providerId.orEmpty(), modelId, role)] ?: return null
         val latest = hit.latestAt() ?: return null
@@ -153,12 +148,7 @@ object ModelCallHealthStore {
     }
 
     /** 最近一次真实调用的三态；记录过期与从未调用都返回 NotChecked。 */
-    fun stateFor(
-        providerId: String?,
-        modelId: String?,
-        role: ModelCallRole,
-        now: Long = System.currentTimeMillis(),
-    ): ModelCallState {
+    fun stateFor(providerId: String?, modelId: String?, role: ModelCallRole, now: Long = System.currentTimeMillis()): ModelCallState {
         val hit = lastFor(providerId, modelId, role, now) ?: return ModelCallState.NotChecked
         val successAt = hit.lastSuccessAt ?: Long.MIN_VALUE
         val failureAt = hit.lastFailureAt ?: Long.MIN_VALUE
@@ -174,24 +164,40 @@ object ModelCallHealthStore {
     }
 
     /** 供应商级检查（PROVIDER_TEST）最近一条记录；用于设置列表回显上次批量检测结果。 */
-    fun providerTestSummary(providerId: String, now: Long = System.currentTimeMillis()): ModelCallHealth? =
-        _entries.value.values
-            .filter { it.providerId == providerId && it.role == ModelCallRole.PROVIDER_TEST.name }
-            .mapNotNull { entry ->
-                val latest = entry.latestAt() ?: return@mapNotNull null
-                if (now - latest > MAX_AGE_MS) null else entry
-            }
-            .maxByOrNull { it.latestAt() ?: 0L }
+    fun providerTestSummary(providerId: String, now: Long = System.currentTimeMillis()): ModelCallHealth? = _entries.value.values
+        .filter { it.providerId == providerId && it.role == ModelCallRole.PROVIDER_TEST.name }
+        .mapNotNull { entry ->
+            val latest = entry.latestAt() ?: return@mapNotNull null
+            if (now - latest > MAX_AGE_MS) null else entry
+        }
+        .maxByOrNull { it.latestAt() ?: 0L }
 
     /** 供应商配置（模型/端点/凭据）变更后，旧结果不再代表新配置。 */
+    // 清理与检测回写共用锁，避免编辑前发出的请求重新写入旧结果。
+    private val revisions = mutableMapOf<String, Long>()
+
+    @Synchronized
+    internal fun revision(providerId: String): Long = revisions[providerId] ?: 0L
+
+    @Synchronized
+    internal fun recordIfCurrent(providerId: String, revision: Long, record: () -> Unit): Boolean {
+        if (this.revision(providerId) != revision) return false
+        record()
+        return true
+    }
+
+    @Synchronized
     fun clearForProvider(providerId: String) {
         if (providerId.isBlank()) return
+        revisions[providerId] = revision(providerId) + 1
+        UtilityModelHealth.clearForProvider(providerId)
         val filtered = _entries.value.filterValues { it.providerId != providerId }
         if (filtered.size == _entries.value.size) return
         _entries.value = filtered
         persist()
     }
 
+    @Synchronized
     fun clearForModel(providerId: String, modelId: String) {
         val filtered = _entries.value.filterValues { !(it.providerId == providerId && it.modelId == modelId) }
         if (filtered.size == _entries.value.size) return
@@ -199,6 +205,7 @@ object ModelCallHealthStore {
         persist()
     }
 
+    @Synchronized
     private fun update(providerId: String, modelId: String, role: ModelCallRole, transform: (ModelCallHealth) -> ModelCallHealth) {
         val id = key(providerId, modelId, role)
         val previous = _entries.value[id] ?: ModelCallHealth(providerId = providerId, modelId = modelId, role = role.name)

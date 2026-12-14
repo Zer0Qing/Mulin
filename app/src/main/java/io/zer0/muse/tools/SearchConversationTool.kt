@@ -55,11 +55,12 @@ object SearchConversationTool {
         val limit = args["limit"]?.toIntOrNull()?.coerceIn(1, 20) ?: 8
         val scope = args["scope"]?.trim()?.lowercase().orEmpty().ifBlank { SCOPE_CURRENT }
 
-        return if (scope == SCOPE_ASSISTANT) {
+        val output = if (scope == SCOPE_ASSISTANT) {
             searchAcrossAssistant(sessionRepository, sessionId, query, limit)
         } else {
             searchCurrentSession(sessionRepository, sessionId, query, limit)
         }
+        return if (context.mayUseMemory?.invoke() == false) "Error: conversation recall unavailable." else output
     }
 
     private suspend fun searchCurrentSession(sessionRepository: SessionRepository, sessionId: String, query: String, limit: Int): String {
@@ -68,27 +69,13 @@ object SearchConversationTool {
         return format(results, header = "Found ${results.size} original message(s) in current session $sessionId.")
     }
 
-    /**
-     * 跨会话检索：先全库搜，再过滤到同一助手的会话。
-     *
-     * 为什么不在 SQL 层按 assistantId 过滤：`searchMessages` 走 FTS，结果集本身很小
-     * （limit 上限 20），在内存里过滤比改 DAO/FTS 查询更安全 —— 后者要动迁移与索引，
-     * 而这里只需要一个正确的边界。
-     */
     private suspend fun searchAcrossAssistant(sessionRepository: SessionRepository, sessionId: String, query: String, limit: Int): String {
-        val ownerAssistantId = sessionRepository.getSessionById(sessionId)?.assistantId
-        if (ownerAssistantId == null) {
-            return searchCurrentSession(sessionRepository, sessionId, query, limit)
+        val current = sessionRepository.getSessionById(sessionId)
+        if (current == null || current.ignoreMemory) return "Error: conversation recall unavailable."
+        val owned = sessionRepository.searchRecallMessages(current.assistantId, query, limit).filter { hit ->
+            val source = sessionRepository.getSessionById(hit.sessionId)
+            source != null && source.assistantId == current.assistantId && !source.ignoreMemory && source.deletedAt == null
         }
-        // 多取一些候选，过滤后仍能凑够 limit。
-        val candidates = sessionRepository.searchMessages(query).take(limit * 4)
-        // v2.6.7 fix (AUDIT F16): 旧实现逐条 getSessionById（最多 80 次单查询），
-        // 改为一次性取同助手会话 id 集。
-        val ownedSessionIds = sessionRepository.sessionsOfAssistant(ownerAssistantId).toSet()
-        val owned =
-            candidates.filter { result ->
-                result.sessionId == sessionId || result.sessionId in ownedSessionIds
-            }.take(limit)
         return if (owned.isEmpty()) {
             "No matching original conversation messages found for this assistant."
         } else {

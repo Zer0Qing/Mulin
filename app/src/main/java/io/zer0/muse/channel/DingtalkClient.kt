@@ -239,6 +239,5 @@ internal object DingtalkSessionCache {
     }
 
     /** 返回未过期的 sessionWebhook;无可用值返回 null。 */
-    fun get(scope: String, key: String): String? =
-        entries[scope to key]?.takeIf { it.expireAt > System.currentTimeMillis() }?.webhookUrl
+    fun get(scope: String, key: String): String? = entries[scope to key]?.takeIf { it.expireAt > System.currentTimeMillis() }?.webhookUrl
 }

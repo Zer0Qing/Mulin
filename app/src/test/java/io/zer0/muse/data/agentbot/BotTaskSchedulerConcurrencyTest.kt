@@ -4,15 +4,15 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
 import io.zer0.ai.ProviderConfigStore
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
-import io.mockk.coVerify
-import io.mockk.mockk
-import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.tools.SubagentRunner
 import kotlinx.coroutines.CompletableDeferred
@@ -74,7 +74,9 @@ class BotTaskSchedulerConcurrencyTest {
     fun receiptIsRecordedOnceWhenTheRunTakesTheEditedInstruction() = runTest {
         val bus = LiveMissionProgressBus()
         val scheduler = BotTaskScheduler(
-            repository, mockk<SubagentRunner>(), this,
+            repository,
+            mockk<SubagentRunner>(),
+            this,
             BotTaskSchedulerDependencies(integrations = BotTaskSchedulerDependencies.Integrations(progressBus = bus)),
         )
         val (task, run) = openAttempt("steering-receipt")
@@ -103,10 +105,15 @@ class BotTaskSchedulerConcurrencyTest {
     fun stopReportsWhetherTheRequestWasAcceptedAndRetainsPossibleSideEffects() = runTest {
         val scheduler = BotTaskScheduler(repository, mockk<SubagentRunner>(), this)
         val (task, run) = openAttempt("stop-effects")
-        db.taskStepDao().upsert(TaskStepEntity(
-            stepId = "possible-write", runId = run.runId, toolName = "send",
-            sideEffect = StepSideEffect.NO_BLIND_REPLAY, status = StepExecutionStatus.SUCCEEDED,
-        ))
+        db.taskStepDao().upsert(
+            TaskStepEntity(
+                stepId = "possible-write",
+                runId = run.runId,
+                toolName = "send",
+                sideEffect = StepSideEffect.NO_BLIND_REPLAY,
+                status = StepExecutionStatus.SUCCEEDED,
+            ),
+        )
         val generation = ProcessWriteGate.generation
         assertFalse(scheduler.cancel(task, generation - 1))
         assertTrue(scheduler.cancel(task, generation))
@@ -160,7 +167,9 @@ class BotTaskSchedulerConcurrencyTest {
     fun restartKeepsCheckpointAndCompletedResultButDoesNotRepeatAnUncertainAttempt() = runTest {
         val runner = mockk<SubagentRunner>()
         val scheduler = BotTaskScheduler(
-            repository, runner, this,
+            repository,
+            runner,
+            this,
             BotTaskSchedulerDependencies(
                 artifacts = BotTaskSchedulerDependencies.Artifacts(
                     applier = BotResultApplier(repository, staging = null, reviewer = BotReviewWorker()),
@@ -251,10 +260,14 @@ class BotTaskSchedulerConcurrencyTest {
         val process = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         schedulerScope = process
         fun newScheduler() = BotTaskScheduler(
-            repository, runner, process,
-            BotTaskSchedulerDependencies(execution = BotTaskSchedulerDependencies.Execution(
-                governor = BotResourceGovernor(maxTasksPerHour = 1, now = { clock }),
-            )),
+            repository,
+            runner,
+            process,
+            BotTaskSchedulerDependencies(
+                execution = BotTaskSchedulerDependencies.Execution(
+                    governor = BotResourceGovernor(maxTasksPerHour = 1, now = { clock }),
+                ),
+            ),
         )
         val scheduler = newScheduler()
         coroutineScope {
@@ -305,7 +318,9 @@ class BotTaskSchedulerConcurrencyTest {
         val process = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         schedulerScope = process
         val scheduler = BotTaskScheduler(
-            repository, runner, process,
+            repository,
+            runner,
+            process,
             BotTaskSchedulerDependencies(
                 execution = BotTaskSchedulerDependencies.Execution(governor = BotResourceGovernor(now = { clock })),
                 models = BotTaskSchedulerDependencies.Models(configStore = config, assistantRepository = assistants),
@@ -334,10 +349,15 @@ class BotTaskSchedulerConcurrencyTest {
         schedulerScope = process
         val context = ApplicationProvider.getApplicationContext<Context>()
         val rejected = BotTaskScheduler(
-            repository, runner, process,
-            BotTaskSchedulerDependencies(execution = BotTaskSchedulerDependencies.Execution(
-                context = context, keepAlive = { throw IllegalStateException("synthetic denial") },
-            )),
+            repository,
+            runner,
+            process,
+            BotTaskSchedulerDependencies(
+                execution = BotTaskSchedulerDependencies.Execution(
+                    context = context,
+                    keepAlive = { throw IllegalStateException("synthetic denial") },
+                ),
+            ),
         )
         rejected.tick()
         assertEquals(BotTaskStatus.FAILED, repository.getTask(denied.taskId)?.status)
@@ -367,7 +387,10 @@ class BotTaskSchedulerConcurrencyTest {
         val process = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         schedulerScope = process
         val scheduler = BotTaskScheduler(
-            repository, runner, process, BotTaskSchedulerDependencies(
+            repository,
+            runner,
+            process,
+            BotTaskSchedulerDependencies(
                 execution = BotTaskSchedulerDependencies.Execution(
                     governor = BotResourceGovernor(maxTaskDurationMs = 1_000L, now = { clock }),
                 ),
@@ -386,12 +409,15 @@ class BotTaskSchedulerConcurrencyTest {
         assertEquals(1, repository.pendingEvents("a").count { it.kind == BotEventKind.TASK_FAILED })
     }
 
-    private suspend fun queued(bot: String, label: String, priority: Int = 0): BotTaskEntity =
-        repository.createTask(
-            botId = bot, originSessionId = "session-$bot", requestMessageId = label,
-            goal = "Synthetic $label", acceptanceCriteria = "complete", priority = priority,
-            scopedSkillSpaceId = storedTaskSpace("space-$bot"),
-        )
+    private suspend fun queued(bot: String, label: String, priority: Int = 0): BotTaskEntity = repository.createTask(
+        botId = bot,
+        originSessionId = "session-$bot",
+        requestMessageId = label,
+        goal = "Synthetic $label",
+        acceptanceCriteria = "complete",
+        priority = priority,
+        scopedSkillSpaceId = storedTaskSpace("space-$bot"),
+    )
 
     private suspend fun openAttempt(label: String): Pair<BotTaskEntity, TaskRunEntity> {
         val task = repository.createTask(

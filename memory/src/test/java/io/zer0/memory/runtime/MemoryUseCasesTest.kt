@@ -272,6 +272,7 @@ class MemoryUseCasesTest {
         assertTrue("删除置顶事实时旧副本应一并清掉", pinned.getForAssistant("default", true).isEmpty())
         assertEquals("删掉的事实不能再切换置顶", FactPinResult.Missing, cases.toggleFactPinned(key, id))
     }
+
     @Test
     fun toolboxPinsPersistAndCanOnlyBeRemovedInTheirOwnSpace() = withUseCases("scoped-toolbox") { cases, _, pinned ->
         val work = MemoryScopeKey("assistant-a", "main", "work")
@@ -291,5 +292,4 @@ class MemoryUseCasesTest {
         assertEquals(UnpinMemoryResult.Removed, cases.unpin(UnpinMemoryRequest(home, null, "Private planning")))
         assertEquals(listOf(first.id), pinned.getForScope(work, includeGlobal = false).map { it.id })
     }
-
 }

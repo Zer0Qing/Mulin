@@ -15,10 +15,10 @@ import io.zer0.muse.data.promptinjection.PromptInjectionEntity
 import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.transformer.SystemPromptAssembler
 import io.zer0.muse.worldbook.WorldBookEntryEntity
-import io.zer0.muse.worldbook.WorldBookKeywordHit
-import io.zer0.muse.worldbook.WorldBookTriggerReason
 import io.zer0.muse.worldbook.WorldBookHook
+import io.zer0.muse.worldbook.WorldBookKeywordHit
 import io.zer0.muse.worldbook.WorldBookRepository
+import io.zer0.muse.worldbook.WorldBookTriggerReason
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

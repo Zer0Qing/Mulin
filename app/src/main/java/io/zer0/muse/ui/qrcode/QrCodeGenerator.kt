@@ -94,18 +94,17 @@ object QrCodeGenerator {
         }
     }
 
-    internal fun encodeQrMatrix(content: String, size: Int): BitMatrix =
-        MultiFormatWriter().encode(
-            content,
-            BarcodeFormat.QR_CODE,
-            size,
-            size,
-            mapOf(
-                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
-                EncodeHintType.MARGIN to 1,
-                EncodeHintType.CHARACTER_SET to "UTF-8",
-            ),
-        )
+    internal fun encodeQrMatrix(content: String, size: Int): BitMatrix = MultiFormatWriter().encode(
+        content,
+        BarcodeFormat.QR_CODE,
+        size,
+        size,
+        mapOf(
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+            EncodeHintType.MARGIN to 1,
+            EncodeHintType.CHARACTER_SET to "UTF-8",
+        ),
+    )
 
     /**
      * 解析二维码字符串为 ProviderConfig。

@@ -23,6 +23,8 @@ sealed class ChatStreamEvent {
         /** B5-03: OpenAI Responses reasoning item 的 encrypted_content(回放关键)。 */
         val encryptedContent: String? = null,
         val origin: ReasoningReplayIdentity? = null,
+        val isPublicSummary: Boolean = false,
+        val isSnapshot: Boolean = false,
     ) : ChatStreamEvent()
 
     /** 正文增量。 */
@@ -58,7 +60,7 @@ sealed class ChatStreamEvent {
         val isSnapshot: Boolean = false,
     ) : ChatStreamEvent()
 
-    /** 一轮正常结束,带可选的停止原因。 */
+    /** The provider sent a terminal marker. [finishReason] may indicate a limit or refusal. */
     data class Done(val finishReason: String? = null) : ChatStreamEvent()
 
     /** 出错,流被中断。 */
@@ -164,6 +166,8 @@ data class ChatRequest(
     val singleAttempt: Boolean = false,
     val privateFacts: (suspend () -> String?)? = null,
     internal val hasPrivateFacts: Boolean = false,
+    internal val conversationContextAuthorization: ConversationContextAuthorization? = null,
+    internal val authorizeBodyWrite: (() -> Unit)? = null,
 )
 
 /**
@@ -243,6 +247,9 @@ data class ChatCompletion(
     /** 原生搜索返回的引用 URL。 */
     val citationUrls: List<String> = emptyList(),
     val reasoningOrigin: ReasoningReplayIdentity? = null,
+    val images: List<ChatStreamEvent.ImageDelta> = emptyList(),
+    val fallbackNotice: ChatStreamEvent.FallbackNotice? = null,
+    val isReasoningPublicSummary: Boolean = false,
 )
 
 /**
@@ -372,7 +379,7 @@ interface Provider {
                     singleAttempt = true,
                 )
                 UtilityRequestTrace.record(UtilityRequestOrigin(UtilityPurpose.PROVIDER_CHECK), stream = false)
-                completeText(request)
+                request.abortSignal.awaitCompletion { completeText(request) }
             }
             when {
                 result == null -> HealthCheckResult(
@@ -384,10 +391,10 @@ interface Provider {
                 // 旧逻辑还会把「只回 toolCalls 不回正文」判为失败,属误报。
                 !result.toolCalls.isNullOrEmpty() ->
                     HealthCheckResult(
-                success = true,
-                message = result.text.take(80).ifBlank { "tool_calls ok" },
-                visibleReply = result.text.isNotBlank(),
-            )
+                        success = true,
+                        message = result.text.take(80).ifBlank { "tool_calls ok" },
+                        visibleReply = result.text.isNotBlank(),
+                    )
                 // issue #3.2: 正文为空但思考链非空 → 也算通(思维链模型常态)。
                 result.text.isBlank() && result.reasoningContent.isNullOrBlank() ->
                     HealthCheckResult(success = false, message = "empty response")

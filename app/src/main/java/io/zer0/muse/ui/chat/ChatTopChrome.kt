@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import io.zer0.common.avatarInitial
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -150,7 +151,7 @@ fun CommitteeDialog(
     )
 }
 
-// ── v2.6.7（P0-3）: 小手机内嵌形态的微信风格顶栏 ─────────────────────────────
+// 小手机聊天使用自己的顶栏，返回时回到小手机。
 
 /**
  * 小手机内嵌聊天页顶栏。
@@ -201,7 +202,7 @@ internal fun MiniPhoneChatTopBar(title: String, subtitle: String?, avatarUrl: St
                     )
                 } else {
                     Text(
-                        text = title.take(1),
+                        text = title.avatarInitial(),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )

@@ -398,7 +398,10 @@ class ReviewBeforePublicationTest {
         assertTrue("失败事件必须等实际尝试结算", messages(sessionId).isEmpty())
         assertTrue(
             repo.reconcileInterruptedRun(
-                run, io.zer0.common.ProcessWriteGate.generation, "runner_failed", TaskRunStatus.FAILED,
+                run,
+                io.zer0.common.ProcessWriteGate.generation,
+                "runner_failed",
+                TaskRunStatus.FAILED,
             ),
         )
 

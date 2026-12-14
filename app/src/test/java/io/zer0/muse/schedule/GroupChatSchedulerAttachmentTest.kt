@@ -20,7 +20,10 @@ class GroupChatSchedulerAttachmentTest {
         val otherGroup = message("other", 6, chatId = "other-group")
         val recent = listOf(quoted, prior, input, speaker, newer)
         val sources = prioritizeGroupAttachmentMessages(
-            "group", groupRoundAttachmentMessages(input, recent), listOf(quoted, whisper, otherGroup), recent,
+            "group",
+            groupRoundAttachmentMessages(input, recent),
+            listOf(quoted, whisper, otherGroup),
+            recent,
         )
         assertEquals(listOf("input", "speaker", "quote", "newer", "prior"), sources.map { it.id })
         assertEquals("input_id", groupRoundInputId("gc-round-run_input_id"))
@@ -50,6 +53,23 @@ class GroupChatSchedulerAttachmentTest {
         assertTrue(result.images.isEmpty())
     }
 
+    @Test
+    fun requestSkipsUnreadableImageAndStopsReadingWhenTheByteBudgetIsFull() {
+        val attachments = (1..8).map {
+            GroupPromptAttachment.Image("sender", it.toString(), "source" + it)
+        }
+        val attempts = mutableListOf<String>()
+        val result = allocateGroupAttachments(attachments, 20_000, imagePayloadBudget = 6 * 129) { value, _ ->
+            attempts.add(value)
+            value.takeUnless { it == "2" }.orEmpty()
+        }
+
+        assertEquals(listOf("1", "3", "4", "5", "6", "7"), result.images)
+        assertEquals(listOf("source1", "source3", "source4", "source5", "source6", "source7"), result.imageSources)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6", "7"), attempts)
+        assertEquals(2, result.omittedImages)
+    }
+
     private fun message(
         id: String,
         time: Long,
@@ -57,6 +77,8 @@ class GroupChatSchedulerAttachmentTest {
         chatId: String = "group",
         replyTo: String? = null,
         whisperTo: String? = null,
-    ) = GroupChatMessageEntity(id, chatId, senderType, "sender", "sender", "", timestamp = time,
-        replyToId = replyTo, whisperTargetId = whisperTo)
+    ) = GroupChatMessageEntity(
+        id, chatId, senderType, "sender", "sender", "", timestamp = time,
+        replyToId = replyTo, whisperTargetId = whisperTo,
+    )
 }

@@ -19,8 +19,7 @@ import kotlinx.serialization.json.put
  * 云端电脑依赖安装工具（remote_ensure_env）。
  *
  * pip / npm 安装落在节点自己的 venv 与 tools 目录，属于隔离环境内的可逆操作；
- * apt 会改动宿主机系统，因此不直接执行，而是返回带 APPROVAL_REQUIRED 的结构化结果，
- * 由宿主渲染流内审批卡，用户批准后再以 allowSystem=true 重试。
+ * 系统包会改动宿主机，在没有独立授权流程时拒绝提交。
  */
 class RemoteEnvEnsureTool(
     private val router: ComputeTargetRouter,
@@ -30,10 +29,10 @@ class RemoteEnvEnsureTool(
 
     fun toolDef(): ToolRegistry.ToolDef = ToolRegistry.ToolDef(
         name = NAME,
-        description = "在云端电脑安装依赖：pip/npm 装到节点隔离环境，apt 为系统级安装需用户审批。" +
+        description = "在云端电脑安装依赖：pip/npm 装到节点隔离环境，暂不支持 apt 系统包。" +
             "返回 JSON(ok/ecosystem/packages/exitCode/outputTail/error)。",
         parameters = mapOf(
-            "ecosystem" to "依赖生态：pip、npm 或 apt",
+            "ecosystem" to "依赖生态：pip 或 npm",
             "packages" to "包名列表，用逗号或空格分隔（如 pandas,numpy）",
             "node_id" to "可选，指定云端节点 id；留空使用默认在线节点",
         ),
@@ -48,12 +47,13 @@ class RemoteEnvEnsureTool(
             "pip" -> EnvEcosystem.PIP
             "npm" -> EnvEcosystem.NPM
             "apt" -> EnvEcosystem.APT
-            else -> return ToolOutcome.error("参数 ecosystem 必须是 pip、npm 或 apt（实际为 '$raw'）")
+            else -> return ToolOutcome.error("参数 ecosystem 必须是 pip 或 npm（实际为 '$raw'）")
         }
         val packages = parsePackages(args["packages"].orEmpty())
         if (packages.isEmpty()) {
             return ToolOutcome.error("参数 packages 缺失或为空")
         }
+        if (ecosystem == EnvEcosystem.APT) return unsupportedInstall(ecosystem, packages)
         val node = try {
             resolveNode(args["node_id"].orEmpty())
         } catch (e: CancellationException) {
@@ -66,9 +66,6 @@ class RemoteEnvEnsureTool(
             null
         } ?: return ToolOutcome.error("没有可用的在线云端电脑，请先在工作台接入并启动节点")
 
-        if (ecosystem == EnvEcosystem.APT) {
-            return approvalRequired(node, packages)
-        }
         val result = try {
             client.envEnsure(
                 node = node,
@@ -107,7 +104,7 @@ class RemoteEnvEnsureTool(
                     }.toString(),
                 )
             }
-            is EnvEnsureResult.ApprovalRequired -> approvalRequired(node, packages, result.message, ecosystem)
+            is EnvEnsureResult.ApprovalRequired -> unsupportedInstall(ecosystem, packages)
             is EnvEnsureResult.Failed -> ToolOutcome.error(
                 buildJsonObject {
                     put("ok", false)
@@ -132,20 +129,13 @@ class RemoteEnvEnsureTool(
         return remote?.let { router.nodeFor(it) }
     }
 
-    private fun approvalRequired(
-        node: RemoteComputeNodeEntity,
-        packages: List<String>,
-        message: String = "需要用户审批系统级安装",
-        ecosystem: EnvEcosystem = EnvEcosystem.APT,
-    ): ToolOutcome = ToolOutcome.error(
-        content = "ApprovalRequired: " + message + "（node=" + node.name.ifBlank { node.nodeId } +
-            "，packages=" + packages.joinToString(",") + "）。用户批准后将以 allowSystem=true 重试。",
+    private fun unsupportedInstall(ecosystem: EnvEcosystem, packages: List<String>): ToolOutcome = ToolOutcome.error(
+        content = "此安装需要系统权限，当前工具不支持。请在云端电脑上手动安装。",
         details = mapOf(
-            "errorType" to "approval_required",
-            "code" to "APPROVAL_REQUIRED",
+            "errorType" to "unsupported_install",
+            "code" to "SYSTEM_INSTALL_UNAVAILABLE",
             "ecosystem" to ecosystem.wireValue,
             "packages" to packages,
-            "nodeId" to node.nodeId,
             "allowSystem" to false,
         ),
     )

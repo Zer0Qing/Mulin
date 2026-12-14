@@ -5,14 +5,21 @@ import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.zer0.ai.ChatService
+import io.zer0.ai.ProviderConfigStore
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelAbility
+import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ProviderType
 import io.zer0.ai.core.RagCitation
+import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.ProcessWriteGate
 import io.zer0.memory.runtime.ConversationMemoryAuthorization
-import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
@@ -23,8 +30,18 @@ import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,6 +138,23 @@ class AgentStreamCoordinatorTest {
     }
 
     @Test
+    fun `restored composer retains large ordered drafts and accepts additional images`() = runBlocking {
+        val session = sessions.createAgentSession("bot-1")
+        val images = (24 downTo 1).map { index ->
+            java.util.Base64.getEncoder().encodeToString(ByteArray(2_048) { index.toByte() })
+        }
+        sessions.saveComposerDraft(session, images) { refs ->
+            io.zer0.muse.ui.chat.ChatInputDraft(text = "draft", imageRefs = refs).encode()
+        }
+        val draft = io.zer0.muse.ui.chat.ChatInputDraft.decode(sessions.loadInputDraft(session))
+        val ui = AgentBotUiState()
+        ui.replacePendingImages(sessions.readDraftImages(draft.imageRefs))
+        val appended = java.util.Base64.getEncoder().encodeToString(ByteArray(2_048) { 25 })
+        assertTrue(ui.addPendingImage(appended))
+        assertEquals(images + appended, ui.composer.value.pendingImages)
+    }
+
+    @Test
     fun `foreground checkpoint restores partial reply once after interruption`() = runBlocking {
         val sessionId = sessions.createAgentSession("bot-1")
         val identity = AgentTurnIdentity("bot-1", sessionId, "interrupt-request", 1L)
@@ -187,6 +221,482 @@ class AgentStreamCoordinatorTest {
         assertTrue(outcome.publishedMessageId.isNotBlank())
         assertTrue(drafts.contains("你好，"))
         assertTrue(drafts.last() == "你好，马上帮你处理")
+    }
+
+    @Test
+    fun `foreground action waits without a checkpoint and submits once without other tools`() = runBlocking {
+        val question = "Ask me for a city."
+        val identity = replyIdentity(question)
+        val gate = BotActionGate()
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id)
+        var initialCalls = 0
+        var answerCalls = 0
+        val stream = AgentStreamCoordinator.StreamingClient { messages, tools, _, _, _ ->
+            initialCalls++
+            assertTrue(tools.any { it.name == AgentForegroundUserAction.NAME })
+            assertTrue(messages.any { "给我一个示例注册表单" in it.content })
+            flowOf(
+                ChatStreamEvent.ContentDelta("I need a detail."),
+                ChatStreamEvent.ToolCallDelta(
+                    0,
+                    "ask-city",
+                    AgentForegroundUserAction.NAME,
+                    """{"kind":"form","fields":[{"field":"city","required":true}]}""",
+                ),
+                ChatStreamEvent.ToolCallDelta(
+                    1,
+                    "unapproved",
+                    AgentStreamCoordinator.TOOL_LAUNCH_MISSION,
+                    """{"goal":"Unrelated side effect"}""",
+                ),
+                ChatStreamEvent.Done("tool_calls"),
+            )
+        }
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = answerClient(stream) { messages, _, _, sessionId ->
+                answerCalls++
+                assertEquals(identity.sessionId, sessionId)
+                assertEquals(listOf(AgentForegroundUserAction.NAME), messages.flatMap { it.toolCalls.orEmpty() }.map { it.name })
+                val receipt = messages.single { it.role == MessageRole.TOOL }
+                assertEquals("ask-city", receipt.toolCallId)
+                assertTrue("Exampletown" in receipt.content)
+                flowOf(ChatStreamEvent.ContentDelta("I have enough information."), ChatStreamEvent.Done("stop"))
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+            dependencies = AgentStreamCoordinatorDependencies(checkpointRepository = sessions),
+        )
+        val turn = async {
+            coordinator.runStreamingTurn(
+                identity, "", emptyList(), question, providerConfig = provider, model = model,
+                currentRequestRevision = { identity.requestRevision },
+                userActionGate = gate, userActionCurrent = { true },
+            )
+        }
+        val pending = withTimeout(10_000) { gate.pending.filterNotNull().first() }
+        assertEquals(identity.requestId, pending.questionId)
+        assertEquals(listOf(BotActionSpec(BotActionField.CITY, true)), pending.fields)
+        assertTrue(db.generationCheckpointDao().getBySession(identity.sessionId).isEmpty())
+        assertEquals(0, answerCalls)
+        val answer = BotActionAnswer(true, mapOf(BotActionField.CITY to "Exampletown"))
+        assertTrue(gate.resolve(pending.id, answer))
+        val outcome = turn.await()
+        assertTrue(outcome.userActionHandled)
+        assertNull(outcome.replyFailure)
+        assertTrue(outcome.dispatches.isEmpty())
+        assertEquals("I have enough information.", outcome.text)
+        assertEquals(1, initialCalls)
+        assertEquals(1, answerCalls)
+        assertFalse(gate.resolve(pending.id, answer))
+        assertTrue(db.generationCheckpointDao().getBySession(identity.sessionId).isEmpty())
+        assertTrue(sessions.getRecentMessages(identity.sessionId, 10).none { "Exampletown" in it.content })
+    }
+
+    @Test
+    fun `action name is reserved when no foreground action surface is supplied`() = runBlocking {
+        val question = "Can I see an example?"
+        val identity = replyIdentity(question)
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = { _, tools, _, _, _ ->
+                assertFalse(tools.any { it.name == AgentForegroundUserAction.NAME })
+                flowOf(
+                    ChatStreamEvent.ToolCallDelta(0, "unavailable", AgentForegroundUserAction.NAME, """{"kind":"demo"}"""),
+                    ChatStreamEvent.ContentDelta("Here's a textual example."),
+                    ChatStreamEvent.Done("stop"),
+                )
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+        )
+        val outcome = coordinator.runStreamingTurn(
+            identity,
+            "",
+            emptyList(),
+            question,
+            currentRequestRevision = { identity.requestRevision },
+        )
+        assertFalse(outcome.userActionHandled)
+        assertEquals("Here's a textual example.", outcome.text)
+    }
+
+    @Test
+    fun `ordinary question after a reaction gets one answer with no tool or reasoning replay`() = runBlocking {
+        val question = "Which season comes after winter?"
+        val identity = replyIdentity(question)
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id)
+        var requests = 0
+        var answerRequests = 0
+        val regular = AgentStreamCoordinator.StreamingClient { _, _, _, _, _ ->
+            requests++
+            flowOf(
+                ChatStreamEvent.ReasoningDelta("private step", signature = "fake-signature", encryptedContent = "fake-encryption"),
+                reactionDelta(),
+                ChatStreamEvent.Done("tool_calls"),
+            )
+        }
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = answerClient(regular) { messages, retryProvider, retryModel, sessionId ->
+                answerRequests++
+                assertEquals(provider.id, retryProvider.id)
+                assertEquals(model.id, retryModel.id)
+                assertEquals(identity.sessionId, sessionId)
+                assertEquals(question, messages.last().content)
+                assertTrue(messages.none { it.reasoning != null || it.thinkingSignature != null || it.thinkingEncryptedContent != null })
+                assertTrue(messages.none { it.role == MessageRole.TOOL || it.toolCalls != null })
+                assertTrue(messages.none { "private" in it.content })
+                flowOf(ChatStreamEvent.ContentDelta("Spring."), ChatStreamEvent.Done("stop"))
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+        )
+        val outcome = coordinator.runStreamingTurn(
+            identity,
+            "Answer questions.",
+            listOf(UIMessage(role = MessageRole.ASSISTANT, content = "The seasons.", reasoning = "private history")),
+            question,
+            providerConfig = provider,
+            model = model,
+            currentRequestRevision = { identity.requestRevision },
+        )
+        assertEquals(1, requests)
+        assertEquals(1, answerRequests)
+        assertEquals(1, outcome.reactions.size)
+        assertTrue(outcome.dispatches.isEmpty())
+        assertEquals("Spring.", outcome.text)
+        assertNull(outcome.replyFailure)
+        val reply = sessions.getRecentMessages(identity.sessionId, 10).single { it.role == MessageRole.ASSISTANT }
+        assertEquals(identity.requestId, reply.parentMessageId)
+        assertEquals("Spring.", reply.content)
+    }
+
+    @Test
+    fun `production answer request disables tools and does not retry a loopback 429`() = runBlocking {
+        val question = "How many sides does a square have?"
+        val identity = replyIdentity(question)
+        MockWebServer().use { server ->
+            server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+            val providerId = "fixture-agent-loopback"
+            val model = Model(id = "fixture-model", providerId = providerId, abilities = setOf(ModelAbility.TOOL))
+            val provider = ProviderConfig(
+                id = providerId,
+                displayName = "Fixture",
+                type = ProviderType.OPENAI,
+                baseUrl = server.url("/v1").toString(),
+                allowMissingApiKey = true,
+                models = listOf(model),
+            )
+            val frames = listOf(
+                """{"choices":[{"delta":{"reasoning_content":"local draft"}}]}""",
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"local-reaction","type":"function","function":{"name":"react_message","arguments":"{\"emoji\":\"👍\"}"}}]}}]}""",
+                """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
+                "[DONE]",
+            )
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", "text/event-stream").setBody(frames.joinToString("") { "data: $it\n\n" }),
+            )
+            server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "1"))
+            val chat = ChatService(object : ProviderConfigStore {
+                override suspend fun get() = provider
+                override suspend fun getAllProviders() = listOf(provider)
+            })
+            val coordinator = AgentStreamCoordinator(AgentStreamCoordinator.fromChatService(chat), publication, BotResourceGovernor())
+            val outcome = withTimeout(8_000L) {
+                coordinator.runStreamingTurn(
+                    identity,
+                    "",
+                    emptyList(),
+                    question,
+                    providerConfig = provider,
+                    model = model,
+                    currentRequestRevision = { identity.requestRevision },
+                )
+            }
+            assertEquals(AgentReplyFailure.RATE_LIMITED, outcome.replyFailure)
+            assertEquals(2, server.requestCount)
+            val requestBodies = List(2) {
+                io.zer0.common.AppJson.parseToJsonElement(server.takeRequest().body.readUtf8()) as? JsonObject
+            }
+            assertTrue((requestBodies.first()?.get("tools") as? JsonArray)?.isNotEmpty() == true)
+            val answer = requireNotNull(requestBodies.last())
+            assertFalse("tools" in answer)
+            assertEquals(JsonPrimitive(model.id), answer["model"])
+            assertFalse(answer.toString().contains("local draft"))
+            assertTrue(outcome.publishedMessageId.isBlank())
+            assertEquals(1, outcome.reactions.size)
+        }
+    }
+
+    @Test
+    fun `hidden answer leaves a durable recovery card and retries only the same reply`() = runBlocking {
+        val question = "What is 2 plus 2?"
+        val identity = replyIdentity(question)
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id)
+        var replies = 0
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = answerClient(
+                AgentStreamCoordinator.StreamingClient { _, _, _, _, _ ->
+                    flowOf(ChatStreamEvent.ContentDelta("<think>hidden draft</think>"), ChatStreamEvent.Done("stop"))
+                },
+            ) { _, _, _, _ ->
+                if (++replies == 1) {
+                    flowOf(ChatStreamEvent.ReasoningDelta("private retry"), ChatStreamEvent.Done("stop"))
+                } else {
+                    flowOf(ChatStreamEvent.ContentDelta("4"), ChatStreamEvent.Done("stop"))
+                }
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+            dependencies = AgentStreamCoordinatorDependencies(checkpointRepository = sessions),
+        )
+        val outcome = coordinator.runStreamingTurn(
+            identity,
+            "",
+            emptyList(),
+            question,
+            providerConfig = provider,
+            model = model,
+            currentRequestRevision = { identity.requestRevision },
+        )
+        assertEquals(1, replies)
+        assertEquals(AgentReplyFailure.MISSING, outcome.replyFailure)
+        assertEquals("", outcome.text)
+        assertEquals(BotCardStatus.ACTIVE, db.botMessageCardDao().getById(identity.replyFailureCardId())?.status)
+        assertEquals(1, sessions.getRecentMessages(identity.sessionId, 10).size)
+        assertTrue(db.generationCheckpointDao().getBySession(identity.sessionId).isEmpty())
+
+        val retried = coordinator.retryReply(
+            identity, listOf(UIMessage(role = MessageRole.USER, content = question)), question, provider, model,
+            ReasoningLevel.DEFAULT, ProcessWriteGate.generation, { identity.requestRevision }, { true },
+        )
+        assertEquals(2, replies)
+        assertEquals("4", retried.text)
+        assertEquals(BotCardStatus.DISMISSED, db.botMessageCardDao().getById(identity.replyFailureCardId())?.status)
+        val messages = sessions.getRecentMessages(identity.sessionId, 10)
+        assertEquals(1, messages.count { it.role == MessageRole.USER })
+        assertEquals(identity.requestId, messages.single { it.role == MessageRole.ASSISTANT }.parentMessageId)
+    }
+
+    @Test
+    fun `privacy input rate limit safety and interruption do not trigger a second automatic request`() = runBlocking {
+        val standard = "Which season comes after winter?"
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id)
+        val cases = listOf(
+            Triple(standard, ChatStreamEvent.Error("429 rate_limit"), AgentReplyFailure.RATE_LIMITED),
+            Triple(standard, ChatStreamEvent.Done("content_filter"), AgentReplyFailure.BLOCKED),
+            Triple(standard, ChatStreamEvent.StreamInterrupted("interrupted"), AgentReplyFailure.INCOMPLETE),
+            Triple("Can you check this email address: demo@example.test?", ChatStreamEvent.Done("stop"), AgentReplyFailure.MISSING),
+        )
+        for ((question, lastEvent, failure) in cases) {
+            val identity = replyIdentity(question)
+            var answerRequests = 0
+            val coordinator = AgentStreamCoordinator(
+                streamingClient = answerClient(
+                    AgentStreamCoordinator.StreamingClient { _, _, _, _, _ -> flowOf(reactionDelta(), lastEvent) },
+                ) { _, _, _, _ ->
+                    answerRequests++
+                    flowOf(ChatStreamEvent.Done("stop"))
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+            )
+            val result = coordinator.runStreamingTurn(
+                identity,
+                "",
+                emptyList(),
+                question,
+                providerConfig = provider,
+                model = model,
+                currentRequestRevision = { identity.requestRevision },
+            )
+            assertEquals(failure, result.replyFailure)
+            assertEquals("", result.text)
+            assertEquals(0, answerRequests)
+        }
+    }
+
+    @Test
+    fun `a tool receipt is sent once and prior progress does not count as its final answer`() = runBlocking {
+        val question = "What is the status of the requested task?"
+        val identity = replyIdentity(question)
+        val task = repo.createTask("bot-1", identity.sessionId, identity.requestId, "Fixture task", "")
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id)
+        var rounds = 0
+        var receipts = 0
+        var answerRequests = 0
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = answerClient(
+                AgentStreamCoordinator.StreamingClient { messages, _, _, _, _ ->
+                    if (++rounds == 1) {
+                        flowOf(
+                            ChatStreamEvent.ContentDelta("I'll check the status."),
+                            ChatStreamEvent.ToolCallDelta(
+                                0,
+                                "status",
+                                AgentStreamCoordinator.TOOL_MISSION_STATUS,
+                                """{"task_id":"${task.taskId}"}""",
+                            ),
+                            ChatStreamEvent.Done("tool_calls"),
+                        )
+                    } else {
+                        receipts += messages.count { it.role == MessageRole.TOOL && it.toolCallId == "status" }
+                        flowOf(reactionDelta(), ChatStreamEvent.Done("tool_calls"))
+                    }
+                },
+            ) { _, _, _, _ ->
+                answerRequests++
+                flowOf(ChatStreamEvent.Done("stop"))
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+            dependencies = AgentStreamCoordinatorDependencies(agentBotRepository = repo, checkpointRepository = sessions),
+        )
+        val result = coordinator.runStreamingTurn(
+            identity,
+            "",
+            emptyList(),
+            question,
+            providerConfig = provider,
+            model = model,
+            currentRequestRevision = { identity.requestRevision },
+        )
+        assertEquals(2, rounds)
+        assertEquals(1, receipts)
+        assertEquals(0, answerRequests)
+        assertEquals(AgentReplyFailure.MISSING, result.replyFailure)
+        assertEquals("", result.text)
+        assertTrue(result.dispatches.isEmpty())
+    }
+
+    @Test
+    fun `short reply explicit emoji silence and image do not request an extra answer`() = runBlocking {
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id)
+        val square = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQ2sAAAAASUVORK5CYII="
+        val cases = listOf(
+            "How many sides does a square have?" to listOf(ChatStreamEvent.ContentDelta("4"), ChatStreamEvent.Done("stop")),
+            "请只用表情回复" to listOf(reactionDelta(), ChatStreamEvent.Done("tool_calls")),
+            "这条不用回复" to listOf(ChatStreamEvent.Done("stop")),
+            "Please draw a square." to listOf(ChatStreamEvent.ImageDelta(square), ChatStreamEvent.Done("stop")),
+        )
+        var answerRequests = 0
+        for ((question, events) in cases) {
+            val identity = replyIdentity(question)
+            val coordinator = AgentStreamCoordinator(
+                streamingClient = answerClient(
+                    AgentStreamCoordinator.StreamingClient { _, _, _, _, _ -> flowOf(*events.toTypedArray()) },
+                ) { _, _, _, _ ->
+                    answerRequests++
+                    flowOf(ChatStreamEvent.Done("stop"))
+                },
+                publication = publication,
+                governor = BotResourceGovernor(),
+            )
+            val outcome = coordinator.runStreamingTurn(
+                identity,
+                "",
+                emptyList(),
+                question,
+                providerConfig = provider,
+                model = model,
+                currentRequestRevision = { identity.requestRevision },
+            )
+            assertNull(outcome.replyFailure)
+            if (events.any { it is ChatStreamEvent.ImageDelta }) {
+                val reply = sessions.getRecentMessages(identity.sessionId, 10).single { it.role == MessageRole.ASSISTANT }
+                assertEquals(1, reply.imageUrls.size)
+                assertEquals(identity.requestId, reply.parentMessageId)
+            }
+        }
+        assertEquals(0, answerRequests)
+    }
+
+    @Test
+    fun `a scope switch during the answer attempt suppresses publication and recovery card`() = runBlocking {
+        val question = "How many sides does a square have?"
+        val identity = replyIdentity(question)
+        val provider = ProviderConfig(id = "fixture-provider", displayName = "Fixture")
+        val model = Model(id = "fixture-model", providerId = provider.id)
+        var current = true
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = answerClient(
+                AgentStreamCoordinator.StreamingClient { _, _, _, _, _ -> flowOf(ChatStreamEvent.Done("stop")) },
+            ) { _, _, _, _ ->
+                current = false
+                flowOf(ChatStreamEvent.ContentDelta("4"), ChatStreamEvent.Done("stop"))
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+        )
+        val outcome = coordinator.runStreamingTurn(
+            identity,
+            "",
+            emptyList(),
+            question,
+            providerConfig = provider,
+            model = model,
+            currentRequestRevision = { identity.requestRevision },
+            foregroundCurrent = { current },
+        )
+        assertTrue(outcome.requestSuperseded)
+        assertEquals(1, sessions.getRecentMessages(identity.sessionId, 10).size)
+        assertNull(db.botMessageCardDao().getById(identity.replyFailureCardId()))
+    }
+
+    private suspend fun replyIdentity(question: String): AgentTurnIdentity {
+        val sessionId = sessions.createAgentSession("bot-1")
+        val messageId = sessions.appendMessage(sessionId, UIMessage(role = MessageRole.USER, content = question))
+        return AgentTurnIdentity("bot-1", sessionId, messageId, 1L)
+    }
+
+    private fun reactionDelta() = ChatStreamEvent.ToolCallDelta(
+        index = 0,
+        id = "reaction",
+        name = AgentStreamCoordinator.TOOL_REACT,
+        argumentsDelta = """{"emoji":"👍"}""",
+    )
+
+    private fun answerClient(
+        regular: AgentStreamCoordinator.StreamingClient,
+        answer: suspend (List<UIMessage>, ProviderConfig, Model, String) -> Flow<ChatStreamEvent>,
+    ) = object : AgentStreamCoordinator.StreamingClient by regular {
+        override suspend fun streamAnswerOnce(
+            messages: List<UIMessage>,
+            providerConfig: ProviderConfig,
+            model: Model,
+            sessionId: String,
+            reasoningLevel: ReasoningLevel,
+        ): Flow<ChatStreamEvent> = answer(messages, providerConfig, model, sessionId)
+    }
+
+    @Test
+    fun changedRelayScopeStopsBeforeSendingHistoryToTheModel() = runBlocking {
+        val session = sessions.createAgentSession("a")
+        var modelCalls = 0
+        val coordinator = AgentStreamCoordinator(
+            streamingClient = { _, _, _, _, _ ->
+                modelCalls++
+                flowOf(ChatStreamEvent.Done("stop"))
+            },
+            publication = publication,
+            governor = BotResourceGovernor(),
+        )
+        val result = coordinator.runStreamingTurn(
+            identity = AgentTurnIdentity("a", session, "relay:one", 1L),
+            systemPrompt = "test",
+            history = listOf(UIMessage(role = MessageRole.USER, content = "private history")),
+            userText = "relay",
+            currentRequestRevision = { 1L },
+            relayEvent = BotEventEntity(eventId = "one", botId = "a", originSessionId = session),
+            relayCurrent = { false },
+        )
+        assertTrue(result.requestSuperseded)
+        assertEquals(0, modelCalls)
+        assertTrue(sessions.getRecentMessages(session, 5).isEmpty())
     }
 
     @Test
@@ -303,7 +813,8 @@ class AgentStreamCoordinatorTest {
                 if (rounds++ == 0) {
                     flowOf(
                         ChatStreamEvent.ToolCallDelta(
-                            index = 0, id = "status",
+                            index = 0,
+                            id = "status",
                             name = AgentStreamCoordinator.TOOL_MISSION_STATUS,
                             argumentsDelta = """{"task_id":"${task.taskId}","attempt":1}""",
                         ),
@@ -325,7 +836,9 @@ class AgentStreamCoordinatorTest {
 
         val outcome = coordinator.runStreamingTurn(
             identity = AgentTurnIdentity("bot-1", sessionId, "status-request", 1L),
-            systemPrompt = "test", history = emptyList(), userText = "What happened in the first attempt?",
+            systemPrompt = "test",
+            history = emptyList(),
+            userText = "What happened in the first attempt?",
             currentRequestRevision = { 1L },
         )
 
@@ -372,7 +885,9 @@ class AgentStreamCoordinatorTest {
                 if (rounds++ == 0) {
                     flowOf(
                         ChatStreamEvent.ToolCallDelta(
-                            index = 0, id = "steer", name = AgentStreamCoordinator.TOOL_STEER_MISSION,
+                            index = 0,
+                            id = "steer",
+                            name = AgentStreamCoordinator.TOOL_STEER_MISSION,
                             argumentsDelta = """{"task_id":"task-1","run_id":"run-1","instruction":"Only review it"}""",
                         ),
                         ChatStreamEvent.Done("tool_calls"),
@@ -388,7 +903,9 @@ class AgentStreamCoordinatorTest {
 
         val outcome = coordinator.runStreamingTurn(
             identity = AgentTurnIdentity("bot-1", sessionId, "steering-request", 1L),
-            systemPrompt = "test", history = emptyList(), userText = "Only review it.",
+            systemPrompt = "test",
+            history = emptyList(),
+            userText = "Only review it.",
             currentRequestRevision = { 1L },
             onSteerMission = { taskId, runId, instruction ->
                 assertEquals(Triple("task-1", "run-1", "Only review it"), Triple(taskId, runId, instruction))
@@ -648,7 +1165,8 @@ class AgentStreamCoordinatorTest {
         every { assistantRepository.parseKnowledgeFolderScopes(assistant) } returns emptyList()
         val rag = mockk<RagService>()
         coEvery { rag.resolveBindingScope(listOf("official-library"), emptyList()) } returns
-            KnowledgeScope.Resolved(setOf("official-doc"))
+            KnowledgeScope.Resolved(setOf("official-doc", "lookup-disabled-doc"))
+        coEvery { rag.assistantLookupIds(setOf("official-doc", "lookup-disabled-doc")) } returns setOf("official-doc")
 
         val citation = RagCitation(
             0, "official-doc", "Reimbursement guide", "page-18-chunk", 18, "30 days", 1f, "tool_search",
@@ -691,11 +1209,17 @@ class AgentStreamCoordinatorTest {
             publication = publication,
             governor = BotResourceGovernor(),
             dependencies = AgentStreamCoordinatorDependencies(
-                toolRegistry = registry, toolConfigStore = policies, ragService = rag, assistantRepository = assistantRepository,
+                toolRegistry = registry,
+                toolConfigStore = policies,
+                ragService = rag,
+                assistantRepository = assistantRepository,
             ),
         )
         val outcome = coordinator.runStreamingTurn(
-            AgentTurnIdentity(assistant.id, sessionId, "knowledge-request", 1L), "", emptyList(), question,
+            AgentTurnIdentity(assistant.id, sessionId, "knowledge-request", 1L),
+            "",
+            emptyList(),
+            question,
             assistant = assistant,
             currentRequestRevision = { 1L },
             memorySpaceId = "fixture-space",

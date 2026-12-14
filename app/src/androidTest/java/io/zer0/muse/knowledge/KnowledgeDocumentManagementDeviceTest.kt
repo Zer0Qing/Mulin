@@ -1,15 +1,15 @@
 package io.zer0.muse.knowledge
 
-import android.content.Context
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
@@ -21,17 +21,13 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
@@ -39,7 +35,11 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -61,19 +61,20 @@ import io.zer0.muse.data.knowledge.KnowledgeGenChunkEntity
 import io.zer0.muse.data.knowledge.KnowledgeGenerationEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.knowledge.integration.EvidenceSourceResolver
-import io.zer0.muse.knowledge.storage.KnowledgeDocumentMetadataEditor
+import io.zer0.muse.knowledge.retrieval.allowsAssistantLookup
 import io.zer0.muse.knowledge.storage.KnowledgeCoverTarget
 import io.zer0.muse.knowledge.storage.KnowledgeDocumentCover
+import io.zer0.muse.knowledge.storage.KnowledgeDocumentMetadataEditor
 import io.zer0.muse.knowledge.storage.KnowledgeDocumentMetadataEditor.Outcome
 import io.zer0.muse.rag.KnowledgeFolderBrowser
 import io.zer0.muse.rag.RagService
 import io.zer0.muse.rag.SessionAttachment
-import io.zer0.muse.ui.common.animation.MuseFluidSharedHost
-import io.zer0.muse.ui.knowledge.KnowledgeScreen
-import io.zer0.muse.ui.chat.CitationPreview
 import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.chat.CitationPreview
 import io.zer0.muse.ui.chat.RagCitationSourceDialog
+import io.zer0.muse.ui.common.animation.MuseFluidSharedHost
 import io.zer0.muse.ui.knowledge.KnowledgeCoverPickerScreen
+import io.zer0.muse.ui.knowledge.KnowledgeScreen
 import io.zer0.muse.ui.knowledge.OriginalFileResult
 import io.zer0.muse.ui.knowledge.openKnowledgeOriginal
 import io.zer0.muse.ui.navigation.KnowledgeSearchMatchRoute
@@ -81,10 +82,6 @@ import io.zer0.muse.ui.navigation.SearchRoute
 import io.zer0.muse.ui.screen.KnowledgeSearchMatchScreen
 import io.zer0.muse.ui.screen.SearchScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.io.File
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -95,6 +92,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class KnowledgeDocumentManagementDeviceTest {
@@ -126,7 +127,10 @@ class KnowledgeDocumentManagementDeviceTest {
 
             val showing = docs.observeLibraryDocuments().first().filter { it.kbId == library.id }
             assertEquals(setOf(visible.id, wildcardOnly.id), showing.map { it.id }.toSet())
-            assertEquals(listOf(visible.id), docs.observeLibraryDocuments(term.replace("%", "\\%").replace("_", "\\_")).first().map { it.id })
+            assertEquals(
+                listOf(visible.id),
+                docs.observeLibraryDocuments(term.replace("%", "\\%").replace("_", "\\_")).first().map { it.id },
+            )
             assertEquals(2, database.knowledgeBaseDao().observeAll().first().single { it.id == library.id }.docCount)
             for (privateDoc in listOf(internal, typed, prefixed)) {
                 assertNull(docs.observeLibraryDocument(privateDoc.id).first())
@@ -214,9 +218,11 @@ class KnowledgeDocumentManagementDeviceTest {
             }
         }
         textOnPage(library.name).assertIsDisplayed()
-        actionInRow(library.name, R.string.kb_manage_add_doc).performClick()
+        textOnPage(library.name).performClick()
+        textOnPage(label(R.string.ui110_library_add_material)).performClick()
         compose.waitUntil(12_000) { picker.requestCode.get() != 0 }
         compose.runOnIdle { picker.deliver(emptyList()) }
+        compose.onNodeWithContentDescription(label(R.string.action_back)).performClick()
 
         compose.onNodeWithContentDescription(label(R.string.knowledge_import)).performClick()
         compose.waitUntil(12_000) { picker.requestCode.get() != 0 }
@@ -271,7 +277,7 @@ class KnowledgeDocumentManagementDeviceTest {
         restoration.setContent { MuseTheme { KnowledgeScreen(onBack = {}) } }
         assertTrue(ProcessWriteGate.begin())
         try {
-            compose.onNodeWithContentDescription(label(R.string.kb_manage_create)).performClick()
+            textOnPage(label(R.string.kb_manage_create)).performClick()
             textInDialog(label(R.string.common_save)).assertIsNotEnabled()
             libraryField(0).performTextReplacement(name)
             libraryField(1).performTextReplacement(description)
@@ -406,7 +412,11 @@ class KnowledgeDocumentManagementDeviceTest {
                 jobs.insertGenChunks(
                     listOf(
                         KnowledgeGenChunkEntity(
-                            "$generation#0", generation, 0, "Review the total $term this Friday.", locator = "p12s2",
+                            "$generation#0",
+                            generation,
+                            0,
+                            "Review the total $term this Friday.",
+                            locator = "p12s2",
                         ),
                     ),
                 )
@@ -520,19 +530,23 @@ class KnowledgeDocumentManagementDeviceTest {
                     }
                 }
             }
-            readerControl(label(R.string.knowledge_cover_choose)).performClick()
+            compose.onNodeWithContentDescription(label(R.string.action_more)).performClick()
+            textOnPage(label(R.string.knowledge_cover_choose)).performClick()
             val coverTile = compose.onNodeWithContentDescription(cover.fileName)
             compose.waitUntil(12_000) { coverTile.isDisplayed() }
             coverTile.performClick()
             textOnPage(label(R.string.cover_pick)).performClick()
-            readerControl(label(R.string.knowledge_cover_remove)).assertIsDisplayed()
+            compose.waitUntil(12_000) {
+                runBlocking { docs.getById(doc.id)?.let(KnowledgeDocumentCover::fileName) == cover.fileName }
+            }
             val saved = requireNotNull(runBlocking { docs.getById(doc.id) })
             assertEquals(cover.fileName, KnowledgeDocumentCover.fileName(saved))
             assertEquals(doc.content, saved.content)
             assertEquals(doc.contentHash, saved.contentHash)
             assertEquals(doc.chunkCount, saved.chunkCount)
             assertTrue(saved.metadataJson.contains("locator"))
-            readerControl(label(R.string.knowledge_cover_remove)).performClick()
+            compose.onNodeWithContentDescription(label(R.string.action_more)).performClick()
+            textOnPage(label(R.string.knowledge_cover_remove)).performClick()
             compose.waitUntil(12_000) { runBlocking { docs.getById(doc.id)?.let(KnowledgeDocumentCover::fileName) == null } }
             assertTrue(repo.getCoverFile(cover)?.isFile == true)
         } finally {
@@ -559,11 +573,40 @@ class KnowledgeDocumentManagementDeviceTest {
     }
 
     @Test
-    fun originalFileButtonIsVisibleForCompleteTextAndExplainsAnUnavailableGrant() = withLibrary { library ->
+    fun readerUpdatesAssistantLookupAndKeepsTheSamePersonalSearchStatus() = withLibrary { library ->
+        val doc = document(library.id, "Lookup permission").copy(chunkCount = 1)
+        runBlocking { docs.upsert(doc) }
+        compose.setContent { MuseTheme { KnowledgeScreen(onBack = {}, initialDocumentId = doc.id) } }
+
+        fun toggleLookup() {
+            compose.onNodeWithContentDescription(label(R.string.action_more)).performClick()
+            textOnPage(label(R.string.ui107_allow_assistant_lookup)).performClick()
+            textInDialog(label(R.string.ui107_allow_assistant_lookup)).performClick()
+            textInDialog(label(R.string.common_save)).performClick()
+        }
+
+        textOnPage(label(R.string.ui110_reader_lookup_on)).assertIsDisplayed()
+        toggleLookup()
+        textOnPage(label(R.string.ui110_reader_lookup_off)).assertIsDisplayed()
+        textOnPage(label(R.string.ui110_reader_personal_search_available)).assertIsDisplayed()
+        textOnPage(doc.content).assertIsDisplayed()
+        val saved = runBlocking { docs.getLibraryDocument(doc.id) }
+        assertEquals(false, saved?.allowsAssistantLookup())
+        assertEquals(doc.updatedAt, saved?.updatedAt)
+
+        toggleLookup()
+        textOnPage(label(R.string.ui110_reader_lookup_on)).assertIsDisplayed()
+        assertEquals(true, runBlocking { docs.getLibraryDocument(doc.id) }?.allowsAssistantLookup())
+    }
+
+    @Test
+    fun originalFileActionInReaderMenuExplainsAnUnavailableGrant() = withLibrary { library ->
         val doc = document(library.id, "Missing original").copy(filePath = "content://muse.fixture.unavailable/file.txt")
         runBlocking { docs.upsert(doc) }
         compose.setContent { MuseTheme { KnowledgeScreen(onBack = {}, initialDocumentId = doc.id) } }
-        readerControl(label(R.string.knowledge_open_original)).performClick()
+        textOnPage("Original body").assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.action_more)).performClick()
+        textOnPage(label(R.string.knowledge_open_original)).performClick()
         readerControl(label(R.string.knowledge_reindex_source_missing)).assertIsDisplayed()
         textOnPage(doc.title).assertExists()
     }
@@ -587,9 +630,12 @@ class KnowledgeDocumentManagementDeviceTest {
                 assertEquals(uri, intent?.data)
                 assertEquals("text/plain", intent?.type)
                 assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent?.flags)
-                assertEquals(OriginalFileResult.Dismissed, openKnowledgeOriginal(context, doc, { false }) {
-                    error("A dismissed document must not start an activity")
-                })
+                assertEquals(
+                    OriginalFileResult.Dismissed,
+                    openKnowledgeOriginal(context, doc, { false }) {
+                        error("A dismissed document must not start an activity")
+                    },
+                )
             } finally {
                 resolver.delete(uri, null, null)
             }
@@ -714,13 +760,12 @@ class KnowledgeDocumentManagementDeviceTest {
         assertEquals(originalTop, row.getUnclippedBoundsInRoot().top)
     }
 
-    private fun readerControl(value: String) =
-        compose.onNode(hasText(value) and !hasAnyAncestor(isDialog())).also { node ->
-            compose.waitUntil(12_000) {
-                compose.onAllNodes(hasText(value) and !hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty()
-            }
-            node.performScrollTo()
+    private fun readerControl(value: String) = compose.onNode(hasText(value) and !hasAnyAncestor(isDialog())).also { node ->
+        compose.waitUntil(12_000) {
+            compose.onAllNodes(hasText(value) and !hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty()
         }
+        node.performScrollTo()
+    }
 
     private fun editor() = KnowledgeDocumentMetadataEditor(database, docs)
 
@@ -747,7 +792,11 @@ class KnowledgeDocumentManagementDeviceTest {
     private fun libraryField(position: Int) = compose.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog()))[position]
 
     private fun document(libraryId: String, title: String) = KnowledgeDocEntity(
-        id = UUID.randomUUID().toString(), title = title, content = "Original body", fileType = "txt", kbId = libraryId,
+        id = UUID.randomUUID().toString(),
+        title = title,
+        content = "Original body",
+        fileType = "txt",
+        kbId = libraryId,
     )
 
     private inline fun withLibrary(test: (KnowledgeBaseEntity) -> Unit) {

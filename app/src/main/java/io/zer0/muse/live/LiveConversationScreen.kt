@@ -18,9 +18,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -54,12 +54,15 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
@@ -73,6 +76,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_AVATAR_PATH
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_ID
+import io.zer0.muse.ui.common.form.voiceControlKeys
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.theme.MuseActionColors
@@ -107,7 +111,7 @@ internal data class LiveCallActions(
     val mute: () -> Unit = {},
     val chooseRoute: (LiveRoute) -> Unit = {},
     val changeMode: () -> Unit = {},
-    val manualDown: () -> Unit = {},
+    val manualDown: () -> Boolean = { false },
     val manualUp: () -> Unit = {},
     val manualCancel: () -> Unit = {},
     val interrupt: () -> Unit = {},
@@ -189,6 +193,7 @@ internal fun LiveConversationScreen(
 
                     state.failure?.let { failure -> CallNotice(stringResource(failure.message())) }
                     if (state.routeFailed) CallNotice(stringResource(R.string.live_call_output_error))
+                    if (state.shortRecording && state.connected) CallNotice(stringResource(R.string.audio_live_too_short))
                     if (canSetUp) {
                         CallSetup(setup, actions)
                         if (state.failure == LiveFailure.ACCESS && setup.providerIssue == null) {
@@ -348,13 +353,7 @@ private fun CallPortrait(assistant: AssistantEntity?, size: Dp) {
 }
 
 @Composable
-private fun CallDock(
-    state: LiveState,
-    panel: CallPanel?,
-    onPanel: (CallPanel) -> Unit,
-    mute: () -> Unit,
-    hangUp: () -> Unit,
-) {
+private fun CallDock(state: LiveState, panel: CallPanel?, onPanel: (CallPanel) -> Unit, mute: () -> Unit, hangUp: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     HorizontalDivider(color = colors.outlineVariant)
     if (state.connected) {
@@ -394,7 +393,7 @@ private fun CallDock(
             )
             DockAction(
                 label = stringResource(R.string.live_call_output),
-                icon = if (state.route == LiveRoute.HEADSET) Icons.Outlined.Headset else MuseIcons.volume,
+                icon = if (state.route?.kind == LiveRoute.Kind.HEADSET) Icons.Outlined.Headset else MuseIcons.volume,
                 onClick = { onPanel(CallPanel.OUTPUT) },
                 selected = panel == CallPanel.OUTPUT,
                 description = stringResource(state.route.label()),
@@ -561,8 +560,14 @@ private fun OutputPanel(state: LiveState, choose: (LiveRoute) -> Unit) {
     CallPanelSurface {
         CallSectionTitle(stringResource(R.string.live_call_output))
         if (state.routes.isEmpty()) Text(stringResource(R.string.live_call_output_default), style = MaterialTheme.typography.bodyMedium)
-        LiveRoute.entries.filter { it in state.routes }.forEach { route ->
-            CallChoiceRow(stringResource(route.label()), state.route == route) { choose(route) }
+        state.routes.forEach { route ->
+            val base = route.name.ifBlank { stringResource(route.label()) }
+            val label = if (route.deviceId != null && state.routes.count { it.kind == route.kind && it.name == route.name } > 1) {
+                "$base (${route.deviceId})"
+            } else {
+                base
+            }
+            CallChoiceRow(label, state.route == route) { choose(route) }
         }
     }
 }
@@ -602,21 +607,36 @@ private fun OptionsPanel(state: LiveState, sharing: Boolean, background: LiveBac
 @Composable
 private fun ManualVoiceControl(recording: Boolean, actions: LiveCallActions) {
     val latest by rememberUpdatedState(actions)
-    DisposableEffect(Unit) { onDispose { latest.manualCancel() } }
+    val focused = LocalWindowInfo.current.isWindowFocused
+    DisposableEffect(focused) { onDispose { latest.manualCancel() } }
+    fun activate(): Boolean {
+        if (!focused) return false
+        if (!recording) return latest.manualDown()
+        latest.manualUp()
+        return true
+    }
+
+    fun cancel(): Boolean {
+        if (recording) latest.manualCancel()
+        return recording
+    }
+
+    val actionLabel = stringResource(if (recording) R.string.chat_voice_send_accessible else R.string.chat_voice_start_accessible)
+    val cancelLabel = stringResource(R.string.live_call_cancel_recording)
     val label = stringResource(if (recording) R.string.live_call_release_or_cancel else R.string.live_hold)
     Surface(
         Modifier.fillMaxWidth()
             .semantics {
                 role = Role.Button
                 contentDescription = label
-                onClick {
-                    if (recording) latest.manualUp() else latest.manualDown()
-                    true
-                }
+                onClick(actionLabel) { activate() }
+                if (recording) customActions = listOf(CustomAccessibilityAction(cancelLabel) { cancel() })
             }
-            .pointerInput(Unit) {
+            .voiceControlKeys(::activate, ::cancel)
+            .pointerInput(focused) {
+                if (!focused) return@pointerInput
                 detectTapGestures(onPress = {
-                    latest.manualDown()
+                    if (!latest.manualDown()) return@detectTapGestures
                     var released = false
                     try {
                         released = tryAwaitRelease()
@@ -661,13 +681,7 @@ private fun ApprovalCard(approval: LiveApproval, saving: Boolean, approve: (Live
 }
 
 @Composable
-private fun CaptionsPanel(
-    assistant: String,
-    state: LiveState,
-    saved: String,
-    saving: Boolean,
-    onSave: (String) -> Unit,
-) {
+private fun CaptionsPanel(assistant: String, state: LiveState, saved: String, saving: Boolean, onSave: (String) -> Unit) {
     val turns = state.captions
     val draft = state.caption.takeIf { it.isNotBlank() && turns.lastOrNull()?.text != it }
     CallPanelSurface {
@@ -825,9 +839,9 @@ private fun LiveFailure.message(): Int = when (this) {
 }
 
 @StringRes
-private fun LiveRoute?.label(): Int = when (this) {
-    LiveRoute.SPEAKER -> R.string.live_call_output_speaker
-    LiveRoute.EARPIECE -> R.string.live_call_output_earpiece
-    LiveRoute.HEADSET -> R.string.live_call_output_headset
+private fun LiveRoute?.label(): Int = when (this?.kind) {
+    LiveRoute.Kind.SPEAKER -> R.string.live_call_output_speaker
+    LiveRoute.Kind.EARPIECE -> R.string.live_call_output_earpiece
+    LiveRoute.Kind.HEADSET -> R.string.live_call_output_headset
     null -> R.string.live_call_output_default
 }

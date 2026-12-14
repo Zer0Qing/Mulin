@@ -24,9 +24,6 @@ import io.zer0.muse.asr.local.RecordingTranscriptStore.Entry
 import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.workspace.WorkspaceAudioSource
 import io.zer0.muse.workspace.WorkspaceAudioStore
-import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -35,6 +32,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceAudioTranscriptDeviceTest {

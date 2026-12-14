@@ -2,8 +2,13 @@ package io.zer0.muse.ui
 
 import android.content.Context
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
@@ -11,23 +16,38 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.promptinjection.PromptInjectionEntity
+import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.chat.ChatAssistantPicker
 import io.zer0.muse.ui.chat.ChatSessionPicker
+import io.zer0.muse.ui.chat.rememberPromptInjectionModeAction
 import io.zer0.muse.ui.common.MuseFloatingActionItem
 import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.floatingActionMenuPosition
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.MuseTheme
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -104,6 +124,82 @@ class ChatTopMenuPickersTest {
         next.performClick()
         compose.onNodeWithText(text(R.string.chat_switch_assistant_title)).assertDoesNotExist()
         compose.runOnIdle { assertEquals(2, writes) }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h700dp-mdpi")
+    fun assistantChoiceShowsTheSuffixThatDistinguishesLongNames() {
+        val prefix = "Shared assistant name ".repeat(5)
+        val first = AssistantEntity("first", prefix + "First")
+        val second = AssistantEntity("second", prefix + "Second")
+        var picked: String? = null
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.6f)) {
+                MuseTheme {
+                    ChatAssistantPicker(
+                        assistants = listOf(first, second),
+                        currentId = null,
+                        originChanged = false,
+                        onDismiss = {},
+                        onPick = {
+                            picked = it.id
+                            true
+                        },
+                    )
+                }
+            }
+        }
+
+        assertNameIsUncut(first.name)
+        assertNameIsUncut(second.name)
+        compose.onNodeWithText(second.name).performClick()
+        compose.runOnIdle { assertEquals(second.id, picked) }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h700dp-mdpi")
+    fun promptModeChoiceShowsTheSuffixAndSavesTheCorrectMode() {
+        val prefix = "Shared conversation mode ".repeat(5)
+        val assistant = AssistantEntity("assistant", "Fixture assistant")
+        val first = PromptInjectionEntity("first", "First rule", "fixture-first", displayName = prefix + "First")
+        val second = PromptInjectionEntity("second", "Second rule", "fixture-second", displayName = prefix + "Second")
+        val ids = listOf(first.id, second.id)
+        val assistants = mockk<AssistantRepository>()
+        val rules = mockk<PromptInjectionRepository>()
+        val sessions = mockk<SessionRepository>()
+        every { assistants.parseModeInjectionIds(assistant) } returns ids
+        every { rules.observeEnabledForAssistant(ids) } returns flowOf(listOf(first, second))
+        every { sessions.observePromptInjectionMode("session") } returns flowOf("default")
+        coEvery { sessions.setPromptInjectionMode("session", second.mode, any()) } returns true
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 1.6f)) {
+                MuseTheme {
+                    val action = rememberPromptInjectionModeAction(
+                        "session", assistant, enabled = true, sessions = sessions, rules = rules, assistants = assistants,
+                    )
+                    if (action != null) {
+                        Button(onClick = action.onOpen) { Text("Pick conversation mode") }
+                    }
+                }
+            }
+        }
+
+        compose.onNodeWithText("Pick conversation mode").performClick()
+        assertNameIsUncut(first.displayName)
+        assertNameIsUncut(second.displayName)
+        compose.onNodeWithText(second.displayName).performClick()
+        compose.runOnIdle { coVerify(exactly = 1) { sessions.setPromptInjectionMode("session", second.mode, any()) } }
+    }
+
+    private fun assertNameIsUncut(name: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(name, useUnmergedTree = true).performScrollTo()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> read(layouts) }
+        val layout = layouts.single()
+        assertFalse(layout.hasVisualOverflow)
+        assertEquals(name.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
     }
 
     @Test

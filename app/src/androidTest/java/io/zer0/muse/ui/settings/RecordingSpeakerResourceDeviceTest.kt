@@ -14,14 +14,14 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
 import io.zer0.muse.asr.local.RecordingSpeakerResource
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.io.RandomAccessFile
-import java.nio.file.Files
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
 
 @RunWith(AndroidJUnit4::class)
 class RecordingSpeakerResourceDeviceTest {

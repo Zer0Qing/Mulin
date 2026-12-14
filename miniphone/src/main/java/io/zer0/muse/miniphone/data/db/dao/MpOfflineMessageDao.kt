@@ -28,4 +28,7 @@ interface MpOfflineMessageDao {
 
     @Query("DELETE FROM mp_offline_message WHERE threadId = :threadId")
     suspend fun deleteByThread(threadId: String)
+
+    @Query("DELETE FROM mp_offline_message")
+    suspend fun deleteAll()
 }

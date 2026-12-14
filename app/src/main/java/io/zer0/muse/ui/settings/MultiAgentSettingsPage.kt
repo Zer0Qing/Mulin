@@ -2,11 +2,8 @@
 
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.theme.bodyMediumStrong
-import io.zer0.muse.ui.theme.titleSmallStrong
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,11 +14,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -63,37 +61,47 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.settings.SectionLabel
 import io.zer0.muse.ui.common.settings.SettingsSliderRow
 import io.zer0.muse.ui.common.state.MuseEmptyState
+import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyMediumStrong
+import io.zer0.muse.ui.theme.largeCard
+import io.zer0.muse.ui.theme.titleSmallStrong
+import java.util.UUID
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-import java.util.UUID
 
 /**
  * v1.25: 多 Agent 协作团队管理页。
  *
  * 功能:
  *  - 总开关:启用/禁用多 Agent 协作
- *  - 团队列表:展示名称、描述、成员头像(最多 3 个,+N)
+ *  - 团队列表:展示名称、成员与委派规则
  *  - 点击团队编辑,长按/点击删除图标删除(需确认)
  *  - 底部「新建团队」胶囊按钮
  */
 @Composable
-fun MultiAgentSettingsPage(onBack: () -> Unit, initialTeamId: String? = null) {
+fun MultiAgentSettingsPage(
+    onBack: () -> Unit,
+    initialTeamId: String? = null,
+    onOpenAgentDm: (() -> Unit)? = null,
+) {
     val settings: SettingsRepository = koinInject()
     val assistantRepository: AssistantRepository = koinInject()
     val loadedConfig by settings.multiAgentConfigFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -133,15 +141,21 @@ fun MultiAgentSettingsPage(onBack: () -> Unit, initialTeamId: String? = null) {
         title = stringResource(R.string.settings_multi_agent_title),
         onBack = onBack,
         headerActions = {
-            MuseTactileButton(
-                icon = MuseIcons.plus,
-                onClick = { editingTeam = AgentTeam(id = "") },
-                contentDescription = stringResource(R.string.settings_multi_agent_new_team),
-                tint = MaterialTheme.colorScheme.primary,
-                compact = true,
-            )
+            if (loadedConfig?.teams?.isNotEmpty() == true) {
+                MuseTactileButton(
+                    icon = MuseIcons.plus,
+                    onClick = { editingTeam = AgentTeam(id = "") },
+                    contentDescription = stringResource(R.string.settings_multi_agent_new_team),
+                    tint = MaterialTheme.colorScheme.primary,
+                    size = MusePaddings.touchTarget,
+                )
+            }
         },
     ) {
+        if (loadedConfig == null) {
+            item(key = "multi_agent_loading") { MuseLoadingState() }
+            return@SettingsSubPageScaffold
+        }
         item(key = "multi_agent_enable") {
             CardGroup {
                 switchItem(
@@ -161,10 +175,37 @@ fun MultiAgentSettingsPage(onBack: () -> Unit, initialTeamId: String? = null) {
             }
         }
 
+        item(key = "multi_agent_team_header") {
+            SectionLabel(stringResource(R.string.settings_multi_agent_team_list))
+        }
+
+        if (config.teams.isEmpty()) {
+            item(key = "multi_agent_teams_empty") {
+                MuseEmptyState(
+                    icon = MuseIcons.users,
+                    title = stringResource(R.string.settings_multi_agent_no_team),
+                    actionText = stringResource(R.string.settings_multi_agent_new_team),
+                    onAction = { editingTeam = AgentTeam(id = "") },
+                )
+            }
+        } else {
+            items(
+                items = config.teams,
+                key = { it.id },
+            ) { team ->
+                TeamCard(
+                    team = team,
+                    assistants = assistants ?: emptyList(),
+                    onClick = { editingTeam = team },
+                    onDelete = { teamToDelete = team },
+                )
+            }
+        }
+
         item(key = "multi_agent_review") {
             val reviewSettings = review ?: return@item
             val reviewModelName = reviewSettings.modelSummary()
-            CardGroup {
+            CardGroup(title = { Text(stringResource(R.string.ui106_rolebook_review_section)) }) {
                 switchItem(
                     key = "llm_review_toggle",
                     title = stringResource(R.string.multi_agent_llm_review_enabled),
@@ -206,30 +247,15 @@ fun MultiAgentSettingsPage(onBack: () -> Unit, initialTeamId: String? = null) {
             }
         }
 
-        item(key = "multi_agent_team_header") {
-            SectionLabel(stringResource(R.string.settings_multi_agent_team_list))
-        }
-
-        if (config.teams.isEmpty()) {
-            item(key = "multi_agent_teams_empty") {
-                MuseEmptyState(
-                    icon = MuseIcons.users,
-                    title = stringResource(R.string.settings_multi_agent_no_team),
-                    actionText = stringResource(R.string.settings_multi_agent_new_team),
-                    onAction = { editingTeam = AgentTeam(id = "") },
-                )
-            }
-        } else {
-            items(
-                items = config.teams,
-                key = { it.id },
-            ) { team ->
-                TeamCard(
-                    team = team,
-                    assistants = assistants ?: emptyList(),
-                    onClick = { editingTeam = team },
-                    onDelete = { teamToDelete = team },
-                )
+        if (onOpenAgentDm != null) {
+            item(key = "multi_agent_handoffs") {
+                CardGroup {
+                    navigationItem(
+                        key = "multi_agent_open_handoffs",
+                        title = stringResource(R.string.ui107_rolebook_team_handoffs),
+                        onClick = onOpenAgentDm,
+                    )
+                }
             }
         }
 
@@ -350,11 +376,7 @@ fun MultiAgentSettingsPage(onBack: () -> Unit, initialTeamId: String? = null) {
 }
 
 @Composable
-private fun ReviewModelSheet(
-    review: TeamReviewSettings,
-    onDismiss: () -> Unit,
-    save: suspend (ModelReference?) -> Unit,
-) {
+private fun ReviewModelSheet(review: TeamReviewSettings, onDismiss: () -> Unit, save: suspend (ModelReference?) -> Unit) {
     val action = rememberListAction()
     var browsedProvider by rememberSaveable { mutableStateOf(review.target?.provider?.id) }
     val provider = review.choices.firstOrNull { it.id == browsedProvider } ?: review.choices.firstOrNull()
@@ -403,7 +425,7 @@ private suspend fun saveReviewSetting(save: suspend () -> Unit): Boolean =
     resultOf { save() }.onError { _, cause -> Logger.w("MultiAgentSettings", "Could not save review settings", cause) }.isSuccess
 
 /**
- * 团队卡片:名称 + 描述 + 成员头像(最多 3 个,+N) + 删除按钮。
+ * 团队卡片把成员和委派方式放在描述前面。
  */
 @Composable
 private fun TeamCard(team: AgentTeam, assistants: List<AssistantEntity>, onClick: () -> Unit, onDelete: () -> Unit) {
@@ -423,23 +445,46 @@ private fun TeamCard(team: AgentTeam, assistants: List<AssistantEntity>, onClick
                     onDelete()
                 },
             ),
-        shape = MuseShapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        shape = MuseShapes.largeCard,
+        color = MaterialTheme.colorScheme.surface,
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget).padding(MusePaddings.cardInner),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
             ) {
                 Text(
                     text = team.name.ifBlank { unnamedTeam },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = if (team.memberIds.isEmpty()) {
+                        stringResource(R.string.settings_multi_agent_no_members)
+                    } else {
+                        stringResource(R.string.ui106_rolebook_members_count, team.memberIds.size)
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (members.isNotEmpty()) {
+                    Text(
+                        members.joinToString(", ") { it.name },
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = if (team.workflow?.nodes.isNullOrEmpty()) {
+                        stringResource(R.string.settings_multi_agent_no_workflow)
+                    } else {
+                        stringResource(R.string.settings_multi_agent_workflow)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (team.description.isNotBlank()) {
                     Text(
@@ -450,69 +495,15 @@ private fun TeamCard(team: AgentTeam, assistants: List<AssistantEntity>, onClick
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (members.isNotEmpty()) {
-                    MemberAvatarRow(members = members)
-                } else {
-                    Text(
-                        text = stringResource(R.string.settings_multi_agent_no_members),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    )
-                }
             }
 
             MuseTactileButton(
                 icon = MuseIcons.trash,
                 onClick = onDelete,
-                contentDescription = stringResource(R.string.common_delete),
+                contentDescription = stringResource(R.string.settings_multi_agent_delete_team),
+                size = MusePaddings.touchTarget,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-        }
-    }
-}
-
-/**
- * 成员头像行:最多显示前 3 个头像,其余用 +N 圆形徽标。
- */
-@Composable
-private fun MemberAvatarRow(members: List<AssistantEntity>) {
-    val shown = members.take(3)
-    val overflow = members.size - shown.size
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy((-8).dp),
-    ) {
-        shown.forEach { assistant ->
-            AssistantAvatar(
-                assistant = assistant,
-                avatarSize = 28.dp,
-                modifier = Modifier.border(
-                    width = 1.5.dp,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    shape = CircleShape,
-                ),
-            )
-        }
-        if (overflow > 0) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .border(
-                        width = 1.5.dp,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        shape = CircleShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "+$overflow",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
     }
 }
@@ -524,7 +515,12 @@ private fun MemberAvatarRow(members: List<AssistantEntity>) {
  *  为工作流编排的首选入口,用户体验连贯(无需跳转全屏页)。
  */
 @Composable
-private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, onDismiss: () -> Unit, onSave: suspend (AgentTeam) -> Boolean) {
+private fun TeamEditDialog(
+    team: AgentTeam,
+    assistants: List<AssistantEntity>,
+    onDismiss: () -> Unit,
+    onSave: suspend (AgentTeam) -> Boolean,
+) {
     // 前端修复 (持久化-9): 表单草稿改 rememberSaveable,key 用 team.id(稳定标识)而非 team 实例;
     // String 字段(name/description)直接 saveable
     var name by rememberSaveable(team.id) { mutableStateOf(team.name) }
@@ -645,13 +641,14 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.selectableGroup().fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DelegationContract.TeamWorkflow.AggregationStrategy.entries.forEach { strategy ->
                         val selected = workflow.aggregationStrategy == strategy
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             selected = selected,
                             enabled = !saving.pending,
                             onClick = { workflow = workflow.copy(aggregationStrategy = strategy) },
@@ -715,11 +712,19 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.align(Alignment.Start),
                 )
-                if (workflowError) Text(
-                    stringResource(R.string.settings_multi_agent_invalid_dependencies),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+                if (workflowError) {
+                    Text(
+                        stringResource(
+                            if (!workflow.hasAssignedAssistants()) {
+                                R.string.bot_team_node_assistant_required
+                            } else {
+                                R.string.settings_multi_agent_invalid_dependencies
+                            },
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 ListActionFeedback(saving, R.string.common_save_failed)
             }
         },
@@ -730,11 +735,16 @@ private fun TeamEditDialog(team: AgentTeam, assistants: List<AssistantEntity>, o
                 nameError = true
                 return@MuseDialog
             }
-            if (!workflow.hasResolvableDependencies()) {
+            if (!workflow.hasAssignedAssistants() || !workflow.hasResolvableDependencies()) {
                 workflowError = true
                 return@MuseDialog
             }
-            val saved = team.copy(name = name.trim(), description = description.trim(), memberIds = selectedIds.toList(), workflow = workflow)
+            val saved = team.copy(
+                name = name.trim(),
+                description = description.trim(),
+                memberIds = selectedIds.toList(),
+                workflow = workflow,
+            )
             saving.submit(onSuccess = onDismiss) { onSave(saved) }
         },
         dismissText = stringResource(R.string.common_cancel),
@@ -810,7 +820,7 @@ private fun WorkflowNodeRow(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = assistant?.name ?: node.assistantId,
+                text = assistant?.name ?: stringResource(R.string.ux91_identity_assistant_unavailable),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -847,6 +857,8 @@ private fun WorkflowNodeEditDialog(
     var assistantId by remember(node.id) { mutableStateOf(node.assistantId) }
     var mode by remember(node.id) { mutableStateOf(node.mode) }
     var dependencies by remember(node.id) { mutableStateOf(node.dependsOn.toSet()) }
+    val availableAssistants = assistants.filter { it.enabled }
+    val assistantUnavailable = assistantId.isNotBlank() && availableAssistants.none { it.id == assistantId }
 
     MuseDialog(
         onDismissRequest = onDismiss,
@@ -872,10 +884,10 @@ private fun WorkflowNodeEditDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 MuseDropdown(
-                    value = assistantId,
+                    value = if (assistantUnavailable) stringResource(R.string.ux91_identity_assistant_unavailable) else assistantId,
                     onValueChange = { assistantId = it },
                     label = stringResource(R.string.settings_multi_agent_node_assistant),
-                    options = assistants.map { it.id to it.name },
+                    options = availableAssistants.map { it.id to it.name },
                     modifier = Modifier.fillMaxWidth(),
                 )
 
@@ -885,13 +897,14 @@ private fun WorkflowNodeEditDialog(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.selectableGroup().fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DelegationContract.TeamWorkflowNode.Mode.entries.forEach { entry ->
                         val selected = mode == entry
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             selected = selected,
                             onClick = { mode = entry },
                             label = modeName(entry),
@@ -951,6 +964,7 @@ private fun WorkflowNodeEditDialog(
             }
         },
         confirmText = stringResource(R.string.common_save),
+        confirmEnabled = assistantId.isNotBlank() && !assistantUnavailable,
         onConfirm = {
             onSave(
                 node.copy(

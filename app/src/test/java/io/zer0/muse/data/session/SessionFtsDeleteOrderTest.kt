@@ -86,6 +86,31 @@ class SessionFtsDeleteOrderTest {
         if (c.moveToFirst()) c.getInt(0) else -1
     }
 
+    @Test
+    fun assistantRecallFiltersBeforeLimitWithoutChangingUserSearch() = runBlocking {
+        val now = System.currentTimeMillis()
+        for ((index, id) in listOf("allowed", "off", "other").withIndex()) {
+            database.sessionDao().insert(
+                SessionEntity(
+                    id,
+                    id,
+                    now,
+                    now,
+                    assistantId = if (id == "other") "b" else "a",
+                    ignoreMemory = id == "off",
+                ),
+            )
+            repository.appendMessage(id, UIMessage(role = MessageRole.USER, content = "蓝鲸计划", createdAt = now + index))
+        }
+        for (query in listOf("蓝鲸计划", "鲸")) {
+            assertEquals(listOf("allowed"), repository.searchRecallMessages("a", query, 1).map { it.sessionId })
+            assertEquals(3, repository.searchMessages(query).size)
+            assertTrue(repository.searchMessagesInSession("off", query).isEmpty())
+        }
+        database.sessionDao().setIgnoreMemory("allowed", true)
+        assertTrue(repository.searchRecallMessages("a", "鲸", 1).isEmpty())
+    }
+
     private fun seed(): String {
         val now = System.currentTimeMillis()
         runBlocking {
@@ -131,6 +156,17 @@ class SessionFtsDeleteOrderTest {
         assertEquals(null, repository.getSearchConversation(sessionId, removed.id.toString()))
         assertEquals(null, repository.getSearchConversation("cards"))
         assertEquals(null, repository.getTaskConversation(sessionId))
+    }
+
+    @Test
+    fun bulkDeleteRemovesConversationIndexButPreservesCardIndex() = runBlocking {
+        seed()
+        repository.favoriteCard("independent", "html", "<html>saved</html>")
+        assertEquals(3, countRows("messages_fts"))
+        assertEquals(listOf(sessionId), repository.hardDeleteAllSessions())
+        assertEquals(1, countRows("messages_fts"))
+        assertEquals(1, countRows("messages"))
+        assertTrue(repository.searchMessages("蓝鲸计划").isEmpty())
     }
 
     @Test

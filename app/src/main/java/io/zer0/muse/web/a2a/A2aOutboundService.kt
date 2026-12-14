@@ -97,7 +97,15 @@ internal class A2aOutboundService(
         check(journal.tasks.none { it.peerId == peer.id && it.result == null && it.prompt == prompt })
         val receipt = A2aDispatchReceipt(UUID.randomUUID().toString(), peer.id, peer.title, prompt, System.currentTimeMillis())
         save(scope, journal.copy(tasks = listOf(receipt) + journal.tasks))
-        val result = client.send(peer.endpoint, bearer, receipt.id, prompt)
+        val result = try {
+            client.send(peer.endpoint, bearer, receipt.id, prompt)
+        } catch (failure: A2aOutboundException) {
+            // 明确拒绝没有生成任务。断线、超时或响应损坏仍保留占位，防止重复提交。
+            if (failure.status == 401 || failure.status == 403) {
+                withContext(kotlinx.coroutines.NonCancellable) { save(scope, journal) }
+            }
+            throw failure
+        }
         update(scope, receipt.copy(result = result))
     }
 

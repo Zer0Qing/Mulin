@@ -86,11 +86,9 @@ class DeferredResultStore(
         }
     }
 
-    fun resolve(taskId: String, result: String) =
-        complete(taskId) { it.copy(status = TaskStatus.RESOLVED, result = result) }
+    fun resolve(taskId: String, result: String) = complete(taskId) { it.copy(status = TaskStatus.RESOLVED, result = result) }
 
-    fun fail(taskId: String, error: String) =
-        complete(taskId) { it.copy(status = TaskStatus.FAILED, error = error) }
+    fun fail(taskId: String, error: String) = complete(taskId) { it.copy(status = TaskStatus.FAILED, error = error) }
 
     private fun complete(taskId: String, transform: (DeferredTask) -> DeferredTask) {
         synchronized(lock) {
@@ -137,8 +135,11 @@ class DeferredResultStore(
             unacknowledged.remove(taskId)
             val queue = _completedTasks.value
             val remaining = queue[task.parentSessionId].orEmpty().filterNot { it.taskId == taskId }
-            _completedTasks.value = if (remaining.isEmpty()) queue - task.parentSessionId
-            else queue + (task.parentSessionId to remaining)
+            _completedTasks.value = if (remaining.isEmpty()) {
+                queue - task.parentSessionId
+            } else {
+                queue + (task.parentSessionId to remaining)
+            }
         }
     }
 
@@ -173,11 +174,15 @@ class DeferredResultStore(
                 return emptyList()
             }
         return tasks.map { task ->
-            if (task.status == TaskStatus.PENDING) task.copy(
-                status = TaskStatus.FAILED,
-                error = "子任务因应用退出中断。请先核实已发出的操作，再决定是否重试。",
-                completedAt = System.currentTimeMillis(),
-            ) else task
+            if (task.status == TaskStatus.PENDING) {
+                task.copy(
+                    status = TaskStatus.FAILED,
+                    error = "子任务因应用退出中断。请先核实已发出的操作，再决定是否重试。",
+                    completedAt = System.currentTimeMillis(),
+                )
+            } else {
+                task
+            }
         }.also { recovered ->
             if (recovered != tasks) persistJournal(recovered)
         }

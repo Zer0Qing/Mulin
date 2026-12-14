@@ -121,7 +121,6 @@ class MemoryEdgeBuilder(
     }
 
     private suspend fun buildEdgesLocked(req: BuildRequest, dao: MemoryLinkDao, mayWrite: () -> Boolean): BuildResult {
-
         // 已有边集合（无向去重）—— 避免重复插入
         val existingPairs = dao.listBySpaceAndScope(req.spaceId, req.scope)
             .mapTo(mutableSetOf()) { pairKey(it.sourceFactId, it.targetFactId) }
@@ -448,6 +447,5 @@ class MemoryEdgeBuilder(
         private val CAUSES_WORD_REGEX = Regex("""\bcauses?\b""")
         private val PART_OF_WORD_REGEX = Regex("""\bpart[_\s]of\b""")
         private val RELATED_TO_WORD_REGEX = Regex("""\brelated_to\b""")
-
     }
 }

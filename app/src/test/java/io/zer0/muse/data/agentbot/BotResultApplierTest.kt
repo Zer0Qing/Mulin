@@ -72,8 +72,13 @@ class BotResultApplierTest {
         val bytes = byteArrayOf(0, 0, 0, 12, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 0, 0, 0, 0)
         val (task, run) = newTaskAndRun(path)
         val candidate = StagedArtifactStore.Candidate(
-            targetRef = path, content = "", baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
-            taskRevision = run.taskRevision, sourceRunId = run.runId, contentHash = Hashing.sha256Hex(bytes), hasBaseSnapshot = true,
+            targetRef = path,
+            content = "",
+            baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
+            taskRevision = run.taskRevision,
+            sourceRunId = run.runId,
+            contentHash = Hashing.sha256Hex(bytes),
+            hasBaseSnapshot = true,
             generatedFile = StagedArtifactStore.GeneratedFile(path, Base64.getEncoder().encodeToString(bytes)),
         )
         val staged = staging.stageArtifact(candidate)
@@ -86,8 +91,11 @@ class BotResultApplierTest {
         assertNull(applier.readTaskOutputMedia(task.originSessionId, path, ReviewedMediaFormat.MP4))
 
         val publication = applier.process(
-            task, run, "Media ready\n${BotResultApplier.STAGED_MARKER}${staged.ref}]",
-            StagedArtifactStore.MISSING_TARGET_HASH, task.acceptanceCriteria,
+            task,
+            run,
+            "Media ready\n${BotResultApplier.STAGED_MARKER}${staged.ref}]",
+            StagedArtifactStore.MISSING_TARGET_HASH,
+            task.acceptanceCriteria,
         )
         assertTrue(publication.accepted)
         val published = requireNotNull(applier.readTaskOutputMedia(task.originSessionId, path, ReviewedMediaFormat.MP4))
@@ -162,19 +170,31 @@ class BotResultApplierTest {
             val path = "report-${UUID.randomUUID()}.docx"
             val (task, run) = newTaskAndRun(path)
             val candidate = StagedArtifactStore.Candidate(
-                targetRef = path, content = "", baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
-                taskRevision = run.taskRevision, sourceRunId = run.runId, contentHash = hash, hasBaseSnapshot = true,
+                targetRef = path,
+                content = "",
+                baseHash = StagedArtifactStore.MISSING_TARGET_HASH,
+                taskRevision = run.taskRevision,
+                sourceRunId = run.runId,
+                contentHash = hash,
+                hasBaseSnapshot = true,
                 generatedFile = StagedArtifactStore.GeneratedFile("Report", Base64.getEncoder().encodeToString(bytes)),
             )
             val stagedId = staging.stageArtifact(candidate).ref
             val restored = StagedArtifactStore(dir).read(stagedId)
             assertEquals(candidate, restored)
             val existing = "existing bytes".encodeToByteArray()
-            if (collision) assertTrue(workspace.createGeneratedFile(path, existing, task.originSessionId) is WorkspaceManager.GeneratedFileResult.Created)
+            if (collision) {
+                assertTrue(
+                    workspace.createGeneratedFile(path, existing, task.originSessionId) is WorkspaceManager.GeneratedFileResult.Created,
+                )
+            }
 
             val result = applier.process(
-                task, run, "Report ready\n${BotResultApplier.STAGED_MARKER}$stagedId]",
-                StagedArtifactStore.MISSING_TARGET_HASH, task.acceptanceCriteria,
+                task,
+                run,
+                "Report ready\n${BotResultApplier.STAGED_MARKER}$stagedId]",
+                StagedArtifactStore.MISSING_TARGET_HASH,
+                task.acceptanceCriteria,
             )
             val review = requireNotNull(db.botEventDao().latestOfKind(task.taskId, run.runId, BotEventKind.REVIEW_READY))
             val fact = requireNotNull(ReviewDecision.decode(review.payloadRef))

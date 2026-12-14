@@ -7,9 +7,8 @@ import io.zer0.muse.ui.chat.chatShareBody
 internal fun PublishedMessage.hasAgentUserInput(): Boolean =
     role == Role.USER && (text.isNotBlank() || imageBase64List.any(String::isNotBlank))
 
-internal fun agentMessageExcerpt(message: PublishedMessage): String =
-    chatShareBody(message.text, isUser = message.role == Role.USER)
-        .lineSequence().map(String::trim).firstOrNull(String::isNotEmpty).orEmpty().take(120)
+internal fun agentMessageExcerpt(message: PublishedMessage): String = chatShareBody(message.text, isUser = message.role == Role.USER)
+    .lineSequence().map(String::trim).firstOrNull(String::isNotEmpty).orEmpty().take(120)
 
 internal fun agentMessageRetrySources(messages: List<PublishedMessage>): Map<String, PublishedMessage> = buildMap {
     var latestQuestion: PublishedMessage? = null

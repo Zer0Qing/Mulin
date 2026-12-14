@@ -26,6 +26,7 @@ class AgentBotDataCleanup(private val database: MuseDb) {
         deleteTasks(tasks)
         // 跟进与目标都是从这段对话里长出来的，会话删除后不能再留在工作台。
         database.agentGoalDao().deleteBySession(sessionId)
+        database.agentWatcherDao().endRemoteBySession(sessionId)
         database.agentWatcherDao().deleteBySession(sessionId)
         database.botEventDao().deleteBySession(sessionId)
         database.approvalRequestDao().deleteBySession(sessionId)
@@ -42,15 +43,16 @@ class AgentBotDataCleanup(private val database: MuseDb) {
     private suspend fun deleteAssistantRows(assistantId: String) {
         val tasks = database.botTaskDao().listByAssistant(assistantId)
         deleteTasks(tasks)
+        // 会话清理会先解除绑定，需要在此之前找到所有归属同一助手的跟进。
+        database.agentWatcherDao().endRemoteByAssistant(assistantId)
+        database.agentWatcherDao().deleteByAssistant(assistantId)
+        database.agentGoalDao().deleteByAssistant(assistantId)
         database.botBindingDao().listByAssistant(assistantId)
             .map(BotBindingEntity::canonicalAgentSessionId)
             .filter(String::isNotBlank)
             .distinct()
             .forEach { sessionId -> deleteSessionRowsInCurrentTransaction(sessionId) }
         database.botRoutineDao().deleteByBot(assistantId)
-        // 绑定删除前先按 assistantId 找到它的 bot，再收掉这些 bot 名下的跟进与目标。
-        database.agentGoalDao().deleteByAssistant(assistantId)
-        database.agentWatcherDao().deleteByAssistant(assistantId)
         database.botBindingDao().deleteByAssistant(assistantId)
     }
 
@@ -60,11 +62,14 @@ class AgentBotDataCleanup(private val database: MuseDb) {
         val runIds = taskIds.flatMap { taskId ->
             database.taskRunDao().listByTask(taskId).map(TaskRunEntity::runId)
         }
-        if (runIds.isNotEmpty()) database.taskStepDao().deleteByRuns(runIds)
-        database.taskRunDao().deleteByTasks(taskIds)
-        database.botEventDao().deleteByTasks(taskIds)
-        database.approvalRequestDao().deleteByTasks(taskIds)
-        database.botMessageCardDao().deleteByTasks(taskIds)
-        database.botTaskDao().deleteByIds(taskIds)
+        // 旧设备的 SQLite 单次绑定参数上限可能只有 999。
+        runIds.chunked(500).forEach { database.taskStepDao().deleteByRuns(it) }
+        taskIds.chunked(500).forEach { ids ->
+            database.taskRunDao().deleteByTasks(ids)
+            database.botEventDao().deleteByTasks(ids)
+            database.approvalRequestDao().deleteByTasks(ids)
+            database.botMessageCardDao().deleteByTasks(ids)
+            database.botTaskDao().deleteByIds(ids)
+        }
     }
 }

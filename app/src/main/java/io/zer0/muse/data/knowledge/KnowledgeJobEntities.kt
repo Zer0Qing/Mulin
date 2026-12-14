@@ -214,7 +214,9 @@ interface KnowledgeJobDao {
 
     @Query(
         "UPDATE knowledge_v2_job_items SET state = 'QUEUED', stage = 'ACQUIRE', cancel_requested = 0, " +
-            "lease_holder = '', lease_expires_at = 0, result_reason = '', updated_at = :now " +
+            "lease_holder = '', lease_expires_at = 0, result_reason = '', updated_at = :now, " +
+            "checkpoint = CASE WHEN checkpoint = 'relink:partial' THEN 'retry:partial' " +
+            "WHEN checkpoint = 'published:partial' THEN '' ELSE checkpoint END " +
             "WHERE jobId = :jobId AND state IN ('FAILED', 'CANCELLED', 'SUCCEEDED_WITH_WARNINGS')",
     )
     suspend fun retryImport(jobId: String, now: Long): Int
@@ -273,7 +275,8 @@ interface KnowledgeJobDao {
     @Query(
         "UPDATE knowledge_v2_job_items SET cancel_requested = 1, " +
             "state = CASE WHEN state IN (:terminalStates) THEN state ELSE :cancelRequestedState END, " +
-            "updated_at = :updatedAt WHERE jobItemId = :jobItemId",
+            "updated_at = :updatedAt WHERE jobItemId = :jobItemId AND state NOT IN (:terminalStates) " +
+            "AND checkpoint NOT IN ('relink:available', 'relink:partial', 'published:available', 'published:partial')",
     )
     suspend fun requestCancel(jobItemId: String, cancelRequestedState: String, terminalStates: List<String>, updatedAt: Long): Int
 
@@ -285,7 +288,8 @@ interface KnowledgeJobDao {
         "UPDATE knowledge_v2_job_items SET state = :terminalState, stage = :stage, result_reason = :reason, " +
             "lease_holder = '', lease_expires_at = 0, updated_at = :updatedAt " +
             "WHERE jobItemId = :jobItemId AND state NOT IN (:terminalStates) " +
-            "AND lease_holder = :holder AND generation_fence = :expectedFence",
+            "AND lease_holder = :holder AND generation_fence = :expectedFence " +
+            "AND (cancel_requested = 0 OR :terminalState = 'CANCELLED')",
     )
     suspend fun commitTerminal(
         jobItemId: String,

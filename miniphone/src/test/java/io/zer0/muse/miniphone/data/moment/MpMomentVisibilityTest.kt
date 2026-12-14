@@ -36,6 +36,7 @@ class MpMomentVisibilityTest {
     fun setUp() {
         db = newInMemoryMiniPhoneDb()
         repository = MpMomentsRepository(
+            database = db,
             momentDao = db.momentDao(),
             likeDao = db.momentLikeDao(),
             commentDao = db.momentCommentDao(),
@@ -48,6 +49,15 @@ class MpMomentVisibilityTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun wildcardAndCombinedViewerIdsDoNotExpandTheAudience() = runBlocking {
+        insertMoment("selected", "c1,c2", 1L)
+        assertEquals(null, repository.publish("范围", emptyList(), "我", MpMomentAudience.Selected(setOf("c1,c2"))))
+        for (viewer in listOf("c_", "%", "C1", "c1,c2")) {
+            assertTrue(repository.pageFor(viewer, 20, 0).isEmpty())
+        }
     }
 
     @Test

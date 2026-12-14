@@ -41,8 +41,10 @@ import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.MultiAgentConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentBotRepository
-import io.zer0.muse.data.agentbot.AgentConnectorHealthSnapshot
+import io.zer0.muse.data.agentbot.AgentBotScopeState
 import io.zer0.muse.data.agentbot.AgentBotUiState
+import io.zer0.muse.data.agentbot.AgentConnectorHealthSnapshot
+import io.zer0.muse.data.agentbot.AgentGoalEntity
 import io.zer0.muse.data.agentbot.AgentModelRouter
 import io.zer0.muse.data.agentbot.AgentRoutineEngine
 import io.zer0.muse.data.agentbot.AgentTeachRecorder
@@ -109,7 +111,17 @@ class BusinessPageTabsTest {
         val recovery = mockk<MemoryDbArchiveRecovery> {
             coEvery { availableArchives() } returns emptyList()
         }
-        val koin = koinApplication { modules(module { single { recovery } }) }
+        val milestones = mockk<io.zer0.muse.data.milestone.MilestoneDao> {
+            every { observeAll() } returns kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+        val koin = koinApplication {
+            modules(
+                module {
+                    single { recovery }
+                    single { milestones }
+                },
+            )
+        }
         try {
             compose.setContent {
                 KoinIsolatedContext(koin) {
@@ -157,18 +169,21 @@ class BusinessPageTabsTest {
         val model = mockk<AgentBotViewModel>(relaxed = true) {
             every { teachControlState } returns MutableStateFlow(TeachOverlayController.UiState())
             every { composer } returns MutableStateFlow(AgentBotUiState.Composer(botId = "fixture-bot"))
+            every { scopeState } returns MutableStateFlow<AgentBotScopeState>(AgentBotScopeState.Empty)
             every { spacesFlow } returns MutableStateFlow(emptyList())
             every { refreshingSpaceIds } returns MutableStateFlow(emptySet())
             every { spaceRefreshFailures } returns MutableStateFlow(emptyMap())
             every { chatPreferencesFlow } returns MutableStateFlow(ChatPreferences())
         }
         val koin = koinApplication {
-            modules(module {
-                single { settings }
-                single { mockk<AgentRoutineEngine>() }
-                single { mockk<AgentBotRepository>() }
-                single { mockk<MilestoneDao> { every { observeAll() } returns MutableStateFlow(emptyList()) } }
-            })
+            modules(
+                module {
+                    single { settings }
+                    single { mockk<AgentRoutineEngine>() }
+                    single { mockk<AgentBotRepository>() }
+                    single { mockk<MilestoneDao> { every { observeAll() } returns MutableStateFlow(emptyList()) } }
+                },
+            )
         }
         try {
             compose.setContent {
@@ -250,7 +265,13 @@ class BusinessPageTabsTest {
             squadIdentities = emptyMap(),
             artifacts = emptyList(),
             watchers = emptyList(),
-            goals = emptyList(),
+            goals = listOf(
+                AgentGoalEntity(
+                    goalId = "fixture-goal",
+                    botId = "fixture-bot",
+                    title = "Finish the accessibility review",
+                ),
+            ),
             aboutYouProfile = AboutYouProfile(),
             connectorHealth = AgentConnectorHealthSnapshot(),
             computeNodes = emptyList(),
@@ -287,17 +308,17 @@ class BusinessPageTabsTest {
             onCreateRoutine = { _, _, _, _, _, _ -> false },
             onRunRoutine = { _, _ -> },
             onToggleRoutine = { _, _ -> },
-            onDeleteRoutine = {},
+            onDeleteRoutine = { true },
             onStartTeach = {},
             onUpdateTeachTitle = {},
-            onAddTeachStep = {},
+            onAddTeachStep = { false },
             onFinishTeach = {},
             onCancelTeach = {},
             onSwitchAssistant = {},
             onRefreshChannels = {},
             onOpenGroupChats = null,
             onOpenCandidate = {},
-            onDiscardCandidate = {},
+            onDiscardCandidate = { true },
             watcherFeedback = AgentWatcherFeedback(),
             onWatcherAction = { _, _ -> },
             onDismissEndedWatcher = {},

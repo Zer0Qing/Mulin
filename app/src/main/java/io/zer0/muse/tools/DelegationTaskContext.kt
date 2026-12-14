@@ -12,9 +12,8 @@ internal class DelegationTaskContext(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<DelegationTaskContext>
 
-    fun bind(request: DelegationContract.DelegationRequest): DelegationContract.DelegationRequest =
-        request.copy(
-            parentSessionId = sessionId.ifBlank { request.parentSessionId },
-            metadata = request.metadata.copy(parentTaskId = taskId, parentRunId = runId, taskRevision = revision),
-        )
+    fun bind(request: DelegationContract.DelegationRequest): DelegationContract.DelegationRequest = request.copy(
+        parentSessionId = sessionId.ifBlank { request.parentSessionId },
+        metadata = request.metadata.copy(parentTaskId = taskId, parentRunId = runId, taskRevision = revision),
+    )
 }

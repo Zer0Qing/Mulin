@@ -137,6 +137,39 @@ class MessageImageStore(
         }
     }
 
+    internal fun readImageForRequest(value: String, maxEncodedLength: Int): String {
+        if (!value.startsWith(FILE_PREFIX)) return value
+        if (maxEncodedLength <= 0 || !isOwnedImageReference(value)) return ""
+        val maxBytes = maxEncodedLength / 4 * 3
+        val file = File(value.removePrefix(FILE_PREFIX))
+        return try {
+            if (!file.isFile || file.length() !in 1L..maxBytes.toLong()) return ""
+            file.inputStream().use { input ->
+                val sink = StringBuilder((file.length().coerceIn(0L, maxBytes.toLong()).toInt() + 2) / 3 * 4)
+                val output = object : java.io.OutputStream() {
+                    override fun write(value: Int) {
+                        sink.append(value.toChar())
+                    }
+                }
+                Base64.getEncoder().wrap(output).use { encoder ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    var read = input.read(buffer)
+                    var remaining = maxBytes
+                    while (read >= 0) {
+                        if (read > remaining) return ""
+                        encoder.write(buffer, 0, read)
+                        remaining -= read
+                        read = input.read(buffer)
+                    }
+                }
+                sink.toString()
+            }
+        } catch (error: java.io.IOException) {
+            Logger.w(TAG, "读取请求图片失败", error)
+            ""
+        }
+    }
+
     internal fun isOwnedImageReference(value: String): Boolean {
         if (!value.startsWith(FILE_PREFIX)) return !value.contains("://")
         return runCatching {
@@ -155,15 +188,19 @@ class MessageImageStore(
      * 也会清理历史内联图片 `{messageId}_inline_{hash}.{ext}`，避免留下孤儿文件。
      */
     fun deleteByMessageId(messageId: String) {
-        runCatching {
-            if (!storageDir.exists()) return@runCatching
-            val prefix = "${messageId}_"
-            storageDir.listFiles { f -> f.isFile && f.name.startsWith(prefix) }
-                ?.forEach { f -> runCatching { f.delete() } }
-        }.onFailure { e ->
-            Logger.w(TAG, "删除消息图片失败: $messageId", e)
-        }
+        deleteMessageFiles(messageId)
     }
+
+    internal fun deleteMessageFiles(messageId: String): Boolean = runCatching {
+        if (!storageDir.exists()) return@runCatching true
+        val prefix = "${messageId}_"
+        val files = checkNotNull(storageDir.listFiles { f -> f.isFile && f.name.startsWith(prefix) })
+        var complete = true
+        files.forEach { file ->
+            if (!file.delete() && file.exists()) complete = false
+        }
+        complete
+    }.onFailure { Logger.w(TAG, "删除消息图片失败", it) }.getOrDefault(false)
 
     /** 恢复事务成功前记录候选 sidecar;新写入的文件不纳入旧文件清理。 */
     fun snapshotStoredFilePaths(): Set<String> {
@@ -242,3 +279,9 @@ class MessageImageStore(
         private val maxCacheBytes: Long get() = io.zer0.muse.perf.MemoryBudget.base64StringBytes
     }
 }
+
+// A JPEG often starts with a slash. A file with a suffix, e.g. /9j/album/photo.jpg, is still a path.
+internal fun String.isInlineJpegPayload(): Boolean =
+    startsWith("/9j/") && length >= 16 && all { char ->
+        char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char in "+/=\r\n"
+    }

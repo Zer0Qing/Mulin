@@ -7,7 +7,9 @@ import io.zer0.muse.util.readZipEntryWithLimit
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.JsonObject
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
@@ -45,7 +47,7 @@ object PluginPackageLoader {
 
     private const val TAG = "PluginPackageLoader"
 
-    private const val MAX_ENTRY_SIZE = 2L * 1024 * 1024
+    internal const val MAX_ENTRY_SIZE = 2L * 1024 * 1024
     private const val MAX_TOTAL_SIZE = 10L * 1024 * 1024
     private const val MANIFEST_ENTRY = "manifest.json"
 
@@ -54,7 +56,7 @@ object PluginPackageLoader {
 
     sealed class Result {
         data class Ok(val package_: LoadedPluginPackage) : Result()
-        data class Err(val reason: String) : Result()
+        data class Err(val reason: String, val toolPkgError: ToolPkgImportException? = null) : Result()
     }
 
     data class LoadedPluginPackage(
@@ -73,12 +75,56 @@ object PluginPackageLoader {
         val toolPkgApi: ToolPkgApiCompatibilityResult? = null,
         /** 解析出的包格式；供导入预览与投稿预检展示。 */
         val format: PluginPackageFormat = PluginPackageFormat.MUSE_NATIVE,
+        val toolPkgArchive: File? = null,
     )
+
+    /** Probes the official manifest before applying ToolPkg-specific quotas. */
+    internal fun loadToolPkgFile(file: File): Result? {
+        if (!file.isFile || file.length() !in 1..ToolPkgBinaryArchive.MAX_ARCHIVE_BYTES) return null
+        var isToolPkg = false
+        return try {
+            ZipFile(file).use { zip ->
+                val json = zip.getEntry(MANIFEST_ENTRY)
+                val hjson = zip.getEntry("manifest.hjson")
+                val manifest = json ?: hjson ?: return null
+                val text = zip.getInputStream(manifest).use {
+                    readZipEntryWithLimit(it, ToolPkgBinaryArchive.MAX_METADATA_BYTES, manifest.name)
+                }.decodeToString(throwOnInvalidSequence = true)
+                val probe = if (json != null) AppJson.parseToJsonElement(text) as? JsonObject else ToolPkgDocument.parse(text)
+                if (probe == null || "toolpkg_id" !in probe) return null
+                isToolPkg = true
+                require("id" !in probe && (json == null || hjson == null)) { "Ambiguous ToolPkg manifest" }
+                val fields = ToolPkgDocument.parse(text)
+                require(fields == probe) { "Ambiguous ToolPkg manifest" }
+                val digest = ToolPkgBinaryArchive.digest(file)
+                val binary = ToolPkgBinaryArchive(zip)
+                binary.validateContents()
+                val loaded = OperitToolPackage.convert(
+                    fields,
+                    emptyMap(),
+                    binary = binary,
+                    archiveSha256 = digest,
+                ).copy(toolPkgArchive = file)
+                require(digest == ToolPkgBinaryArchive.digest(file)) { "ToolPkg changed while importing" }
+                Result.Ok(loaded)
+            }
+        } catch (failure: Exception) {
+            if (!isToolPkg) return null // The established native ZIP reader handles a failed format probe.
+            val error = failure as? ToolPkgImportException ?: ToolPkgImportException(
+                ToolPkgImportException.Problem.INVALID_PACKAGE,
+                "",
+                failure.message ?: "Invalid ToolPkg archive",
+            )
+            Result.Err(error.message.orEmpty(), error)
+        }
+    }
 
     fun loadFromZip(zipBytes: ByteArray, allowToolPkg: Boolean = false): Result {
         var totalSize = 0L
         var manifestJson: String? = null
         val allFiles = mutableMapOf<String, String>()
+        val archive = linkedMapOf<String, ByteArray>()
+        var alternateManifest: String? = null
         val names = mutableSetOf<String>()
 
         try {
@@ -119,10 +165,18 @@ object PluginPackageLoader {
                         return Result.Err("解压总大小超过限制(${MAX_TOTAL_SIZE / 1024 / 1024}MB)")
                     }
 
+                    if (allowToolPkg) {
+                        if (name == "manifest.hjson") {
+                            alternateManifest = bytes.decodeToString(throwOnInvalidSequence = true)
+                        } else if (name != MANIFEST_ENTRY) archive[name] = bytes
+                    }
                     if (accepted) {
                         val content = bytes.toString(Charsets.UTF_8)
-                        if (name == MANIFEST_ENTRY) manifestJson = content
-                        else allFiles[name] = content
+                        if (name == MANIFEST_ENTRY) {
+                            manifestJson = content
+                        } else {
+                            allFiles[name] = content
+                        }
                     }
                     entry = zis.nextEntry
                 }
@@ -131,9 +185,16 @@ object PluginPackageLoader {
             return Result.Err("ZIP 读取失败: ${e.message}")
         }
 
-        val json = manifestJson ?: return Result.Err("缺少 manifest.json")
+        if (manifestJson != null && alternateManifest != null) return Result.Err("Only one manifest is allowed")
+        val json = manifestJson ?: alternateManifest ?: return Result.Err("缺少 manifest.json")
         if (allowToolPkg) {
-            val fields = runCatching { AppJson.parseToJsonElement(json) as? JsonObject }.getOrElse {
+            val fields = runCatching {
+                if (alternateManifest != null) {
+                    ToolPkgDocument.parse(json)
+                } else {
+                    AppJson.parseToJsonElement(json) as? JsonObject
+                }
+            }.getOrElse {
                 return Result.Err("manifest.json 解析失败: ${it.message}")
             }
             if (fields != null &&
@@ -143,13 +204,26 @@ object PluginPackageLoader {
                     "已识别 Mika 能力包。请从技能导入入口查看可用条目；本入口无法安装其脚本工具、界面或设置。",
                 )
             }
-            if (fields != null && "toolpkg_id" in fields && "id" !in fields) {
-                return runCatching { OperitToolPackage.convert(json, allFiles) }.fold(
+            if (fields != null && "toolpkg_id" in fields) {
+                return runCatching {
+                    require("id" !in fields) { "Ambiguous package identity" }
+                    val checked = ToolPkgDocument.parse(json)
+                    require(fields == checked) { "Ambiguous manifest" }
+                    OperitToolPackage.convert(checked, allFiles, archive)
+                }.fold(
                     onSuccess = { Result.Ok(it) },
-                    onFailure = { Result.Err(it.message ?: "此 ToolPkg 无法导入") },
+                    onFailure = { error ->
+                        val failure = error as? ToolPkgImportException ?: ToolPkgImportException(
+                            ToolPkgImportException.Problem.INVALID_PACKAGE,
+                            "",
+                            error.message ?: "此 ToolPkg 无法导入",
+                        )
+                        Result.Err(failure.message.orEmpty(), failure)
+                    },
                 )
             }
         }
+        if (alternateManifest != null) return Result.Err("A ToolPkg manifest must declare toolpkg_id")
         val manifest = runCatching {
             AppJson.decodeFromString<PluginManifest>(json)
         }.getOrElse { e ->
@@ -162,7 +236,7 @@ object PluginPackageLoader {
         if (!PLUGIN_ID_REGEX.matches(manifest.id)) {
             return Result.Err("插件 id 只能包含小写字母、数字、下划线和连字符: ${manifest.id}")
         }
-        if (manifest.tools.isEmpty() && manifest.kind != PluginSecurityGate.UI_SKIN_KIND) {
+        if (manifest.tools.isEmpty() && manifest.kind != PluginSecurityGate.UI_SKIN_KIND && !manifest.hasToolPkgMain()) {
             return Result.Err("manifest.json 未声明任何工具")
         }
         // 外部包没有作者签名和内置信任根，不能通过清单自报 full-access。
@@ -214,6 +288,9 @@ object PluginPackageLoader {
         val entryCode = allFiles.remove(manifest.entry)
             ?: return Result.Err("缺少入口文件: ${manifest.entry}")
 
+        if (manifest.isToolPkgHost() && !ToolPkgBundle.isBound(manifest, allFiles)) {
+            return Result.Err("ToolPkg metadata does not match its entry")
+        }
         Logger.i(TAG, "已加载插件包: ${manifest.id} v${manifest.version} (${manifest.tools.size} 工具)")
         return Result.Ok(
             LoadedPluginPackage(

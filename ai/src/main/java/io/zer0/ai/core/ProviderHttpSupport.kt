@@ -6,8 +6,8 @@ import io.zer0.common.resultOf
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
-import okhttp3.Response
 import okhttp3.RequestBody
+import okhttp3.Response
 import okio.BufferedSink
 import java.util.concurrent.TimeUnit
 
@@ -41,25 +41,44 @@ abstract class ProviderHttpSupport(
      */
     protected val httpClient: OkHttpClient get() = sharedHttpClient
 
-    protected fun generationClient(request: ChatRequest): OkHttpClient = if (request.singleAttempt) {
-        httpClient.newBuilder()
-            .retryOnConnectionFailure(false)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .build()
-    } else {
-        httpClient
+    protected fun mayRotateAfterRateLimit(request: ChatRequest, response: Response?): Boolean =
+        !request.singleAttempt && !request.abortSignal.aborted && response?.code == 429 &&
+            (ProviderError.parseRetryAfter(response.header("Retry-After")) ?: 0) == 0
+
+    protected val hasCustomGenerationTimeout: Boolean get() = config.requestPolicy.timeoutSeconds != null
+
+    protected fun generationClient(request: ChatRequest, streaming: Boolean = false): OkHttpClient {
+        if (!request.singleAttempt && !hasCustomGenerationTimeout) return httpClient
+        return httpClient.newBuilder().apply {
+            if (request.singleAttempt) {
+                retryOnConnectionFailure(false)
+                followRedirects(false)
+                followSslRedirects(false)
+            }
+            config.requestPolicy.normalized().timeoutSeconds?.toLong()?.let { seconds ->
+                connectTimeout(minOf(seconds, ProviderHttpDefaults.CONNECT_TIMEOUT_SEC), TimeUnit.SECONDS)
+                writeTimeout(minOf(seconds, ProviderHttpDefaults.WRITE_TIMEOUT_SEC), TimeUnit.SECONDS)
+                readTimeout(seconds, TimeUnit.SECONDS)
+                callTimeout(if (streaming) ProviderHttpDefaults.STREAM_CALL_TIMEOUT_SEC else seconds, TimeUnit.SECONDS)
+            }
+        }.build()
     }
 
-    protected fun generationBody(request: ChatRequest, body: RequestBody): RequestBody = if (request.singleAttempt) {
-        object : RequestBody() {
+    protected fun generationBody(request: ChatRequest, body: RequestBody): RequestBody {
+        val authorizeWrite = request.authorizeBodyWrite
+        if (request.conversationContextAuthorization != null && authorizeWrite == null) {
+            throw ConversationContextChangedException()
+        }
+        if (!request.singleAttempt && authorizeWrite == null) return body
+        return object : RequestBody() {
             override fun contentType() = body.contentType()
             override fun contentLength() = body.contentLength()
-            override fun isOneShot() = true
-            override fun writeTo(sink: BufferedSink) = body.writeTo(sink)
+            override fun isOneShot() = request.singleAttempt || body.isOneShot()
+            override fun writeTo(sink: BufferedSink) {
+                authorizeWrite?.invoke()
+                body.writeTo(sink)
+            }
         }
-    } else {
-        body
     }
 
     /**

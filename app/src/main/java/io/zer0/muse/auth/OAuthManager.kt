@@ -171,7 +171,12 @@ object OAuthManager {
         val state: String,
         val codeVerifier: String,
         val deferred: CompletableDeferred<String>,
-    )
+    ) {
+        fun deny(callbackState: String): Boolean =
+            callbackState.isNotBlank() && state == callbackState && deferred.completeExceptionally(OAuthCancelledException())
+    }
+
+    internal fun denyAuthorizationCodeFlow(state: String): Boolean = pendingAuthCodeFlow.value?.deny(state) == true
 
     /** Device Flow 的 device_code 响应(RFC 8628 §3.2)。 */
     @Serializable
@@ -504,7 +509,12 @@ object OAuthManager {
      */
     // v2.6.0: 增加 loopback 回调服务器分支；整体复杂度 16/15，流程线性（准备→浏览器→回调→换 token），拆分会打散授权时序，按项目惯例按点豁免。
     @Suppress("CyclomaticComplexMethod", "ReturnCount")
-    suspend fun launchAuthorizationCodeFlow(activity: Activity, config: OAuthConfig, providerId: String = ""): Result<String> {
+    suspend fun launchAuthorizationCodeFlow(
+        activity: Activity,
+        config: OAuthConfig,
+        providerId: String = "",
+        persistIfCurrent: suspend (suspend () -> Unit) -> Unit = { persist -> persist() },
+    ): Result<String> {
         if (config.clientId.isBlank()) {
             val msg = "Auth Code Flow 不可用:clientId 为空"
             _stateFlow.value = State.ERROR(msg)
@@ -582,7 +592,14 @@ object OAuthManager {
         }
         // P2-11: 持久化 TokenBundle
         if (providerId.isNotBlank()) {
-            persistTokenBundle(providerId, tokenResp)
+            try {
+                persistIfCurrent { persistTokenBundle(providerId, tokenResp) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _stateFlow.value = State.ERROR("Authorization could not be saved.")
+                return Result.failure(e)
+            }
         }
         _stateFlow.value = State.SUCCESS(tokenResp.access_token, tokenResp.idToken)
         return Result.success(tokenResp.access_token)
@@ -603,7 +620,7 @@ object OAuthManager {
             return false
         }
         if (state != pending.state) {
-            Logger.w(TAG, "OAuth state 不匹配: expected=${pending.state.take(4)}***, got=${state.take(4)}***")
+            Logger.w(TAG, "OAuth state 不匹配")
             return false
         }
         if (code.isBlank()) {

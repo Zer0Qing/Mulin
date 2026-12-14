@@ -10,8 +10,8 @@ import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +60,50 @@ class PendingMessageManagerTest {
         assertFalse(reopened.cancelMessage(second.sessionId, first.id) { false })
         assertTrue(reopened.cancelMessage(first.sessionId, first.id) { false })
         assertEquals(listOf(second), reopened.pendingMessagesFlow.first())
+    }
+
+    @Test
+    fun permanentAndBulkDeletionCancelOnlyDependentMessagesBeforeReopen() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val database = Room.inMemoryDatabaseBuilder(context, MuseDb::class.java).build()
+        val oldFts = MessageFtsRuntime.useFts5
+        MessageFtsRuntime.useFts5 = true
+        try {
+            val manager = openStore()
+            val permissions = io.zer0.muse.tools.SessionPermissionStore(context)
+            permissions.setMode("b", io.zer0.muse.tools.SessionPermissionMode.STRICT)
+            permissions.allowToolForSession("b", "test")
+            permissions.setMode("other", io.zer0.muse.tools.SessionPermissionMode.STRICT)
+            val repository = SessionRepository(
+                database.sessionDao(),
+                database.messageDao(),
+                database,
+                context,
+                MessageImageStore(context.cacheDir),
+                pendingMessages = manager,
+                sessionPermissionStore = permissions,
+            )
+            val due = System.currentTimeMillis() + 60_000
+            for (id in listOf("a", "b")) {
+                database.sessionDao().insert(SessionEntity(id, id, 1, 1))
+                manager.scheduleMessage(id, id, "default", due)
+            }
+            val independent = manager.scheduleMessage("keep", "other", "default", due)
+            repository.deleteSession("a")
+            assertEquals(listOf("b", "other"), manager.pendingMessagesFlow.first().map { it.sessionId })
+            repository.hardDeleteAllSessions()
+            assertEquals(io.zer0.muse.tools.SessionPermissionMode.ASK, permissions.getMode("b"))
+            assertFalse(permissions.isAllowedThisSession("b", "test"))
+            assertEquals(io.zer0.muse.tools.SessionPermissionMode.STRICT, permissions.getMode("other"))
+            assertEquals(null, manager.scheduleIfAvailable("late", "b", "default", due) { false })
+            database.sessionDao().insert(SessionEntity("b", "restored", 1, 1))
+            storeJob.cancelAndJoin()
+            storeJob = SupervisorJob()
+            assertEquals(listOf(independent), openStore().pendingMessagesFlow.first())
+        } finally {
+            database.close()
+            MessageFtsRuntime.useFts5 = oldFts
+        }
     }
 
     @Test
@@ -114,9 +158,12 @@ class PendingMessageManagerTest {
         assertTrue(scan.await().isEmpty())
         assertEquals(listOf(original.copy(sendAtMillis = rescheduled)), manager.pendingMessagesFlow.first())
         assertFalse(manager.rescheduleMessage("chat-b", original.id, rescheduled + 1_000) { false })
-        assertEquals(listOf(original.copy(sendAtMillis = rescheduled)), manager.deliverDueMessages(rescheduled) {
-            ScheduledMessageDelivery.DELIVERED
-        })
+        assertEquals(
+            listOf(original.copy(sendAtMillis = rescheduled)),
+            manager.deliverDueMessages(rescheduled) {
+                ScheduledMessageDelivery.DELIVERED
+            },
+        )
     }
 
     @Test
@@ -127,7 +174,11 @@ class PendingMessageManagerTest {
         MessageFtsRuntime.useFts5 = true
         try {
             val repository = SessionRepository(
-                database.sessionDao(), database.messageDao(), database, context, MessageImageStore(context.cacheDir),
+                database.sessionDao(),
+                database.messageDao(),
+                database,
+                context,
+                MessageImageStore(context.cacheDir),
             )
             val manager = openStore()
             val due = System.currentTimeMillis() + 60_000
@@ -139,9 +190,12 @@ class PendingMessageManagerTest {
             assertEquals(ScheduledMessageDelivery.RETRY, repository.appendScheduledMessage(scheduled, generation - 1, due))
             assertEquals(ScheduledMessageDelivery.DELIVERED, repository.appendScheduledMessage(scheduled, generation, due))
             assertEquals(listOf(scheduled), manager.pendingMessagesFlow.first())
-            assertEquals(listOf(scheduled), manager.deliverDueMessages(due) {
-                repository.appendScheduledMessage(it, generation, due)
-            })
+            assertEquals(
+                listOf(scheduled),
+                manager.deliverDueMessages(due) {
+                    repository.appendScheduledMessage(it, generation, due)
+                },
+            )
 
             assertEquals(listOf(scheduled.deliveredMessageId), repository.getRecentMessages("chat-a", 10).map { it.id })
             assertEquals(1, repository.getSessionById("chat-a")?.messageCount)

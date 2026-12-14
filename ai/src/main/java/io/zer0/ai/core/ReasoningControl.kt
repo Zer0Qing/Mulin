@@ -66,14 +66,18 @@ class AcceptedModelRequestObserver(
 }
 
 internal fun ChatRequest.reportAcceptedModelRequest(config: ProviderConfig, protocol: ProviderType, body: String) {
-    val observer = acceptedRequestObserver ?: return
+    if (acceptedRequestObserver == null) return
     val payload = try {
         AppJson.parseToJsonElement(body) as? JsonObject
     } catch (error: SerializationException) {
         Logger.w("ModelRequest", "Could not decode accepted model request metadata", error)
         return
     } ?: return
+    reportAcceptedModelRequest(config, protocol, payload)
+}
 
+internal fun ChatRequest.reportAcceptedModelRequest(config: ProviderConfig, protocol: ProviderType, payload: JsonObject) {
+    val observer = acceptedRequestObserver ?: return
     val parameters = buildMap {
         fun read(path: String, parent: JsonObject?, key: String) {
             val value = (parent?.get(key) as? JsonPrimitive)?.contentOrNull ?: return

@@ -39,14 +39,17 @@ class GroupReplyRevisionSchedulerTest {
     @Test
     fun duplicateTapIsRejectedAndStoppingDiscardsTheInFlightText() = runTest {
         var cancelledFirstAttempt = false
-        val fixture = Fixture(this, flow {
-            if (!cancelledFirstAttempt) {
-                emit(ChatStreamEvent.ContentDelta("Partial revision"))
-                awaitCancellation()
-            }
-            emit(ChatStreamEvent.ContentDelta("Complete revision"))
-            emit(ChatStreamEvent.Done("stop"))
-        })
+        val fixture = Fixture(
+            this,
+            flow {
+                if (!cancelledFirstAttempt) {
+                    emit(ChatStreamEvent.ContentDelta("Partial revision"))
+                    awaitCancellation()
+                }
+                emit(ChatStreamEvent.ContentDelta("Complete revision"))
+                emit(ChatStreamEvent.Done("stop"))
+            },
+        )
         assertNull(fixture.start())
         runCurrent()
         assertEquals(GroupReplyRevisionIssue.BUSY, fixture.start())
@@ -71,10 +74,13 @@ class GroupReplyRevisionSchedulerTest {
 
     @Test
     fun interruptedStreamNeverPublishesItsPartialReply() = runTest {
-        val fixture = Fixture(this, flowOf(
-            ChatStreamEvent.ContentDelta("Partial revision"),
-            ChatStreamEvent.StreamInterrupted("Fixture disconnected"),
-        ))
+        val fixture = Fixture(
+            this,
+            flowOf(
+                ChatStreamEvent.ContentDelta("Partial revision"),
+                ChatStreamEvent.StreamInterrupted("Fixture disconnected"),
+            ),
+        )
         assertNull(fixture.start())
         runCurrent()
         assertEquals(listOf(GroupReplyRevisionIssue.FAILED), fixture.issues)
@@ -84,10 +90,13 @@ class GroupReplyRevisionSchedulerTest {
 
     @Test
     fun reachingTheTokenLimitDoesNotPublishThePartialReply() = runTest {
-        val fixture = Fixture(this, flowOf(
-            ChatStreamEvent.ContentDelta("Partial revision"),
-            ChatStreamEvent.Done("length"),
-        ))
+        val fixture = Fixture(
+            this,
+            flowOf(
+                ChatStreamEvent.ContentDelta("Partial revision"),
+                ChatStreamEvent.Done("length"),
+            ),
+        )
         assertNull(fixture.start())
         runCurrent()
         assertEquals(listOf(GroupReplyRevisionIssue.FAILED), fixture.issues)
@@ -157,8 +166,12 @@ class GroupReplyRevisionSchedulerTest {
 
         fun verifyModelRequests(count: Int) = coVerify(exactly = count) {
             service.streamChat(
-                messages = any(), model = model, temperature = any(), maxTokens = any(),
-                reasoningLevel = ReasoningLevel.OFF, providerConfig = provider,
+                messages = any(),
+                model = model,
+                temperature = any(),
+                maxTokens = any(),
+                reasoningLevel = ReasoningLevel.OFF,
+                providerConfig = provider,
             )
         }
     }

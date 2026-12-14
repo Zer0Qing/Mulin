@@ -2,11 +2,6 @@
 
 package io.zer0.muse.ui.memory
 
-import io.zer0.muse.ui.theme.labelMediumRegular
-import io.zer0.muse.ui.theme.labelMediumStrong
-import io.zer0.muse.ui.common.surface.MuseDivider
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,8 +36,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseConstellationPalette
 import io.zer0.muse.ui.theme.MuseCornerRadius
@@ -50,6 +48,8 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.labelMediumRegular
+import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.tiny
 

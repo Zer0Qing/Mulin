@@ -16,7 +16,7 @@ class GroupMessageTextTest {
         assertEquals("", groupMessageText(media))
         assertEquals(
             "user: ${user.body}\n\nreply: Answer",
-            selectedGroupMessageText(listOf(user, media, reply, unselected), setOf(reply.id, user.id, media.id)),
+            selectedGroupMessageText(listOf(user, media, reply, unselected), setOf(reply.id, user.id, media.id), "Private"),
         )
     }
 
@@ -35,6 +35,19 @@ class GroupMessageTextTest {
         val expanded = groupRoundFolds(listOf(lead.copy(id = "older")) + messages, setOf(round[2].id))
         assertEquals(setOf(10), expanded.byHiddenIndex.keys)
         assertEquals(setOf(3), expanded.byAnchor.filterValues { it.expanded }.keys)
+    }
+
+    @Test
+    fun mixedExportsLabelWhispersAndFavoriteCopiesExcludeThem() {
+        val user = message("user", "Question", "user").copy(whisperTargetId = "reviewer")
+        val reply = message("reviewer", "Answer").copy(whisperTargetId = "local_user")
+        val public = message("host", "Agenda")
+        val selected = listOf(user, reply, public)
+        assertEquals(
+            "[Private] user: Question\n\n[Private] reviewer: Answer\n\nhost: Agenda",
+            selectedGroupMessageText(selected, selected.map { it.id }.toSet(), "Private"),
+        )
+        assertEquals(mapOf(public.id to "host: Agenda"), groupFavoriteTexts(selected))
     }
 
     private fun message(id: String, body: String, senderType: String = "assistant", type: String = "normal") =

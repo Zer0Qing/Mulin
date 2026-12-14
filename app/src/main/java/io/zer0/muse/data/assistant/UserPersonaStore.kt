@@ -2,6 +2,7 @@ package io.zer0.muse.data.assistant
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -68,14 +69,20 @@ interface UserPersonaStore {
 
     suspend fun upsert(persona: UserPersona)
 
+    suspend fun updateIfCurrent(previous: UserPersona, next: UserPersona): Boolean
+
     suspend fun delete(personaId: String)
+
+    /** Deletes the exact confirmed snapshot and its bindings in one transaction. */
+    suspend fun deleteIfCurrent(previous: UserPersona): Boolean
 
     /** 某助手当前选中的面具；未选返回 null（用全局画像）。 */
     suspend fun selectedFor(assistantId: String): UserPersona?
 
     fun observeSelection(assistantId: String): Flow<UserPersonaSelection>
 
-    suspend fun select(assistantId: String, personaId: String?)
+    /** Returns false when the requested persona is absent and leaves the existing selection in place. */
+    suspend fun select(assistantId: String, personaId: String?): Boolean
 
     suspend fun backupSnapshot(): UserPersonaBackup
 
@@ -98,23 +105,58 @@ class DataStoreUserPersonaStore(context: Context) : UserPersonaStore {
 
     override suspend fun personas(): List<UserPersona> = personasFlow.first()
 
+    // 读取供聊天使用时可以忽略损坏的库，写入时必须先完整解码，避免以空库覆盖原文件。
+    private fun editablePersonas(prefs: Preferences): List<UserPersona> =
+        prefs[KEY_PERSONAS]?.let { json.decodeFromString(ListSerializer(UserPersona.serializer()), it) }.orEmpty()
+
+    private fun editableSelection(prefs: Preferences): Map<String, String> =
+        prefs[KEY_SELECTION]?.let { json.decodeFromString(selectionSerializer, it) }.orEmpty()
+
     override suspend fun upsert(persona: UserPersona) {
         dataStore.edit { prefs ->
-            val current = decodePersonas(prefs[KEY_PERSONAS]).toMutableList()
+            val current = editablePersonas(prefs).toMutableList()
             val idx = current.indexOfFirst { it.id == persona.id }
             if (idx >= 0) current[idx] = persona else current.add(persona)
             prefs[KEY_PERSONAS] = json.encodeToString(ListSerializer(UserPersona.serializer()), current)
         }
     }
 
+    override suspend fun updateIfCurrent(previous: UserPersona, next: UserPersona): Boolean {
+        require(previous.id == next.id)
+        var saved = false
+        dataStore.edit { prefs ->
+            val current = editablePersonas(prefs).toMutableList()
+            val index = current.indexOf(previous)
+            if (index < 0) return@edit
+            current[index] = next
+            prefs[KEY_PERSONAS] = json.encodeToString(ListSerializer(UserPersona.serializer()), current)
+            saved = true
+        }
+        return saved
+    }
+
     override suspend fun delete(personaId: String) {
         dataStore.edit { prefs ->
-            val current = decodePersonas(prefs[KEY_PERSONAS]).filterNot { it.id == personaId }
-            prefs[KEY_PERSONAS] = json.encodeToString(ListSerializer(UserPersona.serializer()), current)
-            // 删掉的面具若正被某助手选中，一并解除选择，避免悬空引用。
-            val sel = decodeSelection(prefs[KEY_SELECTION]).filterValues { it != personaId }
-            prefs[KEY_SELECTION] = json.encodeToString(MapSerializer(String.serializer(), String.serializer()), sel)
+            removePersona(prefs, editablePersonas(prefs), personaId)
         }
+    }
+
+    override suspend fun deleteIfCurrent(previous: UserPersona): Boolean {
+        var deleted = false
+        dataStore.edit { prefs ->
+            val current = editablePersonas(prefs)
+            if (current.singleOrNull { it.id == previous.id } != previous) return@edit
+            removePersona(prefs, current, previous.id)
+            deleted = true
+        }
+        return deleted
+    }
+
+    private fun removePersona(prefs: MutablePreferences, current: List<UserPersona>, personaId: String) {
+        val remaining = current.filterNot { it.id == personaId }
+        prefs[KEY_PERSONAS] = json.encodeToString(ListSerializer(UserPersona.serializer()), remaining)
+        val selections = editableSelection(prefs).filterValues { it != personaId }
+        prefs[KEY_SELECTION] = json.encodeToString(selectionSerializer, selections)
     }
 
     override suspend fun selectedFor(assistantId: String): UserPersona? = observeSelection(assistantId).first().selected
@@ -125,19 +167,22 @@ class DataStoreUserPersonaStore(context: Context) : UserPersonaStore {
         UserPersonaSelection(personas, personas.firstOrNull { it.id == id })
     }.distinctUntilChanged()
 
-    override suspend fun select(assistantId: String, personaId: String?) {
+    override suspend fun select(assistantId: String, personaId: String?): Boolean {
+        var selected = false
         dataStore.edit { prefs ->
-            if (personaId != null && decodePersonas(prefs[KEY_PERSONAS]).none { it.id == personaId }) return@edit
-            val sel = decodeSelection(prefs[KEY_SELECTION]).toMutableMap()
+            if (personaId != null && editablePersonas(prefs).none { it.id == personaId }) return@edit
+            val sel = editableSelection(prefs).toMutableMap()
             if (personaId == null) sel.remove(assistantId) else sel[assistantId] = personaId
-            prefs[KEY_SELECTION] = json.encodeToString(MapSerializer(String.serializer(), String.serializer()), sel)
+            prefs[KEY_SELECTION] = json.encodeToString(selectionSerializer, sel)
+            selected = true
         }
+        return selected
     }
 
     override suspend fun backupSnapshot(): UserPersonaBackup {
         val prefs = dataStore.data.first()
-        val personas = prefs[KEY_PERSONAS]?.let { json.decodeFromString(ListSerializer(UserPersona.serializer()), it) }.orEmpty()
-        val selections = prefs[KEY_SELECTION]?.let { json.decodeFromString(selectionSerializer, it) }.orEmpty()
+        val personas = editablePersonas(prefs)
+        val selections = editableSelection(prefs)
         return UserPersonaBackup(UserPersonaBackup.VERSION, personas, selections).also { it.validate() }
     }
 

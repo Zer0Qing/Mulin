@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,11 +13,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,11 +38,7 @@ import io.zer0.muse.data.groupchat.decodeGroupAttachments
 import io.zer0.muse.data.groupchat.groupAttachmentSerializer
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.io.RandomAccessFile
-import java.util.Base64
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
+import io.zer0.muse.ui.workspace.createExportDocument
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -48,10 +48,15 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatAttachmentDeviceTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val database get() = GlobalContext.get().get<MuseDb>()
     private val repository get() = GlobalContext.get().get<GroupChatRepository>()
@@ -62,9 +67,8 @@ class GroupChatAttachmentDeviceTest {
         val contents = "Group attachment text fixture."
         val displayName = "Group review.txt"
         val file = File.createTempFile("group-input-", ".txt", context.cacheDir).apply { writeText(contents) }
-        val exported = File.createTempFile("group-output-", ".txt", context.cacheDir)
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file, displayName)
-        val destination = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exported)
+        val destination = compose.createExportDocument()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val picker = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? = when (intent.action) {
@@ -91,22 +95,29 @@ class GroupChatAttachmentDeviceTest {
                         MuseTheme { if (showing) GroupChatDetailScreen(chatId, onBack = {}) }
                     }
                 }
-                val tools = label(R.string.groupchat_tools)
-                compose.onNodeWithContentDescription(tools).performClick()
-                val attachment = label(R.string.chat_tool_attachment)
+                val tools = compose.onNode(hasContentDescription(label(R.string.chat_tools_cd)) and isEnabled())
+                compose.waitUntil(8_000) { tools.isDisplayed() }
+                tools.performClick()
+                val attachment = context.getString(
+                    R.string.groupchat_file_count_label,
+                    label(R.string.chat_tool_attachment),
+                    0,
+                    GROUP_FILE_EXCERPT_LIMIT,
+                )
                 waitForText(attachment)
-                compose.onNodeWithText(attachment).performClick()
-                waitForText(displayName)
+                compose.onNodeWithText(attachment).performScrollTo().assertIsEnabled().performClick()
+                val send = compose.onNode(hasContentDescription(label(R.string.action_send)) and isEnabled())
+                compose.waitUntil(8_000) { compose.onNodeWithText(displayName).isDisplayed() && send.isDisplayed() }
                 assertTrue(ProcessWriteGate.begin())
                 try {
-                    compose.onNodeWithContentDescription(label(R.string.groupchat_send)).performClick()
-                    waitForText(label(R.string.groupchat_send_failed))
+                    send.assertIsDisplayed().performClick()
+                    waitForText(label(R.string.groupchat_meeting_restoring))
                     compose.onNodeWithText(displayName).assertIsDisplayed()
                     assertEquals(0, runBlocking { database.groupChatMessageDao().countByChat(chatId) })
                 } finally {
                     ProcessWriteGate.end()
                 }
-                compose.onNodeWithContentDescription(label(R.string.groupchat_send)).performClick()
+                send.assertIsDisplayed().performClick()
                 compose.waitUntil(8_000) {
                     runBlocking { database.groupChatMessageDao().countByChat(chatId) == 1 }
                 }
@@ -129,16 +140,25 @@ class GroupChatAttachmentDeviceTest {
                 val viewer = requireNotNull(wrapper.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
                 assertEquals(Intent.ACTION_VIEW, viewer.action)
                 assertTrue(viewer.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
-                assertEquals(contents, requireNotNull(context.contentResolver.openInputStream(requireNotNull(viewer.data))).bufferedReader().use { it.readText() })
+                assertEquals(
+                    contents,
+                    requireNotNull(
+                        context.contentResolver.openInputStream(requireNotNull(viewer.data)),
+                    ).bufferedReader().use {
+                        it.readText()
+                    },
+                )
                 compose.onNodeWithText(label(R.string.workspace_export)).performClick()
-                compose.waitUntil(8_000) { exported.readText() == contents }
+                compose.waitUntil(8_000) {
+                    context.contentResolver.openInputStream(destination)?.bufferedReader()?.use { it.readText() } == contents
+                }
                 val original = runBlocking { requireNotNull(repository.readAttachment(chatId, saved.id, 0)).second }
                 assertTrue(BackupBinaryFiles.listForStreaming(context.filesDir).any { (_, source) -> source == original })
             }
         } finally {
             instrumentation.removeMonitor(picker)
             file.delete()
-            exported.delete()
+            android.provider.DocumentsContract.deleteDocument(context.contentResolver, destination)
         }
     }
 
@@ -149,7 +169,12 @@ class GroupChatAttachmentDeviceTest {
             val bytes = ByteArray(2_500_000) { (it * 31).toByte() }
             val attachment = FileAttachment("Legacy group note.txt", "text/plain", Base64.getEncoder().encodeToString(bytes))
             val row = GroupChatMessageEntity(
-                UUID.randomUUID().toString(), chatId, "user", "local_user", "User", "Legacy file",
+                UUID.randomUUID().toString(),
+                chatId,
+                "user",
+                "local_user",
+                "User",
+                "Legacy file",
                 fileAttachmentsJson = AppJson.encodeToString(groupAttachmentSerializer, listOf(attachment)),
             )
             database.groupChatMessageDao().upsert(row)
@@ -187,7 +212,8 @@ class GroupChatAttachmentDeviceTest {
     }
 
     private fun waitForText(text: String) {
-        compose.waitUntil(8_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+        val node = compose.onNodeWithText(text)
+        compose.waitUntil(8_000) { node.isDisplayed() }
     }
 
     private fun label(id: Int): String = context.getString(id)

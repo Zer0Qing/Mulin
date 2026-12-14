@@ -23,8 +23,12 @@ internal fun latestRoutineEvent(
             val label = notice.appLabel.ifBlank { notice.packageName }
             val key = notice.sourceKey.ifBlank { "${notice.packageName}:${notice.timestamp}" }
             routine.matchRoutineEvent(
-                key, RoutineTriggerType.NOTIFICATION, label, "${notice.packageName} ${notice.title} ${notice.text}",
-                notice.timestamp, now,
+                key,
+                RoutineTriggerType.NOTIFICATION,
+                label,
+                "${notice.packageName} ${notice.title} ${notice.text}",
+                notice.timestamp,
+                now,
             )
         }.maxByOrNull(RoutineEventMatch::occurredAt)
     RoutineTriggerType.CHANNEL -> {
@@ -37,8 +41,12 @@ internal fun latestRoutineEvent(
             val key = message.sourceEventId.ifBlank { message.dispatchId }
             if (key.isBlank()) return@mapNotNull null
             routine.matchRoutineEvent(
-                "${channel.id}:$key", RoutineTriggerType.CHANNEL, label, "${channel.platform.name} ${message.summary}",
-                message.timestamp, now,
+                "${channel.id}:$key",
+                RoutineTriggerType.CHANNEL,
+                label,
+                "${channel.platform.name} ${message.summary}",
+                message.timestamp,
+                now,
             )
         }.maxByOrNull(RoutineEventMatch::occurredAt)
     }

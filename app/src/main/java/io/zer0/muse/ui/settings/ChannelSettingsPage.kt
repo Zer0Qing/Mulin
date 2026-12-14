@@ -14,11 +14,21 @@ fun ChannelSettingsScreen(
     onOpenConversations: (String) -> Unit = {},
     onOpenChat: (String, String) -> Unit = { _, _ -> },
     onOpenAssistants: () -> Unit,
+    initialAssistantId: String? = null,
+    onOpenWebAccess: (() -> Unit)? = null,
+    onOpenConnectors: (() -> Unit)? = null,
+    onOpenScopedChat: ((String, String, String) -> Unit)? = null,
+    onOpenScopedConversations: ((String, String) -> Unit)? = null,
 ) {
     ChannelHubScreen(
         onBack = onBack,
         onOpenConversations = onOpenConversations,
         onOpenChat = onOpenChat,
         onOpenAssistants = onOpenAssistants,
+        initialAssistantId = initialAssistantId,
+        onOpenWebAccess = onOpenWebAccess,
+        onOpenConnectors = onOpenConnectors,
+        onOpenScopedChat = onOpenScopedChat,
+        onOpenScopedConversations = onOpenScopedConversations,
     )
 }

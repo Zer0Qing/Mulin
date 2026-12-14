@@ -12,16 +12,27 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import io.zer0.muse.R
+import io.zer0.muse.channel.ChannelConfig
+import io.zer0.muse.channel.ChannelConnectionState
+import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.ui.theme.MuseTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,6 +67,63 @@ class ChannelInboxFiltersComposeTest {
         option(R.string.channel_inbox_filter_issues).assertIsDisplayed().performClick()
         compose.onNodeWithText(label(R.string.channel_inbox_filter_issues)).assertIsDisplayed().performClick()
         option(R.string.channel_inbox_filter_issues).assertIsSelected()
+    }
+
+    @Test
+    fun switchingPlatformClearsSecretsAndHidesThem() {
+        val manager = ChannelManager(compose.activity, emptyMap())
+        compose.setContent {
+            MuseTheme {
+                ChannelSetupWizardSheet(
+                    initialPlatform = ChannelPlatform.FEISHU,
+                    assistantId = "fixture",
+                    assistantName = "Fixture",
+                    manager = manager,
+                    onDismiss = {},
+                    onCompleted = {},
+                    onRestartReceiver = {},
+                )
+            }
+        }
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("fixture-app")
+        compose.onAllNodes(hasSetTextAction())[2].performTextInput("fixture-secret")
+        compose.onNodeWithContentDescription(label(R.string.channel_secret_show)).performClick()
+        compose.onNodeWithText(label(R.string.channel_wizard_next)).assertIsEnabled()
+        compose.onNodeWithText(label(R.string.channel_wizard_prev)).performClick()
+        compose.onNodeWithText(label(channelPlatformNameRes(ChannelPlatform.QQ))).performClick()
+        compose.onNodeWithContentDescription(label(R.string.channel_secret_show)).performClick()
+        compose.onNodeWithText("fixture-app").assertDoesNotExist()
+        compose.onNodeWithText("fixture-secret").assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.channel_wizard_next)).assertIsNotEnabled()
+        assertTrue(manager.channels.value.isEmpty())
+    }
+
+    @Test
+    fun connectionAndDraftDecisionsRespectIdentityAndEdits() {
+        val cfg = ChannelConfig("fixture", ChannelPlatform.WECLAW, appId = "bot", targetId = "owner")
+        val custom = cfg.copy(policyTargets = listOf("first", "second"))
+        val same = custom.withWeClawScan(custom, "bot", "renewed", "", "owner")
+        assertEquals("renewed", same.appSecret)
+        assertEquals(custom.policyTargets, same.policyTargets)
+        val swapped = custom.withWeClawScan(custom, "other", "changed", "", "peer")
+        assertEquals("changed", swapped.appSecret)
+        assertEquals("peer", swapped.targetId)
+        assertEquals(listOf("peer"), swapped.policyTargets)
+        assertTrue(custom.withWeClawScan(custom, "other", "changed", "", "").policyTargets.isEmpty())
+        assertFalse(cfg.isNewWeClawIdentity("bot", "owner"))
+        assertTrue(cfg.isNewWeClawIdentity("new", "owner"))
+        assertTrue(cfg.isNewWeClawIdentity("bot", "new"))
+        assertEquals(R.string.channel_status_auth_error, weClawConnectionMessage(ChannelConnectionState.AUTH_ERROR))
+        assertEquals(R.string.channel_connection_unconfirmed, weClawConnectionMessage(null))
+        val keyword = cfg.copy(groupTriggerMode = ChannelConfig.GROUP_TRIGGER_KEYWORD)
+        assertFalse(keyword.validChannelKeywords())
+        assertTrue(keyword.copy(triggerKeywords = listOf("hello")).validChannelKeywords())
+        assertFalse(validChannelHours("23", "24"))
+        assertFalse(validChannelHours("", "0"))
+        assertTrue(validChannelHours("23", "0"))
+        assertTrue(validChannelHours("7", "7"))
+        assertEquals("next", remainingChannelDraft("next", 2, 1))
+        assertEquals("", remainingChannelDraft("sent", 1, 1))
     }
 
     private fun showFilters(fontScale: Float = 1f) {

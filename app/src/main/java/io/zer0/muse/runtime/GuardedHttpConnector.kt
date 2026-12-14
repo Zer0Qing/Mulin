@@ -42,11 +42,7 @@ internal object GuardedHttpConnector {
     }
 
     /** 手动跟随重定向：每一跳先校验 Location，再打开连接。 */
-    fun openGuarded(
-        initialUrl: String,
-        maxRedirects: Int = 5,
-        configure: (HttpURLConnection) -> Unit = {},
-    ): HttpURLConnection {
+    fun openGuarded(initialUrl: String, maxRedirects: Int = 5, configure: (HttpURLConnection) -> Unit = {}): HttpURLConnection {
         var current = initialUrl
         repeat(maxRedirects + 1) { attempt ->
             checkShape(current)

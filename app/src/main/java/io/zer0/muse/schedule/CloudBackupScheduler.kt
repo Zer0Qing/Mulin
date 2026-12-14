@@ -165,7 +165,7 @@ class CloudBackupScheduler(
             syncStartedAt = lockNow
             Logger.i(TAG, "Auto backup due (${(lockNow - config.lastSyncAt) / 3600000}h elapsed, interval=${intervalHours}h), uploading...")
             try {
-                val outcome = backupService.exportToCloud()
+                val outcome = backupService.exportToCloud(expected = config)
                 when (outcome) {
                     io.zer0.muse.backup.BackupService.CloudBackupOutcome.SUCCESS ->
                         Logger.i(TAG, "Auto backup succeeded")

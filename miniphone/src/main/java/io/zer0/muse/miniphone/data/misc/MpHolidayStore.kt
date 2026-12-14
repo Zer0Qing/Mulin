@@ -2,10 +2,10 @@ package io.zer0.muse.miniphone.data.misc
 
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.entity.MpHolidayEventEntity
-import java.time.LocalDate
-import java.time.MonthDay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import java.time.LocalDate
+import java.time.MonthDay
 
 /**
  * 节日与纪念日门面：记录日子、按 dateKey 查当天。
@@ -64,8 +64,9 @@ internal class MpHolidayStore(
             val pattern = if (once) ONCE_KEY else RECURRING_KEY
             if (!pattern.matches(dateKey)) return null
             return runCatching {
-                if (once) LocalDate.parse(dateKey).year.takeIf { it > 0 }
-                else {
+                if (once) {
+                    LocalDate.parse(dateKey).year.takeIf { it > 0 }
+                } else {
                     MonthDay.parse("--$dateKey")
                     YEAR_RECURRING
                 }

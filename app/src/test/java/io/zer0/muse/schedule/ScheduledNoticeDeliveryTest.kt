@@ -69,6 +69,43 @@ class ScheduledNoticeDeliveryTest {
     }
 
     @Test
+    fun aDismissedNotificationIsNotRepostedAfterBusinessWritebackFails() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val receipts = io.zer0.muse.notification.NotificationPostReceipts
+        var calls = 0
+        val posted = runCatching {
+            check(
+                receipts.post(context, "fixture:run-1") {
+                    calls++
+                    true
+                },
+            )
+            error("simulate interruption before recording the execution")
+        }
+        assertTrue(posted.isFailure)
+        assertTrue(
+            receipts.post(context, "fixture:run-1") {
+                calls++
+                true
+            },
+        )
+        assertEquals(1, calls)
+        assertTrue(
+            !receipts.post(context, "fixture:run-2") {
+                calls++
+                false
+            },
+        )
+        assertTrue(
+            receipts.post(context, "fixture:run-2") {
+                calls++
+                true
+            },
+        )
+        assertEquals(3, calls)
+    }
+
+    @Test
     fun portableRestoreKeepsHistoryWithoutImportingPendingDelivery() {
         val execution = ScheduledTaskExecutionEntity(
             id = "execution",

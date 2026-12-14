@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -33,12 +35,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
@@ -50,8 +52,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantOpening
+import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.openingOwner
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
@@ -67,7 +74,10 @@ import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.semiLarge
+import kotlinx.coroutines.flow.catch
+import org.koin.compose.koinInject
 
 /**
  * v0.29 P0-1: 空聊天引导 — 轻量居中提示 + 建议 prompt 胶囊。
@@ -78,6 +88,40 @@ import io.zer0.muse.ui.theme.semiLarge
  *  - 底部"不参考记忆"开关胶囊
  *  - v2.2.0: 移除建议 prompt 胶囊与"换一批"(按用户要求)
  */
+@Composable
+private fun EmptyChatOpening(assistant: AssistantEntity?) {
+    val owner = assistant?.takeIf { it.enabled }?.openingOwner
+    val opening = if (owner != null) {
+        val repository: AssistantRepository = koinInject()
+        val updates = remember(repository, owner) {
+            repository.observeOpening(owner, onlyEnabled = true).catch { error ->
+                Logger.w("EmptyChatOpening", "Could not load the opening; using the generic guide", error)
+                emit(AssistantOpening(visible = false))
+            }
+        }
+        androidx.compose.runtime.key(owner) {
+            updates.collectAsStateWithLifecycle(initialValue = null).value
+        }
+    } else {
+        null
+    }
+    val openingText = opening?.visibleText
+    val text = when {
+        openingText != null -> openingText
+        opening?.visible != false && owner != null && assistant?.id == "default" -> {
+            val name = assistant.name.ifBlank { stringResource(R.string.assistant_repo_default_name) }
+            stringResource(R.string.assistant_intro, name)
+        }
+        else -> stringResource(R.string.chat_empty_guide_title)
+    }
+    Text(
+        text = text,
+        modifier = Modifier.heightIn(max = MuseSpacing.xxxl * 4).verticalScroll(rememberScrollState()),
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun EmptyChatGuide(
@@ -89,6 +133,7 @@ internal fun EmptyChatGuide(
     // v1.0.72: 本会话不参考记忆开关
     ignoreMemory: Boolean = false,
     onToggleIgnoreMemory: (Boolean) -> Unit = {},
+    showConfiguredOpening: Boolean = false,
 ) {
     Column(
         modifier = modifier,
@@ -129,17 +174,21 @@ internal fun EmptyChatGuide(
                 )
             }
         }
-        // 引导语
-        Text(
-            text = if (currentAssistant?.id == "default") {
-                val assistantName = currentAssistant.name.ifBlank { stringResource(R.string.assistant_repo_default_name) }
-                stringResource(R.string.assistant_intro, assistantName)
-            } else {
-                stringResource(R.string.chat_empty_guide_title)
-            },
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        if (showConfiguredOpening) {
+            EmptyChatOpening(currentAssistant)
+        } else {
+            // 引导语
+            Text(
+                text = if (currentAssistant?.id == "default") {
+                    val assistantName = currentAssistant.name.ifBlank { stringResource(R.string.assistant_repo_default_name) }
+                    stringResource(R.string.assistant_intro, assistantName)
+                } else {
+                    stringResource(R.string.chat_empty_guide_title)
+                },
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         // v2.2.0: 按用户要求移除建议 prompt 胶囊与"换一批"(保留下方"不参考记忆"开关)
 
         // v1.0.72: 此条对话不参考记忆 — 开关式胶囊选项

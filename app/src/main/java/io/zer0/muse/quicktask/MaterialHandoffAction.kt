@@ -128,12 +128,7 @@ internal fun PickMaterialHandoffAction(enabled: Boolean) {
 }
 
 @Composable
-private fun MaterialHandoffDialog(
-    materialId: String,
-    originals: List<HandoffOriginal>,
-    note: String? = null,
-    onClose: () -> Unit,
-) {
+private fun MaterialHandoffDialog(materialId: String, originals: List<HandoffOriginal>, note: String? = null, onClose: () -> Unit) {
     val context = LocalContext.current
     val nodeDao = koinInject<RemoteComputeNodeDao>()
     val service = koinInject<MaterialHandoffService>()

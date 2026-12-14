@@ -62,9 +62,13 @@ class ProviderRegistryTest {
         try {
             assertEquals(models, ModelListCache.get(config.copy()))
             assertNull(ModelListCache.get(config.copy(apiKey = "new-test-suffix")))
-            assertNull(ModelListCache.get(config.copy(
-                specific = ProviderSpecificConfig.OpenAI(customHeaders = mapOf("X-Route" to "new")),
-            )))
+            assertNull(
+                ModelListCache.get(
+                    config.copy(
+                        specific = ProviderSpecificConfig.OpenAI(customHeaders = mapOf("X-Route" to "new")),
+                    ),
+                ),
+            )
         } finally {
             ModelListCache.invalidate(config.id)
         }

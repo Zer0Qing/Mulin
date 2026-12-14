@@ -2,12 +2,12 @@ package io.zer0.muse.transformer
 
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatRequestMode
-import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.data.SettingsRepository
@@ -390,8 +390,7 @@ class ConversationCompressor(
                 Logger.w(TAG, "completeText 失败,回退 streamChat: $msg", t)
             }.getOrNull() ?: run {
                 // 兜底:流式收集(仅对非 CancellationException 错误到达此处)
-                val sb = StringBuilder()
-                chatService.streamChat(
+                val result = chatService.streamChat(
                     messages = messages,
                     model = model,
                     providerConfig = providerConfig,
@@ -401,10 +400,8 @@ class ConversationCompressor(
                     mode = ChatRequestMode.UTILITY,
                     utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
                     utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
-                ).collect { ev ->
-                    if (ev is ChatStreamEvent.ContentDelta) sb.append(ev.delta)
-                }
-                io.zer0.ai.core.ChatCompletion(text = sb.toString())
+                ).collectCompletedText()
+                io.zer0.ai.core.ChatCompletion(text = result.text, finishReason = result.finishReason)
             }
             // v1.0.74 fix: 剥离 <think> 推理标签,防止思考内容混入压缩摘要
             // v2.3.2: 空摘要同样按失败处理(返回 null),不再用"摘要为空"占位冒充摘要

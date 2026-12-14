@@ -16,20 +16,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
-import java.io.File
-import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -37,6 +36,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class, qualifiers = "en-rUS-w320dp-h640dp")
@@ -108,7 +109,8 @@ class GroupChatLiveReplyComposeTest {
                 content = null,
             )
         }
-        compose.onNodeWithContentDescription("Wren, Waiting for a private reply").assertExists()
+        val whisperStatus = compose.activity.getString(R.string.groupchat_whisper_running)
+        compose.onNodeWithContentDescription("Wren, $whisperStatus").assertExists()
         assertEquals(1, compose.onAllNodes(liveRegion).fetchSemanticsNodes().size)
     }
 

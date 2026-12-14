@@ -258,20 +258,26 @@ data class WebSearchConfig(
      * v1.135 兼容:旧版只保存了单 [apiKey],这里把它同步到 [apiKeys] 映射,
      * 使切换到 Auto 模式后仍能使用已配置的 key。
      */
-    suspend fun decrypted(): WebSearchConfig {
+    suspend fun decrypted(requireKeys: Boolean = false): WebSearchConfig {
+        suspend fun decodeKey(value: String): String = if (requireKeys) {
+            checkNotNull(SecureKeyStore.decryptOrNull(value))
+        } else {
+            SecureKeyStore.decrypt(value)
+        }
+
         val decryptedEntries = buildList {
             providerEntries.forEach { entry ->
                 val keys = buildList {
-                    entry.apiKeys.forEach { add(SecureKeyStore.decrypt(it)) }
+                    entry.apiKeys.forEach { add(decodeKey(it)) }
                 }
                 add(entry.copy(apiKeys = keys))
             }
         }
         val decryptedCustom = buildList {
-            customEngines.forEach { add(it.copy(apiKey = SecureKeyStore.decrypt(it.apiKey))) }
+            customEngines.forEach { add(it.copy(apiKey = decodeKey(it.apiKey))) }
         }
-        val decryptedKey = SecureKeyStore.decrypt(apiKey)
-        val decryptedKeys = apiKeys.mapValues { SecureKeyStore.decrypt(it.value) }
+        val decryptedKey = decodeKey(apiKey)
+        val decryptedKeys = apiKeys.mapValues { decodeKey(it.value) }
         val base = copy(
             apiKey = decryptedKey,
             apiKeys = decryptedKeys,
@@ -336,7 +342,13 @@ data class WebSearchConfig(
             val normalizedEntries = config.providerEntries.map { entry ->
                 entry.copy(type = WebSearchProviderCatalog.canonicalKey(entry.type))
             }
+            val usedIds = mutableSetOf<String>()
             val normalized = config.copy(
+                customEngines = config.customEngines.map { engine ->
+                    var id = engine.migrationId
+                    while (!usedIds.add(id)) id += "_"
+                    if (id == engine.id) engine else engine.copy(id = id)
+                },
                 providerName = WebSearchProviderCatalog.canonicalKey(config.providerName),
                 apiKeys = normalizedApiKeys,
                 providerEntries = normalizedEntries,
@@ -357,7 +369,7 @@ data class WebSearchConfig(
             // 3. 旧全局 endpoint 归到当前生效那家（Auto 时不属于任何一家，不臆造）。
             val endpointOwner = normalized.providerName.takeIf { it != "Auto" && normalized.endpoint.isNotBlank() }
             // 4. customEngines 各自成条目，端点与 key 都带过去。
-            val customEntries = config.customEngines.map { engine ->
+            val customEntries = normalized.customEngines.map { engine ->
                 WebSearchProviderEntry(
                     id = engine.id.ifBlank { "custom:${engine.name}" },
                     type = "Custom API",
@@ -461,6 +473,71 @@ internal suspend fun OkHttpClient.executeAsync(request: Request): Response = sus
     })
 }
 
-/**
- * L-WS1: HTML 标签剥离已迁移到 io.zer0.muse.util.HtmlUtils#stripHtmlSimple。
- */
+internal fun WebSearchConfig.providerEntry(type: String): WebSearchProviderEntry? = providerEntries.firstOrNull { entry ->
+    WebSearchProviderCatalog.canonicalKey(entry.type).equals(type, ignoreCase = true) &&
+        (
+            type != "Custom API" || (
+                customEngines.none { it.migrationId == entry.id } &&
+                    !entry.id.startsWith("custom:") && !entry.id.startsWith("custom_")
+                )
+            )
+}
+
+private val CustomSearchEngine.migrationId: String get() = id.ifBlank { customSearchOrderKey(name) }
+
+internal fun WebSearchConfig.withCustomEngines(next: List<CustomSearchEngine>): WebSearchConfig {
+    val mirrors = customEngines.map { it.migrationId }.toSet()
+    return copy(
+        customEngines = next,
+        providerEntries = providerEntries.filterNot { it.type == "Custom API" && it.id in mirrors },
+        providerOrder = resolvedSearchOrder(),
+    )
+}
+
+internal fun WebSearchConfig.withProvider(entry: WebSearchProviderEntry): WebSearchConfig {
+    val type = entry.type
+    val previous = providerEntry(type)
+    val keys = apiKeys.toMutableMap()
+    val first = entry.apiKeys.firstOrNull()
+    if (first.isNullOrBlank()) keys.remove(type) else keys[type] = first
+    return copy(
+        providerEntries = providerEntries.filterNot { it == previous } + entry,
+        apiKeys = keys,
+        apiKey = if (providerName == type) first.orEmpty() else apiKey,
+        endpoint = if (providerName == type) entry.customUrl else endpoint,
+    )
+}
+
+internal fun WebSearchConfig.selectProvider(type: String): WebSearchConfig {
+    if (type == providerName) return this
+    // 旧单值必须留在原供应商名下，否则下一次解密会归到新选择的服务。
+    val owner = providerEntry(providerName)
+    val old = if (providerName != "Auto" && (apiKey.isNotBlank() || endpoint.isNotBlank())) {
+        withProvider(
+            (owner ?: WebSearchProviderEntry(id = providerName, type = providerName)).copy(
+                customUrl = owner?.customUrl.orEmpty().ifBlank { endpoint },
+                apiKeys = owner?.apiKeys.orEmpty().ifEmpty {
+                    listOfNotNull(apiKeys[providerName], apiKey).filter { it.isNotBlank() }.distinct()
+                },
+            ),
+        )
+    } else {
+        this
+    }
+    return old.copy(providerName = type, apiKey = "", endpoint = "")
+}
+
+internal fun WebSearchConfig.perplexityModel(): String = providerEntry("Perplexity")?.model.orEmpty().trim().ifBlank { "sonar-pro" }
+
+internal val CustomSearchEngine.orderKey: String get() = if (id.isBlank()) customSearchOrderKey(name) else "engine:$id"
+
+internal fun WebSearchConfig.resolvedSearchOrder(): List<String> = providerOrder.flatMap { key ->
+    if (key.startsWith("custom:")) {
+        customEngines.filter { customSearchOrderKey(it.name) == key }.map { it.orderKey }
+    } else {
+        listOf(key)
+    }
+}.distinct()
+
+internal val WebSearchConfig.allowsNativeSearch: Boolean
+    get() = enabled && (mode == WebSearchMode.AUTO || mode == WebSearchMode.NATIVE)

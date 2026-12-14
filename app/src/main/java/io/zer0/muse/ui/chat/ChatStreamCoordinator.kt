@@ -1,13 +1,15 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.ai.core.ConversationContextAuthorization
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelContextWindowRegistry
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
-import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.core.ToolDefinition
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.isToolPkgProvider
+import io.zer0.ai.core.reasoningReplayIdentity
 import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
@@ -16,6 +18,7 @@ import io.zer0.memory.ticker.MemoryTicker
 import io.zer0.muse.R
 import io.zer0.muse.data.ExperimentsConfig
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.chat.isEmptyChatReply
 import io.zer0.muse.data.lorebook.LorebookEntity
 import io.zer0.muse.data.lorebook.LorebookRepository
 import io.zer0.muse.data.promptinjection.PromptInjectionRepository
@@ -25,6 +28,7 @@ import io.zer0.muse.data.skill.SkillRepository
 import io.zer0.muse.privacy.PiiGuard
 import io.zer0.muse.session.WarmupHistory
 import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.transformer.ContextCheckpointMerge
 import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.transformer.MoodSkinParser
 import io.zer0.muse.transformer.TransformContext
@@ -371,7 +375,7 @@ class ChatStreamCoordinator(
                     "MoodDebug",
                     "mood extracted | source=${if (moodContent != null) "content" else "reasoning"} | " +
                         "len=${effectiveMood.length} | skin=${moodSkinContent ?: "-"} | " +
-                        "reflection=${reflectionContent != null} | preview=${effectiveMood.replace('\n', ' ').take(120)}",
+                        "reflection=${reflectionContent != null}",
                 )
             } else if (containsMoodMarker(content) || (!reasoning.isNullOrBlank() && containsMoodMarker(reasoning))) {
                 Logger.w(
@@ -477,13 +481,7 @@ class ChatStreamCoordinator(
         // v1.97: msg 参数用于切页后 _state.messages 已切换到新会话、原 assistantId 不在其中的场景。
         // 生成闭包用 builder 构造 UIMessage 传入,绕过 _state.messages 查找,确保中间落盘不中断。
         val current = msg ?: accessor.messagesSnapshot.firstOrNull { it.id == assistantId } ?: return
-        // v1.0.54: 工具轮空占位(content/reasoning/图片全空)不落库 — 工具轮消息无用户可见内容,
-        //   落库后重启加载会残留空消息(用户看到"空的对话 UI")。
-        if (current.content.isBlank() && current.reasoning.isNullOrBlank() &&
-            current.imageBase64List.isEmpty() && current.imageUrls.isEmpty()
-        ) {
-            return
-        }
+        if (current.isEmptyChatReply()) return
         if (ProcessWriteGate.restoring) {
             Logger.w(tag, "备份恢复进行中，跳过流式助手快照写入")
             return
@@ -533,13 +531,7 @@ class ChatStreamCoordinator(
             partialMsg ?: expectedAssistantId?.let { id ->
                 accessor.messagesSnapshot.firstOrNull { it.id == id }
             } ?: return
-        // A-14: 本轮没有任何可保留内容(首 token 前被取消)时不写 [已中断] 空消息,
-        // 避免生成占位残留;有媒体时仍保留(图片/视频生成中被打断)。
-        if (partial.content.isBlank() && partial.reasoning.isNullOrBlank() &&
-            partial.imageUrls.isEmpty() && partial.imageBase64List.isEmpty() && partial.videoFileUri == null
-        ) {
-            return
-        }
+        if (partial.isEmptyChatReply()) return
         if (ProcessWriteGate.restoring) {
             Logger.w(tag, "备份恢复进行中，跳过中断助手快照写入")
             return
@@ -669,10 +661,7 @@ class ChatStreamCoordinator(
      * 读取 Assistant 配置 / 推理等级 / 温度 / ExperimentsConfig / contextSize,
      * 清理孤儿 tool_call,按 contextSize 截断历史。
      */
-    internal suspend fun prepareHistory(
-        state: StreamRunState,
-        limitToDisplayedHistory: Boolean = false,
-    ) {
+    internal suspend fun prepareHistory(state: StreamRunState, limitToDisplayedHistory: Boolean = false) {
         with(state) {
             val sessionRecord = checkNotNull(sessionRepository.getSessionById(sessionId)?.takeIf { it.deletedAt == null }) {
                 "The conversation is no longer available"
@@ -690,14 +679,9 @@ class ChatStreamCoordinator(
                     io.zer0.muse.notification.MuseNotificationTarget.Session(sessionId),
                 )
             }.onFailure { Logger.w("ChatVM", "启动进度通知失败: ${it.message}") }
-            // Phase 8.2: 取 Assistant 配置(找不到则用默认助手)
-            assistant = inputState.currentAssistant?.takeIf { it.id == sessionRecord.assistantId }
-                ?: assistantRepository.getById(sessionRecord.assistantId)
-                ?: assistantRepository.getById("default")
+            // 删除与列表刷新可能交错，已失效的绑定不能沿用旧人设。
             val memoryOwner = assistantRepository.getById(sessionRecord.assistantId)
-            if (memoryOwner != null && assistant?.id == memoryOwner.id) {
-                assistant = assistant?.copy(memoryEnabled = memoryOwner.memoryEnabled, useGlobalMemory = memoryOwner.useGlobalMemory)
-            }
+            assistant = memoryOwner ?: assistantRepository.getById("default")
             memoryEnabled = spaceId != null && !sessionRecord.ignoreMemory && memoryOwner?.memoryEnabled == true &&
                 memoryAuthorization?.assistantId == memoryOwner.id && settings.memoryEnabledFlow.first() &&
                 memoryAuthorization?.isCurrent() == true
@@ -778,16 +762,16 @@ class ChatStreamCoordinator(
                     "清理孤儿 tool_call: ${messagesExceptPlaceholder.size - rawHistory.size} 条 assistant 消息被丢弃",
                 )
             }
-            // 会话检查点合并：把"已压缩边界之前"的助手侧内容替换为检查点摘要。
-            // 必须放在截断之前 —— 这样按条数的裁剪作用于已压缩后的历史；也必须放在 transformer
-            // 管道之前 —— 摘要要与最终请求里的消息同源，不能只影响压缩器自己看到的那份。
-            if (!limitToDisplayedHistory) rawHistory = applySessionCheckpoint(state, rawHistory)
             // 换过模型就把旧模型专属的附加结构剥掉（正文保留）：
             // 思考签名/加密推理跨模型回传会被拒或行为异常，用户看到的是「一换模型就发不出去」。
             // 放在截断之前，保证按条数裁剪作用于清洗后的历史。
             val modelId = effectiveModel?.id
             val target = modelId?.let { effectiveProviderConfig?.reasoningReplayIdentity(it) }
             rawHistory = ModelSwitchHistoryPolicy.sanitize(rawHistory, modelId, target)
+            // Both the checkpoint window and the uncompressed recovery window need the same model cleanup.
+            if (!limitToDisplayedHistory && effectiveProviderConfig?.isToolPkgProvider != true) {
+                applySessionCheckpoint(state, rawHistory)
+            }
             // v1.x: 工具依赖感知截断;预热轮改为 token 预算截断(全量优先)
             truncatedHistory =
                 if (warmupActive) {
@@ -806,61 +790,63 @@ class ChatStreamCoordinator(
                     )
                     listOf(WarmupHistory.briefingMessage(trimmed.truncated)) + trimmed.history
                 } else {
-                    buildContextWindow(rawHistory, contextSize)
+                    requestHistoryWindow()
                 }
         }
     }
 
-    /**
-     * v2.x: 把会话检查点合并进历史（"压缩后的上下文"生效点）。
-     *
-     * 读取检查点 → 校验它引用的边界消息仍在历史里（不在就作废，见 ContextCheckpointReader）→
-     * 用摘要替换边界之前的助手侧内容。任何异常都不阻断生成：压缩失败最多是上下文长一点，
-     * 绝不能因为读检查点失败而让整轮对话发不出去。
-     */
-    private suspend fun applySessionCheckpoint(state: StreamRunState, history: List<UIMessage>): List<UIMessage> {
-        if (history.isEmpty() || !state.canUseMemory()) return history
+    private suspend fun applySessionCheckpoint(state: StreamRunState, history: List<UIMessage>) {
+        if (history.isEmpty() || !state.canUseMemory()) return
         val sessionId = state.sessionId
-        return try {
-            val persisted = checkpointReader.get(sessionId) ?: return history
+        val assistantId = state.assistant?.id ?: return
+        try {
+            val persisted = checkpointReader.get(sessionId) ?: return
             if (
                 !io.zer0.muse.data.assistant.AssistantMemoryAccessPolicy.canUseContextCheckpoint(
                     checkpointAssistantId = persisted.assistantId,
-                    currentAssistantId = state.assistant?.id,
+                    currentAssistantId = assistantId,
                     checkpointSpaceId = persisted.spaceId,
                     currentSpaceId = state.spaceId,
                 )
             ) {
-                return history
+                return
             }
-            val requiredIds = checkpointReader.sourceMessageIds(sessionId).toMutableSet()
+            val sourceIds = checkpointReader.sourceMessageIds(sessionId)
+            val requiredIds = sourceIds.toMutableSet()
             persisted.lastCoveredMessageId.takeIf(String::isNotBlank)?.let(requiredIds::add)
-            if (!history.mapTo(HashSet()) { it.id.toString() }.containsAll(requiredIds)) return history
-            val validationIds = sessionRepository.getVisibleMessageIds(sessionId, requiredIds)
-            val checkpoint = checkpointReader.getValid(sessionId, validationIds, expected = persisted) ?: return history
-            val merged = io.zer0.muse.transformer.ContextCheckpointMerge.apply(history, checkpoint)
-            if (merged.applied) {
-                val coveredIds =
-                    io.zer0.muse.transformer.ContextCheckpointMerge.coveredMessageIds(history, checkpoint)
-                if (coveredIds.isNotEmpty() && checkpoint.summary.isNotBlank()) {
-                    io.zer0.muse.transformer.CompressionSummaryStore.remember(
-                        sessionId = sessionId,
-                        coveredIds = coveredIds,
-                        summary = checkpoint.summary,
+            val paged = !history.mapTo(HashSet()) { it.id.toString() }.containsAll(requiredIds)
+            if (paged && (
+                    state.warmupActive || state.isNewBranch || state.isRegeneratedReply ||
+                        state.isReplyContinuation || state.editedQuestionId != null
                     )
-                }
-                Logger.i(
-                    tag,
-                    "${history.size} -> ${merged.messages.size} checkpoint applied " +
-                        "(coveredSeq=${checkpoint.coveredSeq}, strategy=${checkpoint.strategy})",
-                )
+            ) {
+                return
             }
-            merged.messages
+
+            suspend fun validationIds(requireLatestWindow: Boolean): Set<String>? = if (paged) {
+                sessionRepository.verifyPagedCheckpointSources(persisted, sourceIds, history, requireLatestWindow)
+            } else {
+                sessionRepository.visibleCheckpointSources(sessionId, assistantId, requiredIds)
+            }
+
+            val visible = validationIds(requireLatestWindow = true) ?: return
+            val checkpoint = checkpointReader.getValid(sessionId, visible, expected = persisted) ?: return
+            if (!state.canUseMemory()) return
+            val merged = ContextCheckpointMerge.apply(history, checkpoint)
+            if (!merged.applied) return
+            val authorization = ConversationContextAuthorization(
+                permissionIsCurrent = { settings.isMemoryEnabled() && state.canUseMemory() },
+                verifySources = {
+                    settings.currentSpaceIdFlow.first().ifBlank { "default" } == state.spaceId &&
+                        validationIds(requireLatestWindow = false) == requiredIds && checkpointReader.get(sessionId) == checkpoint
+                },
+            )
+            state.setHistoryFromCheckpoint(merged, authorization)
+            Logger.i(tag, "${history.size} -> ${merged.messages.size} checkpoint applied (coveredSeq=${checkpoint.coveredSeq})")
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
-        } catch (t: Throwable) {
-            Logger.w(tag, "checkpoint merge failed, sending full history: ${t.message}")
-            history
+        } catch (error: Exception) {
+            Logger.w(tag, "Conversation checkpoint processing failed (${error.javaClass.name})")
         }
     }
 
@@ -885,172 +871,59 @@ class ChatStreamCoordinator(
 
     // ── Phase F: PII 遮蔽 ────────────────────────────────────────────
 
-    /**
-     * v1.0.27 Phase 4-A.2: 从 ChatViewModel 抽取的 PII 遮蔽逻辑。
-     *
-     * 发送给 LLM 前对最新一条 USER 消息做敏感信息遮蔽,
-     * AI 回复中出现的占位符在写入 UI / DB 前用 unmaskPii 还原。
-     * 仅遮蔽最新用户消息(保守策略,避免误检历史消息中的正常数字);
-     * 工具调用循环内 conversationHistory 中保留占位符,确保下一轮 LLM 仍看到一致上下文。
-     * piiMatches 与 unmaskPii 已在 [StreamRunState] 中声明,catch 块可访问。
-     */
-    internal suspend fun applyPiiGuard(state: StreamRunState) {
-        with(state) {
-            val piiGuardEnabled = settings.piiGuardEnabledCache
-            if (piiGuardEnabled) {
-                val lastUserIdx = conversationHistory.indexOfLast { it.role == MessageRole.USER }
-                if (lastUserIdx >= 0) {
-                    val originalContent = conversationHistory[lastUserIdx].content
-                    if (originalContent.isNotEmpty()) {
-                        val (maskedContent, matches) = PiiGuard.mask(originalContent)
-                        if (matches.isNotEmpty()) {
-                            conversationHistory[lastUserIdx] =
-                                conversationHistory[lastUserIdx].copy(content = maskedContent)
-                            piiMatches = matches
-                        }
-                    }
-                }
-            }
-        }
+    internal fun applyPiiGuard(state: StreamRunState) {
+        if (!settings.piiGuardEnabledCache) return
+        val mask = PiiGuard.HistoryMask()
+        state.piiMask = mask
+        state.conversationHistory = mask.protect(state.conversationHistory).toMutableList()
     }
 
     // ── Phase G: 视觉辅助 ────────────────────────────────────────────
 
-    /**
-     * M2.8: 视觉前置检查诊断日志 — 记录能力注册表三态快照(known/visionInput),
-     * 便于排查"上游误标视觉能力 → 中转站 400"类问题。
-     * 独立成函数:prepareVisionContext 复杂度已顶格,新增分支须外移。
-     */
-    private fun visionPreflightDiagnostics(model: Model?, modelSupportsVision: Boolean, historyImageCount: Int): String {
-        val snapshot =
-            if (model != null) {
-                io.zer0.ai.registry.ModelCapabilityQuery.snapshot(
-                    modelId = model.catalogModelId ?: model.id,
-                    providerId = model.catalogProviderId ?: model.providerId,
-                )
-            } else {
-                null
-            }
-        return "vision preflight: effectiveModel=${model?.id} " +
-            "supportsVision=$modelSupportsVision " +
-            "registryKnown=${snapshot?.known} registryVision=${snapshot?.visionInput} " +
-            "inputModalities=${model?.inputModalities} " +
-            "historyImageCount=$historyImageCount"
-    }
-
-    /**
-     * v1.0.27 Phase 4-A.2: 从 ChatViewModel 抽取的视觉辅助逻辑。
-     *
-     * 当前模型不支持视觉时,通过视觉模型分析图片并注入描述。
-     * 无论视觉分析成功或失败,都必须清空原消息的 imageBase64List,
-     * 否则后续 streamChat 仍会向不支持视觉的模型发送图片,导致中转站返回 HTTP 400。
-     */
     internal suspend fun prepareVisionContext(state: StreamRunState) {
-        with(state) {
-            val historyImageCount = conversationHistory.count { it.role == MessageRole.USER && it.imageBase64List.isNotEmpty() }
-            val effectiveModelLocal = effectiveModel
-            val modelSupportsVision = visionBridge.supportsVisionModel(effectiveModelLocal)
-            Logger.i("ChatVM", visionPreflightDiagnostics(effectiveModelLocal, modelSupportsVision, historyImageCount))
-            if (effectiveModelLocal != null && !visionBridge.supportsVision(effectiveModelLocal)) {
-                val userImageIndexes =
-                    conversationHistory.indices.filter { idx ->
-                        conversationHistory[idx].role == MessageRole.USER &&
-                            conversationHistory[idx].imageBase64List.isNotEmpty()
-                    }
-                Logger.i("ChatVM", "视觉辅助[条件满足]: userImageIndexes=${userImageIndexes.size}")
-                if (userImageIndexes.isNotEmpty()) {
-                    val lastIdx = userImageIndexes.last()
-                    val lastUserMsg = conversationHistory[lastIdx]
-                    val imageCount = lastUserMsg.imageBase64List.size
-                    Logger.i(
-                        "ChatVM",
-                        "视觉辅助[触发]: model=${effectiveModelLocal.id} supportsVision=false " +
-                            "图片数=$imageCount 历史待清理=${userImageIndexes.size - 1}",
-                    )
-                    MuseToast.show(appContext.getString(R.string.vision_analysis_starting))
-                    val prepareResult =
-                        run {
-                            accessor.update {
-                                it.copy(
-                                    visionProgress =
-                                    io.zer0.muse.vision.VisionProgress(
-                                        idle = false,
-                                        index = 0,
-                                        total = lastUserMsg.imageBase64List.size,
-                                        messageId = lastUserMsg.id.toString(),
-                                    ),
-                                )
-                            }
-                            try {
-                                visionBridge.prepare(
-                                    text = lastUserMsg.content,
-                                    images = lastUserMsg.imageBase64List,
-                                    userRequest = lastUserMsg.content,
-                                    sessionId = sessionId,
-                                    messageId = lastUserMsg.id.toString(),
-                                    onProgress = { current, total ->
-                                        accessor.update {
-                                            it.copy(
-                                                visionProgress =
-                                                io.zer0.muse.vision.VisionProgress(
-                                                    idle = false,
-                                                    index = current,
-                                                    total = total,
-                                                    messageId = lastUserMsg.id.toString(),
-                                                ),
-                                            )
-                                        }
-                                    },
-                                )
-                            } finally {
-                                accessor.update { it.copy(visionProgress = null) }
-                            }
-                        }
-                    conversationHistory[lastIdx] =
-                        lastUserMsg.copy(
-                            // M4.3: 视觉描述注入受统一 ContextBudget 上限约束(截断可诊断)
-                            content =
-                            io.zer0.muse.context.ContextBudget().clampText(
-                                io.zer0.muse.context.ContextSection.VISION_DESCRIPTION,
-                                prepareResult.text,
-                            ),
-                            imageBase64List = prepareResult.images,
-                        )
-                    if (prepareResult.success) {
-                        Logger.i("ChatVM", "视觉辅助[成功]: 已注入 ${prepareResult.descriptionCount} 条视觉描述")
-                        MuseToast.show(appContext.getString(R.string.vision_analysis_done, prepareResult.descriptionCount))
-                    } else {
-                        val failDetail = prepareResult.text.take(200)
-                        Logger.w("ChatVM", "视觉辅助[失败]: prepare 降级,详情=$failDetail")
-                        MuseToast.show(appContext.getString(R.string.err_chat_vision_fallback))
-                    }
+        val model = state.effectiveModel ?: return
+        if (visionBridge.supportsVision(model)) return
+        val history = state.conversationHistory
+        val latestIndex = history.indexOfLast { it.role == MessageRole.USER }
+        val latest = history.getOrNull(latestIndex) ?: return
+        if (latest.imageBase64List.isEmpty()) return
 
+        MuseToast.show(appContext.getString(R.string.vision_analysis_starting))
+        val prepared = try {
+            visionBridge.prepare(
+                text = "",
+                images = latest.imageBase64List,
+                userRequest = latest.content,
+                sessionId = state.sessionId,
+                messageId = latest.id.toString(),
+                descriptionBudget = io.zer0.muse.context.ContextBudget.DEFAULT_LIMITS
+                    .getValue(io.zer0.muse.context.ContextSection.VISION_DESCRIPTION),
+                propagateProviderFailures = true,
+                onProgress = { done, total ->
                     accessor.update {
-                        it.copy(visionAssistedMessageIds = it.visionAssistedMessageIds + lastUserMsg.id.toString())
+                        it.copy(visionProgress = io.zer0.muse.vision.VisionProgress(false, done, total, latest.id.toString()))
                     }
+                },
+            )
+        } finally {
+            accessor.update { it.copy(visionProgress = null) }
+        }
 
-                    for (idx in userImageIndexes) {
-                        if (idx == lastIdx) continue
-                        val histMsg = conversationHistory[idx]
-                        if (histMsg.imageBase64List.isNotEmpty()) {
-                            conversationHistory[idx] = histMsg.copy(imageBase64List = emptyList())
-                            Logger.d(
-                                "ChatVM",
-                                "视觉辅助: 已清空历史消息 #$idx 的 ${histMsg.imageBase64List.size} 张图片" +
-                                    "(避免直达纯文本模型)",
-                            )
-                        }
-                    }
-                } else {
-                    Logger.i("ChatVM", "视觉辅助[跳过]: userImageIndexes 为空,未找到带图片的 USER 消息")
-                }
-            } else {
-                Logger.i(
-                    "ChatVM",
-                    "视觉辅助[跳过]: effectiveModel 为空或模型支持视觉,不触发视觉辅助 " +
-                        "effectiveModel=${effectiveModel?.id} supportsVisionInput=$modelSupportsVision",
-                )
-            }
+        if (!prepared.success && latest.content.isBlank() && latest.attachments.isEmpty() && latest.videoFileUri.isNullOrBlank()) {
+            throw io.zer0.ai.core.ChatImagesUnavailableException(appContext.getString(R.string.chat_images_unavailable))
+        }
+
+        history[latestIndex] = latest.copy(
+            content = prepared.text.trimEnd() + "\n\n" + latest.content,
+            imageBase64List = emptyList(),
+        )
+        if (prepared.descriptionCount < latest.imageBase64List.size) {
+            MuseToast.show(appContext.getString(R.string.chat_images_omitted))
+        } else {
+            MuseToast.show(appContext.getString(R.string.vision_analysis_done, prepared.descriptionCount))
+        }
+        if (prepared.success) {
+            accessor.update { it.copy(visionAssistedMessageIds = it.visionAssistedMessageIds + latest.id.toString()) }
         }
     }
 
@@ -1154,12 +1027,16 @@ class ChatStreamCoordinator(
             // v2.3.2: 原「流式 Compaction UI」整块删除 —— 复核确认 CompactionState 有 3 处写入、
             // **0 处读取**(UI 从未接入),属死代码;删掉后"取消/异常时卡在 Compacting"的隐患一并消失。
             val modelHistory = truncatedHistory.map { message ->
-                if (message.role != MessageRole.USER) message else {
+                if (message.role != MessageRole.USER) {
+                    message
+                } else {
                     val displayed = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.displayText(message.content)
                     if (displayed == message.content) message else message.copy(content = displayed)
                 }
             }
-            transformedMessages = transformerPipeline.execute(prefixMessages + modelHistory, context)
+            transformedMessages = withCheckpointAuthorization {
+                transformerPipeline.execute(prefixMessages + modelHistory, context)
+            }
 
             // P1-1: 调用 PromptFinalizeHook — 在管道执行后、发送给 LLM 前做最终修改
             // 典型用途: 楼层式上下文限制(P1-4)、Worldbook 关键词触发注入(P1-2)
@@ -1177,7 +1054,12 @@ class ChatStreamCoordinator(
                         initial = io.zer0.muse.hook.PromptFinalizeResult(finalizeEvent.preparedHistory),
                     ) { hook, acc ->
                         val event = finalizeEvent.copy(preparedHistory = acc.preparedHistory)
-                        hook.beforeFinalizePrompt(event)
+                        // A plugin can start its own request without the conversation's transport check.
+                        if (checkpointAuthorization != null && hook is io.zer0.muse.data.plugin.PluginPromptFinalizeHook) {
+                            acc
+                        } else {
+                            hook.beforeFinalizePrompt(event)
+                        }
                     }
                 transformedMessages = finalizeResult.preparedHistory
             }
@@ -1203,47 +1085,9 @@ class ChatStreamCoordinator(
      */
     internal suspend fun resolveToolsAndModel(state: StreamRunState) {
         with(state) {
-            // 助手扩展页的工具选择必须真正影响聊天能力;空列表保留旧版语义(全部内置工具),
-            // 这样历史助手和新建助手不会突然失去能力。非空列表才按助手白名单过滤。
-            val configuredToolIds = assistant?.let { parseIdList(it.toolIdsJson).toSet() }.orEmpty()
-            val configuredMcpServerIds = assistant?.let { parseIdList(it.mcpServerIdsJson).toSet() }.orEmpty()
-            val configuredSkillIds = assistant?.let { parseIdList(it.skillIdsJson).toSet() }.orEmpty()
-            // v2.6.2（用户反馈）: 用户显式禁用的工具（ALWAYS_DENY）从 schema 一并剔除。
-            // 旧行为只在执行层拒绝（ToolPermissionResolver），模型每轮仍看到工具 → 调 → 被拒
-            // → 下一轮又调，形成“关了还在调”的死循环。与白名单同源，在暴露层就拦下。
-            val deniedToolNames =
-                toolConfigStore?.policiesFlow?.firstOrNull()
-                    ?.filterValues { it == io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_DENY }
-                    ?.keys
-                    .orEmpty()
-            val registeredToolDefs =
-                io.zer0.muse.tools.ToolSchemaRules.selectLocalTools(
-                    toolRegistry.listToolsAsToolDefinitions(),
-                    io.zer0.muse.tools.ToolSchemaRules.Criteria(
-                        configuredToolIds = configuredToolIds,
-                        mcpServerIds = configuredMcpServerIds,
-                        deniedToolNames = deniedToolNames,
-                    ),
-                )
-
-            // Phase 8.8: 加载已启用且被当前助手绑定的 Skills 并转为 ToolDefinition;
-            // 空 skillIdsJson 同样兼容旧助手,表示使用全部全局启用 Skills。
-            // 审计修复 (A-04/A-05/A-06): 定义与执行不得分裂 —
-            // ① 与本地工具同名的 skill 从启用列表剔除:去重时定义保留了本地版
-            //   (见下方 distinctBy),执行路由 skillMap 优先,若 skill 仍在 map 里,
-            //   就会"LLM 看到本地定义、实际执行 skill 实现"(generate_image 不渲染图片、
-            //   read_file 双语义、参数集不一致)。
-            // ② channel_* 群聊三件套仅在群聊上下文由 ChannelToolFactory 注入,
-            //   主会话 skillMap 必须剔除,否则主会话 LLM 可用 skill 版以任意 agent
-            //   身份向任意群聊发言(绕过 ChannelToolFactory 的身份绑定防护)。
-            // 两条规则写在 ToolSchemaRules:提示词工具索引与计数入口也用它,不要在本处内联。
-            val localToolNames = toolRegistry.listTools().map { it.name }.toSet()
-            val enabledSkills =
-                io.zer0.muse.tools.ToolSchemaRules.selectSkills(
-                    skillRepository.listEnabled(),
-                    localToolNames,
-                    io.zer0.muse.tools.ToolSchemaRules.Criteria(configuredSkillIds = configuredSkillIds),
-                )
+            val canExposeAppUi = allowsAppUiVisibility && io.zer0.muse.data.plugin.PluginScheduleVisibility.isVisible()
+            val (criteria, registeredToolDefs, enabledSkills) = availableChatTools(assistant, canExposeAppUi)
+            val deniedToolNames = criteria.deniedToolNames
             // 缓存 skill id → SkillEntity 映射,工具执行时用
             skillMap = enabledSkills.associateBy { it.id }
             // v2.x 工具瘦身阶段4:技能默认与 OPTIONAL 同口径收窄，find_tools 必须能
@@ -1265,12 +1109,10 @@ class ChatStreamCoordinator(
                             riskLevel = io.zer0.muse.tools.ToolRiskLevel.NORMAL,
                         )
                     }
-            toolRegistry.setSearchableSkills(state.sessionId, skillSearchDefs)
             // v2.6.1: 同步登记本会话的“助手可见工具名”——find_tools 据此收窄检索目录，
             // 不再对白名单外的工具空头承诺“下一轮可用”（那类工具在下面的白名单过滤阶段
             // 就被裁掉，执行时只会报 not exposed in this turn）。
             // 用 registeredToolDefs（已过白名单 + 已含 find_tools 特例）最准。
-            toolRegistry.setVisibleTools(state.sessionId, registeredToolDefs.map { it.name }.toSet() + enabledSkills.map { it.id })
             // v1.116: 表情包概率控制 — 读取设置缓存,决定本轮是否向 LLM 暴露 sticker 工具。
             // stickerEnabled=false:完全不暴露 list_stickers / send_sticker
             // stickerEnabled=true:按 stickerSendProbability 概率掷骰子,命中才暴露
@@ -1310,8 +1152,39 @@ class ChatStreamCoordinator(
             // 单一快照同时确定模型可见 definitions 与执行路由(Local > Skill)。
             routeSnapshot = io.zer0.muse.tools.RouteTable.snapshot(registeredToolDefs, enabledSkills)
             tools = routeSnapshot.definitions
-            val reactionName = io.zer0.muse.data.agentbot.AssistantReactionTool.NAME
+            val reaction = io.zer0.muse.data.agentbot.AssistantReactionTool.turnDefinition
+            val reactionName = reaction.name
             assistantReactionAllowed = reactionName !in deniedToolNames && routeSnapshot.routeFor(reactionName) == null
+            val canExposeTools = recoveredTools == null && !isReplyContinuation && !inputState.chatPreferences.pauseToolExecution
+            val advertisedReaction = reaction.takeIf {
+                canExposeTools && assistantReactionAllowed && !inputState.isAgentMode &&
+                    session?.let { !it.isAgentSession && !it.isMiniPhone && !it.externalA2aSession } == true
+            }
+            val pluginInput = io.zer0.muse.data.plugin.ToolPkgPrompt(
+                transformedMessages,
+                if (canExposeTools) tools + listOfNotNull(advertisedReaction) else emptyList(),
+            )
+            val prepared = io.zer0.muse.data.plugin.ToolPkgPrompts.prepare(pluginInput, sessionId, assistant?.id)
+            transformedMessages = prepared.history
+            toolPkgToolPrompt = prepared.toolPrompt
+            if (canExposeTools && prepared !== pluginInput) {
+                val modelTools = prepared.modelTools()
+                if (advertisedReaction != null) {
+                    toolPkgReactionTool = modelTools.firstOrNull { it.name == reactionName }
+                    assistantReactionAllowed = toolPkgReactionTool != null
+                }
+                tools = modelTools.filter { it.name in routeSnapshot.routes }
+                val activeNames = tools.mapTo(hashSetOf()) { it.name }
+                routeSnapshot = routeSnapshot.copy(definitions = tools, routes = routeSnapshot.routes.filterKeys { it in activeNames })
+                skillMap = skillMap.filterKeys { it in activeNames }
+            }
+            val visibleNames = routeSnapshot.routes.keys
+            toolRegistry.setSearchableSkills(sessionId, skillSearchDefs.filter { it.name in visibleNames })
+            toolRegistry.setVisibleTools(
+                sessionId,
+                visibleNames,
+                criteria,
+            )
             // M4.3: 工具 schema 总量预算观测 —— 仅记录告警,不静默裁剪:
             // 静默移除工具会让模型"看不到能力就不会调用"(功能性回退),是否裁剪属
             // 产品决策,需要显式的意图筛选/全集测试路径配套(M3 已有全集路径)。
@@ -1406,6 +1279,34 @@ class ChatStreamCoordinator(
             // 工具 schema 与助手扩展白名单同源;弱工具模型不会再被额外裁剪计划/委派工具。
             // 实际执行失败仍由工具循环和权限层处理。
         }
+    }
+
+    internal suspend fun estimateToolDefinitions(
+        assistant: io.zer0.muse.data.assistant.AssistantEntity?,
+    ): List<io.zer0.ai.core.ToolDefinition> {
+        val (_, local, skills) = availableChatTools(assistant)
+        return io.zer0.muse.tools.RouteTable.snapshot(local, skills).definitions
+    }
+
+    private data class AvailableChatTools(
+        val criteria: io.zer0.muse.tools.ToolSchemaRules.Criteria,
+        val local: List<io.zer0.ai.core.ToolDefinition>,
+        val skills: List<io.zer0.muse.data.skill.SkillEntity>,
+    )
+
+    private suspend fun availableChatTools(
+        assistant: io.zer0.muse.data.assistant.AssistantEntity?,
+        includeAppUiVisibility: Boolean = false,
+    ): AvailableChatTools {
+        val denied = toolConfigStore?.policiesFlow?.firstOrNull()
+            ?.filterValues { it == io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_DENY }?.keys.orEmpty()
+        val rules = io.zer0.muse.tools.ToolSchemaRules
+        val criteria = rules.criteriaFor(assistant, denied).copy(allowsAppUiVisibility = includeAppUiVisibility)
+        return AvailableChatTools(
+            criteria,
+            rules.selectLocalTools(toolRegistry.listToolsAsToolDefinitions(includeAppUiVisibility = includeAppUiVisibility), criteria),
+            rules.selectSkills(skillRepository.listEnabled(), toolRegistry.listTools().mapTo(hashSetOf()) { it.name }, criteria),
+        )
     }
 
     /**
@@ -1628,4 +1529,13 @@ private fun normalizeSkillSchema(raw: String): String {
             }.toString()
         }
     }.getOrElse { """{"type":"object","properties":{}}""" }
+}
+
+internal fun StreamRunState.requestMemoryProjection(): io.zer0.ai.ChatRequestMessageProjection? {
+    val projection = memoryPromptProjection ?: return null
+    val selectedHistory = truncatedHistory
+    return io.zer0.ai.ChatRequestMessageProjection { messages, firstSystemPrefix ->
+        if (!canUseMemory()) throw kotlinx.coroutines.CancellationException("Memory changed during this reply")
+        projection.reduce(sessionId, spaceId, selectedHistory, messages, firstSystemPrefix)
+    }
 }

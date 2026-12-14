@@ -1,10 +1,10 @@
 package io.zer0.muse.tools
 
+import io.zer0.common.AppJson
 import io.zer0.muse.data.AgentTeam
 import io.zer0.muse.data.MultiAgentConfig
 import io.zer0.muse.tools.DelegationContract.DelegationRequest.TargetType
 import io.zer0.muse.ui.chat.ChatOutboxPayload
-import io.zer0.common.AppJson
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

@@ -128,7 +128,7 @@ class CoreToolsRegistrar(
  * 不引入第三方表达式引擎,用递归下降解析。
  * 不用 javax.script(Nashorn 在 JDK 15+ 移除,Android 无)。
  */
-private object Calculator {
+internal object Calculator {
     fun eval(input: String): Double {
         val chars = input.filterNot { it.isWhitespace() }.toCharArray()
         val pos = intArrayOf(0)

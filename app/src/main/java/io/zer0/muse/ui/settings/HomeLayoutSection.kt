@@ -1,17 +1,13 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +16,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,15 +34,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.LocalIsDarkTheme
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
@@ -58,10 +57,9 @@ import io.zer0.muse.ui.theme.rememberMusePreviewColorScheme
 import io.zer0.muse.ui.theme.semiLarge
 
 @Composable
-internal fun HomeLayoutSection(settings: SettingsRepository) {
+internal fun HomeLayoutSection(settings: SettingsRepository, layoutMode: HomeLayoutMode?, defaultPage: Int) {
+    if (layoutMode == null) return
     val scope = rememberCoroutineScope()
-    val persistedMode by settings.homeLayoutModeFlow.collectAsStateWithLifecycle(initialValue = null)
-    val layoutMode = persistedMode ?: return
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)
     var previewOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val previewDark = previewOverride ?: LocalIsDarkTheme.current
@@ -73,13 +71,8 @@ internal fun HomeLayoutSection(settings: SettingsRepository) {
                 modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
-                Text(
-                    text = stringResource(R.string.settings_home_layout_preview_note),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
                 MusePropertyOptions(
-                    title = stringResource(R.string.settings_home_layout_title),
+                    title = stringResource(R.string.settings_home_layout_preview),
                     options = listOf(
                         stringResource(R.string.settings_home_layout_preview_light),
                         stringResource(R.string.settings_home_layout_preview_dark),
@@ -88,7 +81,7 @@ internal fun HomeLayoutSection(settings: SettingsRepository) {
                     onSelect = { previewOverride = it == 1 },
                 )
                 MaterialTheme(colorScheme = previewScheme) {
-                    HomeLayoutPreviewChoices(layoutMode) { target ->
+                    HomeLayoutPreviewChoices(layoutMode, defaultPage) { target ->
                         persistAppearanceChoice(scope, saveFailure) { settings.saveHomeLayoutMode(target) }
                     }
                 }
@@ -99,7 +92,7 @@ internal fun HomeLayoutSection(settings: SettingsRepository) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun HomeLayoutPreviewChoices(selectedMode: HomeLayoutMode, onSelectMode: (HomeLayoutMode) -> Unit) {
+private fun HomeLayoutPreviewChoices(selectedMode: HomeLayoutMode, defaultPage: Int, onSelectMode: (HomeLayoutMode) -> Unit) {
     val largeText = LocalDensity.current.fontScale > 1.3f
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val stacked = largeText || maxWidth < MuseHomeLayoutPreviewSizes.minTwoColumnWidth
@@ -126,6 +119,15 @@ internal fun HomeLayoutPreviewChoices(selectedMode: HomeLayoutMode, onSelectMode
                 modifier = Modifier.weight(1f),
             ) {
                 DrawerLayoutThumbnail()
+            }
+            HomeLayoutMiniPreviewCard(
+                label = stringResource(HomeLayoutMode.MUSE_CLASSIC.labelResource),
+                description = stringResource(R.string.settings_home_layout_muse_classic_desc),
+                selected = selectedMode == HomeLayoutMode.MUSE_CLASSIC,
+                onClick = { onSelectMode(HomeLayoutMode.MUSE_CLASSIC) },
+                modifier = Modifier.weight(1f),
+            ) {
+                MuseClassicHomeLayoutSketch(selected = selectedMode == HomeLayoutMode.MUSE_CLASSIC, page = defaultPage)
             }
         }
     }

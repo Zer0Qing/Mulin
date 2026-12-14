@@ -1,23 +1,27 @@
 package io.zer0.muse.ui.chat
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import io.zer0.ai.core.RagCitation
 import io.zer0.common.Hashing
-import io.zer0.common.Logger
-import io.zer0.common.resultOf
+import io.zer0.muse.R
 import io.zer0.muse.knowledge.integration.knowledgeCitationIndexes
-import io.zer0.muse.rag.RagService
-import io.zer0.muse.ui.navigation.LocalOpenKnowledgeCitation
-import kotlinx.coroutines.launch
-import org.koin.compose.koinInject
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
 
-internal fun explicitKnowledgeCitationIndexes(answer: String): Set<Int> =
-    knowledgeCitationIndexes(answer)
+internal fun explicitKnowledgeCitationIndexes(answer: String): Set<Int> = knowledgeCitationIndexes(answer)
 
 internal fun replyKnowledgeCitations(citations: List<RagCitation>, answer: String, messageId: String): List<RagCitation> {
     val markers = knowledgeCitationIndexes(answer)
@@ -28,40 +32,29 @@ internal fun replyKnowledgeCitations(citations: List<RagCitation>, answer: Strin
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KnowledgeCitationsWithPreview(citations: List<RagCitation>, answer: String, messageId: String) {
     val verified = remember(citations, answer, messageId) {
-        replyKnowledgeCitations(citations, answer, messageId)
+        replyKnowledgeCitations(citations, answer, messageId).distinctBy { it.index }
     }
     if (verified.isEmpty()) return
-    val rag = koinInject<RagService>()
-    val scope = rememberCoroutineScope()
-    val navigate = LocalOpenKnowledgeCitation.current
-    var preview by remember(verified) { mutableStateOf<CitationPreview?>(null) }
     var selected by remember(verified) { mutableStateOf<RagCitation?>(null) }
-    RagCitationChips(
-        citations = verified,
-        answer = answer,
-        onOpen = { citation ->
-            selected = citation
-            scope.launch {
-                resultOf { rag.resolveCitationSource(citation) }
-                    .onSuccess { if (selected == citation) preview = CitationPreview(citation, it, "") }
-                    .onError { _, error -> Logger.w("KnowledgeCitation", "Could not resolve citation", error) }
-            }
-        },
-    )
-    preview?.let { opened ->
-        RagCitationSourceDialog(
-            preview = opened,
-            onDismiss = { selected = null; preview = null },
-            onOpenDocument = navigate?.let { open ->
-                {
-                    preview = null
-                    selected = null
-                    open(opened.citation)
-                }
-            },
-        )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+        verified.forEach { citation ->
+            MuseCapsuleButton(
+                text = stringResource(R.string.ui106_study_citation_label, citation.index, citation.docTitle),
+                onClick = { selected = citation },
+                variant = IosCapsuleButtonVariant.Secondary,
+                fillWidth = false,
+                modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+                labelMaxLines = 2,
+            )
+        }
+    }
+    selected?.let { citation ->
+        key(citation) {
+            Ui106StudyChatCitationSheet(citation, onDismiss = { selected = null })
+        }
     }
 }

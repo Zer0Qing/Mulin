@@ -29,11 +29,6 @@ import io.zer0.muse.tools.DelegationContract
 import io.zer0.muse.tools.WorkflowJournal
 import io.zer0.muse.tools.teamWorkflowRevision
 import io.zer0.muse.ui.chat.ChatReplyTestServer
-import java.net.SocketException
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -44,6 +39,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.net.SocketException
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class GroupTeamWorkflowDeviceTest {
@@ -56,20 +56,66 @@ class GroupTeamWorkflowDeviceTest {
     private val teamJournal get() = GroupTeamWorkflowJournal(workflowJournal)
 
     @Test
-    fun savedReceiptIsPublishedOnceEvenAfterTheTeamChanges() = runBlocking {
+    fun savedReceiptIsPublishedOnceWhenTheTeamStillMatches() = runBlocking {
         ChatReplyTestServer(listOf("Should not run")).use { server ->
             withTeam(server) { chatId, team ->
                 val seeded = seed(chatId, team, "running")
                 val result = "Completed team result " + "x".repeat(2_100)
                 teamJournal.saveReceipt(seeded.checkpointId, GroupTeamWorkflowReceipt(result))
                 assertFalse(workflowJournal.pathOf("${seeded.checkpointId}-team").readText().contains("Completed team result"))
-                settings.updateMultiAgentConfig { config -> config.copy(teams = config.teams.filterNot { it.id == team.id }) }
                 recover(chatId)
                 scheduler.recoverInterruptedGenerations()
                 val reply = groups.getRecentPublicMessages(chatId, 8).single { it.senderType == "assistant" }
                 assertEquals(result, reply.body)
                 assertEquals(team.id, reply.senderId)
                 assertEquals(seeded.inputId, reply.replyToId)
+                assertTrue(server.requests.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun changedTeamCannotPublishAnOldReceiptOrResubmitTheTask() = runBlocking {
+        ChatReplyTestServer(listOf("Should not run")).use { server ->
+            withTeam(server) { chatId, team ->
+                val seeded = seed(chatId, team, "running")
+                teamJournal.saveReceipt(seeded.checkpointId, GroupTeamWorkflowReceipt("Outdated"))
+                settings.updateMultiAgentConfig { config -> config.copy(teams = config.teams.filterNot { it.id == team.id }) }
+                recover(chatId)
+                scheduler.recoverInterruptedGenerations()
+                val history = groups.getRecentPublicMessages(chatId, 8)
+                assertTrue(history.none { it.senderType == "assistant" })
+                val notice = history.single { it.senderType == "system" }
+                assertEquals(context.getString(R.string.groupchat_team_changed), notice.body)
+                assertEquals(seeded.inputId, notice.replyToId)
+                assertTrue(server.requests.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun workflowRejectsAttachmentsBeforeStoringOrDispatching() = runBlocking {
+        ChatReplyTestServer(listOf("Should not run")).use { server ->
+            withTeam(server) { chatId, _ ->
+                val file = FileAttachment("file", "text/plain", storageId = "fixture")
+                val knowledge = FileAttachment("knowledge", "text/plain", knowledgeDocumentId = "fixture")
+                for (attachment in listOf(null, file, knowledge)) {
+                    val images = if (attachment == null) listOf("image") else emptyList()
+                    for (body in listOf("Attachment", "Discuss this")) {
+                        assertFalse(
+                            scheduler.submitUserMessage(
+                                chatId,
+                                body,
+                                images,
+                                listOfNotNull(attachment),
+                                UUID.randomUUID().toString(),
+                                ProcessWriteGate.generation,
+                            ),
+                        )
+                    }
+                }
+                assertEquals(0, groups.countMessages(chatId))
+                assertTrue(groups.getPendingGenerationLedgers().none { it.chatId == chatId })
                 assertTrue(server.requests.isEmpty())
             }
         }
@@ -113,9 +159,11 @@ class GroupTeamWorkflowDeviceTest {
                 val seeded = seed(chatId, team, GROUP_TEAM_WORKFLOW_QUEUED)
                 val nodes = checkNotNull(team.workflow).nodes.map { node -> node.copy(taskTemplate = "Changed") }
                 settings.updateMultiAgentConfig { config ->
-                    config.copy(teams = config.teams.map {
-                        if (it.id == team.id) team.copy(workflow = DelegationContract.TeamWorkflow(nodes)) else it
-                    })
+                    config.copy(
+                        teams = config.teams.map {
+                            if (it.id == team.id) team.copy(workflow = DelegationContract.TeamWorkflow(nodes)) else it
+                        },
+                    )
                 }
                 recover(chatId)
                 val notice = groups.getRecentPublicMessages(chatId, 8).single { it.senderType == "system" }
@@ -171,10 +219,16 @@ class GroupTeamWorkflowDeviceTest {
         ChatReplyTestServer(listOf("Late team fixture result")) { check(allowReply.await(25, TimeUnit.SECONDS)) }.use { server ->
             withTeam(server) { chatId, _ ->
                 try {
-                    assertTrue(scheduler.submitUserMessage(
-                        chatId, "Message to delegate", emptyList(), emptyList(),
-                        UUID.randomUUID().toString(), ProcessWriteGate.generation,
-                    ))
+                    assertTrue(
+                        scheduler.submitUserMessage(
+                            chatId,
+                            "Message to delegate",
+                            emptyList(),
+                            emptyList(),
+                            UUID.randomUUID().toString(),
+                            ProcessWriteGate.generation,
+                        ),
+                    )
                     withTimeout(12_000) { while (server.requests.isEmpty()) delay(25) }
                     val checkpoint = groups.getPendingGenerationLedgers().single { it.chatId == chatId }
                     assertEquals("running", checkpoint.status)
@@ -211,11 +265,18 @@ class GroupTeamWorkflowDeviceTest {
             GroupTeamWorkflowRequest(chatId, inputId, team.id, team.name, teamWorkflowRevision(team, config.llmReviewEnabled)),
         )
         val checkpoint = GroupChatGenerationLedgerEntity(checkpointId, chatId, GROUP_TEAM_WORKFLOW_MODE, 1, 0, status = status)
-        checkNotNull(groups.sendMessage(
-            chatId, "user", "local_user", "Fixture user", "Bound team input",
-            messageId = inputId, expectedWriteGeneration = ProcessWriteGate.generation,
-            roundCheckpoint = GroupRoundCheckpointWrite.Start(checkpoint),
-        ))
+        checkNotNull(
+            groups.sendMessage(
+                chatId,
+                "user",
+                "local_user",
+                "Fixture user",
+                "Bound team input",
+                messageId = inputId,
+                expectedWriteGeneration = ProcessWriteGate.generation,
+                roundCheckpoint = GroupRoundCheckpointWrite.Start(checkpoint),
+            ),
+        )
         return SeededRound(checkpointId, inputId)
     }
 
@@ -228,7 +289,7 @@ class GroupTeamWorkflowDeviceTest {
         withTimeout(15_000) {
             while (groups.getPendingGenerationLedgers().any { it.chatId == chatId } ||
                 scheduler.hasActiveGeneration(chatId) || scheduler.generationProgress.value.values.any { it.chatId == chatId }
-            ) delay(25)
+                ) delay(25)
         }
     }
 
@@ -242,20 +303,29 @@ class GroupTeamWorkflowDeviceTest {
         val previousModel = settings.selectedModelIdFlow.first()
         val model = Model("team-workflow-fixture", providerId = "group-team-${UUID.randomUUID()}")
         val member = AssistantEntity(
-            UUID.randomUUID().toString(), "Workflow member",
-            providerId = model.providerId, modelId = model.id, personaDefinition = "ROLE-A Research",
+            UUID.randomUUID().toString(),
+            "Workflow member",
+            providerId = model.providerId,
+            modelId = model.id,
+            personaDefinition = "ROLE-A Research",
         )
         val reviewModel = Model("team-review-fixture", providerId = model.providerId)
         val reviewer = AssistantEntity(
-            UUID.randomUUID().toString(), "Workflow reviewer",
-            providerId = reviewModel.providerId, modelId = reviewModel.id, personaDefinition = "ROLE-B Review",
+            UUID.randomUUID().toString(),
+            "Workflow reviewer",
+            providerId = reviewModel.providerId,
+            modelId = reviewModel.id,
+            personaDefinition = "ROLE-B Review",
         )
         val members = if (withReviewer) listOf(member, reviewer) else listOf(member)
         val nodes = if (withReviewer) {
             listOf(
                 DelegationContract.TeamWorkflowNode("step", member.id, taskTemplate = "Extract the facts"),
                 DelegationContract.TeamWorkflowNode(
-                    "review", reviewer.id, taskTemplate = "Check the facts", dependsOn = listOf("step"),
+                    "review",
+                    reviewer.id,
+                    taskTemplate = "Check the facts",
+                    dependsOn = listOf("step"),
                 ),
             )
         } else {
@@ -269,10 +339,16 @@ class GroupTeamWorkflowDeviceTest {
         val chatId = groups.createChat("Team workflow fixture", team.memberIds, teamId = team.id)
         try {
             members.forEach { assistantRepository.upsert(it) }
-            settings.upsertProvider(ProviderConfig(
-                model.providerId, "Team workflow fixture", type = ProviderType.OPENAI,
-                apiKey = "fixture", baseUrl = server.baseUrl, models = listOf(model, reviewModel),
-            ))
+            settings.upsertProvider(
+                ProviderConfig(
+                    model.providerId,
+                    "Team workflow fixture",
+                    type = ProviderType.OPENAI,
+                    apiKey = "fixture",
+                    baseUrl = server.baseUrl,
+                    models = listOf(model, reviewModel),
+                ),
+            )
             settings.setActiveProvider(model.providerId)
             settings.saveSelectedModel(model.id)
             settings.updateMultiAgentConfig { it.copy(enabled = true, teams = it.teams + team) }

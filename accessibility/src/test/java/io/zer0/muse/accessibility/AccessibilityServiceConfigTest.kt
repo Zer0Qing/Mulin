@@ -20,6 +20,13 @@ class AccessibilityServiceConfigTest {
 
     private val relative = "src/main/res/xml/accessibility_service_config.xml"
 
+    @Test
+    fun volumeAbortHasBothCapabilityAndRequest() {
+        val text = configText()
+        assertTrue(text.contains("""android:canRequestFilterKeyEvents="true""""))
+        assertTrue(text.contains("flagRequestFilterKeyEvents"))
+    }
+
     private fun configText(): String {
         // Gradle 和 IDE 可以从不同的工作目录运行同一测试。
         val candidates = listOf(

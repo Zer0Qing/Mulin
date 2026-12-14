@@ -63,16 +63,21 @@ class ProactiveThoughtRepository(
     }
 
     suspend fun edit(id: String, seed: String, kind: ThoughtKind, triggerAt: Long?, now: Long): Boolean {
+        if (seed.isBlank()) return false
         val db = database ?: return false
         return db.withTransaction {
             val current = readDao.getById(id) ?: return@withTransaction false
             val expiresAt = current.expiresAt
-            if (current.statusEnum() != ThoughtStatus.OPEN || (expiresAt != null &&
-                    (expiresAt <= now || triggerAt?.let { it >= expiresAt } == true))
-            ) return@withTransaction false
+            if (current.statusEnum() != ThoughtStatus.OPEN || (
+                    expiresAt != null &&
+                        (expiresAt <= now || triggerAt?.let { it >= expiresAt } == true)
+                    )
+            ) {
+                return@withTransaction false
+            }
             val replacement = current.copy(
                 id = DailyBriefingRecord.stableUuid("thought-edit:$id:$seed:${kind.name}:$triggerAt"),
-                seed = seed.take(200),
+                seed = seed,
                 kind = kind.name,
                 triggerAt = triggerAt,
             )
@@ -277,6 +282,7 @@ class ProactiveOutcomeRepository(
         notificationTitle: String = "",
         notificationPreview: String = "",
         notificationId: Int = io.zer0.muse.notification.MuseNotificationIdPolicy.notificationIdForOutcome(outcomeId),
+        notifications: Boolean = true,
     ): ProactiveOutcomeInsertResult {
         val inserted = dao.insertIfAbsent(
             ProactiveOutcomeEntity(
@@ -291,7 +297,7 @@ class ProactiveOutcomeRepository(
                 state = OutcomeState.PENDING.name,
                 // 存下来才能在下一轮反查出「上次说了什么」，用于防重复。
                 messageId = messageId,
-                notificationState = if (notificationTitle.isNotBlank() || notificationPreview.isNotBlank()) {
+                notificationState = if (notifications && (notificationTitle.isNotBlank() || notificationPreview.isNotBlank())) {
                     ProactiveNotificationState.PENDING
                 } else {
                     ProactiveNotificationState.NONE

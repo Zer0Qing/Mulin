@@ -66,6 +66,7 @@ internal fun WorkspaceQuickPickDialog(
     val manager: WorkspaceManager = org.koin.compose.koinInject()
     val pickingFile = onSelectFile != null
     var editScope by remember(sessionId) { mutableStateOf(false) }
+    var showTemplates by remember(sessionId) { mutableStateOf(false) }
     val stack = remember { WorkspacePickStack() }
     var path by remember { mutableStateOf(WorkspacePickStack.ROOT) }
     val canGoBack = stack.canGoBack
@@ -83,8 +84,11 @@ internal fun WorkspaceQuickPickDialog(
         val scope = if (pickingFile) manager.sessionMountIds(sessionId) else null
         when (val result = manager.listDir(path, scope)) {
             is WorkspaceManager.ListResult.Success -> {
-                entries = if (pickingFile) result.entries.filterNot { it.name.startsWith('.') }
-                else workspacePickFolders(result.entries)
+                entries = if (pickingFile) {
+                    result.entries.filterNot { it.name.startsWith('.') }
+                } else {
+                    workspacePickFolders(result.entries)
+                }
             }
 
             is WorkspaceManager.ListResult.Error -> {
@@ -96,6 +100,15 @@ internal fun WorkspaceQuickPickDialog(
 
     if (editScope && !sessionId.isNullOrBlank()) {
         io.zer0.muse.ui.workspace.SessionWorkspaceScopeDialog(sessionId, onDismiss = { editScope = false }, manager = manager)
+        return
+    }
+    if (showTemplates) {
+        io.zer0.muse.ui.plugin.ToolPkgTemplateGallery(
+            kind = io.zer0.muse.data.plugin.ToolPkgTemplates.Kind.PROJECT,
+            sessionId = sessionId,
+            onProject = { created -> onOpen?.invoke(created) },
+            onDismiss = { showTemplates = false },
+        )
         return
     }
     Dialog(
@@ -136,6 +149,14 @@ internal fun WorkspaceQuickPickDialog(
                         MuseListItem(
                             onClick = { editScope = true },
                             headlineContent = { Text(stringResource(R.string.workspace_session_scope)) },
+                        )
+                    }
+                }
+                if (!pickingFile && onOpen != null && path == WorkspacePickStack.ROOT) {
+                    item {
+                        MuseListItem(
+                            onClick = { showTemplates = true },
+                            headlineContent = { Text(stringResource(R.string.toolpkg_template_projects)) },
                         )
                     }
                 }

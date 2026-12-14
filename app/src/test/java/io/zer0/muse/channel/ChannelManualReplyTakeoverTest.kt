@@ -8,6 +8,7 @@ import io.mockk.mockk
 import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -43,8 +44,14 @@ class ChannelManualReplyTakeoverTest {
         val config = manager.channels.value.single { it.id == "manual-pause" }
 
         ChannelInbox.attach(context)
-        val source = ChannelInbox.Source("QQ", "group:target-a", config.id, "first", replyRouteId = config.replyRouteId,
-            isGroup = true, anchor = ChannelMessageAnchor("first", platformTimeMillis = System.currentTimeMillis()),
+        val source = ChannelInbox.Source(
+            "QQ",
+            "group:target-a",
+            config.id,
+            "first",
+            replyRouteId = config.replyRouteId,
+            isGroup = true,
+            anchor = ChannelMessageAnchor("first", platformTimeMillis = System.currentTimeMillis()),
         )
         ChannelInbox.record(source, "first", "")
         val result = manager.sendManualReply(
@@ -74,6 +81,44 @@ class ChannelManualReplyTakeoverTest {
     }
 
     @Test
+    fun `handback allows new turns while rejecting replies from before the handback`() = runBlocking {
+        val sender = RecordingSender()
+        val manager = ChannelManager(context, mapOf(ChannelPlatform.FEISHU to sender))
+        val owner = "fixture-bot"
+        manager.upsert(ChannelConfig(id = "handback", platform = ChannelPlatform.FEISHU, autoReply = true, assistantId = owner))
+        val config = manager.channels.value.single { it.id == "handback" }
+        val route = ManualMediaRoute(config.id, config.replyRouteId, "first-contact")
+        val otherRoute = route.copy(target = "second-contact")
+
+        assertFalse(manager.setConversationTakeover(route, "other-bot", paused = true).ok)
+        assertTrue(manager.setConversationTakeover(route, owner, paused = true).ok)
+        assertTrue(ChannelContactMetaStore.isAiPaused(config.replyScope, route.target))
+        assertFalse(ChannelContactMetaStore.isAiPaused(config.replyScope, otherRoute.target))
+
+        assertTrue(manager.setConversationTakeover(route, owner, paused = false).ok)
+        val handback = requireNotNull(ChannelContactMetaStore.get(config.replyScope, route.target)).automaticRepliesAfter
+        assertTrue(manager.setConversationTakeover(route, owner, paused = false).ok)
+        assertEquals(handback, ChannelContactMetaStore.get(config.replyScope, route.target)?.automaticRepliesAfter)
+        val manual = manager.sendManualReply(
+            config.id,
+            route.target,
+            "stale manual reply",
+            expectedReplyRouteId = route.replyRouteId,
+            requireTakeover = true,
+        )
+        assertFalse(manual.ok)
+        val options = ChannelSendOptions(
+            targetOverride = route.target,
+            expectedReplyRouteId = route.replyRouteId,
+            automaticReply = true,
+            automaticInboundReceivedAt = handback - 1,
+        )
+        assertFalse(manager.sendTextWithOptions(config.id, "stale", options).ok)
+        assertTrue(manager.sendTextWithOptions(config.id, "current", options.copy(automaticInboundReceivedAt = handback + 1)).ok)
+        assertEquals(listOf("current"), sender.sent)
+    }
+
+    @Test
     fun `manual takeover after first receipt stops the remaining automatic segments`() = runBlocking {
         val sent = mutableListOf<String>()
         val target = "group:mid-reply-takeover"
@@ -85,7 +130,9 @@ class ChannelManualReplyTakeoverTest {
             }
         }
         val manager = ChannelManager(context, mapOf(ChannelPlatform.FEISHU to sender))
-        manager.upsert(ChannelConfig(id = "mid-reply-takeover", platform = ChannelPlatform.FEISHU, autoReply = true, assistantId = "fixture-bot"))
+        manager.upsert(
+            ChannelConfig(id = "mid-reply-takeover", platform = ChannelPlatform.FEISHU, autoReply = true, assistantId = "fixture-bot"),
+        )
         val config = manager.channels.value.single { it.id == "mid-reply-takeover" }
         val journal = ChannelInboxJournal()
         journal.attach(directory.root.resolve("inbox.json"), directory.root.resolve("event-ledger.json"))
@@ -106,13 +153,18 @@ class ChannelManualReplyTakeoverTest {
         coEvery { workflows.maySendPreparedResult(any(), any(), any()) } returns true
         val reply = ChannelAutoReply(manager, mockk(), mockk(), context, this, mockk(), mockk(), mockk(), mockk(), workflows)
         val result = reply.deliverSegments(
-            inbound, config, "第一段\n\n第二段", null, ProcessWriteGate.generation, ChannelInbox.ReplyOrigin.ASSISTANT, journal,
+            inbound,
+            config,
+            "第一段\n\n第二段",
+            null,
+            ProcessWriteGate.generation,
+            ChannelInbox.ReplyOrigin.ASSISTANT,
+            journal,
         )
         assertEquals("投递结果 $result", listOf("第一段"), sent)
         assertEquals(1, journal.replyDelivery(inbound.dispatchId)?.confirmed)
         assertEquals(ChannelAutoReply.HandleResult.Ignored, result)
     }
-
 }
 
 private class RecordingSender : ChannelSender {

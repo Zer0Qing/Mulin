@@ -5,10 +5,16 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.UserBubblePart
 import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.Serializable
 import kotlin.uuid.Uuid
 
@@ -40,6 +46,7 @@ internal data class ChatOutboxPayload(
     val route: SubmittedChatRoute? = null,
     val delegation: io.zer0.muse.tools.ExplicitDelegation? = null,
     val parentMessageId: String? = null,
+    val userBubbles: List<UserBubblePart> = emptyList(),
 )
 
 @Serializable
@@ -81,7 +88,7 @@ internal data class SendRequest(
     val submittedRoute: SubmittedChatRoute? = null,
     /** 入队前输入框内容，发送失败且用户未开始新输入时恢复。 */
     val composerDraft: ComposerDraftSnapshot? = null,
-    val queuedMessage: PendingMessage? = null,
+    val queuedMessages: List<PendingMessage> = emptyList(),
     val delegation: io.zer0.muse.tools.ExplicitDelegation? = null,
     val storageGeneration: Long = ProcessWriteGate.generation,
     val control: SendControl = SendControl(),
@@ -111,8 +118,25 @@ internal class SendControl {
 internal class ChatGenerationState {
     // 限制容量为 8,防止含 base64 图片的请求无界堆积导致 OOM
     val sendChannel = Channel<SendRequest>(capacity = 8)
-    // One request owns a session until persistence and generation handoff have finished.
-    val activeOutboxRequests = java.util.concurrent.ConcurrentHashMap<String, SendRequest>()
+
+    // 流式状态可能先于请求收尾结束，队列按钮和发送闸门必须读同一份会话占用状态。
+    private val outboxOwners = MutableStateFlow<Map<String, SendRequest>>(emptyMap())
+    val activeOutboxRequests get() = outboxOwners.value
+    val busyOutboxSessions = outboxOwners.map { it.keys }.distinctUntilChanged()
+
+    fun claimOutbox(request: SendRequest): Boolean {
+        val previous = outboxOwners.getAndUpdate { owners ->
+            if (request.sessionId in owners) owners else owners + (request.sessionId to request)
+        }
+        return request.sessionId !in previous
+    }
+
+    fun releaseOutbox(request: SendRequest) {
+        outboxOwners.update { owners ->
+            if (owners[request.sessionId] === request) owners - request.sessionId else owners
+        }
+    }
+
     val unsettledStoppedOutboxIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     // exec* 工具执行(图片生成可达数十秒)期间若用户发送新消息/切会话,旧工具结果会写进

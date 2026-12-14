@@ -48,4 +48,19 @@ class StreamRunStateIsolationTest {
         val rejected = runCatching { run.verifiedBranchHistory { _, _ -> emptySet() } }.exceptionOrNull()
         assertTrue(rejected is IllegalStateException)
     }
+
+    @Test
+    fun `a prior stopped placeholder does not poison the next request`() = runTest {
+        val first = UIMessage(role = MessageRole.USER, content = "first question")
+        val empty = UIMessage(role = MessageRole.ASSISTANT, content = " ", parentGroupId = first.id.toString())
+        val second = UIMessage(role = MessageRole.USER, content = "new question")
+        val run = StreamRunState("A", Uuid.random(), false, ChatUiState(), listOf(first, empty, second), "A-space")
+
+        val history = run.verifiedBranchHistory { _, ids ->
+            assertEquals(setOf(first.id.toString(), second.id.toString()), ids)
+            ids
+        }
+
+        assertEquals(listOf(first, second), history)
+    }
 }

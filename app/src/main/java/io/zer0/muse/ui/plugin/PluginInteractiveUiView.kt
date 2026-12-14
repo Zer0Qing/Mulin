@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.plugin
 
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginUiTree
@@ -189,6 +189,7 @@ private fun InputControl(node: PluginUiTree.Node.Input, enabled: Boolean, values
                 overflow = TextOverflow.Ellipsis,
             )
             MuseSwitch(
+                contentDescription = node.label.ifBlank { node.key },
                 checked = value == "true",
                 // null = 禁用（组件本身没有 enabled 参数，这是它表达禁用的方式）
                 onCheckedChange = if (enabled) { next -> values[node.key] = next.toString() } else null,

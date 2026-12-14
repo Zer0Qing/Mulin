@@ -50,6 +50,27 @@ class GroupChatModelRoutingTest {
         assertNull(resolveGroupChatModel(assistant.copy(providerId = active.id, modelId = "image"), providers, active.id, shared))
     }
 
-    private fun provider(id: String, vararg modelIds: String) =
-        ProviderConfig(id, id, models = modelIds.map { Model(it, providerId = id) })
+    @Test
+    fun deletedDefaultIsUnavailableForTheMemberAndGlobalPicker() {
+        for (member in listOf(null, assistant)) {
+            assertNull(resolveGroupChatModel(member, listOf(second), first.id, shared, strictDefault = true))
+            assertEquals(second.id, resolveGroupChatModel(member, listOf(second), first.id, shared)?.provider?.id)
+        }
+    }
+
+    @Test
+    fun mentionsResolveDuplicatesSpacesAndNamePrefixesToTheSelectedId() {
+        val members = listOf("Alex", "Alex Chen", "Alex Chen", "Alex Chen Smith", "Jo A").mapIndexed { i, name ->
+            AssistantEntity("member-$i", name)
+        }
+        for (member in members) {
+            val mention = groupMention(member, members)
+            assertEquals(setOf(member.id), mentionedGroupMembers("Hello $mention !", members.reversed()))
+        }
+        assertEquals(5, members.map { groupMemberLabel(it, members) }.distinct().size)
+        assertEquals(setOf("member-3", "member-4"), mentionedGroupMembers("@Alex Chen Smith，@Jo A?", members))
+        assertEquals(emptySet<String>(), mentionedGroupMembers("@Alexandra", members))
+    }
+
+    private fun provider(id: String, vararg modelIds: String) = ProviderConfig(id, id, models = modelIds.map { Model(it, providerId = id) })
 }

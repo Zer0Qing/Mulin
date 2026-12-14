@@ -5,19 +5,21 @@ import android.system.OsConstants
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.tools.TextFilePage
+import io.zer0.muse.tools.ToolTextFilePager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
-import java.nio.file.Files
 import java.nio.file.FileVisitResult
+import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
@@ -77,12 +79,7 @@ internal fun workspaceStorageFull(error: Throwable): Boolean = generateSequence(
             } == true
     }
 
-internal fun copyWorkspaceStream(
-    source: InputStream,
-    destination: OutputStream,
-    maxBytes: Long,
-    checkActive: () -> Unit,
-): Long {
+internal fun copyWorkspaceStream(source: InputStream, destination: OutputStream, maxBytes: Long, checkActive: () -> Unit): Long {
     val buffer = ByteArray(64 * 1024)
     var written = 0L
     while (true) {
@@ -178,7 +175,7 @@ interface WorkspaceFs {
     suspend fun contentUri(relative: String): android.net.Uri?
 
     /** 按字符区间读文本。 */
-    suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): String
+    suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): TextFilePage
 
     /** 写文本，[append] 为真时追加。父目录不存在时自动创建。 */
     suspend fun writeText(relative: String, content: String, append: Boolean)
@@ -346,18 +343,14 @@ class LocalWorkspaceFs internal constructor(
         }.getOrNull()
     }
 
-    override suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): String = withContext(Dispatchers.IO) {
+    override suspend fun readTextRange(relative: String, offsetChars: Int, lengthChars: Int): TextFilePage = withContext(Dispatchers.IO) {
         val file = require(relative)
         if (!file.isFile) throw WorkspaceIoException("不是文件: $relative")
+        val operation = currentCoroutineContext()
         workspaceIo("读取") {
-            io.zer0.muse.tools.ToolTextFilePager.readPage(
-                file = file,
-                path = relative,
-                charset = Charsets.UTF_8,
-                requestedOffset = offsetChars,
-                requestedLength = lengthChars,
-                continuationTool = "workspace_read",
-            )
+            file.bufferedReader(Charsets.UTF_8).use { reader ->
+                ToolTextFilePager.readTextPage(reader, offsetChars, lengthChars, operation::ensureActive)
+            }
         }
     }
 
@@ -375,70 +368,68 @@ class LocalWorkspaceFs internal constructor(
             writeStaged(require(relative), source, maxBytes, replaceExisting) { operation.ensureActive() }
         }
 
-    private fun writeStaged(
-        file: File,
-        source: InputStream,
-        maxBytes: Long,
-        replaceExisting: Boolean,
-        checkActive: () -> Unit,
-    ): Long = workspaceIo("写入") {
-        val parent = file.parentFile ?: throw WorkspaceIoException("目标缺少上级目录")
-        if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
-            throw WorkspaceIoException("无法创建目标目录")
-        }
-        localStages?.recover(root.toPath(), checkActive)
-        val registered = localStages?.begin(root.toPath(), parent.canonicalFile.toPath(), LocalWorkspaceStages.ContentType.FILE)
-        val stage = registered?.content ?: File.createTempFile(".muse-write-", ".tmp", parent).toPath()
-        try {
-            if (registered != null) Files.createFile(stage)
-            val bytes = FileChannel.open(stage, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { fileOutput ->
-                val written = copyWorkspaceStream(source, Channels.newOutputStream(fileOutput), maxBytes, checkActive)
-                fileOutput.force(true)
-                written
+    private fun writeStaged(file: File, source: InputStream, maxBytes: Long, replaceExisting: Boolean, checkActive: () -> Unit): Long =
+        workspaceIo("写入") {
+            val parent = file.parentFile ?: throw WorkspaceIoException("目标缺少上级目录")
+            if (!parent.isDirectory && !parent.mkdirs() && !parent.isDirectory) {
+                throw WorkspaceIoException("无法创建目标目录")
             }
-            checkActive()
-            if (replaceExisting) {
-                Files.move(stage, file.toPath(), StandardCopyOption.ATOMIC_MOVE)
-            } else {
-                Files.move(stage, file.toPath())
-            }
-            bytes
-        } finally {
-            if (localStages != null && registered != null) {
-                localStages.complete(registered)
-            } else {
-                runCatching { Files.deleteIfExists(stage) }
-                    .onFailure { Logger.w(TAG, "无法清理未完成的工作区文件：${it.javaClass.simpleName}") }
+            localStages?.recover(root.toPath(), checkActive)
+            val registered = localStages?.begin(root.toPath(), parent.canonicalFile.toPath(), LocalWorkspaceStages.ContentType.FILE)
+            val stage = registered?.content ?: File.createTempFile(".muse-write-", ".tmp", parent).toPath()
+            try {
+                if (registered != null) Files.createFile(stage)
+                val bytes = FileChannel.open(stage, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { fileOutput ->
+                    val written = copyWorkspaceStream(source, Channels.newOutputStream(fileOutput), maxBytes, checkActive)
+                    fileOutput.force(true)
+                    written
+                }
+                checkActive()
+                if (replaceExisting) {
+                    Files.move(stage, file.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                } else {
+                    Files.move(stage, file.toPath())
+                }
+                bytes
+            } finally {
+                if (localStages != null && registered != null) {
+                    localStages.complete(registered)
+                } else {
+                    runCatching { Files.deleteIfExists(stage) }
+                        .onFailure { Logger.w(TAG, "无法清理未完成的工作区文件：${it.javaClass.simpleName}") }
+                }
             }
         }
-    }
 
     override suspend fun delete(relative: String, identity: WorkspaceEntryIdentity?): Unit = withContext(Dispatchers.IO) {
         val path = resolve(relative, allowRoot = false, allowLeafLink = true)?.toPath()
             ?: throw WorkspaceIoException("非法路径或越界访问: $relative")
         workspaceIo("删除") {
             requireIdentity(path, localAttributes(path), identity)
-            Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    verifyLocalDirectory(dir)
-                    if (dir == path) requireIdentity(dir, localAttributes(dir), identity)
-                    return FileVisitResult.CONTINUE
-                }
+            Files.walkFileTree(
+                path,
+                object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        verifyLocalDirectory(dir)
+                        if (dir == path) requireIdentity(dir, localAttributes(dir), identity)
+                        return FileVisitResult.CONTINUE
+                    }
 
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    val current = localAttributes(file)
-                    if (file == path) requireIdentity(file, current, identity)
-                    Files.delete(file)
-                    return FileVisitResult.CONTINUE
-                }
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        val current = localAttributes(file)
+                        if (file == path) requireIdentity(file, current, identity)
+                        Files.delete(file)
+                        return FileVisitResult.CONTINUE
+                    }
 
-                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                    if (exc != null) throw exc
-                    verifyLocalDirectory(dir)
-                    Files.delete(dir)
-                    return FileVisitResult.CONTINUE
-                }
-            })
+                    override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                        if (exc != null) throw exc
+                        verifyLocalDirectory(dir)
+                        Files.delete(dir)
+                        return FileVisitResult.CONTINUE
+                    }
+                },
+            )
             Unit
         }
     }
@@ -497,20 +488,23 @@ class LocalWorkspaceFs internal constructor(
         val out = mutableListOf<String>()
         val operation = currentCoroutineContext()
         workspaceIo("遍历") {
-            Files.walkFileTree(base, object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    operation.ensureActive()
-                    verifyLocalDirectory(dir)
-                    if (dir != base && dir.fileName.toString().startsWith(".")) return FileVisitResult.SKIP_SUBTREE
-                    return FileVisitResult.CONTINUE
-                }
+            Files.walkFileTree(
+                base,
+                object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        operation.ensureActive()
+                        verifyLocalDirectory(dir)
+                        if (dir != base && dir.fileName.toString().startsWith(".")) return FileVisitResult.SKIP_SUBTREE
+                        return FileVisitResult.CONTINUE
+                    }
 
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    operation.ensureActive()
-                    if (localAttributes(file).isRegularFile) out.add(relativeOf(file))
-                    return if (out.size >= limit) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
-                }
-            })
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        operation.ensureActive()
+                        if (localAttributes(file).isRegularFile) out.add(relativeOf(file))
+                        return if (out.size >= limit) FileVisitResult.TERMINATE else FileVisitResult.CONTINUE
+                    }
+                },
+            )
         }
         out
     }

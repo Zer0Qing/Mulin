@@ -17,6 +17,11 @@ sealed interface MuseNotificationTarget {
         override val requestKey: String = "home"
     }
 
+    data object DailyBriefing : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://daily-briefing")
+        override val requestKey: String = "daily-briefing"
+    }
+
     data object Chat : MuseNotificationTarget {
         override val deepLink: Uri = Uri.parse("muse://chat")
         override val requestKey: String = "chat"
@@ -25,6 +30,23 @@ sealed interface MuseNotificationTarget {
     data class Session(val sessionId: String) : MuseNotificationTarget {
         override val deepLink: Uri = Uri.parse("muse://session/${Uri.encode(sessionId)}")
         override val requestKey: String = "session:$sessionId"
+    }
+
+    data class ToolApproval(val sessionId: String, val callId: String) : MuseNotificationTarget {
+        override val deepLink: Uri get() = Session(sessionId).deepLink.buildUpon()
+            .appendQueryParameter("approvalCallId", callId).build()
+        override val requestKey: String = "tool-approval:$sessionId:$callId"
+    }
+
+    data class ToolStage(
+        val sessionId: String,
+        val stageId: String,
+        val approvalCallId: String?,
+        val stoppable: Boolean,
+    ) : MuseNotificationTarget {
+        override val deepLink: Uri get() = approvalCallId?.let { ToolApproval(sessionId, it).deepLink }
+            ?: Session(sessionId).deepLink
+        override val requestKey: String = "tool-stage:$stageId"
     }
 
     data class AgentDecision(val sessionId: String, val taskId: String) : MuseNotificationTarget {
@@ -57,6 +79,11 @@ sealed interface MuseNotificationTarget {
                 .appendQueryParameter("proactiveOutcomeId", outcomeId)
                 .build()
         override val requestKey: String = "proactive:$sessionId:$outcomeId"
+    }
+
+    data object UserInbox : MuseNotificationTarget {
+        override val deepLink: Uri = Uri.parse("muse://inbox")
+        override val requestKey: String = "user-inbox"
     }
 
     data object ScheduledTasks : MuseNotificationTarget {

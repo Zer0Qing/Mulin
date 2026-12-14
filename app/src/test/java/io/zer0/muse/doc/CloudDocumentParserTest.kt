@@ -10,6 +10,8 @@ import org.junit.Test
 import java.net.InetSocketAddress
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.cancellation.CancellationException
 
 class CloudDocumentParserTest {
 
@@ -132,6 +134,112 @@ class CloudDocumentParserTest {
             assertTrue(result is Result.Error)
             assertTrue((result as Result.Error).message.contains("超时"))
         } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun resumesKnownTaskWithOneUpload() {
+        val requests = CopyOnWriteArrayList<String>()
+        val attempts = AtomicInteger()
+        withParserServer { exchange ->
+            requests.add("${exchange.requestMethod} ${exchange.requestURI.path}")
+            when {
+                exchange.requestMethod == "POST" -> respond(exchange, 200, """{"task_id":"fixture"}""", "application/json")
+                attempts.incrementAndGet() == 1 -> exchange.close()
+                attempts.get() == 2 -> respond(exchange, 200, """{"status":"running","markdown":"partial"}""", "application/json")
+                else -> respond(exchange, 200, """{"status":"done","markdown":"full text"}""", "application/json")
+            }
+        }.let { assertEquals("full text", it.getOrNull()) }
+        assertEquals(listOf("POST /parse", "GET /parse/fixture", "GET /parse/fixture", "GET /parse/fixture"), requests)
+    }
+
+    @Test
+    fun exhaustsPollBudgetEvenWithImmediateRetryHeader() {
+        val uploads = AtomicInteger()
+        val attempts = AtomicInteger()
+        val result = withParserServer { exchange ->
+            if (exchange.requestMethod == "POST") {
+                uploads.incrementAndGet()
+                respond(exchange, 200, """{"task_id":"fixture"}""", "application/json")
+            } else {
+                attempts.incrementAndGet()
+                exchange.responseHeaders.add("Retry-After", "0")
+                respond(exchange, 503, "busy", "text/plain")
+            }
+        }
+        assertTrue(result is Result.Error && result.message.contains("超时"))
+        assertEquals(1, uploads.get())
+        assertEquals(3, attempts.get())
+    }
+
+    @Test
+    fun deniedPollStopsImmediately() {
+        val attempts = AtomicInteger()
+        val result = withParserServer { exchange ->
+            if (exchange.requestMethod == "POST") {
+                respond(exchange, 200, """{"task_id":"fixture"}""", "application/json")
+            } else {
+                attempts.incrementAndGet()
+                respond(exchange, 403, "denied", "text/plain")
+            }
+        }
+        assertTrue(result is Result.Error && result.message.contains("HTTP 403"))
+        assertEquals(1, attempts.get())
+    }
+
+    @Test
+    fun uploadWithoutAcknowledgementIsNotReplayed() {
+        val uploads = AtomicInteger()
+        val result = withParserServer { exchange ->
+            uploads.incrementAndGet()
+            exchange.responseHeaders.add("Retry-After", "0")
+            respond(exchange, 503, "busy", "text/plain")
+        }
+        assertTrue(result is Result.Error && result.message.contains("HTTP 503"))
+        assertEquals(1, uploads.get())
+    }
+
+    @Test
+    fun failedTaskWithPartialTextDoesNotSucceed() {
+        val attempts = AtomicInteger()
+        val result = withParserServer { exchange ->
+            if (exchange.requestMethod == "POST") {
+                respond(exchange, 200, """{"task_id":"fixture"}""", "application/json")
+            } else {
+                attempts.incrementAndGet()
+                respond(exchange, 200, """{"status":"failed","markdown":"partial","error":"failed fixture"}""", "application/json")
+            }
+        }
+        assertTrue(result is Result.Error && result.message.contains("failed fixture"))
+        assertEquals(1, attempts.get())
+    }
+
+    @Test
+    fun interruptedCallerDoesNotStartUpload() {
+        val uploads = AtomicInteger()
+        val result = runCatching {
+            withParserServer(beforeParse = { Thread.currentThread().interrupt() }) { exchange ->
+                uploads.incrementAndGet()
+                respond(exchange, 200, "finished text", "text/plain")
+            }
+        }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertEquals(0, uploads.get())
+    }
+
+    private fun withParserServer(beforeParse: (() -> Unit)? = null, reply: (HttpExchange) -> Unit): Result<String> {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/parse") { exchange ->
+            exchange.requestBody.use { it.readBytes() }
+            reply(exchange)
+        }
+        server.start()
+        try {
+            beforeParse?.invoke()
+            return parser.parse("fixture".toByteArray(), "fixture.pdf", "http://127.0.0.1:${server.address.port}/parse")
+        } finally {
+            if (beforeParse != null) Thread.interrupted()
             server.stop(0)
         }
     }

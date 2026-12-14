@@ -10,10 +10,11 @@ data class AutonomousAccessibilityDraftState(
     val startMinute: Int = 14 * 60,
     val endMinute: Int = 17 * 60,
     val allowedPackages: Set<String> = setOf(DEFAULT_PACKAGE),
-    val allowedActions: Set<AutomationAction> = AutomationAction.entries.toSet(),
+    val allowedActions: Set<AutomationAction> = AutomationAction.entries.toSet() - AutomationAction.INPUT,
     val maxRunsPerDay: Int = 6,
 ) {
     fun toggleAction(action: AutomationAction): AutonomousAccessibilityDraftState {
+        if (action == AutomationAction.INPUT) return this
         val next = if (action in allowedActions) allowedActions - action else allowedActions + action
         return copy(allowedActions = next)
     }
@@ -34,7 +35,7 @@ data class AutonomousAccessibilityDraftState(
             enabled = window.enabled,
             startMinute = window.startMinuteOfDay,
             endMinute = window.endMinuteOfDay,
-            allowedPackages = window.allowedPackages.ifEmpty { setOf(DEFAULT_PACKAGE) },
+            allowedPackages = window.allowedPackages,
             allowedActions = window.allowedActions,
             maxRunsPerDay = window.maxRunsPerDay,
         )
@@ -45,6 +46,10 @@ internal fun parseAutonomousPackages(raw: String): Set<String> = raw.lineSequenc
     .map(String::trim)
     .filter(String::isNotBlank)
     .toSet()
+
+internal fun matchingTaskPackages(editor: String, message: String?): List<String> = parseAutonomousPackages(editor).filter {
+    io.zer0.muse.automation.core.AutonomousAccessibilityTaskScope.confirms(message, it)
+}
 
 internal fun formatMinuteOfDay(minute: Int): String =
     "%02d:%02d".format(minute.coerceIn(0, 24 * 60 - 1) / 60, minute.coerceIn(0, 24 * 60 - 1) % 60)
@@ -59,7 +64,7 @@ internal fun buildAutonomousGrant(
     packageName: String,
     nowMillis: Long,
 ): AutonomousAccessibilityGrant? {
-    if (latestUserMessage.isNullOrBlank()) return null
+    if (sessionId.isBlank() || latestUserMessage.isNullOrBlank()) return null
     if (!io.zer0.muse.automation.core.AutonomousAccessibilityTaskScope.confirms(latestUserMessage, packageName)) {
         return null
     }

@@ -1,42 +1,47 @@
 package io.zer0.muse.ui.groupchat
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import io.zer0.muse.ui.common.chat.AssistantMessageSurface
-import io.zer0.muse.ui.markdown.MarkdownText
-import io.zer0.muse.ui.theme.MuseBubbleStyles
-import io.zer0.muse.ui.theme.BubbleRole
-import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.theme.rememberBubbleColors
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import io.zer0.common.avatarInitial
 import io.zer0.muse.R
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.schedule.GroupMeetingAction
 import io.zer0.muse.schedule.GroupRoundPhase
 import io.zer0.muse.transformer.InternalMarkupSanitizer
+import io.zer0.muse.ui.common.chat.AssistantMessageSurface
+import io.zer0.muse.ui.common.chat.ConversationReplyProcess
 import io.zer0.muse.ui.common.chat.MuseMoodCard
 import io.zer0.muse.ui.common.chat.MuseReplyWaiting
-import io.zer0.muse.ui.common.chat.MuseThinkingPanel
+import io.zer0.muse.ui.common.chat.chatMessageBodyColors
+import io.zer0.muse.ui.common.chat.rememberReplyElapsed
+import io.zer0.muse.ui.markdown.MarkdownText
+import io.zer0.muse.ui.theme.BubbleRole
 import io.zer0.muse.ui.theme.ChatBodyTypography
+import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseBubbleStyles
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.rememberBubbleColors
 
-internal enum class GroupLiveReplyPhase { WAITING, REASONING, REPLYING }
+internal enum class GroupLiveReplyPhase { WAITING, REASONING, OPERATING, REPLYING }
 
 internal data class GroupLiveReply(
     val speakerId: String?,
@@ -48,11 +53,14 @@ internal data class GroupLiveReply(
     val reasoning: GroupChatActivityHub.StreamingReasoning?,
     val content: String?,
     val mood: String? = null,
+    val process: GroupLiveProcess? = null,
 ) {
     val phase: GroupLiveReplyPhase
         get() = when {
+            process?.data?.operations?.any { it.status.isOpen } == true -> GroupLiveReplyPhase.OPERATING
             content != null -> GroupLiveReplyPhase.REPLYING
             reasoning != null -> GroupLiveReplyPhase.REASONING
+            process?.data?.operations?.isNotEmpty() == true -> GroupLiveReplyPhase.OPERATING
             else -> GroupLiveReplyPhase.WAITING
         }
 }
@@ -65,7 +73,9 @@ internal fun GroupChatUiState.liveReplyFor(chatId: String): GroupLiveReply? {
     val activity = activities.firstOrNull { it.assistantId == speakerId }
     if (activity != null && (turnStartedAt == null || activity.updatedAt >= turnStartedAt) &&
         (activity.status == AgentActivityStatus.ERROR || activity.status == AgentActivityStatus.NO_REPLY)
-    ) return null
+    ) {
+        return null
+    }
 
     val messageType = when (meetingAction) {
         GroupMeetingAction.VOTE -> "vote"
@@ -73,10 +83,13 @@ internal fun GroupChatUiState.liveReplyFor(chatId: String): GroupLiveReply? {
         null -> "normal"
     }
     if (speakerId != null && turnStartedAt != null && currentMessages.asReversed().any { message ->
-        message.chatId == chatId && message.timestamp >= turnStartedAt && message.senderType == "assistant" &&
-            message.senderId == speakerId && message.messageType == messageType &&
-            (message.whisperTargetId != null) == isWhispering
-    }) return null
+            message.chatId == chatId && message.timestamp >= turnStartedAt && message.senderType == "assistant" &&
+                message.senderId == speakerId && message.messageType == messageType &&
+                (message.whisperTargetId != null) == isWhispering
+        }
+    ) {
+        return null
+    }
 
     val speakerActiveAt = activity?.takeIf {
         it.status == AgentActivityStatus.VIEWING || it.status == AgentActivityStatus.REPLYING
@@ -86,8 +99,13 @@ internal fun GroupChatUiState.liveReplyFor(chatId: String): GroupLiveReply? {
         speakerId == null || startedAt == null || speakerActiveAt == null || startedAt >= speakerActiveAt
     }
     val rawContent = streamingContent.orEmpty()
-    val visibleReasoning = speakerReasoning?.let { draft ->
-        InternalMarkupSanitizer.stripForDisplay(draft.text).takeIf(String::isNotBlank)?.let { draft.copy(text = it) }
+    val visibleReasoning = speakerReasoning?.takeIf { InternalMarkupSanitizer.stripForDisplay(it.text).isNotBlank() }
+    val process = streamingReasoning?.process?.takeIf {
+        !isWhispering && meetingAction == null && speakerId == it.speakerId &&
+            (speakerActiveAt == null || it.epochStartedAt >= speakerActiveAt) &&
+            (chatPreferences.showToolCallDetails || chatPreferences.showReasoning)
+    }?.let {
+        if (chatPreferences.showToolCallDetails) it else it.copy(data = it.data.copy(operations = emptyList(), toolSpanMs = null))
     }
     return GroupLiveReply(
         speakerId = speakerId,
@@ -98,13 +116,19 @@ internal fun GroupChatUiState.liveReplyFor(chatId: String): GroupLiveReply? {
         meetingAction = meetingAction,
         reasoning = visibleReasoning.takeIf { chatPreferences.showReasoning },
         content = InternalMarkupSanitizer.stripForDisplay(rawContent).takeIf(String::isNotBlank),
+        process = process,
         mood = InternalMarkupSanitizer.extractMood(rawContent)
             ?: speakerReasoning?.text?.let(InternalMarkupSanitizer::extractMood),
     )
 }
 
 @Composable
-internal fun GroupChatLiveReply(reply: GroupLiveReply, chatPrefs: ChatPreferences) {
+internal fun GroupChatLiveReply(
+    reply: GroupLiveReply,
+    chatPrefs: ChatPreferences,
+    isProcessExpanded: Boolean? = null,
+    onToggleProcessExpanded: (() -> Unit)? = null,
+) {
     val bubbleless = chatPrefs.assistantBubbleless
     val fullWidth = bubbleless || chatPrefs.bubbleFullWidth
     val name = reply.speakerName ?: stringResource(R.string.groupchat_speaker)
@@ -115,6 +139,7 @@ internal fun GroupChatLiveReply(reply: GroupLiveReply, chatPrefs: ChatPreference
         when (reply.phase) {
             GroupLiveReplyPhase.WAITING -> R.string.groupchat_preparing_reply
             GroupLiveReplyPhase.REASONING -> R.string.groupchat_reasoning_live
+            GroupLiveReplyPhase.OPERATING -> R.string.ux91_traceui_operating
             GroupLiveReplyPhase.REPLYING -> R.string.groupchat_replying
         },
     )
@@ -142,7 +167,7 @@ internal fun GroupChatLiveReply(reply: GroupLiveReply, chatPrefs: ChatPreference
         name = name,
         fullWidth = fullWidth,
         maxWidth = MuseBubbleStyles.maxBubbleWidth(),
-        fallbackInitial = reply.speakerName?.firstOrNull()?.toString(),
+        fallbackInitial = reply.speakerName?.avatarInitial()?.takeIf { it.isNotBlank() },
         nameModifier = Modifier.clearAndSetSemantics {
             contentDescription = announcement
             liveRegion = LiveRegionMode.Polite
@@ -166,10 +191,13 @@ internal fun GroupChatLiveReply(reply: GroupLiveReply, chatPrefs: ChatPreference
                 mood = reply.mood,
                 expanded = expanded,
                 onToggle = { expanded = !expanded },
+                translucentBackground = chatPrefs.translucentMoodBackground,
                 modifier = Modifier.padding(bottom = MusePaddings.tightGap),
                 isStreaming = reply.content == null,
+                allowSelection = false,
             )
         }
+        val holdText = chatPrefs.showAssistantReplyBubbles && reply.meetingAction == null
         if (reply.phase == GroupLiveReplyPhase.WAITING) {
             MuseReplyWaiting(
                 R.string.reply_waiting_response,
@@ -178,22 +206,42 @@ internal fun GroupChatLiveReply(reply: GroupLiveReply, chatPrefs: ChatPreference
                 announce = false,
             )
         }
-        reply.reasoning?.let { reasoning ->
-            var expanded by remember(reply.turnStartedAt, reply.speakerId, reasoning.startedAtMs) {
-                mutableStateOf(chatPrefs.reasoningExpandedByDefault)
-            }
-            MuseThinkingPanel(
-                reasoning = reasoning.text,
-                expanded = expanded,
-                onToggle = { expanded = !expanded },
-                isThinkingActive = reply.content == null && reasoning.isThinkingActive,
-                reasoningStartedAtMs = reasoning.elapsedOriginMs,
-                reasoningDurationMs = reasoning.durationMs,
-                cacheKey = "group-live-${reply.speakerId}-${reasoning.startedAtMs}",
-                modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.tightGap),
+        val reasoning = reply.reasoning
+        val active = reasoning?.isThinkingActive == true
+        val duration = rememberReplyElapsed(active, reasoning?.elapsedOriginMs, reasoning?.durationMs)
+        val process = remember(reply.process, reasoning?.text, chatPrefs.showToolCallDetails, duration, active) {
+            groupReplyProcess(
+                data = reply.process?.data,
+                reasoning = reasoning?.text,
+                showOperations = chatPrefs.showToolCallDetails,
+                reasoningDurationMs = duration,
+                thinking = active,
+                live = reply.process,
             )
         }
-        reply.content?.let { body ->
+        if (process.entries.isNotEmpty()) {
+            var locallyExpanded by rememberSaveable(reply.turnStartedAt, reply.speakerId) {
+                mutableStateOf(chatPrefs.reasoningExpandedByDefault)
+            }
+            key(reply.speakerId, reply.turnStartedAt) {
+                ConversationReplyProcess(
+                    process = process,
+                    combineThinkingAndOperations = chatPrefs.combineThinkingAndOperations,
+                    expanded = isProcessExpanded ?: locallyExpanded,
+                    onToggle = onToggleProcessExpanded ?: { locallyExpanded = !locallyExpanded },
+                    translucentBackground = chatPrefs.translucentMoodBackground,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.tightGap),
+                )
+            }
+        } else if (holdText && reply.phase == GroupLiveReplyPhase.REPLYING) {
+            MuseReplyWaiting(
+                R.string.reply_waiting_response,
+                modifier = Modifier.padding(MusePaddings.cardInner),
+                turnKey = reply.turnStartedAt,
+                announce = false,
+            )
+        }
+        reply.content?.takeUnless { holdText }?.let { body ->
             AssistantMessageSurface(
                 bubbleless = bubbleless,
                 shape = MuseBubbleStyles.assistantBubbleShape(chatPrefs.bubbleRadius.coerceIn(0, 28).toFloat()),
@@ -212,6 +260,11 @@ internal fun GroupChatLiveReply(reply: GroupLiveReply, chatPrefs: ChatPreference
                         modifier = if (bubbleless) Modifier.fillMaxWidth() else Modifier.padding(MusePaddings.cardInner),
                         isStreaming = true,
                         hideHeadingRule = true,
+                        messageColors = chatMessageBodyColors(
+                            preferences = chatPrefs,
+                            role = if (reply.meetingAction == null) BubbleRole.GROUP_ASSISTANT else BubbleRole.SYSTEM,
+                            bubbleSurface = colors.surface.takeUnless { bubbleless },
+                        ),
                     )
                 }
             }

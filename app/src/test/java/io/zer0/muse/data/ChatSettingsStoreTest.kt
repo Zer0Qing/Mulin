@@ -8,15 +8,25 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.common.AppJson
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -87,6 +97,85 @@ class ChatSettingsStoreTest {
 
         assertEquals(before.copy(enterToSend = true), ChatSettingsStore(context).getChatPreferences())
         assertEquals(true, store.data.first()[legacyFlag])
+    }
+
+    @Test
+    fun switchingOffLegacyModelNamesEmitsAndPersistsAnExplicitOptOut() = runBlocking {
+        val key = stringPreferencesKey("chat_preferences_json")
+        val initialized = booleanPreferencesKey("reply_metadata_initialized")
+        val dataStore = context.museSettingsDataStore
+        dataStore.edit { prefs ->
+            prefs.remove(initialized)
+            prefs[key] = """{"agentShowModelName":true,"userBubbleColorArgb":123,"showTimestamp":true}"""
+        }
+        val settings = ChatSettingsStore(context)
+        val before = settings.getChatPreferences()
+        assertEquals(true, before.showModelName)
+        coroutineScope {
+            val observedLegacyValue = CompletableDeferred<Unit>()
+            val changed = async(start = CoroutineStart.UNDISPATCHED) {
+                settings.chatPreferencesFlow.onEach {
+                    if (it.showModelName) observedLegacyValue.complete(Unit)
+                }.drop(1).first()
+            }
+            withTimeout(5_000) { observedLegacyValue.await() }
+            settings.updateChatPreferences { it.copy(showModelName = false) }
+            assertEquals(before.copy(showModelName = false), withTimeout(5_000) { changed.await() })
+        }
+
+        val reentered = ChatSettingsStore(context)
+        reentered.migrateCardOutputOnOnce()
+        val restored = reentered.getChatPreferences()
+        assertEquals(false, restored.showModelName)
+        assertEquals(true, restored.agentShowModelName)
+        assertEquals(true, restored.showTimestamp)
+        assertEquals(123, restored.userBubbleColorArgb)
+        assertEquals(true, dataStore.data.first()[initialized])
+        val raw = requireNotNull(dataStore.data.first()[key])
+        assertEquals(JsonPrimitive(false), AppJson.parseToJsonElement(raw).jsonObject["showModelName"])
+    }
+
+    @Test
+    fun translucentMoodBackgroundDefaultsOnAndPersistsWithoutChangingMoodBehavior() = runBlocking {
+        val key = stringPreferencesKey("chat_preferences_json")
+        context.museSettingsDataStore.edit { prefs ->
+            prefs[key] = """{"showMoodBlock":false,"agentShowMood":true,"moodExpandedByDefault":true}"""
+            prefs[booleanPreferencesKey("reply_metadata_initialized")] = true
+        }
+        val settings = ChatSettingsStore(context)
+        val before = settings.getChatPreferences()
+        assertEquals(true, before.translucentMoodBackground)
+        assertEquals(false, before.showAssistantReplyBubbles)
+        assertEquals(false, before.showMoodBlock)
+        assertEquals(true, before.agentShowMood)
+        assertEquals(true, before.moodExpandedByDefault)
+
+        settings.updateChatPreferences { it.copy(translucentMoodBackground = false) }
+        assertEquals(before.copy(translucentMoodBackground = false), ChatSettingsStore(context).getChatPreferences())
+
+        settings.updateChatPreferences { it.copy(translucentMoodBackground = true) }
+        assertEquals(before, ChatSettingsStore(context).getChatPreferences())
+
+        settings.updateChatPreferences { it.copy(showAssistantReplyBubbles = true) }
+        assertEquals(before.copy(showAssistantReplyBubbles = true), ChatSettingsStore(context).getChatPreferences())
+    }
+
+    @Test
+    fun previouslySavedMoodBackgroundOffSurvivesAnUnrelatedUpdate() = runBlocking {
+        val key = stringPreferencesKey("chat_preferences_json")
+        val store = context.museSettingsDataStore
+        store.edit { prefs ->
+            prefs[key] = """{"translucentMoodBackground":false,"showReasoning":true,"agentShowThinking":true}"""
+        }
+        val settings = ChatSettingsStore(context)
+        val before = settings.getChatPreferences()
+        assertEquals(false, before.translucentMoodBackground)
+        assertEquals(true, before.showReasoning)
+        assertEquals(false, before.agentShowThinking)
+
+        settings.updateChatPreferences { it.copy(showModelName = true) }
+
+        assertEquals(before.copy(showModelName = true), ChatSettingsStore(context).getChatPreferences())
     }
 
     @Test
@@ -173,6 +262,88 @@ class ChatSettingsStoreTest {
 
         settings.updateChatPreferences { it.copy(userBubbleColorArgb = null) }
         assertEquals(original.copy(assistantBubbleColorArgb = assistant), settings.getChatPreferences())
+    }
+
+    @Test
+    fun legacyPreferencesKeepTheirValuesAndDefaultToThemeText() = runBlocking {
+        val key = stringPreferencesKey("chat_preferences_json")
+        val legacy = ChatPreferences(
+            streamResponse = false,
+            showModelName = true,
+            assistantBubbleless = true,
+            showAssistantReplyBubbles = true,
+            userBubbleColorArgb = 0xFF325984.toInt(),
+        )
+        val currentJson = AppJson.parseToJsonElement(AppJson.encodeToString(ChatPreferences.serializer(), legacy)).jsonObject
+        val legacyJson = JsonObject(
+            currentJson - setOf("userTextColorMode", "assistantTextColorMode", "userTextColorArgb", "assistantTextColorArgb"),
+        )
+        context.museSettingsDataStore.edit { it[key] = legacyJson.toString() }
+
+        val reloaded = ChatSettingsStore(context).getChatPreferences()
+        assertEquals(legacy, reloaded)
+        assertEquals(ChatTextColorMode.THEME, reloaded.userTextColorMode)
+        assertEquals(ChatTextColorMode.THEME, reloaded.assistantTextColorMode)
+        assertNull(reloaded.userTextColorArgb)
+        assertNull(reloaded.assistantTextColorArgb)
+    }
+
+    @Test
+    fun unknownModesAndInvalidArgbDoNotResetOtherPreferences() = runBlocking {
+        val key = stringPreferencesKey("chat_preferences_json")
+        val settings = ChatSettingsStore(context)
+        val dataStore = context.museSettingsDataStore
+        dataStore.edit {
+            it[key] = """{"userTextColorMode":"FUTURE","assistantTextColorMode":"CUSTOM","userTextColorArgb":-1,"assistantTextColorArgb":{"red":1},"showTimestamp":true,"streamResponse":false}"""
+        }
+
+        val before = settings.getChatPreferences()
+        assertEquals(ChatTextColorMode.THEME, before.userTextColorMode)
+        assertEquals(-1, before.userTextColorArgb)
+        assertEquals(ChatTextColorMode.CUSTOM, before.assistantTextColorMode)
+        assertNull(before.assistantTextColorArgb)
+        assertEquals(true, before.showTimestamp)
+        assertEquals(false, before.streamResponse)
+
+        settings.updateChatPreferences { it.copy(enterToSend = true) }
+        assertEquals(before.copy(enterToSend = true), ChatSettingsStore(context).getChatPreferences())
+
+        dataStore.edit {
+            it[key] = """{"userTextColorMode":[],"assistantTextColorMode":"AUTO","userTextColorArgb":-4294967296,"assistantTextColorArgb":16777215,"showTimestamp":true}"""
+        }
+        val malformed = settings.getChatPreferences()
+        assertEquals(ChatTextColorMode.THEME, malformed.userTextColorMode)
+        assertEquals(ChatTextColorMode.AUTO, malformed.assistantTextColorMode)
+        assertNull(malformed.userTextColorArgb)
+        assertNull(malformed.assistantTextColorArgb)
+        assertEquals(true, malformed.showTimestamp)
+    }
+
+    @Test
+    fun textColorsRoundTripAcrossLanguageChangesAndRestoreIndependently() = runBlocking {
+        val settings = ChatSettingsStore(context)
+        val original = ChatPreferences(
+            userTextColorMode = ChatTextColorMode.CUSTOM,
+            userTextColorArgb = 0xFFA9364D.toInt(),
+            assistantTextColorMode = ChatTextColorMode.AUTO,
+            assistantTextColorArgb = 0xFF153E70.toInt(),
+            assistantBubbleColorArgb = 0xFF204758.toInt(),
+        )
+        settings.updateChatPreferences { original }
+        val appSettings = AppSettingsStore(context)
+        appSettings.saveLanguage("en")
+        assertEquals("en", appSettings.languageFlow.first())
+        assertEquals(original, ChatSettingsStore(context).getChatPreferences())
+
+        appSettings.saveLanguage("ja")
+        assertEquals("ja", appSettings.languageFlow.first())
+        assertEquals(original, ChatSettingsStore(context).getChatPreferences())
+
+        settings.updateChatPreferences { it.copy(userTextColorMode = ChatTextColorMode.THEME, userTextColorArgb = null) }
+        assertEquals(
+            original.copy(userTextColorMode = ChatTextColorMode.THEME, userTextColorArgb = null),
+            ChatSettingsStore(context).getChatPreferences(),
+        )
     }
 
     @Test

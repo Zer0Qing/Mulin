@@ -23,6 +23,37 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33], application = SettingsRepositoryTestApplication::class)
 class CustomThemeSettingsTest {
     @Test
+    fun corruptThemeListBlocksAllWritesAndKeepsTheActivePalette() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dataStore = context.museSettingsDataStore
+        val store = AppearanceSettingsStore(context)
+        val key = stringPreferencesKey("custom_themes_json")
+        val previous = dataStore.data.first()[key]
+        val selected = store.themeIdFlow.first()
+        val dynamic = store.dynamicColorFlow.first()
+        val incoming = CustomTheme(id = "incoming", name = "New")
+        val broken = "[{"
+        try {
+            dataStore.edit { it[key] = broken }
+            val writes = listOf<suspend () -> Unit>(
+                { store.upsertCustomTheme(incoming) },
+                { store.importCustomTheme(incoming, apply = true) },
+                { store.importCustomTheme(incoming, apply = false) },
+                { store.deleteCustomTheme(selected) },
+                { store.saveCustomThemes(listOf(incoming)) },
+            )
+            for (write in writes) {
+                assertTrue(runCatching { write() }.exceptionOrNull() is java.io.IOException)
+                assertEquals(broken, dataStore.data.first()[key])
+                assertEquals(selected, store.themeIdFlow.first())
+                assertEquals(dynamic, store.dynamicColorFlow.first())
+            }
+        } finally {
+            dataStore.edit { if (previous == null) it.remove(key) else it[key] = previous }
+        }
+    }
+
+    @Test
     fun savedGlassChoicesOverrideLegacyValues() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dataStore = context.museSettingsDataStore

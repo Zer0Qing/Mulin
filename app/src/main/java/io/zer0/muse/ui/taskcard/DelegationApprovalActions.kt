@@ -34,7 +34,7 @@ import org.koin.compose.koinInject
 internal class DelegationApprovalActions(
     val byMessage: Map<String, List<DelegationPauseManager.PauseRequest>>,
     val progressByMessage: Map<String, List<DelegationChainTracker.ChainNode>>,
-    val onDecision: (DelegationPauseManager.PauseRequest, DelegationPauseManager.PauseResponse) -> Unit,
+    val onDecision: (DelegationPauseManager.PauseRequest, DelegationPauseManager.PauseResponse) -> Boolean,
     val onCancelMember: (String, DelegationOrigin) -> Boolean,
 )
 
@@ -44,14 +44,14 @@ internal fun rememberDelegationApprovals(
     sessionId: String?,
     assistantId: String? = null,
 ): DelegationApprovalActions {
+    val expired = stringResource(R.string.tools_decision_expired)
     val manager = koinInject<DelegationPauseManager>()
     val tracker = koinInject<DelegationChainTracker>()
     val active by manager.activePauses.collectAsStateWithLifecycle()
     val chains by tracker.chains.collectAsStateWithLifecycle()
-    return remember(active, chains, surface, sessionId, assistantId) {
-        fun matches(origin: DelegationOrigin): Boolean =
-            origin.surface == surface && origin.sessionId == sessionId &&
-                (surface != DelegationOrigin.Surface.AGENT || origin.assistantId == assistantId)
+    return remember(active, chains, surface, sessionId, assistantId, expired) {
+        fun matches(origin: DelegationOrigin): Boolean = origin.surface == surface && origin.sessionId == sessionId &&
+            (surface != DelegationOrigin.Surface.AGENT || origin.assistantId == assistantId)
         val scoped = active.values.mapNotNull { request ->
             val origin = request.origin ?: return@mapNotNull null
             if (!matches(origin)) return@mapNotNull null
@@ -66,7 +66,9 @@ internal fun rememberDelegationApprovals(
             scoped,
             progress,
             onDecision = { request, response ->
-                manager.submitDecision(request.requestId, response, request.origin)
+                val accepted = manager.submitDecision(request.requestId, response, request.origin)
+                if (!accepted) io.zer0.muse.ui.common.feedback.MuseToast.show(expired)
+                accepted
             },
             onCancelMember = manager::cancelActiveTeamMember,
         )
@@ -109,12 +111,13 @@ internal fun DelegationApprovalActions.ForMessage(messageId: String) {
                 }
             }
             if (showing) {
+                val expired = stringResource(R.string.bot_delegation_expired)
                 DelegationConfirmDialog(
                     pauseRequest = request,
                     onDismiss = { showing = false },
                     onSubmit = { response ->
+                        if (!onDecision(request, response)) io.zer0.muse.ui.common.feedback.MuseToast.show(expired)
                         showing = false
-                        onDecision(request, response)
                     },
                 )
             }

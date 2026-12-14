@@ -14,11 +14,11 @@ import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.BotRoutineEntity
 import io.zer0.muse.data.agentbot.RoutineTriggerType
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class RoutinePreviewDeviceTest {

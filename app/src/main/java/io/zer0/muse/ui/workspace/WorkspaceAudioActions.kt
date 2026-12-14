@@ -91,19 +91,24 @@ internal fun WorkspaceAudioActions(
                 val chapter = reading.chapters.lastOrNull { it.timeMs <= positionMs }
                 val title = listOfNotNull(fileName, chapter?.title).joinToString("\n")
                 val reference = QuickTaskAudioReference(
-                    source.path, source.identity, (positionMs / 1000) * 1000, fromChat = source.sessionId != null,
+                    source.path,
+                    source.identity,
+                    (positionMs / 1000) * 1000,
+                    fromChat = source.sessionId != null,
                 )
                 saving = true
                 error = null
                 scope.launch(Dispatchers.Main.immediate) {
                     try {
                         resultOf {
-                            val record = checkNotNull(QuickTaskInboxMaterial.capture(
-                                QuickTaskInput.Content(title, 0, fromFile = true),
-                                System.currentTimeMillis(),
-                                chatSessionId = source.sessionId,
-                                audio = reference,
-                            ))
+                            val record = checkNotNull(
+                                QuickTaskInboxMaterial.capture(
+                                    QuickTaskInput.Content(title, 0, fromFile = true),
+                                    System.currentTimeMillis(),
+                                    chatSessionId = source.sessionId,
+                                    audio = reference,
+                                ),
+                            )
                             inbox.saveMaterial(record, generation)
                             record.id
                         }.onSuccess { materialId ->
@@ -268,7 +273,8 @@ internal fun WorkspaceAudioChapterDialog(
     } else if (editing != null) {
         MuseDialog(
             title = stringResource(
-                R.string.workspace_audio_chapter_at, DateUtils.formatElapsedTime(editing / 1000),
+                R.string.workspace_audio_chapter_at,
+                DateUtils.formatElapsedTime(editing / 1000),
             ),
             onDismissRequest = { if (!busy) editTime = null },
             content = {

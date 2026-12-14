@@ -145,6 +145,7 @@ class AndroidAppController(
     private suspend fun inspectPackage(packageName: String): Result<InstalledAppInfo> = withContext(Dispatchers.IO) {
         resultOf {
             val pm = context.packageManager
+
             @Suppress("DEPRECATION")
             val info = pm.getApplicationInfo(packageName, 0)
             InstalledAppInfo(

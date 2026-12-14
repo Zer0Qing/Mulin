@@ -2,17 +2,17 @@ package io.zer0.muse.data.catalog
 
 import android.content.Context
 import android.util.AtomicFile
-import io.zer0.ai.registry.ModelRegistry
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import java.time.Instant
 import io.zer0.ai.core.ModelCatalog
 import io.zer0.ai.core.ModelCatalogLoader
+import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
 
 /** 保留最后一次完整目录，并在缓存提交后更新投影和兼容性查询。 */
 class ModelCatalogRepository(
@@ -99,8 +99,7 @@ class ModelCatalogRepository(
         }
     }
 
-    private fun publishedAt(catalog: ModelCatalog): Instant? =
-        runCatching { Instant.parse(catalog.publishedAt) }.getOrNull()
+    private fun publishedAt(catalog: ModelCatalog): Instant? = runCatching { Instant.parse(catalog.publishedAt) }.getOrNull()
 
     private fun isOlder(remote: ModelCatalog, current: ModelCatalog): Boolean {
         val latest = publishedAt(current) ?: return false

@@ -16,13 +16,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class FullscreenImageRecoveryDeviceTest {
@@ -68,7 +68,9 @@ class FullscreenImageRecoveryDeviceTest {
                     compose.onAllNodes(loading).fetchSemanticsNodes().isEmpty()
             }
             compose.onNode(picture).assertIsDisplayed()
-            compose.onNode(hasContentDescription(context.getString(R.string.chat_save_image_cd)) and isEnabled() and dialogue).performClick()
+            compose.onNode(
+                hasContentDescription(context.getString(R.string.chat_save_image_cd)) and isEnabled() and dialogue,
+            ).performClick()
             assertEquals(0 to uri, saved.get())
         } finally {
             file.delete()

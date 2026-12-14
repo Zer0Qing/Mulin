@@ -6,20 +6,28 @@ import io.zer0.common.AppJson
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
-internal fun ProviderConfig.withoutDeviceAuthorization(): ProviderConfig =
-    if (oauthConfig == null) copy(oauthBinding = null) else copy(apiKey = "", oauthBinding = null)
+internal fun ProviderConfig.withoutDeviceAuthorization(): ProviderConfig {
+    val reference = toolPkg
+    return when {
+        reference != null -> copy(apiKey = "", oauthBinding = null, toolPkg = reference.copy(consentId = ""))
+        oauthConfig == null -> copy(oauthBinding = null)
+        else -> copy(apiKey = "", oauthBinding = null)
+    }
+}
 
 internal suspend fun ProviderConfig.encryptProviderSecrets(): ProviderConfig = protectProviderSecrets(true)
-internal suspend fun ProviderConfig.decryptProviderSecrets(): ProviderConfig = protectProviderSecrets(false)
+internal suspend fun ProviderConfig.decryptProviderSecrets(strict: Boolean = false): ProviderConfig = protectProviderSecrets(false, strict)
 
 private const val ENCRYPTED_JSON = "provider_json:"
 
-private suspend fun ProviderConfig.protectProviderSecrets(encrypt: Boolean): ProviderConfig {
-    suspend fun protect(value: String): String =
-        if (encrypt) SecureKeyStore.encrypt(value) else SecureKeyStore.decrypt(value)
+private suspend fun ProviderConfig.protectProviderSecrets(encrypt: Boolean, strict: Boolean = false): ProviderConfig {
+    suspend fun protect(value: String): String = when {
+        encrypt -> SecureKeyStore.encrypt(value)
+        strict -> checkNotNull(SecureKeyStore.decryptOrNull(value))
+        else -> SecureKeyStore.decrypt(value)
+    }
 
-    suspend fun protectHeaders(headers: Map<String, String>): Map<String, String> =
-        headers.mapValues { (_, value) -> protect(value) }
+    suspend fun protectHeaders(headers: Map<String, String>): Map<String, String> = headers.mapValues { (_, value) -> protect(value) }
 
     suspend fun protectBody(body: Map<String, JsonElement>): Map<String, JsonElement> = body.mapValues { (_, value) ->
         val wrapped = (value as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.startsWith(ENCRYPTED_JSON) }

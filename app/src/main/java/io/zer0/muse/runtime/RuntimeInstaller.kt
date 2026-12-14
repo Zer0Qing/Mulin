@@ -55,16 +55,25 @@ class RuntimeInstaller(
             }
 
             val operationId = confirmedUpdate?.operationId ?: UUID.randomUUID().toString()
-            val archiveFile = if (confirmedUpdate != null) store.updateArchive(id, operationId) else {
+            val archiveFile = if (confirmedUpdate != null) {
+                store.updateArchive(id, operationId)
+            } else {
                 val archiveIdentity = runtimeDownloadIdentity(
-                    manifest.abi, manifest.archive.sizeBytes, manifest.archive.sha256.takeIf(String::isNotBlank),
+                    manifest.abi,
+                    manifest.archive.sizeBytes,
+                    manifest.archive.sha256.takeIf(String::isNotBlank),
                     manifest.archive.urls.firstOrNull().orEmpty(),
                 )
                 File(store.rootDir(), "${id.manifestKey}-$archiveIdentity.tar.gz")
             }
-            val cachedBytes = if (confirmedUpdate == null) 0L else maxOf(
-                archiveFile.length(), File(confirmedUpdate.partPath).length(),
-            )
+            val cachedBytes = if (confirmedUpdate == null) {
+                0L
+            } else {
+                maxOf(
+                    archiveFile.length(),
+                    File(confirmedUpdate.partPath).length(),
+                )
+            }
             storageFailure(manifest, cachedBytes)?.let { throw it }
             val selected = confirmedUpdate?.copy(attemptCount = confirmedUpdate.attemptCount + 1, lastError = null, cancelReason = null)
                 ?: createOperation(id, manifest, operationId, archiveFile, forceRepair, serviceRequestId)
@@ -89,7 +98,10 @@ class RuntimeInstaller(
                 when (progress.phase) {
                     RuntimeDownloadProgress.Phase.DOWNLOADING -> onProgress(
                         Progress.Downloading(
-                            progress.downloadedBytes, progress.totalBytes, progress.sourceIndex, progress.speedBytesPerSecond,
+                            progress.downloadedBytes,
+                            progress.totalBytes,
+                            progress.sourceIndex,
+                            progress.speedBytesPerSecond,
                         ),
                     )
                     RuntimeDownloadProgress.Phase.VERIFYING -> onProgress(Progress.Verifying)
@@ -166,14 +178,23 @@ class RuntimeInstaller(
         cleanupAbandoned(id)
         val previous = operationStore.load()?.takeIf { it.kind == RuntimeInstallKind.UPDATE }
         if (previous != null && previous.phase.canResume && previous.manifest == update.manifest && previous.updateFrom == update.installed) {
-            operationStore.saveAtomic(previous.copy(
-                phase = RuntimeInstallPhase.SELECTING, serviceRequestId = requestId, updatedAt = System.currentTimeMillis(),
-            ))
+            operationStore.saveAtomic(
+                previous.copy(
+                    phase = RuntimeInstallPhase.SELECTING,
+                    serviceRequestId = requestId,
+                    updatedAt = System.currentTimeMillis(),
+                ),
+            )
             return previous.operationId
         }
         val operationId = UUID.randomUUID().toString()
         val operation = createOperation(
-            id, update.manifest, operationId, store.updateArchive(id, operationId), false, requestId,
+            id,
+            update.manifest,
+            operationId,
+            store.updateArchive(id, operationId),
+            false,
+            requestId,
         ).copy(kind = RuntimeInstallKind.UPDATE, updateFrom = update.installed, origin = RuntimeInstallOrigin.OFFICIAL, attemptCount = 0)
         operationStore.saveAtomic(operation)
         previous?.let { store.cleanupUpdateDownload(id, it.operationId) }
@@ -272,20 +293,28 @@ class RuntimeInstaller(
         replacedUpdate?.let { store.cleanupUpdateDownload(id, it.operationId) }
         onProgress(Progress.Verifying)
         val verificationStart = System.nanoTime()
-        val verification = downloader.verifyArchive(
-            archiveFile,
-            manifest.archive.sizeBytes,
-            manifest.archive.sha256,
-        )
+        val verification = try {
+            downloader.verifyArchive(archiveFile, manifest.archive.sizeBytes, manifest.archive.sha256)
+        } catch (cancelled: CancellationException) {
+            operationStore.saveAtomic(operation.copy(phase = RuntimeInstallPhase.CANCELLED, updatedAt = System.currentTimeMillis()))
+            throw cancelled
+        } catch (error: IOException) {
+            operationStore.saveAtomic(operation.copy(phase = RuntimeInstallPhase.FAILED_RETRYABLE, lastError = error.message))
+            return@withContext Result.failure(error)
+        }
         logTiming("Imported archive verification", verificationStart)
         verification.exceptionOrNull()?.let { error ->
-            operationStore.saveAtomic(
-                operation.copy(
-                    phase = RuntimeInstallPhase.FAILED_PERMANENT,
-                    lastError = error.message ?: error.javaClass.simpleName,
-                    updatedAt = System.currentTimeMillis(),
-                ),
+            val failed = operation.copy(
+                phase = RuntimeInstallPhase.FAILED_PERMANENT,
+                lastError = error.message ?: error.javaClass.simpleName,
+                updatedAt = System.currentTimeMillis(),
             )
+            operationStore.saveAtomic(failed)
+            store.releaseImport(archiveFile.absolutePath, failed)
+            return@withContext Result.failure(error)
+        }
+        storageFailure(manifest, archiveFile.length())?.let { error ->
+            operationStore.saveAtomic(operation.copy(phase = RuntimeInstallPhase.FAILED_RETRYABLE, lastError = error.message))
             return@withContext Result.failure(error)
         }
         installVerifiedArchive(id, manifest, archiveFile, operation, onProgress)
@@ -327,10 +356,14 @@ class RuntimeInstaller(
             operationStore.saveAtomic(operation)
             onProgress(Progress.SelfCheck)
             val initializationStart = System.nanoTime()
+            val keepPython = (operation.kind == RuntimeInstallKind.UPDATE || operation.kind == RuntimeInstallKind.REPAIR) &&
+                store.installedGeneration(id)?.let {
+                    PythonRuntime.hasPythonEntrypoint(File(store.dirFor(id), it.directoryRevision))
+                } == true
             val health = ProotProbe(context).healthCheck(
                 staging,
                 manifest.revision,
-                requiresPython = !manifest.upstream["python"].isNullOrBlank(),
+                requiresPython = keepPython || !manifest.upstream["python"].isNullOrBlank() || PythonRuntime.hasPythonEntrypoint(staging),
             )
             if (!health.healthy) {
                 throw RuntimeInstallException(

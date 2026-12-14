@@ -11,8 +11,8 @@ import io.zer0.muse.data.session.MessageHistoryCursor
 import io.zer0.muse.data.session.MessageHistoryPage
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.tools.SkillExecutor
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -175,9 +175,26 @@ class ChatMessageControllerTest {
     }
 
     @Test
+    fun reflectionCollapseUsesTheVisibleStreamingDefaultThenHonorsUserChoice() = runTest {
+        val accessor = ScopedAccessor(ChatUiState().copy(isStreaming = true), this)
+        val controller = ChatMessageController(
+            accessor,
+            mockk(relaxed = true),
+            mockk(relaxed = true),
+            MutableStateFlow(ConversationTree()),
+            null,
+        )
+        controller.toggleMessageReflectionExpanded("reply", defaultExpanded = true)
+        assertEquals(false, accessor.snapshot.messageExpandedStates["reply"]?.isReflectionExpanded)
+        controller.toggleMessageReflectionExpanded("reply", defaultExpanded = true)
+        assertEquals(true, accessor.snapshot.messageExpandedStates["reply"]?.isReflectionExpanded)
+    }
+
+    @Test
     fun `version arrows act only on the currently visible message in their conversation`() = runTest {
         val user = UIMessage(role = MessageRole.USER, content = "question")
-        val first = UIMessage(role = MessageRole.ASSISTANT, content = "first", variantGroupId = "replies", parentGroupId = user.id.toString())
+        val first =
+            UIMessage(role = MessageRole.ASSISTANT, content = "first", variantGroupId = "replies", parentGroupId = user.id.toString())
         val second = first.copy(id = kotlin.uuid.Uuid.random(), content = "second", variantIndex = 1)
         val tree = MutableStateFlow(ConversationTree.build(listOf(user, first, second)))
         val accessor = ScopedAccessor(ChatUiState().copy(currentSessionId = "s1"), this, tree.value.displayMessages)
@@ -210,5 +227,23 @@ class ChatMessageControllerTest {
         advanceUntilIdle()
 
         coVerify(timeout = 2_000) { snapshots.save("agent-1", any()) }
+    }
+
+    @Test
+    fun reopeningLongStraightHistoryUsesOnlyThePageUnlessRestoringPosition() = runTest {
+        val repo = mockk<SessionRepository>(relaxed = true)
+        val rows = List(150) { UIMessage(role = MessageRole.USER, content = "m$it") }
+        val ids = rows.map { it.id.toString() }
+        val snapshot = ConversationTree.build(rows).copy(snapshotVisibleIds = ids)
+        val store = mockk<ConversationTreeSnapshotStore>()
+        coEvery { store.loadForWindow("s", 50) } returns null
+        coEvery { store.load("s") } returns snapshot
+        val page = MessageHistoryPage(rows.takeLast(50), MessageHistoryCursor(100L, 1L, ids[100]))
+        coEvery { repo.readChatHistoryPage("s", null, 50) } returns page
+        coEvery { repo.readChatHistoryPage("s", null, 50, ids) } returns MessageHistoryPage(rows, null)
+        val controller = controller(this, repo)
+        assertEquals(page, controller.loadMessagesPaged("s", store.loadForWindow("s", 50)))
+        assertEquals(rows, controller.loadMessagesPaged("s", store.load("s")).messages)
+        coVerify(exactly = 1) { repo.readChatHistoryPage("s", null, 50, emptyList()) }
     }
 }

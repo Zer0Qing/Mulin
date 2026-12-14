@@ -46,7 +46,10 @@ internal data class PortableMaterialTask(
 
     companion object {
         fun from(receipt: QuickTaskReceipt) = PortableMaterialTask(
-            receipt.id, receipt.action, receipt.draft, receipt.checkedItems.toSortedSet(),
+            receipt.id,
+            receipt.action,
+            receipt.draft,
+            receipt.checkedItems.toSortedSet(),
         )
     }
 }
@@ -72,7 +75,8 @@ internal data class PortableMaterialManifest(
 ) {
     fun inboxMaterial(): QuickTaskInboxMaterial = requireNotNull(
         QuickTaskInboxMaterial.capture(
-            QuickTaskInput.Content(source, missingFiles, fromFile), createdAt,
+            QuickTaskInput.Content(source, missingFiles, fromFile),
+            createdAt,
             files = files.map(PortableMaterialFile::toInboxFile),
         ),
     )
@@ -126,7 +130,9 @@ internal fun QuickTaskLibrary.mergeMaterialPackage(review: ReviewedMaterialPacka
     check(receipts.size < QuickTaskStore.MAX_RECEIPTS)
     val imported = task.toReceipt(material, targetId)
     return MaterialPackageImport(
-        updated.copy(receipts = listOf(imported) + receipts), material.id, imported.id,
+        updated.copy(receipts = listOf(imported) + receipts),
+        material.id,
+        imported.id,
         keptLocalVersion = separateCopy,
     )
 }
@@ -144,8 +150,13 @@ internal object MaterialResultPackage {
     fun manifest(material: QuickTaskInboxMaterial, receipt: QuickTaskReceipt?): PortableMaterialManifest {
         require(receipt == null || (!receipt.sample && receipt.materialId == material.id))
         return PortableMaterialManifest(
-            VERSION, material.text, material.receivedAt, material.fromFile, material.missingFiles,
-            material.files.map(PortableMaterialFile::from), receipt?.let(PortableMaterialTask::from),
+            VERSION,
+            material.text,
+            material.receivedAt,
+            material.fromFile,
+            material.missingFiles,
+            material.files.map(PortableMaterialFile::from),
+            receipt?.let(PortableMaterialTask::from),
         ).also(::validate)
     }
 
@@ -184,7 +195,10 @@ internal object MaterialResultPackage {
             val manifestEntry = requireNotNull(zip.getEntry(MANIFEST_ENTRY))
             require(!manifestEntry.isDirectory && manifestEntry.size in 1..MAX_MANIFEST_BYTES)
             val rawManifest = zip.getInputStream(manifestEntry).use { readZipEntryWithLimit(it, MAX_MANIFEST_BYTES) }
-            val signed = canonical.decodeFromString(SignedMaterialManifest.serializer(), rawManifest.decodeToString(throwOnInvalidSequence = true))
+            val signed = canonical.decodeFromString(
+                SignedMaterialManifest.serializer(),
+                rawManifest.decodeToString(throwOnInvalidSequence = true),
+            )
             validate(signed.payload)
             val expectedNames = signed.payload.files.mapTo(mutableSetOf(), ::fileName).apply { add(MANIFEST_ENTRY) }
             require(zip.size() == expectedNames.size && zip.entries().asSequence().all { expectedNames.remove(it.name) })

@@ -2,9 +2,6 @@ package io.zer0.muse.ui.settings
 
 import android.content.Context
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -12,14 +9,17 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -60,7 +60,11 @@ class HomeLayoutDeviceTest {
                 MuseTheme(darkTheme = false) {
                     if (showingSettings) {
                         CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.5f)) {
-                            Column(Modifier.verticalScroll(rememberScrollState())) { HomeLayoutSection(settings) }
+                            SettingsAppearanceSectionPage(
+                                section = AppearanceSection.STARTUP,
+                                onBack = {},
+                                onOpenMaterials = {},
+                            )
                         }
                     } else {
                         HomeScreen(onOpenSettings = {})
@@ -71,14 +75,20 @@ class HomeLayoutDeviceTest {
             val drawer = label(R.string.settings_home_layout_drawer)
             val dark = label(R.string.settings_home_layout_preview_dark)
             awaitSelected(classic)
+            compose.onAllNodesWithText(classic).assertCountEquals(1)
+            compose.onAllNodesWithText(drawer).assertCountEquals(1)
+            compose.onAllNodesWithText(label(R.string.settings_home_layout_muse_classic)).assertCountEquals(1)
             compose.onNodeWithText(classic).performScrollTo()
             val classicPosition = compose.onNodeWithText(classic).fetchSemanticsNode().positionInRoot
             val drawerPosition = compose.onNodeWithText(drawer).fetchSemanticsNode().positionInRoot
             assertTrue(drawerPosition.y > classicPosition.y)
             assertEquals(classicPosition.x, drawerPosition.x, 1f)
 
-            compose.onNodeWithText(dark).performScrollTo().performClick()
-            awaitSelected(dark)
+            compose.selectAppearanceOption(
+                label(R.string.settings_home_layout_preview_light),
+                dark,
+                label(R.string.common_close),
+            )
             compose.onNodeWithText(classic).assertIsSelected()
             assertEquals(HomeLayoutMode.CLASSIC, runBlocking { settings.homeLayoutModeFlow.first() })
             assertEquals(mode, runBlocking { settings.themeModeFlow.first() })
@@ -86,8 +96,12 @@ class HomeLayoutDeviceTest {
             compose.onNodeWithText(drawer).performScrollTo().performClick()
             awaitSelected(drawer)
             compose.runOnIdle { showingSettings = false }
-            val openDrawer = label(R.string.home_drawer_open_cd)
-            compose.waitUntil(15_000) { compose.onAllNodes(hasContentDescription(openDrawer)).fetchSemanticsNodes().isNotEmpty() }
+            val openDrawer = (
+                hasContentDescription(label(R.string.home_drawer_open_cd)) or
+                    hasContentDescription(label(R.string.daily_briefing_open_drawer_unread))
+                ) and hasClickAction()
+            compose.waitUntil(15_000) { compose.onAllNodes(openDrawer).fetchSemanticsNodes().size == 1 }
+            compose.onNode(openDrawer).assertIsDisplayed()
             assertEquals(HomeLayoutMode.DRAWER, runBlocking { settings.homeLayoutModeFlow.first() })
             assertEquals(before.defaultPage, runBlocking { settings.defaultHomePageFlow.first() })
             compose.runOnIdle { showingSettings = true }

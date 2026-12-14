@@ -32,53 +32,61 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.zer0.ai.core.credentialDestinationEquals
-import io.zer0.ai.core.hasProviderCredentials
-import io.zer0.ai.core.oauthTargetFingerprint
-import io.zer0.ai.core.parseProviderAddress
-import io.zer0.muse.auth.authorizeProvider
-import io.zer0.muse.data.provider.ProviderModelFetcher
-import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.credentialDestinationEquals
+import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.ai.core.isToolPkgProvider
+import io.zer0.ai.core.oauthTargetFingerprint
+import io.zer0.ai.core.parseProviderAddress
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.auth.OAuthManager
-import io.zer0.muse.data.provider.ProviderConnectionProbe
+import io.zer0.muse.auth.authorizeProvider
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.provider.ProviderConnectionProbe
+import io.zer0.muse.data.provider.ProviderModelFetcher
 import io.zer0.muse.data.provider.ProviderProbeFailure
 import io.zer0.muse.data.provider.ProviderProbeResult
+import io.zer0.muse.data.provider.ProviderStreamProbeResult
+import io.zer0.muse.data.provider.canCheckModelStream
+import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.muse.data.routing.ModelCallHealthStore
 import io.zer0.muse.data.routing.ModelCallRole
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.findActivity
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseSpringTier
 import io.zer0.muse.ui.theme.deviceCode
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.util.concurrent.TimeUnit
 
 /** ProviderType 枚举的 Saver(rememberSaveable 不能直接保存枚举,用 name 序列化/反序列化)。 */
 private val ProviderTypeSaver = Saver<ProviderType, String>(
@@ -121,14 +129,13 @@ internal fun ProviderEditPage(
     // 凭据编辑期的值只活在本次编辑:进 saved state 会被部分 ROM 落盘,而这里的值
     // 本来就来自已加密存储,回填一次即可,不需要跨进程恢复。
     var apiKey by draft::apiKey
-    var apiKeyVisible by rememberSaveable { mutableStateOf(false) }
+    var apiKeyVisible by remember(config.id) { mutableStateOf(false) }
     // modelsState 为 Model 列表,需自定义 Saver,且旋转后可从 config 重建,保持 remember
     val modelsState = draft.models
     var enabled by rememberSaveable { mutableStateOf(config.enabled) }
     var balanceApiPath by rememberSaveable { mutableStateOf(config.balanceApiPath) }
     var balanceResultPath by rememberSaveable { mutableStateOf(config.balanceResultPath) }
-    var isQueryingBalance by rememberSaveable { mutableStateOf(false) }
-    var balanceResult by remember { mutableStateOf<String?>(null) }
+    var isQueryingBalance by remember { mutableStateOf(false) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     // P1-3: 限流参数(RPM + 最大并发)。用 String 状态绑定文本框,保存时解析为 Int(空/非法 → 0=不限)
     var requestLimitPerMinuteText by rememberSaveable { mutableStateOf(config.requestLimitPerMinute.takeIf { it > 0 }?.toString() ?: "") }
@@ -142,7 +149,7 @@ internal fun ProviderEditPage(
     var serviceAccountEmail by draft::serviceAccountEmail
     // 服务账号私钥同理:只在本次编辑期内存在。
     var privateKey by draft::privateKey
-    var privateKeyVisible by rememberSaveable { mutableStateOf(false) }
+    var privateKeyVisible by remember(config.id) { mutableStateOf(false) }
     var vertexLocation by rememberSaveable { mutableStateOf(geminiSpecific.location) }
     var vertexProjectId by rememberSaveable { mutableStateOf(geminiSpecific.projectId) }
 
@@ -156,8 +163,8 @@ internal fun ProviderEditPage(
     }
     var openAIUseResponseApi by rememberSaveable {
         mutableStateOf(
-            (resolvedSpecific as? ProviderSpecificConfig.OpenAI)?.useResponseApi
-                ?: ProviderSpecificConfig.OpenAI().useResponseApi,
+            config.type == ProviderType.OPENAI_RESPONSES ||
+                (resolvedSpecific as? ProviderSpecificConfig.OpenAI)?.useResponseApi == true,
         )
     }
     var openAIIncludeHistoryReasoning by rememberSaveable {
@@ -233,8 +240,11 @@ internal fun ProviderEditPage(
     val reducedMotion = MuseMotion.isReducedMotion()
     val tabMotion = MuseMotion.spring<Float>(MuseSpringTier.STEADY)
     LaunchedEffect(selectedTab, reducedMotion) {
-        if (reducedMotion) pager.scrollToPage(selectedTab)
-        else pager.animateScrollToPage(selectedTab, animationSpec = tabMotion)
+        if (reducedMotion) {
+            pager.scrollToPage(selectedTab)
+        } else {
+            pager.animateScrollToPage(selectedTab, animationSpec = tabMotion)
+        }
     }
 
     // 添加新模型对话框
@@ -247,6 +257,17 @@ internal fun ProviderEditPage(
     val localizedResources = LocalResources.current
     val ioScope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        apiKeyVisible = false
+        privateKeyVisible = false
+    }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != 0) {
+            apiKeyVisible = false
+            privateKeyVisible = false
+        }
+    }
     LaunchedEffect(setup.exit, visiblePicker) {
         if (setup.exit && visiblePicker == null) {
             setup.exit = false
@@ -311,13 +332,28 @@ internal fun ProviderEditPage(
         )
     }
     var showAdvancedErrors by rememberSaveable { mutableStateOf(false) }
+    var coreValidationRequest by rememberSaveable { mutableIntStateOf(0) }
+    var advancedValidationRequest by rememberSaveable { mutableIntStateOf(0) }
 
+    val validTtl = type != ProviderType.ANTHROPIC || providerCacheTtl(anthropicPromptCacheTtl) != null
     fun checkAdvancedFields(): Boolean {
+        if (!validTtl) {
+            selectedTab = 0
+            showAdvanced = true
+            keyboard?.hide()
+            focus.clearFocus()
+            advancedValidationRequest++
+            fetchError = localizedResources.getString(R.string.provider_cache_duration_invalid)
+            return false
+        }
         if (advanced.isValid) return true
         fetchError = null
         selectedTab = 0
         showAdvanced = true
         showAdvancedErrors = true
+        keyboard?.hide()
+        focus.clearFocus()
+        advancedValidationRequest++
         return false
     }
 
@@ -355,7 +391,7 @@ internal fun ProviderEditPage(
             }
             ProviderType.ANTHROPIC -> (originalSpecific as? ProviderSpecificConfig.Anthropic ?: ProviderSpecificConfig.Anthropic()).copy(
                 promptCaching = anthropicPromptCaching,
-                promptCacheTtl = anthropicPromptCacheTtl.trim().ifBlank { "5m" },
+                promptCacheTtl = providerCacheTtl(anthropicPromptCacheTtl) ?: "5m",
                 messagesPath = anthropicMessagesPath.trim(),
                 modelsPath = anthropicModelsPath.trim(),
             )
@@ -371,7 +407,7 @@ internal fun ProviderEditPage(
             displayName = displayName.trim(),
             type = type,
             baseUrl = baseUrl.trim(),
-            apiKey = apiKey.trim(),
+            apiKey = if (allowMissingApiKey) "" else apiKey.trim(),
             allowMissingApiKey = allowMissingApiKey,
             oauthBinding = oauthBinding,
             hiddenModelIds = hiddenModelIds,
@@ -385,12 +421,14 @@ internal fun ProviderEditPage(
             // P1-3: 限流参数(0 表示不限,RateLimitDecorator 在 ProviderRegistry.create 时按需叠加)
             requestLimitPerMinute = advanced.requestsPerMinute ?: config.requestLimitPerMinute,
             maxConcurrentRequests = advanced.concurrentRequests ?: config.maxConcurrentRequests,
+            requestPolicy = draft.requestPolicy,
         )
     }
 
-
     val listingConfig = buildCurrentConfig()
-    SideEffect { setup.sync(listingConfig.takeIf { advanced.isValid }) }
+    var listError by remember(listingConfig) { mutableStateOf<String?>(null) }
+    var balanceResult by remember(listingConfig) { mutableStateOf<String?>(null) }
+    SideEffect { setup.sync(listingConfig.takeIf { advanced.isValid && validTtl }) }
     LaunchedEffect(offerOnEntry) {
         if (offerOnEntry) {
             setup.picker = ProviderSetupPicker.DEFAULT
@@ -401,11 +439,12 @@ internal fun ProviderEditPage(
     val justAdded = isNew && savedConfig == null
     val dirtyForTest = isNew && savedConfig != listingConfig
     val defaultCandidates = listingConfig.chatCandidates()
-    val fetchScope = key(listingConfig, advanced.isValid) { rememberCoroutineScope() }
+    val fetchScope = key(listingConfig, advanced.isValid, validTtl) { rememberCoroutineScope() }
     val fetchModels: (Boolean) -> Unit = { forceFresh ->
         if (!isFetchingModels && checkAdvancedFields() && buildCurrentConfig() == listingConfig) {
             isFetchingModels = true
             fetchError = null
+            listError = null
             fetchedModels = emptyList()
             discoveredAddress = null
             fetchScope.launch {
@@ -419,7 +458,7 @@ internal fun ProviderEditPage(
                             }
                         }
                         is ProviderModelFetcher.Outcome.Failure -> if (buildCurrentConfig() == listingConfig) {
-                            fetchError = context.getString(result.reason.messageRes())
+                            listError = context.getString(result.reason.messageRes())
                         }
                     }
                 } finally {
@@ -429,13 +468,52 @@ internal fun ProviderEditPage(
         }
     }
 
+    val retryList: (() -> Unit)? = if (fetchError == null && listError != null) {
+        { fetchModels(true) }
+    } else {
+        null
+    }
     val probe = remember { ProviderConnectionProbe() }
     val probeConfig = listingConfig
+    var streamProbeJob by remember(probeConfig) { mutableStateOf<Job?>(null) }
+    var streamProbeModelId by remember(probeConfig) { mutableStateOf<String?>(null) }
+    var streamProbeResults by remember(probeConfig) {
+        mutableStateOf<Map<String, ProviderStreamProbeResult>>(emptyMap())
+    }
 
-    fun runSetupAction(
-        action: ProviderSetupAction,
-        operation: suspend (version: Long) -> Unit,
-    ) {
+    fun checkModelStream(model: Model) {
+        if (streamProbeModelId == model.id) {
+            streamProbeJob?.cancel()
+            return
+        }
+        if (streamProbeModelId != null || dirtyForTest || setup.action != null ||
+            isSaving || !checkAdvancedFields() || buildCurrentConfig() != probeConfig ||
+            !probeConfig.canCheckModelStream(model) || !probeConfig.hasProviderCredentials(model.id) ||
+            parseProviderAddress(probeConfig.resolvedBaseUrl()) == null
+        ) {
+            return
+        }
+        if (model.id in setup.testingModels) return
+        setup.sync(probeConfig)
+        val revision = setup.revision
+        streamProbeModelId = model.id
+        streamProbeResults = streamProbeResults - model.id
+        val job = fetchScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val outcome = withContext(Dispatchers.IO) { probe.checkModelStream(probeConfig, model) }
+                if (setup.isCurrent(probeConfig, revision) && buildCurrentConfig() == probeConfig) {
+                    streamProbeResults = streamProbeResults + (model.id to outcome)
+                }
+            } finally {
+                streamProbeModelId = null
+                streamProbeJob = null
+            }
+        }
+        streamProbeJob = job
+        job.start()
+    }
+
+    fun runSetupAction(action: ProviderSetupAction, operation: suspend (version: Long) -> Unit) {
         if (setup.action != null || isSaving || !checkAdvancedFields() || buildCurrentConfig() != listingConfig) return
         setup.sync(listingConfig)
         val version = setup.revision
@@ -478,29 +556,43 @@ internal fun ProviderEditPage(
     }
 
     fun sendTest(model: Model) {
-        if (dirtyForTest || !model.canCheckTextReply() || !probeConfig.hasProviderCredentials(model.id)) return
+        if (!probeConfig.enabled || dirtyForTest || model.id in hiddenModelIds ||
+            !model.canCheckTextReply() || !probeConfig.hasProviderCredentials(model.id)
+        ) {
+            return
+        }
         runSetupAction(ProviderSetupAction.TEST) { version ->
             setup.picker = null
             setup.result = null
             setup.target = model
             setup.catalogFailure = null
             setup.refreshSavedCatalog = false
+            val revision = ModelCallHealthStore.revision(probeConfig.id)
             val startedAt = System.currentTimeMillis()
             val result = withContext(Dispatchers.IO) { probe.checkModel(probeConfig, model) }
             if (!setup.isCurrent(probeConfig, version)) return@runSetupAction
             setup.result = result
             if (probeConfig == (setup.saved ?: config.takeUnless { isNew })) {
                 val latency = System.currentTimeMillis() - startedAt
-                when (result) {
-                    is ProviderProbeResult.Replied -> ModelCallHealthStore.recordSuccess(
-                        providerId = probeConfig.id, modelId = model.id, role = ModelCallRole.PROVIDER_TEST,
-                        latencyMs = latency, checkKind = "CHAT",
-                    )
-                    is ProviderProbeResult.Failed -> ModelCallHealthStore.recordFailure(
-                        providerId = probeConfig.id, modelId = model.id, role = ModelCallRole.PROVIDER_TEST,
-                        errorKind = result.reason.name, errorText = localizedResources.getString(result.reason.messageRes()),
-                        latencyMs = latency, checkKind = "CHAT",
-                    )
+                ModelCallHealthStore.recordIfCurrent(probeConfig.id, revision) {
+                    when (result) {
+                        is ProviderProbeResult.Replied -> ModelCallHealthStore.recordSuccess(
+                            providerId = probeConfig.id,
+                            modelId = model.id,
+                            role = ModelCallRole.PROVIDER_TEST,
+                            latencyMs = latency,
+                            checkKind = "CHAT",
+                        )
+                        is ProviderProbeResult.Failed -> ModelCallHealthStore.recordFailure(
+                            providerId = probeConfig.id,
+                            modelId = model.id,
+                            role = ModelCallRole.PROVIDER_TEST,
+                            errorKind = result.reason.name,
+                            errorText = localizedResources.getString(result.reason.messageRes()),
+                            latencyMs = latency,
+                            checkKind = "CHAT",
+                        )
+                    }
                 }
             }
             if (result is ProviderProbeResult.Replied && setup.saved == probeConfig) {
@@ -510,12 +602,12 @@ internal fun ProviderEditPage(
     }
 
     fun findTestModel() {
-        if (dirtyForTest || parseProviderAddress(listingConfig.resolvedBaseUrl()) == null) return
+        if (!listingConfig.enabled || dirtyForTest || parseProviderAddress(listingConfig.resolvedBaseUrl()) == null || !checkAdvancedFields()) return
         if (defaultCandidates.isNotEmpty() || setup.discovered.isNotEmpty() || setup.target != null) {
             setup.picker = ProviderSetupPicker.TEST
             return
         }
-        if (!listingConfig.hasProviderCredentials()) return
+        if (!listingConfig.enabled || !listingConfig.hasProviderCredentials()) return
         runSetupAction(ProviderSetupAction.DISCOVER) { version ->
             setup.catalogFailure = null
             setup.refreshSavedCatalog = false
@@ -524,8 +616,11 @@ internal fun ProviderEditPage(
             when (result) {
                 is ProviderModelFetcher.Outcome.Success -> {
                     setup.discovered = listingConfig.copy(models = result.models).chatCandidates()
-                    if (setup.discovered.isEmpty()) setup.catalogFailure = ProviderProbeFailure.EMPTY_MODELS
-                    else setup.picker = ProviderSetupPicker.TEST
+                    if (setup.discovered.isEmpty()) {
+                        setup.catalogFailure = ProviderProbeFailure.EMPTY_MODELS
+                    } else {
+                        setup.picker = ProviderSetupPicker.TEST
+                    }
                 }
                 is ProviderModelFetcher.Outcome.Failure -> setup.catalogFailure = result.reason
             }
@@ -533,7 +628,12 @@ internal fun ProviderEditPage(
     }
 
     fun testModel(model: Model) {
-        if (dirtyForTest || setup.action != null || isSaving || !checkAdvancedFields() || buildCurrentConfig() != probeConfig) return
+        if (!probeConfig.enabled || model.id in hiddenModelIds || !model.canCheckTextReply() ||
+            dirtyForTest || setup.action != null || isSaving || streamProbeModelId == model.id ||
+            !checkAdvancedFields() || buildCurrentConfig() != probeConfig
+        ) {
+            return
+        }
         if (!probeConfig.hasProviderCredentials(model.id)) {
             fetchError = context.getString(R.string.settings_provider_fill_api_key_first)
             return
@@ -560,74 +660,83 @@ internal fun ProviderEditPage(
 
     // 查询余额业务逻辑
     fun queryBalance(tempConfig: ProviderConfig) {
-        if (!checkAdvancedFields()) return
-        if (tempConfig.balanceApiPath.isBlank()) {
+        if (isQueryingBalance || !checkAdvancedFields()) return
+        if (tempConfig.balanceApiPath.isBlank() || tempConfig.balanceResultPath.isBlank()) {
             balanceResult = context.getString(R.string.settings_provider_configure_balance_first)
             return
         }
         isQueryingBalance = true
         balanceResult = null
         ioScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val client = io.zer0.ai.core.ProxyProvider.applyTo(OkHttpClient.Builder())
-                        .connectTimeout(10, TimeUnit.SECONDS)
-                        .readTimeout(10, TimeUnit.SECONDS)
-                        .build()
-                    val url = tempConfig.baseUrl.trimEnd('/') + "/" + tempConfig.balanceApiPath.trimStart('/')
-                    val request = Request.Builder()
-                        .url(url)
-                        .apply {
-                            if (tempConfig.apiKey.isNotBlank()) {
-                                header("Authorization", "Bearer ${tempConfig.apiKey}")
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val client = io.zer0.ai.core.ProxyProvider.applyTo(OkHttpClient.Builder())
+                            .followRedirects(false)
+                            .connectTimeout(10, TimeUnit.SECONDS)
+                            .readTimeout(10, TimeUnit.SECONDS)
+                            .build()
+                        val request = balanceRequest(tempConfig)
+                        client.newCall(request).execute().use { response ->
+                            val body = response.body.string()
+                            if (!response.isSuccessful) {
+                                return@use context.getString(
+                                    R.string.settings_provider_balance_query_failed_http,
+                                    response.code,
+                                    "",
+                                )
+                            }
+                            val value = extractJsonPath(body, tempConfig.balanceResultPath)
+                            if (value != null) {
+                                context.getString(R.string.settings_provider_balance_result, value)
+                            } else {
+                                context.getString(
+                                    R.string.settings_provider_balance_path_not_found,
+                                    tempConfig.balanceResultPath,
+                                    "",
+                                )
                             }
                         }
-                        .get()
-                        .build()
-                    client.newCall(request).execute().use { response ->
-                        val body = response.body.string()
-                        if (!response.isSuccessful) {
-                            return@use context.getString(
-                                R.string.settings_provider_balance_query_failed_http,
-                                response.code,
-                                "",
-                            )
+                    }.getOrElse { e ->
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        when {
+                            e.message?.contains("Unable to resolve", ignoreCase = true) == true ||
+                                e.message?.contains("UnknownHost", ignoreCase = true) == true ->
+                                context.getString(R.string.settings_provider_unable_to_resolve_server)
+                            e.message?.contains("timeout", ignoreCase = true) == true ->
+                                context.getString(R.string.settings_provider_query_timeout)
+                            else -> context.getString(R.string.provider_balance_failed)
                         }
-                        if (tempConfig.balanceResultPath.isBlank()) {
-                            return@use context.getString(R.string.settings_provider_configure_balance_first)
-                        }
-                        val value = extractJsonPath(body, tempConfig.balanceResultPath)
-                        if (value != null) {
-                            context.getString(R.string.settings_provider_balance_result, value)
-                        } else {
-                            context.getString(
-                                R.string.settings_provider_balance_path_not_found,
-                                tempConfig.balanceResultPath,
-                                "",
-                            )
-                        }
-                    }
-                }.getOrElse { e ->
-                    when {
-                        e.message?.contains("Unable to resolve", ignoreCase = true) == true ||
-                            e.message?.contains("UnknownHost", ignoreCase = true) == true ->
-                            context.getString(R.string.settings_provider_unable_to_resolve_server)
-                        e.message?.contains("timeout", ignoreCase = true) == true ->
-                            context.getString(R.string.settings_provider_query_timeout)
-                        else -> context.getString(R.string.settings_provider_query_failed, "")
                     }
                 }
+                if (buildCurrentConfig() == tempConfig) balanceResult = result
+            } finally {
+                isQueryingBalance = false
             }
-            balanceResult = result
-            isQueryingBalance = false
         }
     }
 
-    fun saveConfig(built: ProviderConfig, defaultModelId: String? = null) {
+    var confirmKeyRemoval by remember { mutableStateOf(false) }
+    var keyReplacement by remember(config.id) { mutableStateOf<SettingsRepository.ProviderKeyReplacement?>(null) }
+    var pendingDefault by remember { mutableStateOf<String?>(null) }
+    fun saveConfig(
+        built: ProviderConfig,
+        defaultModelId: String? = null,
+        removeKeys: Boolean = false,
+        replaceKey: SettingsRepository.ProviderKeyReplacement? = null,
+    ) {
         if (isSaving || setup.action != null || !checkAdvancedFields()) return
         if (displayName.isBlank() || parseProviderAddress(baseUrl) == null) {
             fetchError = context.getString(R.string.settings_provider_required_fields)
             selectedTab = 0
+            keyboard?.hide()
+            focus.clearFocus()
+            coreValidationRequest++
+            return
+        }
+        if (!removeKeys && built.allowMissingApiKey && apiKey.isNotBlank()) {
+            pendingDefault = defaultModelId
+            confirmKeyRemoval = true
             return
         }
         val authorization = built.oauthBinding
@@ -636,7 +745,9 @@ internal fun ProviderEditPage(
             selectedTab = 0
             return
         }
-        val expected = setup.saved
+        // Existing providers start with an editor snapshot. setup.saved is
+        // populated only when a provider was just added or refreshed here.
+        val expected = setup.saved ?: config.takeUnless { isNew }
         isSaving = true
         fetchError = null
         retained.scope.launch {
@@ -645,10 +756,11 @@ internal fun ProviderEditPage(
                     if (defaultModelId != null && expected != null && expected == built) {
                         settings.confirmSavedProviderDefault(expected, defaultModelId)
                     } else {
-                        settings.saveProviderAndDefault(built, defaultModelId, expected)
+                        settings.saveProviderAndDefault(built, defaultModelId, expected, replaceKey)
                     }
                 }.onSuccess {
                     stagedOAuthId = null
+                    if (removeKeys) apiKey = ""
                     if (isNew && defaultModelId == null) {
                         setup.saved = built
                         setup.sync(built)
@@ -656,8 +768,13 @@ internal fun ProviderEditPage(
                         setup.picker = null
                         setup.exit = true
                     }
-                }.onError { _, _ ->
-                    fetchError = localizedResources.getString(R.string.provider_edit_save_failed)
+                }.onError { _, cause ->
+                    keyReplacement = (cause as? SettingsRepository.UnreadableProvidersException)?.replacement
+                    if (keyReplacement == null) {
+                        val message = localizedResources.getString(providerWriteError(cause, R.string.provider_edit_save_failed))
+                        fetchError = message
+                        MuseToast.show(message)
+                    }
                 }
             } finally {
                 isSaving = false
@@ -668,6 +785,37 @@ internal fun ProviderEditPage(
             selectedTab = 0
             ioScope.launch { configListState.scrollToItem(0) }
         }
+    }
+
+    keyReplacement?.let { confirmation ->
+        MuseDialog(
+            onDismissRequest = { keyReplacement = null },
+            title = stringResource(R.string.provider_replace_unreadable_title),
+            content = { Text(stringResource(R.string.provider_replace_unreadable_message, displayName)) },
+            confirmText = stringResource(R.string.provider_replace_unreadable_action),
+            onConfirm = {
+                keyReplacement = null
+                saveConfig(buildCurrentConfig(), replaceKey = confirmation)
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { keyReplacement = null },
+            destructive = true,
+        )
+    }
+    if (confirmKeyRemoval) {
+        MuseDialog(
+            onDismissRequest = { confirmKeyRemoval = false },
+            title = stringResource(R.string.provider_remove_keys_title),
+            content = { Text(stringResource(R.string.provider_remove_keys_message)) },
+            confirmText = stringResource(R.string.common_delete),
+            onConfirm = {
+                confirmKeyRemoval = false
+                saveConfig(buildCurrentConfig(), pendingDefault, removeKeys = true)
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { confirmKeyRemoval = false },
+            destructive = true,
+        )
     }
 
     val oauthState by OAuthManager.stateFlow.collectAsStateWithLifecycle()
@@ -719,6 +867,8 @@ internal fun ProviderEditPage(
         if (updated != previous) setup.sync(null)
         if (!updated.credentialDestinationEquals(previous)) {
             showModelsPicker = false
+            apiKeyVisible = false
+            privateKeyVisible = false
             val hadCredential = apiKey.isNotBlank() || privateKey.isNotBlank() || oauthBinding != null ||
                 openAICustomHeadersText.isNotBlank() || customHeadersText.isNotBlank() ||
                 openAICustomBodyText.isNotBlank() || customBodyText.isNotBlank()
@@ -737,7 +887,7 @@ internal fun ProviderEditPage(
     var showQrShareDialog by rememberSaveable { mutableStateOf(false) }
     var qrIncludeKey by remember { mutableStateOf(false) }
     val savedBaseline = savedConfig ?: config.copy(allowImplicitChatSelection = !isNew && config.allowImplicitChatSelection)
-    val hasUnsavedChanges = !advanced.isValid || listingConfig != savedBaseline
+    val hasUnsavedChanges = !advanced.isValid || !validTtl || listingConfig != savedBaseline
     val canDeleteProvider = onDelete != null && !isNew && !config.builtIn
     val modelsTabLabel = stringResource(R.string.provider_edit_models_count, modelsState.size)
 
@@ -761,7 +911,9 @@ internal fun ProviderEditPage(
                 }
             }
         },
-        extraActions = if (isNew) null else {
+        extraActions = if (isNew) {
+            null
+        } else {
             {
                 MuseTactileButton(
                     icon = MuseIcons.qrcode,
@@ -777,7 +929,13 @@ internal fun ProviderEditPage(
                     first = stringResource(R.string.settings_provider_tab_config),
                     second = modelsTabLabel,
                     selectedIndex = selectedTab,
-                    onSelect = { selectedTab = it },
+                    onSelect = {
+                        if (selectedTab != it) {
+                            keyboard?.hide()
+                            focus.clearFocus()
+                            selectedTab = it
+                        }
+                    },
                     pagePosition = (pager.currentPage + pager.currentPageOffsetFraction)
                         .takeIf { pager.isScrollInProgress && !reducedMotion },
                     modifier = Modifier.fillMaxWidth()
@@ -793,15 +951,23 @@ internal fun ProviderEditPage(
                     when (page) {
                         0 -> ConfigTab(
                             listState = configListState,
+                            coreValidationRequest = coreValidationRequest,
+                            advancedValidationRequest = advancedValidationRequest,
                             displayName = displayName,
                             onDisplayNameChange = { displayName = it },
                             type = type,
                             onTypeChange = { selected ->
-                                if (config.oauthConfig == null) changeDestination {
-                                    if (selected == ProviderType.OPENAI_RESPONSES || type == ProviderType.OPENAI_RESPONSES) {
-                                        openAIUseResponseApi = selected == ProviderType.OPENAI_RESPONSES
+                                if (config.oauthConfig == null) {
+                                    changeDestination {
+                                        if (selected != type && (selected == ProviderType.OPENAI_RESPONSES || selected == ProviderType.OPENAI)) {
+                                            openAIUseResponseApi = selected == ProviderType.OPENAI_RESPONSES
+                                        }
+                                        if (selected != type) {
+                                            useVertexAi = false
+                                            useServiceAccount = false
+                                        }
+                                        type = selected
                                     }
-                                    type = selected
                                 }
                             },
                             isCustomSpecific = config.resolvedSpecific() is ProviderSpecificConfig.Custom,
@@ -810,7 +976,7 @@ internal fun ProviderEditPage(
                             allowMissingApiKey = allowMissingApiKey,
                             onAllowMissingApiKeyChange = { allow ->
                                 allowMissingApiKey = allow
-                                if (allow) apiKey = ""
+                                if (allow) apiKeyVisible = false
                             },
                             showApiKey = oauthBinding == null,
                             apiKey = apiKey,
@@ -826,6 +992,8 @@ internal fun ProviderEditPage(
                             showAdvanced = showAdvanced,
                             advancedErrors = advanced.takeIf { showAdvancedErrors },
                             onShowAdvancedChange = { showAdvanced = it },
+                            requestPolicy = draft.requestPolicy.takeUnless { config.isToolPkgProvider },
+                            onRequestPolicyChange = { draft.requestPolicy = it },
                             useVertexAi = useVertexAi,
                             onUseVertexAiChange = { value -> changeDestination { useVertexAi = value } },
                             useServiceAccount = useServiceAccount,
@@ -843,7 +1011,14 @@ internal fun ProviderEditPage(
                             openAIChatCompletionsPath = openAIChatCompletionsPath,
                             onOpenAIChatCompletionsPathChange = { openAIChatCompletionsPath = it },
                             openAIUseResponseApi = openAIUseResponseApi,
-                            onOpenAIUseResponseApiChange = { openAIUseResponseApi = it },
+                            onOpenAIUseResponseApiChange = { useResponses ->
+                                if (config.oauthConfig == null) {
+                                    changeDestination {
+                                        openAIUseResponseApi = useResponses
+                                        if (!useResponses && type == ProviderType.OPENAI_RESPONSES) type = ProviderType.OPENAI
+                                    }
+                                }
+                            },
                             openAIIncludeHistoryReasoning = openAIIncludeHistoryReasoning,
                             onOpenAIIncludeHistoryReasoningChange = { openAIIncludeHistoryReasoning = it },
                             openAIEmbeddingsPath = openAIEmbeddingsPath,
@@ -859,7 +1034,10 @@ internal fun ProviderEditPage(
                             anthropicPromptCaching = anthropicPromptCaching,
                             onAnthropicPromptCachingChange = { anthropicPromptCaching = it },
                             anthropicPromptCacheTtl = anthropicPromptCacheTtl,
-                            onAnthropicPromptCacheTtlChange = { anthropicPromptCacheTtl = it },
+                            onAnthropicPromptCacheTtlChange = {
+                                anthropicPromptCacheTtl = it
+                                if (fetchError == localizedResources.getString(R.string.provider_cache_duration_invalid)) fetchError = null
+                            },
                             anthropicMessagesPath = anthropicMessagesPath,
                             onAnthropicMessagesPathChange = { anthropicMessagesPath = it },
                             anthropicModelsPath = anthropicModelsPath,
@@ -870,9 +1048,12 @@ internal fun ProviderEditPage(
                             onCustomHeadersTextChange = { customHeadersText = it },
                             customBodyText = customBodyText,
                             onCustomBodyTextChange = { customBodyText = it },
-                            fetchError = fetchError,
-                            onFetchErrorDismiss = { fetchError = null },
-                            onFetchRetry = { fetchModels(true) },
+                            fetchError = fetchError ?: listError,
+                            onFetchErrorDismiss = {
+                                fetchError = null
+                                listError = null
+                            },
+                            onFetchRetry = retryList,
                             setupFirst = savedConfig != null,
                             setupContent = {
                                 ProviderSetupControls(
@@ -881,8 +1062,8 @@ internal fun ProviderEditPage(
                                     savedNew = savedConfig != null,
                                     enabled = listingConfig.enabled,
                                     missingCredentials = !listingConfig.hasProviderCredentials() && defaultCandidates.isEmpty(),
-                                    needsAuthorization = config.oauthConfig != null || (useVertexAi && useServiceAccount),
-                                    canStart = !isOAuthLoading && !isSaving && advanced.isValid &&
+                                    needsAuthorization = config.oauthConfig != null || (type == ProviderType.GEMINI && useVertexAi && useServiceAccount),
+                                    canStart = !isOAuthLoading && !isSaving &&
                                         parseProviderAddress(listingConfig.resolvedBaseUrl()) != null &&
                                         (listingConfig.hasProviderCredentials() || defaultCandidates.isNotEmpty()),
                                     hasTestTarget = defaultCandidates.isNotEmpty() || setup.discovered.isNotEmpty() || setup.target != null,
@@ -930,17 +1111,35 @@ internal fun ProviderEditPage(
                             listState = modelsListState,
                             searchQuery = modelQuery,
                             onSearchQueryChange = { modelQuery = it },
-                            canTestModels = !dirtyForTest && setup.action == null && !isSaving,
+                            canTestModels = listingConfig.enabled && !dirtyForTest && setup.action == null &&
+                                streamProbeModelId == null && !isSaving && !isOAuthLoading && validTtl,
                             modelsState = modelsState,
                             isFetching = isFetchingModels,
                             canFetch = !isFetchingModels,
-                            fetchError = fetchError,
-                            onDismissFetchError = { fetchError = null },
+                            fetchError = fetchError ?: listError,
+                            onDismissFetchError = {
+                                fetchError = null
+                                listError = null
+                            },
+                            onFetchRetry = retryList,
                             onRemoveModels = { removed -> hiddenModelIds = hiddenModelIds + removed },
                             onFetch = fetchModels,
                             onAddModel = { showAddModelDialog = true },
                             onTestModel = { testModel(it) },
                             modelTestStatuses = setup.modelStatuses,
+                            streamProbeContent = { model ->
+                                if (probeConfig.canCheckModelStream(model) && probeConfig.hasProviderCredentials(model.id)) {
+                                    ProviderStreamProbeControl(
+                                        running = streamProbeModelId == model.id,
+                                        enabled = !dirtyForTest && setup.action == null && !isSaving &&
+                                            !isOAuthLoading && validTtl && advanced.isValid && streamProbeModelId == null &&
+                                            setup.modelStatuses[model.id] !is ModelTestStatus.InProgress &&
+                                            parseProviderAddress(probeConfig.resolvedBaseUrl()) != null,
+                                        outcome = streamProbeResults[model.id],
+                                        onAction = { checkModelStream(model) },
+                                    )
+                                }
+                            },
                         )
                     }
                 }
@@ -954,33 +1153,52 @@ internal fun ProviderEditPage(
         AddModelDialog(
             onDismiss = { showAddModelDialog = false },
             onConfirm = { modelId ->
-                if (modelsState.none { it.id == modelId }) {
-                    val raw = Model(id = modelId, name = modelId, providerId = config.id)
-                    hiddenModelIds = hiddenModelIds - modelId
-                    val model = io.zer0.ai.registry.ModelRegistry.enhanceForProvider(raw.copy(userAdded = true), config)
-                    if (!model.catalogUnavailable) modelsState.add(model)
-                    selectedTab = 1
+                val raw = Model(id = modelId, name = modelId, providerId = config.id, userAdded = true)
+                val model = io.zer0.ai.registry.ModelRegistry.enhanceForProvider(raw, listingConfig)
+                when {
+                    modelsState.any { it.id == modelId } -> R.string.provider_duplicate_model
+                    model.catalogUnavailable -> R.string.provider_edit_model_unavailable
+                    else -> {
+                        hiddenModelIds = hiddenModelIds - modelId
+                        modelsState.add(model)
+                        modelQuery = ""
+                        selectedTab = 1
+                        showAddModelDialog = false
+                        null
+                    }
                 }
-                showAddModelDialog = false
             },
         )
     }
 
     // 删除确认对话框
     if (showDeleteConfirm && onDelete != null) {
+        val deletion = io.zer0.muse.ui.chat.rememberListAction()
         MuseDialog(
-            onDismissRequest = { showDeleteConfirm = false },
+            onDismissRequest = { if (!deletion.pending) showDeleteConfirm = false },
             title = stringResource(R.string.settings_provider_delete_title),
-            content = { Text(providerDeletionConsequence(config.id)) },
+            content = {
+                Column {
+                    Text(providerDeletionConsequence(config.id))
+                    io.zer0.muse.ui.chat.ListActionFeedback(deletion, R.string.provider_delete_failed)
+                }
+            },
             confirmText = stringResource(R.string.common_delete),
+            confirmEnabled = !deletion.pending && !isSaving && !isOAuthLoading,
             onConfirm = {
-                showDeleteConfirm = false
-                stagedOAuthId?.let { pending -> ioScope.launch { OAuthManager.revokeStoredToken(pending) } }
-                retained.clear()
-                onDelete()
+                deletion.submit(onSuccess = {
+                    showDeleteConfirm = false
+                    retained.clear()
+                    onDelete()
+                }) {
+                    resultOf {
+                        settings.deleteProvider(config.id)
+                        stagedOAuthId?.let { OAuthManager.revokeStoredToken(it) }
+                    }.isSuccess
+                }
             },
             dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showDeleteConfirm = false },
+            onDismiss = { if (!deletion.pending) showDeleteConfirm = false },
             destructive = true,
         )
     }
@@ -992,12 +1210,20 @@ internal fun ProviderEditPage(
         val currentConfig = buildCurrentConfig()
         val publicConfig = currentConfig.forConfigurationShare()
         val qrContent = remember(currentConfig, qrIncludeKey) {
-            io.zer0.muse.ui.qrcode.QrCodeGenerator.encodeProvider(if (qrIncludeKey) currentConfig else publicConfig)
+            io.zer0.muse.ui.qrcode.QrCodeGenerator.encodeProvider(
+                if (qrIncludeKey && currentConfig.oauthBinding == null && currentConfig.oauthConfig == null) {
+                    publicConfig.copy(
+                        apiKey = currentConfig.apiKey,
+                    )
+                } else {
+                    publicConfig
+                },
+            )
         }
         io.zer0.muse.ui.qrcode.QrCodeShareDialog(
             content = qrContent,
             includesSecret = qrIncludeKey,
-            onIncludesSecretChange = { qrIncludeKey = it },
+            onIncludesSecretChange = { qrIncludeKey = it && currentConfig.oauthBinding == null && currentConfig.oauthConfig == null },
             onDismiss = {
                 showQrShareDialog = false
                 qrIncludeKey = false
@@ -1184,8 +1410,26 @@ internal fun ProviderEditPage(
     }
 }
 
+internal fun providerCacheTtl(value: String): String? = value.trim().ifEmpty { "5m" }.takeIf { it == "5m" || it == "1h" }
+
+internal suspend fun balanceRequest(config: ProviderConfig): Request {
+    val base = requireNotNull(parseProviderAddress(config.resolvedBaseUrl()))
+    val target = requireNotNull(base.resolve(base.toString().trimEnd('/') + "/" + config.balanceApiPath.trimStart('/')))
+    require(target.scheme == base.scheme && target.host == base.host && target.port == base.port)
+    val ready = io.zer0.muse.auth.prepareProviderOAuth(config)
+    val pool = parseApiKeys(ready.apiKey)
+    val key = io.zer0.ai.core.ProviderKeyRotation(ready.copy(apiKey = pool.joinToString(","))).effectiveApiKey()
+    require(key.all { it.code in 0x21..0x7E && it != ',' })
+    require(key.isNotBlank() || (ready.allowMissingApiKey && ready.oauthConfig == null))
+    return Request.Builder().url(target).apply {
+        if (key.isNotBlank()) header("Authorization", "Bearer $key")
+    }.get().build()
+}
+
 internal fun ProviderConfig.forConfigurationShare(): ProviderConfig = io.zer0.muse.data.ProviderBackupPolicy.redact(this).copy(
     oauthConfig = null,
+    hiddenFromSettings = false,
+    allowImplicitChatSelection = false,
 )
 
 private fun ProviderConfig.chatCandidates(): List<Model> = models.filter { model ->

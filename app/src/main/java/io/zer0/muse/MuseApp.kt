@@ -67,8 +67,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MuseApp : Application(), ImageLoaderFactory {
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+        val recoveryStart = android.os.SystemClock.elapsedRealtime()
         try {
-            io.zer0.muse.backup.AutoBackupDatabaseRecovery.recoverPending(base)
+            io.zer0.muse.backup.AutoBackupDatabaseRecovery.recoverPending(base) { cleanup ->
+                val duration = android.os.SystemClock.elapsedRealtime() - recoveryStart
+                Logger.i("MuseApp", "本机快照启动检查与恢复耗时 ${duration}ms，异步清理已退役副本")
+                appScope.launch { cleanup() }
+            }
         } catch (error: Exception) {
             Logger.e("MuseApp", "本机快照恢复未完成，保留恢复副本并进入安全模式", error)
             MuseCrashHandler.markSafeMode(base, "本机快照恢复未完成，恢复副本已保留。请联系支持人员处理。")
@@ -284,11 +289,24 @@ class MuseApp : Application(), ImageLoaderFactory {
             MuseCrashHandler.markSafeMode(this)
             return
         }
+        io.zer0.muse.data.agentbot.BotLiveFeatures.initialize(this)
+        val botLiveGraph = org.koin.core.context.GlobalContext.get()
+        io.zer0.muse.computenode.BotLiveNodeControl.initialize(this, botLiveGraph.get(), botLiveGraph.get())
         io.zer0.muse.auth.OAuthManager.init(
             org.koin.core.context.GlobalContext.get().get<io.zer0.muse.auth.SecureCredentialStore>(),
         )
         val incompleteRestore = restoreJournal.incompleteEntry()
         val initializeRuntime: MuseApp.() -> Unit = {
+            appScope.launch {
+                try {
+                    org.koin.core.context.GlobalContext.get()
+                        .get<io.zer0.muse.data.analytics.LocalAnalyticsTracker>().trackLaunch()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w("MuseApp", "Local launch counter unavailable, continuing startup")
+                }
+            }
             // 强制实例化全部工具注册器，让 100+ 工具在启动后即可用
             toolRegistrarBootstrapper
             // v2.6.7: 待办落库出口 —— 此前只写进程内存，切会话即丢。
@@ -372,6 +390,13 @@ class MuseApp : Application(), ImageLoaderFactory {
             appScope.launch {
                 resultOf { folderRepository.reconcileSessionCounts() }
                     .onError { msg, t -> Logger.w("MuseApp", "文件夹计数校准失败: $msg", t) }
+            }
+            appScope.launch {
+                while (true) {
+                    resultOf { sessionRepository.purgeOldDeletedSessions() }
+                        .onError { _, cause -> Logger.w("MuseApp", "Expired conversation cleanup deferred", cause) }
+                    kotlinx.coroutines.delay(60L * 60 * 1000)
+                }
             }
             // B5-01: 启动时恢复被强杀的中断生成(已产出内容 + [已中断] 标记)
             appScope.launch {
@@ -459,7 +484,9 @@ class MuseApp : Application(), ImageLoaderFactory {
                     }
                     resultOf {
                         val db = koin.get<io.zer0.muse.data.session.MuseDb>()
-                        if (db.agentWatcherDao().listActive().isNotEmpty()) {
+                        if (db.agentWatcherDao().listActive().isNotEmpty() ||
+                            db.agentWatcherDao().listPendingRemoteRevocation().isNotEmpty()
+                        ) {
                             koin.get<io.zer0.muse.data.agentbot.AgentWatcherEngine>()
                         }
                         if (db.cardEntityDao().observePinnedSpaces().first().isNotEmpty()) {
@@ -738,7 +765,6 @@ class MuseApp : Application(), ImageLoaderFactory {
                 appScope.launch {
                     if (settings.keepAliveEnabledFlow.first()) {
                         io.zer0.muse.schedule.KeepAliveService.start(this@MuseApp)
-                        Logger.i("MuseApp", "已恢复常驻保活服务")
                     }
                 }
             }.onError { msg, t -> Logger.w("MuseApp", "恢复常驻保活失败: $msg", t) }
@@ -966,7 +992,7 @@ class MuseApp : Application(), ImageLoaderFactory {
             appScope.launch {
                 resultOf { io.zer0.muse.quicktask.QuickTaskStore(this@MuseApp).reconcileReminders() }
                     .onError { _, error -> Logger.w("MuseApp", "任务提醒对账失败", error) }
-                resultOf { io.zer0.muse.tools.reminder.ReminderStore(this@MuseApp).rescheduleAll() }
+                resultOf { io.zer0.muse.tools.reminder.ReminderStore(this@MuseApp, quickNoteDao).rescheduleAll() }
                     .onSuccess { s ->
                         Logger.i(
                             "MuseApp",
@@ -1254,8 +1280,7 @@ class MuseApp : Application(), ImageLoaderFactory {
      *  - 已迁移过的用户:标志为 true → 跳过
      *  - 新装用户:JSON 文件不存在,[QuickNoteStore.migrateToRoom] 返回 0,仍置 true
      *
-     * 幂等性:[QuickNoteDao.upsert] 用 OnConflictStrategy.REPLACE,即使标志丢失
-     * 重复调用也不会产生重复记录。但为避免每次启动都遍历 JSON 文件,仍用标志保证只执行一次。
+     * 迁移中断后只补缺失的条目，保留已写入的修改。
      *
      * 迁移完成后不删除 JSON 文件,作为本地备份保留(用户可手动清理)。
      */

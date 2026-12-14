@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.items
@@ -17,10 +16,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.MessageRole
 import io.zer0.common.Logger
 import io.zer0.muse.R
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentBotUiState
@@ -30,6 +29,8 @@ import io.zer0.muse.data.session.MessageHistoryCursor
 import io.zer0.muse.data.session.MessageHistoryPage
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.transformer.InternalMarkupSanitizer
+import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
@@ -53,9 +54,19 @@ private sealed interface HistoryLoad<out T> {
 
 @Composable
 internal fun AgentChatHistoryDialog(assistantId: String, currentSessionId: String?, onDismiss: () -> Unit) {
+    AgentChatHistoryDialog(assistantId, currentSessionId, openCurrent = false, onDismiss = onDismiss)
+}
+
+@Composable
+internal fun AgentChatHistoryDialog(
+    assistantId: String,
+    currentSessionId: String?,
+    openCurrent: Boolean,
+    onDismiss: () -> Unit,
+) {
     val repository = koinInject<SessionRepository>()
-    key(assistantId) {
-        var selectedId by remember { mutableStateOf<String?>(null) }
+    key(assistantId, currentSessionId, openCurrent) {
+        var selectedId by remember { mutableStateOf(if (openCurrent) currentSessionId else null) }
         var retry by remember { mutableStateOf(0) }
         val load by produceState<HistoryLoad<List<AgentChatHistoryEntry>>>(HistoryLoad.Loading, repository, retry) {
             value = HistoryLoad.Loading
@@ -72,7 +83,7 @@ internal fun AgentChatHistoryDialog(assistantId: String, currentSessionId: Strin
             is HistoryLoad.Ready -> state.value.firstOrNull { it.id == selectedId }
             HistoryLoad.Loading, HistoryLoad.Failed, HistoryLoad.Unavailable -> null
         }
-        val back: () -> Unit = { if (selected == null) onDismiss() else selectedId = null }
+        val back: () -> Unit = { if (selected == null || openCurrent) onDismiss() else selectedId = null }
         Dialog(
             onDismissRequest = back,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -121,7 +132,7 @@ private fun AgentChatHistoryConversation(
     var retry by remember { mutableStateOf(0) }
     var media by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     val before = cursors.last()
-    val load by key(before, retry) {
+    val load by key(before, retry, entry.updatedAt, entry.lastMessagePreview) {
         produceState<HistoryLoad<MessageHistoryPage>>(HistoryLoad.Loading) {
             try {
                 val page = repository.readAgentChatHistory(assistantId, entry.id, before)
@@ -167,7 +178,10 @@ private fun AgentChatHistoryConversation(
                     if (messages.isEmpty()) item { Text(stringResource(R.string.agent_chat_history_no_messages)) }
                     items(messages, key = { it.messageId }) { message ->
                         val source = if (message.role == AgentBotUiState.Role.BOT) NativeChatLinkSource(message.messageId) else null
-                        CompositionLocalProvider(LocalNativeChatLinkSource provides source) {
+                        CompositionLocalProvider(
+                            LocalNativeChatLinkSource provides source,
+                            LocalChatMessageCanvas provides MaterialTheme.colorScheme.background,
+                        ) {
                             AgentMessageBubble(
                                 message = message,
                                 reactions = emptyList(),

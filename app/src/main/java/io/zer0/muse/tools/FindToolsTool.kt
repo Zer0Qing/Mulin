@@ -153,28 +153,23 @@ object FindToolsTool {
         val query = args["query"]?.trim().orEmpty()
         // 可检索目录 = 本地注册工具 + 当前会话技能(按 sessionId 取,防跨会话污染)。
         val sessionSkills = toolRegistry.searchableSkills(executionContext.sessionId)
-        val allRegistered = toolRegistry.listTools() + sessionSkills
+        val uiContext = executionContext.appUiVisibility
+        val canDiscoverAppUi = uiContext != null && !executionContext.isSubagentContext && uiContext.current()
+        val allRegistered = (toolRegistry.listTools() + sessionSkills)
+            .filter { it.name != AppUiVisibilityTool.NAME || canDiscoverAppUi }
         val status = toolRegistry.permissionStatusProvider?.invoke()
         // v2.6.1: 收窄到助手实际可见集(未登记 = 不作限制,兼容旧调用点)。
         val visibleNames = toolRegistry.visibleTools(executionContext.sessionId)
-        val searchable = ToolSchemaRules.visibleSubset(allRegistered, visibleNames)
+        val searchable = ToolSchemaRules.visibleSubset(allRegistered.filterNot { it.hiddenFromSchema }, visibleNames)
         if (query.isEmpty()) {
             return fullList(searchable, status = status)
         }
         val matches = search(query, searchable)
         if (matches.isEmpty()) {
-            // 区分“根本不存在”与“存在但不在本助手工具配置内”，后者给出可操作的指引，
-            // 不再用"No tools matched"掩盖真实原因。
-            val blockedByAssistant =
-                if (visibleNames == null) {
-                    emptyList()
-                } else {
-                    search(query, allRegistered).filterNot { it.name in visibleNames }
-                }
-            if (blockedByAssistant.isNotEmpty()) {
-                val names = blockedByAssistant.joinToString(", ") { it.name }
-                return "Found $names, but the current assistant is not configured to use them, " +
-                    "so they cannot be loaded here. Enable them in Assistant settings → Tools, then try again."
+            val criteria = toolRegistry.visibilityCriteria(executionContext.sessionId)
+            val blocked = search(query, allRegistered)
+            if (blocked.isNotEmpty()) {
+                return blocked.joinToString("\n") { tool -> unavailableToolHint(tool, criteria) }
             }
             return "No tools matched \"$query\". Try different or broader keywords."
         }
@@ -188,5 +183,17 @@ object FindToolsTool {
                 appendLine("- ${def.name}${permissionHint(def.name, status)}: $snippet")
             }
         }.trimEnd()
+    }
+}
+
+internal fun unavailableToolHint(tool: ToolRegistry.ToolDef, criteria: ToolSchemaRules.Criteria?): String {
+    val name = tool.name
+    return when {
+        tool.hiddenFromSchema -> "This compatibility tool is unavailable. Try another tool."
+        criteria != null && ToolConfigStore.UNREADABLE in criteria.deniedToolNames -> "Tool policies could not be read."
+        criteria != null && name in criteria.deniedToolNames -> "$name is disabled in tool approval settings."
+        criteria != null && !ToolSchemaRules.localSelected(name, criteria.copy(configuredToolIds = emptySet())) ->
+            "$name needs its MCP server connected to this assistant."
+        else -> "$name is not configured for the current assistant. Enable it in Assistant settings → Tools."
     }
 }

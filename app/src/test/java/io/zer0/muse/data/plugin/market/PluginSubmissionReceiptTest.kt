@@ -10,6 +10,16 @@ class PluginSubmissionReceiptTest {
     private val issue = SubmissionIssue(21, "[Plugin] Demo", "open", "- package_sha256: ${receipt.packageSha256}\n")
 
     @Test
+    fun receiptStatusOnlyAppliesToTheVerifiedLink() {
+        val verified = receipt.copy(issueNumber = 21)
+        val url = requireNotNull(verified.issueUrl)
+        assertEquals(true, verified.matchesInput("$url/"))
+        assertEquals(false, verified.matchesInput(url + "1"))
+        assertEquals(false, verified.matchesInput(""))
+        assertEquals(false, receipt.matchesInput(""))
+    }
+
+    @Test
     fun linkMustBelongToTheMuseRepository() {
         assertEquals(21, PluginSubmissionReceipts.issueNumber("https://github.com/Zer0Qing/Muse/issues/21"))
         assertNull(PluginSubmissionReceipts.issueNumber("https://github.com/another/Muse/issues/21"))

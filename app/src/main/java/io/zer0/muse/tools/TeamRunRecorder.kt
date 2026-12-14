@@ -21,25 +21,9 @@ interface TeamRunRecorder {
     ): String?
 
     /** 节点开始，返回步骤 id；null 表示本次不记账。 */
-    suspend fun beginStep(
-        workflowRunId: String,
-        nodeId: String,
-        nodeIndex: Int,
-        assistantId: String,
-        task: String,
-    ): String?
+    suspend fun beginStep(workflowRunId: String, nodeId: String, nodeIndex: Int, assistantId: String, task: String): String?
 
-    suspend fun finishStep(
-        stepId: String,
-        status: String,
-        summary: String,
-        childThreadId: String,
-    )
+    suspend fun finishStep(stepId: String, status: String, summary: String, childThreadId: String)
 
-    suspend fun finishWorkflow(
-        workflowRunId: String,
-        status: String,
-        summary: String,
-        error: String,
-    )
+    suspend fun finishWorkflow(workflowRunId: String, status: String, summary: String, error: String)
 }

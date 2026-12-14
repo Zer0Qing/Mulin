@@ -5,10 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -113,7 +111,7 @@ internal fun A2aDispatchSheet(botId: String, originSessionId: String, onDismiss:
     val result = task?.result
     var recoveryId by rememberSaveable(task?.id) { mutableStateOf("") }
     MuseSelectionSheet(title = stringResource(R.string.a2a_outbound_title), onDismissRequest = onDismiss) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
             error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             if (current == null && error == null) Text(stringResource(R.string.a2a_outbound_loading))
             if (peer != null) {
@@ -140,9 +138,9 @@ internal fun A2aDispatchSheet(botId: String, originSessionId: String, onDismiss:
                     onClick = {
                         val outgoing = prompt.trim()
                         selectedId = ""
-                        prompt = ""
                         operate(R.string.a2a_outbound_uncertain) {
                             selectedId = service.send(origin, outgoing).id
+                            prompt = ""
                         }
                     },
                 )
@@ -189,8 +187,10 @@ internal fun A2aDispatchSheet(botId: String, originSessionId: String, onDismiss:
                                 service.refresh(origin, task.id, recoveryId.trim().takeIf { needsRecovery })
                             }
                         }
-                        if (result?.taskId != null) A2aAction(R.string.acp_console_cancel, !busy) {
-                            operate(R.string.a2a_outbound_cancel_failed) { service.cancel(origin, task.id) }
+                        if (result?.taskId != null) {
+                            A2aAction(R.string.acp_console_cancel, !busy) {
+                                operate(R.string.a2a_outbound_cancel_failed) { service.cancel(origin, task.id) }
+                            }
                         }
                     }
                 }
@@ -211,8 +211,11 @@ internal fun A2aDispatchSheet(botId: String, originSessionId: String, onDismiss:
                             val generation = ProcessWriteGate.generation
                             operate(R.string.acp_console_save_failed) {
                                 service.publish(
-                                    origin, task.id, resources.getString(R.string.a2a_outbound_chat_notice, task.peerTitle),
-                                    resources.getString(R.string.a2a_outbound_artifact), generation,
+                                    origin,
+                                    task.id,
+                                    resources.getString(R.string.a2a_outbound_chat_notice, task.peerTitle),
+                                    resources.getString(R.string.a2a_outbound_artifact),
+                                    generation,
                                 )
                             }
                         },
@@ -274,12 +277,7 @@ private fun A2aAction(label: Int, enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun A2aPeerForm(
-    peer: A2aOutboundPeer?,
-    busy: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (String, String, String?) -> Unit,
-) {
+private fun A2aPeerForm(peer: A2aOutboundPeer?, busy: Boolean, onDismiss: () -> Unit, onSave: (String, String, String?) -> Unit) {
     var title by rememberSaveable(peer?.id) { mutableStateOf(peer?.title.orEmpty()) }
     var endpoint by rememberSaveable(peer?.id) { mutableStateOf(peer?.endpoint.orEmpty()) }
     var token by remember(peer?.id) { mutableStateOf("") }
@@ -294,12 +292,18 @@ private fun A2aPeerForm(
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 MuseTextField(
-                    value = title, onValueChange = { title = it.take(100) }, enabled = !busy, singleLine = true,
+                    value = title,
+                    onValueChange = { title = it.take(100) },
+                    enabled = !busy,
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.a2a_outbound_peer_name)) },
                 )
                 MuseTextField(
-                    value = endpoint, onValueChange = { endpoint = it.take(2048) }, enabled = !busy, singleLine = true,
+                    value = endpoint,
+                    onValueChange = { endpoint = it.take(2048) },
+                    enabled = !busy,
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     isError = endpoint.isNotBlank() && uri == null,
                     label = { Text(stringResource(R.string.a2a_outbound_endpoint)) },

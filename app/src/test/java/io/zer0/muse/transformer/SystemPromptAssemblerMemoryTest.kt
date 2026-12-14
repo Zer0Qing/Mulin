@@ -7,10 +7,10 @@ import io.zer0.memory.fact.FactDbProvider
 import io.zer0.memory.fact.FactStore
 import io.zer0.muse.context.ContextBudget
 import io.zer0.muse.context.ContextSection
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
 import io.zer0.muse.data.assistant.UserPersona
 import io.zer0.muse.data.assistant.UserPersonaStore
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,15 +43,14 @@ class SystemPromptAssemblerMemoryTest {
         coVerify(exactly = 1) { store.recordRelevantMemoryHits(facts) }
     }
 
-    private fun assembler(stores: FactDbProvider? = null, personas: UserPersonaStore? = null) =
-        SystemPromptAssembler(
-            promptLoader = mockk(),
-            context = mockk(),
-            settings = mockk(),
-            memoryTicker = mockk(),
-            toolRegistry = mockk(),
-            skillRepository = mockk(),
-            factDbProvider = stores,
-            userPersonaStore = personas,
-        )
+    private fun assembler(stores: FactDbProvider? = null, personas: UserPersonaStore? = null) = SystemPromptAssembler(
+        promptLoader = mockk(),
+        context = mockk(),
+        settings = mockk(),
+        memoryTicker = mockk(),
+        toolRegistry = mockk(),
+        skillRepository = mockk(),
+        factDbProvider = stores,
+        userPersonaStore = personas,
+    )
 }

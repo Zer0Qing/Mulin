@@ -15,7 +15,7 @@ private val NODE_VERSION_SHAPE = Regex("""^v?\d+\.\d+\.\d+""")
  * P0 打样自检：内置 Node 运行时全链路验证（模拟器 / 真机 connected 测试）。
  *
  * 覆盖链路：
- *  t1 二进制存在（nativeLibraryDir 落盘）
+ *  t1 本机安装的实际 Node 二进制存在
  *  t2 exec 成功（W^X 绕行验证） + node -v
  *  t3 JS 求值
  *  t4 动态库加载（zlib / crypto / ICU）
@@ -34,6 +34,13 @@ class RuntimeSelfCheckTest {
 
     @Test
     fun t1_nodeBinaryExists() {
+        if (RuntimeBridge.isReady(ctx)) {
+            val result = runBlocking {
+                MuseRuntime.execNode(ctx, listOf("-e", "console.log(require('fs').statSync(process.execPath).size)"))
+            }
+            assertTrue("Node 不可用或不完整: ${result.stderr}", result.exitCode == 0 && (result.stdout.trim().toLongOrNull() ?: 0L) > 10_000_000L)
+            return
+        }
         val node = MuseRuntime.nodeBinary(ctx)
         assertTrue("node 应存在于 nativeLibraryDir: ${node.absolutePath}", node.isFile)
         assertTrue("node 大小异常: ${node.length()}", node.length() > 10_000_000L)
@@ -112,19 +119,35 @@ class RuntimeSelfCheckTest {
     @Test
     fun t8_symlinkExec() {
         runBlocking {
-            // P1 前置验证：runtime/bin/node 符号链接可被 exec（npm/npx 名字解析基础）
             val bin = MuseRuntime.binDir(ctx).apply { mkdirs() }
-            val link = java.io.File(bin, "node")
-            link.delete()
-            android.system.Os.symlink(MuseRuntime.nodeBinary(ctx).absolutePath, link.absolutePath)
-            val r = MuseRuntime.exec(
-                ctx = ctx,
-                cmd = listOf(link.absolutePath, "-v"),
-                timeoutMs = 20_000,
-            )
-            assertEquals("stderr=${r.stderr}", 0, r.exitCode)
-            assertTrue("输出异常: ${r.stdout}", NODE_VERSION_SHAPE.containsMatchIn(r.stdout.trim()))
+            val link = java.io.File(bin, "node-fixture-" + java.util.UUID.randomUUID())
+            val external = RuntimeBridge.isReady(ctx)
+            val target = if (external) "/usr/local/bin/node" else MuseRuntime.nodeBinary(ctx).absolutePath
+            android.system.Os.symlink(target, link.absolutePath)
+            try {
+                val output = runInNodeShell(link.absolutePath, "-v")
+                assertTrue("输出异常: $output", NODE_VERSION_SHAPE.containsMatchIn(output))
+            } finally {
+                link.delete()
+            }
         }
+    }
+
+    private suspend fun runInNodeShell(command: String, argument: String? = null): String {
+        val args = listOfNotNull(command, argument)
+        if (RuntimeBridge.isReady(ctx)) {
+            val result = ProotRuntime(ctx, RuntimeStore(ctx)).exec(
+                id = RuntimeId.UBUNTU_NODE,
+                argv = listOf("/bin/sh", "-c", "exec \"\$@\"", "check") + args.map { RuntimeBridge.toGuestPath(ctx, it) },
+                binds = listOf(NodeLauncher.bindFiles(ctx)),
+                timeoutMs = 60_000,
+            )
+            assertTrue("stderr=${result.stderr} failure=${result.failureMessage}", result.ok)
+            return result.stdout.trim()
+        }
+        val result = MuseRuntime.exec(ctx, listOf("/system/bin/sh", "-c", "exec \"\$@\"", "check") + args, timeoutMs = 60_000)
+        assertEquals("stderr=${result.stderr}", 0, result.exitCode)
+        return result.stdout.trim()
     }
 
     @Test
@@ -133,20 +156,20 @@ class RuntimeSelfCheckTest {
             // P1-B 冒烟：sh 内按名字调 node/npm（名称映射）+ shebang 脚本直接执行（npx .bin 场景）
             MuseRuntime.ensureData(ctx).getOrThrow()
 
-            val r1 = MuseRuntime.exec(ctx, listOf("/system/bin/sh", "-c", "node -v"), timeoutMs = 20_000)
-            assertEquals("stderr=${r1.stderr}", 0, r1.exitCode)
-            assertTrue("输出: ${r1.stdout}", NODE_VERSION_SHAPE.containsMatchIn(r1.stdout.trim()))
+            val nodeVersion = runInNodeShell("node", "-v")
+            val npmVersion = runInNodeShell("npm", "-v")
+            assertTrue("输出: $nodeVersion", NODE_VERSION_SHAPE.containsMatchIn(nodeVersion))
+            assertTrue("输出: $npmVersion", NODE_VERSION_SHAPE.containsMatchIn(npmVersion))
 
-            val r2 = MuseRuntime.exec(ctx, listOf("/system/bin/sh", "-c", "npm -v"), timeoutMs = 60_000)
-            assertEquals("stderr=${r2.stderr}", 0, r2.exitCode)
-            assertTrue("输出: ${r2.stdout}", NODE_VERSION_SHAPE.containsMatchIn(r2.stdout.trim()))
-
-            val script = java.io.File(MuseRuntime.binDir(ctx), "hello-tool")
-            script.writeText("#!/usr/bin/env node\nconsole.log('shebang-ok', 6*7);\n")
-            script.setExecutable(true, false)
-            val r3 = MuseRuntime.exec(ctx, listOf("/system/bin/sh", "-c", script.absolutePath), timeoutMs = 20_000)
-            assertEquals("stderr=${r3.stderr}", 0, r3.exitCode)
-            assertTrue("输出: ${r3.stdout}", r3.stdout.contains("shebang-ok 42"))
+            val script = java.io.File.createTempFile("hello-tool", ".js", MuseRuntime.binDir(ctx))
+            try {
+                script.writeText("#!/usr/bin/env node\nconsole.log('shebang-ok', 6*7);\n")
+                check(script.setExecutable(true, true))
+                val response = runInNodeShell(script.absolutePath)
+                assertTrue("输出: $response", response.contains("shebang-ok 42"))
+            } finally {
+                script.delete()
+            }
         }
     }
 }

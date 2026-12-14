@@ -37,6 +37,40 @@ class AgentDmIdempotencyTest {
     }
 
     @Test
+    fun aFullRetiredPageStillLeadsToOlderUserMail() = runBlocking {
+        val mail = AgentDmRepository(db.agentMessageDao(), db)
+        val first = AgentMessageEntity(
+            id = "visible",
+            fromAgentId = "a",
+            toAgentId = LOCAL_USER_INBOX_RECIPIENT,
+            createdAt = 1L,
+            content = "reply",
+            sourceMessageId = "first",
+            localUserDelivery = true,
+        )
+        db.agentMessageDao().upsert(first)
+        repeat(51) { index ->
+            val id = "retired-" + index
+            db.agentMessageDao().upsert(first.copy(id = id, sourceMessageId = id, createdAt = index + 2L))
+            db.proactiveOutcomeDao().upsert(
+                io.zer0.muse.data.proactive.ProactiveOutcomeEntity(
+                    id = id,
+                    messageId = id,
+                    kind = "MILESTONE",
+                    notificationPreview = "相伴第 10 天",
+                ),
+            )
+        }
+        for (unread in listOf(false, true)) {
+            val page = mail.observeUserInbox("a", unread, 50).first()
+            assertEquals(emptyList<AgentMessageEntity>(), page.messages)
+            assertEquals(true, page.hasMore)
+            assertEquals(false, page.isEmpty)
+            assertEquals(first, mail.observeUserInbox("a", unread, 100).first().messages.single())
+        }
+    }
+
+    @Test
     fun sameRequestIdOnlyWritesOneMessage() = runBlocking {
         val first = repository.sendMessageOnce(
             fromAgentId = "writer",
@@ -63,7 +97,13 @@ class AgentDmIdempotencyTest {
     fun inboxCountsUnreadBeyondTheCurrentPageAndShowsNewArrivals() = runBlocking {
         repeat(4) { index ->
             db.agentMessageDao().upsert(
-                AgentMessageEntity("row-$index", fromAgentId = "writer", toAgentId = "retired-assistant", content = "reply", createdAt = 10),
+                AgentMessageEntity(
+                    "row-$index",
+                    fromAgentId = "writer",
+                    toAgentId = "retired-assistant",
+                    content = "reply",
+                    createdAt = 10,
+                ),
             )
         }
         val first = repository.observeInbox(2).first()
@@ -79,7 +119,13 @@ class AgentDmIdempotencyTest {
 
     @Test
     fun linkingAReceiptToTheRealTaskPreservesReplayByRequestId() = runBlocking {
-        repository.sendMessageOnce("writer", "main", TeamReplyKey.body("run/node", "Whole reply"), TeamReplyKey.mailbox("run/node"), taskId = "parent")
+        repository.sendMessageOnce(
+            "writer",
+            "main",
+            TeamReplyKey.body("run/node", "Whole reply"),
+            TeamReplyKey.mailbox("run/node"),
+            taskId = "parent",
+        )
 
         assertEquals("Whole reply", repository.getTeamReply("run/node", "writer", "main"))
         assertNull(repository.getTeamReply("run/node", "other", "main"))
@@ -88,13 +134,22 @@ class AgentDmIdempotencyTest {
     @Test
     fun legacyReceiptUsesAnExactThreadRequestAndAssistantToFindItsParent() = runBlocking {
         val receipt = repository.sendMessageOnce(
-            "writer", "main", TeamReplyKey.body("run/node", "Whole reply"), TeamReplyKey.mailbox("run/node"), taskId = "run/node",
+            "writer",
+            "main",
+            TeamReplyKey.body("run/node", "Whole reply"),
+            TeamReplyKey.mailbox("run/node"),
+            taskId = "run/node",
         )
         assertNull(repository.legacyParentTaskId(receipt))
         db.subagentThreadDao().upsert(
             SubagentThreadEntity(
-                threadId = "old-thread", parentSessionId = "old-room", childSessionPath = "unused", assistantId = "writer",
-                parentTaskId = "parent", parentRequestId = "run", lastRequestId = "run/node",
+                threadId = "old-thread",
+                parentSessionId = "old-room",
+                childSessionPath = "unused",
+                assistantId = "writer",
+                parentTaskId = "parent",
+                parentRequestId = "run",
+                lastRequestId = "run/node",
             ),
         )
         assertEquals("parent", repository.legacyParentTaskId(receipt))

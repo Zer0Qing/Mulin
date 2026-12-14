@@ -1,9 +1,11 @@
 package io.zer0.muse.miniphone.data.chat.auto
 
+import androidx.room.withTransaction
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpCharacter
+import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.MpMessageType
 import io.zer0.muse.miniphone.data.db.dao.MpMessageDao
@@ -52,6 +54,7 @@ sealed interface MpProactiveChatOutcome {
  * @param newId 消息主键生成器,默认 UUID
  */
 class MpProactiveChatRunner(
+    private val db: MiniPhoneDb,
     private val host: MiniPhoneHost,
     private val threadDao: MpThreadDao,
     private val messageDao: MpMessageDao,
@@ -143,24 +146,27 @@ class MpProactiveChatRunner(
     /** 落库 + 未读 +1。两步要么都成,要么当成这一轮失败(下一轮会重新生成)。 */
     private suspend fun write(thread: MpThreadEntity, content: String): Boolean {
         val appended = resultOf {
-            ChatMessageWriter(
-                threadId = thread.id,
-                messageDao = messageDao,
-                threadDao = threadDao,
-                now = now,
-                newId = newId,
-                // 后台没有界面挂着:界面自己从 Room 的 Flow 收到这条消息,不需要回调
-                onStored = {},
-            ).append(
-                ChatOutgoingMessage(
+            db.withTransaction {
+                ChatMessageWriter(
+                    db = db,
                     threadId = thread.id,
-                    characterId = thread.characterId,
-                    sender = MpActorType.CHARACTER,
-                    type = MpMessageType.TEXT,
-                    content = content,
-                ),
-            )
-            threadDao.increaseUnread(thread.id)
+                    messageDao = messageDao,
+                    threadDao = threadDao,
+                    now = now,
+                    newId = newId,
+                    // 后台没有界面挂着:界面自己从 Room 的 Flow 收到这条消息,不需要回调
+                    onStored = {},
+                ).append(
+                    ChatOutgoingMessage(
+                        threadId = thread.id,
+                        characterId = thread.characterId,
+                        sender = MpActorType.CHARACTER,
+                        type = MpMessageType.TEXT,
+                        content = content,
+                    ),
+                )
+                threadDao.increaseUnread(thread.id)
+            }
         }.onError { msg, t -> fail("insert_error", t, msg) }
         return appended.isSuccess
     }

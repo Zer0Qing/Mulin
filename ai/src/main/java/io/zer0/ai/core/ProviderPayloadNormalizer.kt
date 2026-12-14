@@ -52,11 +52,7 @@ object ProviderPayloadNormalizer {
      * @param model 目标模型(当前未使用,预留用于未来按模型能力差异化清理)
      * @return 清理后的消息列表(可能比原列表短)
      */
-    fun normalizeMessages(
-        messages: List<UIMessage>,
-        model: Model,
-        target: ReasoningReplayIdentity? = null,
-    ): List<UIMessage> {
+    fun normalizeMessages(messages: List<UIMessage>, model: Model, target: ReasoningReplayIdentity? = null): List<UIMessage> {
         if (messages.isEmpty()) return messages
         var result = messages
         result = stripInvalidToolCalls(result)
@@ -71,11 +67,7 @@ object ProviderPayloadNormalizer {
         return result
     }
 
-    fun sanitizeReasoning(
-        messages: List<UIMessage>,
-        modelId: String?,
-        target: ReasoningReplayIdentity?,
-    ): List<UIMessage> {
+    fun sanitizeReasoning(messages: List<UIMessage>, modelId: String?, target: ReasoningReplayIdentity?): List<UIMessage> {
         return messages.map { message ->
             val source = message.reasoningOrigin
             val assistant = message.role == MessageRole.ASSISTANT

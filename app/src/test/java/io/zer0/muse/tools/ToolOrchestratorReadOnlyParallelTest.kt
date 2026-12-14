@@ -22,6 +22,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
@@ -39,6 +40,9 @@ import kotlin.uuid.Uuid
  * 运行: ./gradlew :app:testDebugUnitTest --tests "*ToolOrchestratorReadOnlyParallelTest*"
  */
 class ToolOrchestratorReadOnlyParallelTest {
+
+    @get:Rule
+    val checkpoint = ToolCheckpointRule()
 
     private lateinit var registry: ToolRegistry
     private lateinit var skillRepository: SkillRepository
@@ -177,12 +181,18 @@ class ToolOrchestratorReadOnlyParallelTest {
 
         val history = mutableListOf<UIMessage>()
         val result = orchestrator(parallelReadOnlyTools = true).runLoop(
-            params().copy(skillMap = mapOf("knowledge_search" to skill)), history, host, accessor, coordinator,
+            params().copy(skillMap = mapOf("knowledge_search" to skill)),
+            history,
+            host,
+            accessor,
+            coordinator,
         )
 
         assertTrue(result.success)
-        assertEquals(listOf("product passage", "user passage\nproduct passage"),
-            history.filter { it.role == MessageRole.TOOL }.map { it.content })
+        assertEquals(
+            listOf("product passage", "user passage\nproduct passage"),
+            history.filter { it.role == MessageRole.TOOL }.map { it.content },
+        )
         assertEquals(listOf("mixed"), state.taskCards.values.single().steps.map { it.toolCallId })
         assertEquals(listOf("user passage"), liveMessages.mapNotNull { it.toolCallInfo?.result })
         assertEquals(listOf("user passage"), mergeToolCallRecords(emptyList(), persisted, "session-1").map { it.result })
@@ -364,5 +374,119 @@ class ToolOrchestratorReadOnlyParallelTest {
         assertEquals(ToolExecCategory.SERIAL, classifyToolExecution("brand_new_unknown_tool"))
         assertEquals(ToolExecCategory.SERIAL, classifyToolExecution("ui_click"))
         assertEquals(ToolExecCategory.SERIAL, classifyToolExecution("ui_screenshot"))
+    }
+
+    @Test
+    fun duplicateAndReservedIdsAreUniqueBeforeDispatchAndRoundPersistence() = runBlocking {
+        val calls = listOf("same", "same", "tool_call_1_1").mapIndexed { index, id ->
+            ToolCall(id, "get_current_time", """{"index":$index}""")
+        }
+        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(calls), finalRound())))
+        coEvery { registry.executeFromJson("get_current_time", any()) } returns "ok"
+        val history = mutableListOf<UIMessage>()
+        val result = orchestrator(true).runLoop(params().copy(turnId = "unique"), history, host, accessor, coordinator)
+        val ids = history.first { !it.toolCalls.isNullOrEmpty() }.toolCalls.orEmpty().map { it.id }
+        assertEquals(3, ids.distinct().size)
+        assertEquals("same", ids.first())
+        assertEquals("tool_call_1_1", ids.last())
+        assertEquals(ids, history.filter { it.role == MessageRole.TOOL }.map { it.toolCallId })
+        assertEquals(ids, result.toolRounds.map { it.toolCallId })
+        assertEquals(3, result.toolRounds.map { it.id }.distinct().size)
+    }
+
+    @Test
+    fun missingRuntimeIsAnUnexecutedScriptWithInstallGuidance() = runBlocking {
+        val calls = listOf(ToolCall("script", "execute_node_script", "{}"))
+        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(calls), finalRound())))
+        val payload = io.zer0.muse.runtime.RuntimeMissing.toJson()
+        coEvery { registry.executeFromJson("execute_node_script", any(), any<ToolExecutionContext>()) } returns "Error: $payload"
+        var missing = 0
+        val request = params().copy(
+            turnId = "runtime",
+            toolExecutionContext = ToolExecutionContext("main", "default", onRuntimeMissing = { missing++ }),
+        )
+        val history = mutableListOf<UIMessage>()
+        val result = orchestrator(false).runLoop(request, history, host, accessor, coordinator)
+        assertEquals("FAILED", result.toolRounds.single().status)
+        assertEquals(1, missing)
+        assertTrue(history.single { it.role == MessageRole.TOOL }.content.contains("runtime_missing"))
+    }
+
+    @Test
+    fun concurrentCallsKeepTheirOwnTimesInsteadOfTheWholeBatch() = runBlocking {
+        val calls = listOf(ToolCall("fast", "get_current_time", "{}"), ToolCall("slow", "web_search", "{}"))
+        val host = FakeToolLoopHost(ArrayDeque(listOf(toolRound(calls), finalRound())))
+        coEvery { registry.executeFromJson("get_current_time", any()) } returns "fast"
+        coEvery { registry.executeFromJson("web_search", any()) } coAnswers {
+            delay(350)
+            "slow"
+        }
+        val result = orchestrator(true).runLoop(params().copy(turnId = "timed"), mutableListOf(), host, accessor, coordinator)
+        val elapsed = result.toolRounds.map { requireNotNull(it.finishedAt) - it.startedAt }
+        assertEquals(2, elapsed.size)
+        assertTrue(elapsed.first() < elapsed.last())
+    }
+
+    @Test
+    fun retryRechecksPolicyAndOriginalChatBeforeLocalDispatchAndWritesDistinctReceipts() = runBlocking {
+        val name = "retry_probe"
+        val cardId = Uuid.random().toString()
+        val def = ToolRegistry.ToolDef(name, "probe", emptyMap(), riskLevel = ToolRiskLevel.NORMAL)
+        val schema = io.zer0.ai.core.ToolDefinition(name, "probe", "{}")
+        val local = RouteTable.snapshot(listOf(schema), emptyList())
+        val execution = ToolExecutionContext("main", "space", sessionId = "owner", assistantId = "default")
+        val origin = ToolRetryOrigin(execution, "original", "trace", 2, local, mapOf(name to def))
+        every { registry.findCatalogTool(name) } returns def
+        every { registry.listTools() } returns listOf(def)
+        every { registry.listToolsAsToolDefinitions() } returns listOf(schema)
+        coEvery { sessionRepository.getSessionById("owner") } returns io.zer0.muse.data.session.SessionEntity("owner", "test", 1L, 1L)
+        coEvery { sessionRepository.getVisibleMessageIds("owner", setOf(cardId)) } returns setOf(cardId)
+        coEvery { assistantRepository.getById("default") } returns io.zer0.muse.data.assistant.AssistantEntity("default", "A")
+        val receipts = mutableListOf<io.zer0.muse.data.session.ToolRoundEntity>()
+        coEvery { sessionRepository.upsertToolRound(capture(receipts)) } returns Unit
+        val contexts = mutableListOf<ToolExecutionContext>()
+        coEvery { registry.executeFromJson(name, "{}", capture(contexts)) } returns "ok"
+        var focused = true
+        var allowed = false
+        var switchDuringApproval = false
+        val host = object : ToolLoopHost {
+            override suspend fun streamRound(params: StreamRoundParams): StreamRoundResult = error("unexpected generation")
+            override fun onToolLoopError(type: ChatErrorType, message: String, recoverable: Boolean) = Unit
+            override suspend fun requestToolApproval(
+                toolName: String,
+                toolCallId: String,
+                argsPreview: String,
+                args: Map<String, Any?>,
+            ): ToolApprovalState {
+                if (switchDuringApproval) focused = false
+                return ToolApprovalState.Approved()
+            }
+            override suspend fun mayDispatchDeviceTool(toolName: String, args: Map<String, Any?>, approval: ToolApprovalState) = allowed
+        }
+        val orchestrator = orchestrator(false)
+        suspend fun retry(id: String) {
+            val step = io.zer0.muse.ui.taskcard.TaskStep(
+                "s",
+                "display",
+                status = io.zer0.muse.ui.taskcard.TaskStepStatus.PENDING,
+                rawArgs = "{}",
+                toolName = name,
+                toolCallId = id,
+            )
+            orchestrator.retryStep(cardId, step, origin, coordinator, host) { focused }
+        }
+        retry("retry_policy")
+        allowed = true
+        switchDuringApproval = true
+        retry("retry_switched")
+        assertTrue(contexts.isEmpty())
+        focused = true
+        switchDuringApproval = false
+        retry("retry_permitted")
+        assertEquals("owner", contexts.single().sessionId)
+        assertEquals("space", contexts.single().spaceId)
+        assertEquals(listOf("DENIED", "DENIED", "SUCCESS"), receipts.map { it.status })
+        assertEquals(3, receipts.distinctBy { it.id }.size)
+        assertTrue(receipts.all { it.turnId == "original" && it.roundIndex == 2 })
     }
 }

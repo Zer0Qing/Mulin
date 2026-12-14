@@ -7,18 +7,20 @@ import io.zer0.muse.backup.BackupObjectRevision
 import io.zer0.muse.backup.BackupObjectWrite
 import io.zer0.muse.backup.DeviceBackupBlob
 import io.zer0.muse.backup.RemoteFile
+import io.zer0.muse.backup.StandardCloudBackupWrite
 import io.zer0.muse.backup.backupWriteOutcome
 import io.zer0.muse.backup.copyBackupToFile
+import io.zer0.muse.backup.executeStandardBackupPut
 import io.zer0.muse.backup.readBackupHead
 import io.zer0.muse.backup.readVerifiedBackupSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.HttpUrl
 import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -65,6 +67,7 @@ class WebDavClient(
         .followRedirects(false)
         .apply { if (!endpoint.isHttps) proxy(Proxy.NO_PROXY).dns(Dns.SYSTEM) }
         .build()
+
     /** 构建完整 URL(baseUrl + 相对路径)。 */
     private fun buildUrl(remotePath: String): String {
         val base = baseUrl.trimEnd('/')
@@ -162,7 +165,10 @@ class WebDavClient(
             .header("Depth", "0")
             .method("PROPFIND", "".toRequestBody())
             .build()
-        return execute(req, false) { resp -> resp.isSuccessful }
+        return client.newCall(req).execute().use { response ->
+            check(response.isSuccessful || response.code == 404) { "Cloud status failed: ${response.code}" }
+            response.isSuccessful
+        }
     }
 
     /**
@@ -198,9 +204,9 @@ class WebDavClient(
      * v1.132: 上传本地文件到远程路径(以流形式 PUT,避免大文件一次性读入内存)。
      * @param localFile 本地文件
      * @param remotePath 远程路径
-     * @return true 成功
+     * @return 服务器确认、拒绝或尚无回执
      */
-    suspend fun upload(localFile: File, remotePath: String): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun upload(localFile: File, remotePath: String): StandardCloudBackupWrite = withContext(Dispatchers.IO) {
         // 确保父目录存在(忽略已存在错误)
         val parentPath = remotePath.substringBeforeLast('/', "")
         if (parentPath.isNotEmpty()) mkcol(parentPath)
@@ -209,7 +215,7 @@ class WebDavClient(
             .header("Authorization", authHeader())
             .put(localFile.asRequestBody("application/octet-stream".toMediaType()))
             .build()
-        execute(req, false) { resp -> resp.isSuccessful }
+        executeStandardBackupPut(client, req)
     }
 
     /**
@@ -251,9 +257,10 @@ class WebDavClient(
                 PROPFIND_BODY.toRequestBody("application/xml; charset=utf-8".toMediaType()),
             )
             .build()
-        execute(req, emptyList()) { resp ->
-            if (!resp.isSuccessful) return@execute emptyList()
-            val xml = resp.body?.string() ?: return@execute emptyList()
+        client.newCall(req).execute().use { resp ->
+            check(resp.isSuccessful) { "Cloud listing failed: ${resp.code}" }
+            val xml = checkNotNull(resp.body).string()
+            check(xml.contains("multistatus", ignoreCase = true)) { "Invalid cloud listing" }
             parseMultistatus(xml, buildUrl(remotePath))
         }
     }
@@ -303,7 +310,9 @@ class WebDavClient(
             if (decoded.trimEnd('/') == selfPath || decoded.trimEnd('/') == "$selfPath/") continue
             // 跳过子目录(collection 标记)
             if (collectionRegex.containsMatchIn(block)) continue
-            val name = decoded.substringAfterLast('/').ifBlank { continue }
+            val child = if (decoded.startsWith("https://", ignoreCase = true)) java.net.URI(href).path else decoded
+            if (child.startsWith('/') && child.substringBeforeLast('/') != selfPath) continue
+            val name = child.substringAfterLast('/').ifBlank { continue }
             val size = sizeRegex.find(block)?.groupValues?.get(1)?.trim()?.toLongOrNull() ?: 0L
             val lastModified = dateRegex.find(block)?.groupValues?.get(1)?.trim()
                 ?.let { parseHttpDate(it) } ?: 0L

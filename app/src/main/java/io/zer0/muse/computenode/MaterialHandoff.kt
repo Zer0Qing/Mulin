@@ -5,8 +5,8 @@ import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.computenode.RemoteComputeNodeDao
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,8 +32,7 @@ internal class MaterialHandoff(
         require(sha256.matches(Regex("[a-f0-9]{64}")) && bytes in 1..MAX_BYTES)
     }
 
-    fun matchesPairing(node: RemoteComputeNodeEntity?): Boolean =
-        node != null && pairing == node.pairingIdentity()
+    fun matchesPairing(node: RemoteComputeNodeEntity?): Boolean = node != null && pairing == node.pairingIdentity()
 
     companion object {
         private val invalidFilename = Regex("""[\p{Cc}<>:"/\\|?*]""")
@@ -61,7 +60,6 @@ internal class MaterialHandoff(
             }.trimEnd(' ', '.')
             return title.ifBlank { "file" } + extension
         }
-
     }
 }
 
@@ -70,7 +68,16 @@ internal fun RemoteComputeNodeEntity.pairingIdentity(): String = Hashing.sha256H
 )
 
 internal enum class MaterialHandoffStage {
-    UNCONFIRMED, MISSING, DELIVERED, REFUSED, CONFLICT, UNSUPPORTED, SOURCE_MISSING, PAIRING_CHANGED, TOO_LARGE, BUSY,
+    UNCONFIRMED,
+    MISSING,
+    DELIVERED,
+    REFUSED,
+    CONFLICT,
+    UNSUPPORTED,
+    SOURCE_MISSING,
+    PAIRING_CHANGED,
+    TOO_LARGE,
+    BUSY,
 }
 
 internal class HandoffSourceUnavailable(cause: Throwable? = null) : IOException("Handoff source is unreadable or changed", cause)
@@ -88,7 +95,9 @@ internal suspend fun inspectHandoffSource(open: () -> InputStream?): HandoffFile
                 val read = super.read(buffer, offset, minOf(length, MaterialHandoff.MAX_BYTES - count + 1))
                 val n = if (length > 0 && read == 0) {
                     val one = super.read()
-                    if (one < 0) -1 else {
+                    if (one < 0) {
+                        -1
+                    } else {
                         buffer[offset] = one.toByte()
                         1
                     }
@@ -139,7 +148,10 @@ internal class MaterialHandoffService(
         client.cancelDocument(confirmedNode(delivery), delivery, operation)
 
     suspend fun downloadDocument(
-        delivery: MaterialHandoff, operation: HandoffDocumentOperation, result: HandoffDocumentResult, output: File,
+        delivery: MaterialHandoff,
+        operation: HandoffDocumentOperation,
+        result: HandoffDocumentResult,
+        output: File,
     ) = client.downloadDocument(confirmedNode(delivery), delivery, operation, result, output)
 
     private suspend fun confirmedNode(delivery: MaterialHandoff): RemoteComputeNodeEntity {
@@ -150,22 +162,20 @@ internal class MaterialHandoffService(
         return node
     }
 
-    suspend fun send(delivery: MaterialHandoff, readOriginal: suspend () -> ByteArray?): MaterialHandoffStage =
-        submit(delivery) { node ->
-            val bytes = readOriginal()
-            if (bytes == null || bytes.size != delivery.bytes ||
-                withContext(Dispatchers.Default) { Hashing.sha256Hex(bytes) } != delivery.sha256
-            ) {
-                MaterialHandoffStage.SOURCE_MISSING
-            } else {
-                upload(delivery, node) { client.uploadHandoff(node, delivery, bytes) }
-            }
+    suspend fun send(delivery: MaterialHandoff, readOriginal: suspend () -> ByteArray?): MaterialHandoffStage = submit(delivery) { node ->
+        val bytes = readOriginal()
+        if (bytes == null || bytes.size != delivery.bytes ||
+            withContext(Dispatchers.Default) { Hashing.sha256Hex(bytes) } != delivery.sha256
+        ) {
+            MaterialHandoffStage.SOURCE_MISSING
+        } else {
+            upload(delivery, node) { client.uploadHandoff(node, delivery, bytes) }
         }
+    }
 
-    suspend fun sendStream(delivery: MaterialHandoff, openOriginal: () -> InputStream?): MaterialHandoffStage =
-        submit(delivery) { node ->
-            upload(delivery, node) { client.uploadHandoffStream(node, delivery, openOriginal) }
-        }
+    suspend fun sendStream(delivery: MaterialHandoff, openOriginal: () -> InputStream?): MaterialHandoffStage = submit(delivery) { node ->
+        upload(delivery, node) { client.uploadHandoffStream(node, delivery, openOriginal) }
+    }
 
     private suspend fun submit(
         delivery: MaterialHandoff,
@@ -224,11 +234,10 @@ internal class MaterialHandoffService(
         }
     }
 
-    private suspend fun save(delivery: MaterialHandoff, stage: MaterialHandoffStage): MaterialHandoffStage =
-        withContext(Dispatchers.IO) {
-            AtomicFileStore.writeText(receiptFile(delivery), stage.name)
-            stage
-        }
+    private suspend fun save(delivery: MaterialHandoff, stage: MaterialHandoffStage): MaterialHandoffStage = withContext(Dispatchers.IO) {
+        AtomicFileStore.writeText(receiptFile(delivery), stage.name)
+        stage
+    }
 
     private fun receiptFile(delivery: MaterialHandoff): File = File(receiptDirectory, delivery.id)
 }

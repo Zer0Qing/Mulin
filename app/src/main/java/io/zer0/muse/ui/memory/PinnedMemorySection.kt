@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.memory
 
-import io.zer0.muse.ui.theme.titleSmallStrong
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +31,7 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.titleSmallStrong
 
 /**
  * 置顶核心记忆管理区（支持折叠、全中文化提示、精确去重与独立取消置顶/删除）。

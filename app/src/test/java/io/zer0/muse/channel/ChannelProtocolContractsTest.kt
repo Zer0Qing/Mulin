@@ -13,7 +13,10 @@ class ChannelProtocolContractsTest {
     @Test
     fun `private material requires a bound bot and an explicitly permitted private peer`() {
         val config = ChannelConfig(
-            "knowledge", ChannelPlatform.QQ, assistantId = "bot-a", policyMode = ChannelPolicy.MODE_ALLOWLIST,
+            "knowledge",
+            ChannelPlatform.QQ,
+            assistantId = "bot-a",
+            policyMode = ChannelPolicy.MODE_ALLOWLIST,
             policyTargets = listOf("peer", "group:room"),
         )
         assertTrue(canAuthorizeChannelContext(config, "peer", isGroup = false))
@@ -29,7 +32,8 @@ class ChannelProtocolContractsTest {
         val second = telegramDestination(-1234, 8)
         assertEquals("-1234", telegramChatId(first))
         assertEquals(8L, telegramTopicId(second))
-        val config = ChannelConfig("telegram", ChannelPlatform.TELEGRAM, policyMode = ChannelPolicy.MODE_ALLOWLIST, policyTargets = listOf(first))
+        val config =
+            ChannelConfig("telegram", ChannelPlatform.TELEGRAM, policyMode = ChannelPolicy.MODE_ALLOWLIST, policyTargets = listOf(first))
         assertTrue(ChannelPolicy.allows(config, first))
         assertFalse(ChannelPolicy.allows(config, second))
         assertTrue(ChannelPolicy.allows(config.copy(policyTargets = listOf("-1234")), second))

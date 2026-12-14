@@ -78,6 +78,7 @@ internal fun ChatInputBar(
     voiceInputEnabled: Boolean = true,
     stickers: List<MpSticker> = emptyList(),
     onSendSticker: (String) -> Unit = {},
+    sendWithReceipt: ((String, (Boolean) -> Unit) -> Unit)? = null,
 ) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
@@ -87,11 +88,23 @@ internal fun ChatInputBar(
     val voiceUnsupportedNotice = stringResource(VOICE_UNSUPPORTED_NOTICE_RES)
     var text by rememberSaveable { mutableStateOf("") }
     var stickerPanelOpen by rememberSaveable { mutableStateOf(false) }
-    val canSend = text.isNotBlank()
-    val submit = {
-        if (canSend) {
-            onSend(text)
-            text = ""
+    var sending by remember { mutableStateOf(false) }
+    val failed = stringResource(R.string.mp_chat_send_failed)
+    val canSend = text.isNotBlank() && !sending
+    val submit: () -> Unit = {
+        if (!sending && text.isNotBlank()) {
+            val draft = text
+            if (sendWithReceipt == null) {
+                onSend(draft)
+                text = ""
+            } else {
+                sending = true
+                sendWithReceipt(draft) { saved ->
+                    sending = false
+                    if (saved && text == draft) text = ""
+                    if (!saved) context.toast(failed)
+                }
+            }
         }
     }
     val recorder = remember(context) { MpVoiceRecorder(context.cacheDir) }
@@ -228,27 +241,39 @@ private fun rememberVoiceInput(
             scope = scope,
         )
     }
-    DisposableEffect(controller) {
-        onDispose { controller.release() }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(controller, lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) controller.cancel()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            controller.release()
+        }
     }
     return controller
 }
 
-/**
- * 麦克风权限:没授过就问一次,拒了之后只提示不再弹系统对话框。
- *
- * 反复弹同一个权限框既没用又烦人 —— 用户已经表过态,再问一遍只会挡住输入栏。
- * 用户后来在系统设置里放开,下一次点麦克风会直接开始录音。
- */
+internal fun needsMicSettings(denied: Boolean, rationale: Boolean?) = denied && rationale == false
+
+private tailrec fun Context.micActivity(): android.app.Activity? {
+    if (this is android.app.Activity) return this
+    val wrapper = this as? android.content.ContextWrapper ?: return null
+    return wrapper.baseContext.micActivity()
+}
+
 @Composable
 private fun rememberMicPermissionRequest(onGranted: () -> Unit, onDenied: () -> Unit): () -> Unit {
     val context = LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     var deniedOnce by rememberSaveable { mutableStateOf(false) }
     val currentGranted = rememberUpdatedState(onGranted)
     val currentDenied = rememberUpdatedState(onDenied)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            currentGranted.value()
+            deniedOnce = false
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) currentGranted.value()
         } else {
             deniedOnce = true
             currentDenied.value()
@@ -257,7 +282,15 @@ private fun rememberMicPermissionRequest(onGranted: () -> Unit, onDenied: () -> 
     return {
         when {
             context.hasRecordPermission() -> currentGranted.value()
-            deniedOnce -> currentDenied.value()
+            needsMicSettings(deniedOnce, context.micActivity()?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) ->
+                runCatching {
+                    context.startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.fromParts("package", context.packageName, null),
+                        ),
+                    )
+                }.onFailure { currentDenied.value() }.let { Unit }
             else -> runCatching { launcher.launch(Manifest.permission.RECORD_AUDIO) }
                 .onFailure { error ->
                     io.zer0.common.Logger.w("MiniPhoneChatInputBar", "请求麦克风权限失败: ${error.message}", error)
@@ -511,5 +544,5 @@ private val STOP_LABEL_RES: Int = R.string.mp_chat_stop
 private val TRANSCRIBING_LABEL_RES: Int = R.string.mp_chat_transcribing
 private val EMPTY_TRANSCRIPT_NOTICE_RES: Int = R.string.mp_chat_empty_transcript
 private val START_FAILED_NOTICE_RES: Int = R.string.mp_chat_start_failed
-private val MIC_PERMISSION_NOTICE_RES: Int = R.string.mp_chat_mic_permission
+private val MIC_PERMISSION_NOTICE_RES: Int = R.string.mp_voice_permission
 private val VOICE_UNSUPPORTED_NOTICE_RES: Int = R.string.mp_chat_voice_unsupported

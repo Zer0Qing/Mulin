@@ -1,6 +1,5 @@
 package io.zer0.muse.tools
 
-import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.computenode.ComputeTarget
@@ -14,6 +13,7 @@ import io.zer0.muse.runtime.PythonRuntime
 import io.zer0.muse.runtime.RuntimeMissing
 import io.zer0.muse.tools.script.PythonSkillEngine
 import io.zer0.muse.tools.script.SkillEngineResult
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
@@ -103,7 +103,9 @@ object PythonScriptTool {
             return executeRemote(code, timeoutMs, computeTarget, runtime, onRemoteExecStarted)
         }
         return when {
-            PythonRuntime.availability(context) == PythonRuntime.Availability.RuntimeNotInstalled -> RuntimeMissing.toJson()
+            PythonRuntime.availability(context) == PythonRuntime.Availability.RuntimeNotInstalled -> RuntimeMissing.toJson(
+                requiresPython = true,
+            )
             else -> formatResultJson(evaluate(context, code, timeoutMs))
         }
     }
@@ -158,7 +160,7 @@ object PythonScriptTool {
             else -> {
                 when (val availability = PythonRuntime.availability(context)) {
                     PythonRuntime.Availability.RuntimeNotInstalled ->
-                        return@execute SkillEngineResult.Error(RuntimeMissing.toJson())
+                        return@execute SkillEngineResult.Error(RuntimeMissing.toJson(requiresPython = true))
                     is PythonRuntime.Availability.Unavailable ->
                         return@execute SkillEngineResult.Error(availability.reason)
                     is PythonRuntime.Availability.Available -> Unit
@@ -213,7 +215,9 @@ class PythonScriptToolRegistrar(
 
     fun registerAll() {
         toolRegistry.registerOutcomeWithContext(PythonScriptTool.toolDef()) { args, executionContext ->
-            scriptToolOutcome(PythonScriptTool.execute(context, args, remoteRuntime, executionContext?.onRemoteExecStarted, executionContext?.sessionId))
+            scriptToolOutcome(
+                PythonScriptTool.execute(context, args, remoteRuntime, executionContext?.onRemoteExecStarted, executionContext?.sessionId),
+            )
         }
     }
 }

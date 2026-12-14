@@ -157,7 +157,7 @@ android {
         //          RAG 设置页显示当前实际后端；修记忆孤儿条目、主动消息落点、广播注册崩溃与日志噪声。
         // v2.6.13: 设置页再细分为 14 组（每组 ≤5 项，搜索索引补到 78 条）；小手机对外开放；
         //          小手机可用性（联系人开聊、长按菜单、发送失败重试、会话置顶与清空）；
-        //          群聊（建群、最多两人回话、上下文互见）；朋友圈对齐微信（多图左右滑、删评论、
+        //          群聊（建群、最多两人回话、上下文互见）；朋友圈（多图左右滑、删评论、
         //          相对时间、点赞名单、封面身份牌）；朋友圈与私信改用角色自己的模型与最近对话。
         // v2.6.14: 网页版：手机开放局域网访问，其他设备扫码进 PWA（开关/地址/PIN/二维码）；
         //          移动优先的 Host 聊天壳（安全区与键盘处理、抽屉、流式光标、停止生成、审批卡、断线重连）；
@@ -205,12 +205,12 @@ android {
             ?.toIntOrNull()
             ?: System.getenv("VERSION_CODE")?.takeIf { it.isNotBlank() }?.toIntOrNull()
             // 默认值跟随当前发行线；正式构建仍显式注入并与 tag 核对。
-            ?: 313
+            ?: 320
         versionName = (project.findProperty("versionName") as? String)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() }
             // 名称与编号保持同一发行线，防止本地构建无意产生错配。
-            ?: "2.8.0"
+            ?: "2.9.0"
     }
 
     signingConfigs {
@@ -452,6 +452,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.webkit)
     // v1.7: 系统 SplashScreen API(androidx.core:core-splashscreen)
     implementation(libs.androidx.core.splashscreen)
     // v1.60-C: AppCompat(per-app 语言切换,支持 Android 13 以下系统)
@@ -504,7 +505,7 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.svg)
     implementation(libs.coil.gif) // Phase 11.1.6: GIF 动图解码
-    // v1.0.72: CameraX — 加号菜单"拍照预览"(Telegram 风格实时取景)
+    // CameraX 为加号菜单提供实时取景。
     implementation(libs.camera.camera2)
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)

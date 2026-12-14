@@ -3,20 +3,30 @@ package io.zer0.muse.data.assistant
 import android.icu.text.BreakIterator
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
-import java.util.Locale
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import java.util.Locale
 
 internal data class AssistantTextChange(val field: AssistantTextField, val expected: String, val draft: String)
 
 internal enum class AssistantTextField {
-    NAME, AVATAR, SUMMARY, TOP_P, MAX_TOKENS,
-    PERSONA, THINKING, SYSTEM_PROMPT, MESSAGE_TEMPLATE, PRESET_MESSAGES,
-    HEADERS, BODY, TAGS,
+    NAME,
+    AVATAR,
+    SUMMARY,
+    TOP_P,
+    MAX_TOKENS,
+    PERSONA,
+    THINKING,
+    SYSTEM_PROMPT,
+    MESSAGE_TEMPLATE,
+    PRESET_MESSAGES,
+    HEADERS,
+    BODY,
+    TAGS,
     ;
 
     fun stored(assistant: AssistantEntity): String = when (this) {
@@ -36,22 +46,32 @@ internal enum class AssistantTextField {
     }
 
     fun forEditor(stored: String): String = when (this) {
-        TAGS -> if (stored.isBlank()) "" else runCatching {
-            AppJson.decodeFromString(ListSerializer(String.serializer()), stored).joinToString(", ")
-        }.getOrDefault(stored)
+        TAGS -> if (stored.isBlank()) {
+            ""
+        } else {
+            runCatching {
+                AppJson.decodeFromString(ListSerializer(String.serializer()), stored).joinToString(", ")
+            }.getOrDefault(stored)
+        }
         else -> stored
     }
 
     fun normalize(draft: String): String? = when (this) {
         NAME -> draft.takeIf(String::isNotBlank)
         AVATAR -> firstGrapheme(draft.trim())
-        TOP_P -> if (draft.isBlank()) "" else draft.trim().replace(',', '.').toFloatOrNull()
-            ?.takeIf { it in 0f..1f }?.toString()
+        TOP_P -> if (draft.isBlank()) {
+            ""
+        } else {
+            draft.trim().replace(',', '.').toFloatOrNull()
+                ?.takeIf { it in 0f..1f }?.toString()
+        }
         MAX_TOKENS -> if (draft.isBlank()) "" else draft.trim().toIntOrNull()?.takeIf { it > 0 }?.toString()
         PRESET_MESSAGES -> draft.takeIf { runCatching { decodePresetMessages(it) }.isSuccess }
-        HEADERS -> draft.takeIf { it.isBlank() || parseObject(it)?.values?.all { value ->
-            value is JsonPrimitive && value.isString
-        } == true }
+        HEADERS -> draft.takeIf {
+            it.isBlank() || parseObject(it)?.values?.all { value ->
+                value is JsonPrimitive && value.isString
+            } == true
+        }
         BODY -> draft.takeIf { it.isBlank() || parseObject(it) != null }
         TAGS -> AppJson.encodeToString(
             ListSerializer(String.serializer()),
@@ -77,8 +97,7 @@ internal enum class AssistantTextField {
     }
 }
 
-private fun parseObject(text: String): JsonObject? =
-    runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+private fun parseObject(text: String): JsonObject? = runCatching { Json.parseToJsonElement(text) as? JsonObject }.getOrNull()
 
 private fun firstGrapheme(text: String): String {
     if (text.isEmpty()) return text
@@ -90,10 +109,12 @@ private fun firstGrapheme(text: String): String {
 internal fun decodePresetMessages(text: String): List<UIMessage> {
     if (text.isBlank()) return emptyList()
     val array = AppJson.parseToJsonElement(text) as? JsonArray ?: throw IllegalArgumentException("Expected a message array")
-    val normalized = JsonArray(array.map { entry ->
-        val message = entry as? JsonObject ?: return@map entry
-        val role = (message["role"] as? JsonPrimitive)?.takeIf { it.isString } ?: return@map message
-        JsonObject(message + ("role" to JsonPrimitive(role.content.uppercase(Locale.ROOT))))
-    })
+    val normalized = JsonArray(
+        array.map { entry ->
+            val message = entry as? JsonObject ?: return@map entry
+            val role = (message["role"] as? JsonPrimitive)?.takeIf { it.isString } ?: return@map message
+            JsonObject(message + ("role" to JsonPrimitive(role.content.uppercase(Locale.ROOT))))
+        },
+    )
     return AppJson.decodeFromJsonElement(ListSerializer(UIMessage.serializer()), normalized)
 }

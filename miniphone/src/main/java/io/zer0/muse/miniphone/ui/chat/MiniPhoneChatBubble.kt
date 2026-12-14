@@ -1,11 +1,5 @@
 package io.zer0.muse.miniphone.ui.chat
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +19,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,7 +46,6 @@ import io.zer0.muse.miniphone.api.MpActivityKind
 import io.zer0.muse.miniphone.data.db.MpMessageStatus
 import io.zer0.muse.miniphone.ui.shell.MiniPhoneTimeFormat
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
-import kotlin.math.abs
 
 /**
  * 一条消息的整行。
@@ -290,9 +284,8 @@ private fun ChatBubble(message: ChatMessageUi, maxWidth: Dp, onLongPress: () -> 
             .clip(shape)
             .background(if (mine) colors.bubbleSelf else colors.bubbleOther)
             .then(if (mine) Modifier else Modifier.border(dimens.hairline, colors.bubbleOtherBorder, shape))
-            // 单击展开/收起(只对折叠过的长文本有意义),长按弹菜单
             .combinedClickable(
-                onClick = { if (collapsible) expanded = !expanded },
+                onClick = { if (collapsible) expanded = !expanded else onLongPress() },
                 onLongClick = onLongPress,
             )
             .padding(horizontal = BubbleHorizontalPadding, vertical = BubbleVerticalPadding),
@@ -364,7 +357,7 @@ internal fun ChatTimeDividerRow(at: Long) {
 
 /** 「对方正在输入…」:对方一侧的气泡里三个跳动的点。 */
 @Composable
-internal fun ChatTypingRow(peerName: String, peerAvatarUri: String?, showName: Boolean = false) {
+internal fun ChatTypingRow(peerName: String, peerAvatarUri: String?, appearance: State<Float>, showName: Boolean = false) {
     val typing = stringResource(TYPING_TEXT_RES)
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
@@ -399,7 +392,7 @@ internal fun ChatTypingRow(peerName: String, peerAvatarUri: String?, showName: B
                     .border(dimens.hairline, colors.bubbleOtherBorder, shape)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                TypingDots()
+                TypingDots(appearance)
             }
         }
     }
@@ -429,34 +422,19 @@ internal fun ChatActivityRow(kind: MpActivityKind) {
     }
 }
 
-/** 三个点依次亮起并上浮,一个周期内走完一遍。 */
+/** 打字开始时短促点亮，等待回复期间保持静止。 */
 @Composable
-private fun TypingDots() {
+private fun TypingDots(appearance: State<Float>) {
     val ink = MiniPhoneTheme.colors.textSecondary
-    val transition = rememberInfiniteTransition(label = TYPING_LABEL)
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = DOT_CYCLE_MS, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = TYPING_PHASE_LABEL,
-    )
     Canvas(Modifier.size(width = DotsWidth, height = DotsHeight)) {
+        val progress = appearance.value.coerceIn(0f, 1f)
+        val color = ink.copy(alpha = ink.alpha * (DOT_BASE_ALPHA + (1f - DOT_BASE_ALPHA) * progress))
         val radius = DotRadius.toPx()
         val gap = DotGap.toPx()
         val startX = size.width / 2f - gap
         val centerY = size.height / 2f
-        val liftHeight = DotLift.toPx()
         repeat(DOT_COUNT) { index ->
-            val progress = (phase + index.toFloat() / DOT_COUNT) % 1f
-            val lift = 1f - abs(progress - 0.5f) * 2f
-            drawCircle(
-                color = ink.copy(alpha = DOT_BASE_ALPHA + (1f - DOT_BASE_ALPHA) * lift),
-                radius = radius,
-                center = Offset(startX + index * gap, centerY - liftHeight * lift),
-            )
+            drawCircle(color = color, radius = radius, center = Offset(startX + index * gap, centerY))
         }
     }
 }
@@ -483,14 +461,10 @@ private val SENDING_TEXT_RES: Int = R.string.mp_chat_sending
 private const val SEND_FAILED_MARK: String = "!"
 private val SEND_FAILED_TEXT_RES: Int = R.string.mp_chat_send_failed
 private val TYPING_TEXT_RES: Int = R.string.mp_chat_typing
-private const val TYPING_LABEL: String = "mp-typing"
-private const val TYPING_PHASE_LABEL: String = "mp-typing-phase"
 
-private const val DOT_CYCLE_MS: Int = 1_200
 private const val DOT_COUNT: Int = 3
 private const val DOT_BASE_ALPHA: Float = 0.3f
 private val DotRadius = 2.5.dp
 private val DotGap = 9.dp
-private val DotLift = 2.dp
 private val DotsWidth = 32.dp
 private val DotsHeight = 14.dp

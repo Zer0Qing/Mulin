@@ -40,11 +40,14 @@ data class ScheduledTaskExecutionEntity(
 
 internal const val SCHEDULED_TOOL_DISPATCHED = "tool_dispatched"
 
-internal enum class ScheduledTaskNoticeStatus { PENDING, RETRY, SENT }
+internal const val SCHEDULED_NOTICE_CANCELLED = -1L
+
+internal enum class ScheduledTaskNoticeStatus { PENDING, RETRY, SENT, CANCELLED }
 
 internal val ScheduledTaskExecutionEntity.scheduledNoticeStatus: ScheduledTaskNoticeStatus?
     get() = when {
         noticeTitle == null -> null
+        noticeDueAt == SCHEDULED_NOTICE_CANCELLED -> ScheduledTaskNoticeStatus.CANCELLED
         noticeDueAt == 0L -> ScheduledTaskNoticeStatus.SENT
         noticeAttempts > 0 -> ScheduledTaskNoticeStatus.RETRY
         else -> ScheduledTaskNoticeStatus.PENDING

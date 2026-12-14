@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.chat
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,7 +22,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,6 +34,7 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.SsrfGuard
 import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.markdown.rememberWebLinkAction
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import kotlinx.coroutines.Dispatchers
@@ -260,15 +258,11 @@ fun rememberLinkPreviews(text: String): List<LinkPreviewData> {
 
 @Composable
 fun LinkPreviewCard(preview: LinkPreviewData, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+    val requestLink = rememberWebLinkAction(preview.url)
     // Phase 2: 统一走项目容器基元 [MuseSurface],保留原 Card 的小圆角、
     // surfaceVariant 半透明底色与整卡打开链接的点击行为。
     MuseSurface(
-        onClick = {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(preview.url))
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            runCatching { context.startActivity(intent) }
-        },
+        onClick = { requestLink(preview.url, false) },
         modifier = modifier
             .fillMaxWidth()
             .padding(top = 6.dp),

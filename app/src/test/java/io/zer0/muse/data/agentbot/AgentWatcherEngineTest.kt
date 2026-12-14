@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -88,6 +89,20 @@ class AgentWatcherEngineTest {
             AgentWatcherEngine.fingerprintOf("first snapshot"),
             dao.getById(WATCHER_ID)?.lastFingerprint,
         )
+    }
+
+    @Test
+    fun `workbench reads actual checks only for their current watcher and session`() = runTest {
+        val dao = FakeWatcherDao()
+        val initial = watcher(lastFingerprint = "", nextCheckAt = 0L).copy(originSessionId = "observed-session")
+        val engine = engine(dao, FakeCollector(output = "sample"), RecordingAnnouncer(), RecordingNotifier())
+        dao.upsert(initial)
+        assertTrue(engine.checkWatcher(initial, at = 3000L) is WatcherCheckOutcome.Baseline)
+        assertTrue(engine.checkWatcher(initial, at = 3000L) is WatcherCheckOutcome.Skipped)
+        assertEquals(listOf(WatcherObservation(3000L, WatcherObservation.Status.BASELINE, "sample")), engine.observeHistory(initial).first())
+        assertTrue(engine.observeHistory(initial.copy(originSessionId = "other-session")).first().isEmpty())
+        dao.deleteById(initial.watcherId)
+        assertTrue(engine.observeHistory(initial).first().isEmpty())
     }
 
     @Test
@@ -223,6 +238,31 @@ class AgentWatcherEngineTest {
         assertEquals(1, collector.calls)
         assertTrue(outcomes.any { it is WatcherCheckOutcome.Unchanged })
         assertTrue(outcomes.any { it is WatcherCheckOutcome.Skipped })
+    }
+
+    @Test
+    fun cascadeStopSurvivesOfflineNodeAndEngineRestart() = runTest {
+        val dao = FakeWatcherDao()
+        val cloud = FakeCloudHost(RemoteComputeNodeEntity(nodeId = "node", status = "ONLINE"))
+        fun restart() = AgentWatcherEngine(
+            dao = dao,
+            collector = FakeCollector(),
+            announcer = RecordingAnnouncer(),
+            notifier = RecordingNotifier(),
+            cloudHost = cloud,
+            clock = { 2_000L },
+        )
+        val row = watcher(remoteWatcherId = RemoteWatcherBinding("node", "remote").encode())
+        dao.upsert(row)
+        dao.endRemoteBySession(row.originSessionId)
+        dao.deleteBySession(row.originSessionId)
+        cloud.removeResult = false
+        restart().checkDue()
+        assertEquals(row.remoteWatcherId, dao.listPendingRemoteRevocation().single().remoteWatcherId)
+        cloud.removeResult = true
+        restart().checkDue()
+        assertEquals("node", cloud.lastRemovedNodeId)
+        assertNull(dao.getById(WATCHER_ID))
     }
 
     @Test
@@ -469,15 +509,17 @@ class AgentWatcherEngineTest {
                 GitHubChangePublication.COMMITTED
             },
         )
-        val created = requireNotNull(engine.createWatcher(
-            botId = "bot-1",
-            originSessionId = "session-1",
-            title = "GitHub PR",
-            instruction = "Read metadata",
-            script = "https://github.com/Org/Repo/pull/17/",
-            scriptKind = GitHubPullRequestWatcher.KIND,
-            intervalMinutes = 1,
-        ))
+        val created = requireNotNull(
+            engine.createWatcher(
+                botId = "bot-1",
+                originSessionId = "session-1",
+                title = "GitHub PR",
+                instruction = "Read metadata",
+                script = "https://github.com/Org/Repo/pull/17/",
+                scriptKind = GitHubPullRequestWatcher.KIND,
+                intervalMinutes = 1,
+            ),
+        )
         assertEquals(15, created.intervalMinutes)
         assertEquals("https://github.com/org/repo/pull/17", created.script)
         val duplicate = engine.createWatcher(
@@ -668,7 +710,8 @@ class AgentWatcherEngineTest {
         val dao = FakeWatcherDao()
         val engine = engine(dao, FakeCollector(), RecordingAnnouncer(), RecordingNotifier())
         val original = watcher()
-        val scope = WatcherActionScope(original.botId, original.originSessionId, io.zer0.common.ProcessWriteGate.generation, original.createdAt)
+        val scope =
+            WatcherActionScope(original.botId, original.originSessionId, io.zer0.common.ProcessWriteGate.generation, original.createdAt)
         val replacement = original.copy(originSessionId = "other-session")
         dao.upsert(replacement)
 
@@ -759,6 +802,26 @@ class AgentWatcherEngineTest {
 private class FakeWatcherDao : AgentWatcherDao {
 
     private val rows = linkedMapOf<String, AgentWatcherEntity>()
+    private val observations = linkedMapOf<String, BotEventEntity>()
+
+    override suspend fun insertObservation(event: BotEventEntity): Long =
+        if (observations.putIfAbsent(event.eventId, event) == null) 1L else -1L
+
+    override suspend fun nextObservationSequence(botId: String): Long =
+        (observations.values.filter { it.botId == botId }.maxOfOrNull { it.sequence } ?: 0L) + 1L
+
+    override fun observeHistory(watcherId: String, createdAt: Long, botId: String, sessionId: String): Flow<List<BotEventEntity>> =
+        flowOf(
+            if (rows[watcherId]?.let { it.createdAt == createdAt && it.status != AgentWatcherStatus.ENDED } == true) {
+                observations.values.filter {
+                    it.taskId == watcherId && it.runId == createdAt.toString() && it.botId == botId && it.originSessionId == sessionId
+                }.sortedByDescending { it.sequence }
+            } else {
+                emptyList()
+            },
+        )
+
+    override suspend fun hasOrigin(id: String): Boolean = true
 
     override suspend fun upsert(watcher: AgentWatcherEntity) {
         rows[watcher.watcherId] = watcher
@@ -823,12 +886,7 @@ private class FakeWatcherDao : AgentWatcherDao {
         return 1
     }
 
-    override suspend fun updatePendingNotification(
-        watcherId: String,
-        expectedMarker: String,
-        nextMarker: String,
-        updatedAt: Long,
-    ): Int {
+    override suspend fun updatePendingNotification(watcherId: String, expectedMarker: String, nextMarker: String, updatedAt: Long): Int {
         val current = rows[watcherId] ?: return 0
         if (current.lastError != expectedMarker) return 0
         rows[watcherId] = current.copy(lastError = nextMarker, updatedAt = updatedAt)
@@ -839,8 +897,15 @@ private class FakeWatcherDao : AgentWatcherDao {
         rows.remove(watcherId)
     }
 
+    override suspend fun endRemoteBySession(sessionId: String) {
+        rows.values.filter { it.originSessionId == sessionId && it.remoteWatcherId.isNotEmpty() }
+            .forEach { upsert(it.copy(status = AgentWatcherStatus.ENDED)) }
+    }
+
+    override suspend fun endRemoteByAssistant(assistantId: String) = error("No assistant bindings in fake DAO")
+
     override suspend fun deleteBySession(sessionId: String) {
-        rows.values.removeAll { it.originSessionId == sessionId }
+        rows.values.removeAll { it.originSessionId == sessionId && it.remoteWatcherId.isEmpty() }
     }
 
     override suspend fun deleteByAssistant(assistantId: String) {

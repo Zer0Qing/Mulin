@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.chat
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -8,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -30,14 +30,13 @@ import io.zer0.muse.data.session.MessageContextPage
 import io.zer0.muse.data.session.MessageHistoryCursor
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.agentbot.ReadOnlyHistoryMessageBubble
+import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.settings.SettingsSubPageScaffold
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import org.koin.compose.koinInject
 
@@ -66,8 +65,11 @@ internal fun ChatMessageContextDialog(
     val load by key(requestedStep, retry) {
         produceState<ContextLoad>(ContextLoad.Loading) {
             val result = resultOf {
-                if (requestedStep == null) repository.readChatMessageContext(location.sessionId, location.messageId)
-                else repository.readChatContextPage(location.sessionId, requestedStep.cursor, requestedStep.earlier, location.messageId)
+                if (requestedStep == null) {
+                    repository.readChatMessageContext(location.sessionId, location.messageId)
+                } else {
+                    repository.readChatContextPage(location.sessionId, requestedStep.cursor, requestedStep.earlier, location.messageId)
+                }
             }.onError { _, error -> Logger.w("ChatHistory", "Could not load the message context", error) }
             value = when (result) {
                 is Result.Success -> result.data?.let { ContextLoad.Ready(it) } ?: ContextLoad.Unavailable
@@ -78,6 +80,7 @@ internal fun ChatMessageContextDialog(
     val page = (load as? ContextLoad.Ready)?.page
     val messages = page?.messages.orEmpty().filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
     val targetIndex = messages.indexOfFirst { it.id.toString() == location.messageId }.takeIf { it >= 0 }
+    val locationCue = rememberChatMessageLocationCue(location.messageId.takeIf { targetIndex != null && requestedStep == null })
     val older = page?.older
     val newer = page?.newer
 
@@ -88,8 +91,20 @@ internal fun ChatMessageContextDialog(
                 onBack = onDismiss,
                 focusItemIndex = targetIndex?.plus(if (older == null) 0 else 1),
                 headerActions = {
-                    onPreviousMatch?.let { MuseTactileButton(MuseIcons.chevronUp, onClick = it, contentDescription = stringResource(R.string.chat_find_prev)) }
-                    onNextMatch?.let { MuseTactileButton(MuseIcons.chevronDown, onClick = it, contentDescription = stringResource(R.string.chat_find_next)) }
+                    onPreviousMatch?.let {
+                        MuseTactileButton(
+                            MuseIcons.chevronUp,
+                            onClick = it,
+                            contentDescription = stringResource(R.string.chat_find_prev),
+                        )
+                    }
+                    onNextMatch?.let {
+                        MuseTactileButton(
+                            MuseIcons.chevronDown,
+                            onClick = it,
+                            contentDescription = stringResource(R.string.chat_find_next),
+                        )
+                    }
                 },
             ) {
                 when (load) {
@@ -100,23 +115,34 @@ internal fun ChatMessageContextDialog(
                     }
                     ContextLoad.Unavailable -> item { Text(stringResource(R.string.quote_source_unavailable)) }
                     is ContextLoad.Ready -> {
-                        if (older != null) item(key = "earlier") {
-                            MuseTextAction(text = stringResource(R.string.agent_chat_history_older), onClick = { step = ContextStep(older, true) })
-                        }
-                        items(messages, key = { it.id.toString() }) { message ->
-                            val target = message.id.toString() == location.messageId
-                            val outline = if (target) Modifier.border(MuseBorderWidth.thin, MaterialTheme.colorScheme.primary, MuseShapes.medium)
-                                .padding(MuseSpacing.xs) else Modifier
-                            Box(Modifier.fillMaxWidth().then(outline)) {
-                                ReadOnlyHistoryMessageBubble(
-                                    message = message,
-                                    chatPreferences = preferences.copy(showTimestamp = true),
-                                    onOpenMediaViewer = { images, index -> media = images to index },
+                        if (older != null) {
+                            item(key = "earlier") {
+                                MuseTextAction(
+                                    text = stringResource(R.string.agent_chat_history_older),
+                                    onClick = { step = ContextStep(older, true) },
                                 )
                             }
                         }
-                        if (newer != null) item(key = "later") {
-                            MuseTextAction(text = stringResource(R.string.agent_chat_history_newer), onClick = { step = ContextStep(newer, false) })
+                        items(messages, key = { it.id.toString() }) { message ->
+                            val target = message.id.toString() == location.messageId
+                            val outline = if (target) locationCue.padding(MuseSpacing.xs) else Modifier
+                            Box(Modifier.fillMaxWidth().then(outline)) {
+                                CompositionLocalProvider(LocalChatMessageCanvas provides MaterialTheme.colorScheme.background) {
+                                    ReadOnlyHistoryMessageBubble(
+                                        message = message,
+                                        chatPreferences = preferences.copy(showTimestamp = true),
+                                        onOpenMediaViewer = { images, index -> media = images to index },
+                                    )
+                                }
+                            }
+                        }
+                        if (newer != null) {
+                            item(key = "later") {
+                                MuseTextAction(
+                                    text = stringResource(R.string.agent_chat_history_newer),
+                                    onClick = { step = ContextStep(newer, false) },
+                                )
+                            }
                         }
                     }
                 }

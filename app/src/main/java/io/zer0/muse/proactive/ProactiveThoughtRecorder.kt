@@ -37,7 +37,9 @@ object ProactiveThoughtRecorder {
             val cleanSeed = item.seed.trim().take(200)
             if (cleanSeed.length < 3 || io.zer0.muse.data.proactive.ConversationFollowUp.isManagedTopic(cleanSeed) ||
                 !openNormalized.add(cleanSeed.lowercase())
-            ) return@forEachIndexed
+            ) {
+                return@forEachIndexed
+            }
             val triggerAt = item.resolveTriggerAtMillis(now)
             val expiresAt = resolveExpiresAt(
                 now = now,
@@ -90,7 +92,9 @@ object ProactiveThoughtRecorder {
             val cleanSeed = parsed.seed.trim().take(200)
             if (cleanSeed.length < 3 || io.zer0.muse.data.proactive.ConversationFollowUp.isManagedTopic(cleanSeed) ||
                 !existingSeeds.add(cleanSeed.lowercase())
-            ) return@forEach
+            ) {
+                return@forEach
+            }
             val urgency = parseUrgency(parsed.urgency)
             val entity = PendingThoughtEntity(
                 id = "mem_${spaceId}_${sessionId}_${cleanSeed.hashCode().toUInt()}",

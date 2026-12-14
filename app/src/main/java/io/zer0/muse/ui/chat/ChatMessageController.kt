@@ -14,10 +14,10 @@ import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.tools.SkillExecutor
 import io.zer0.muse.ui.taskcard.AgentPlan
 import io.zer0.muse.ui.taskcard.restoreAgentPlansFromHistory
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlin.uuid.Uuid
 
 /**
  * v1.x: 从 ChatViewModel 抽离的消息加载 Controller。
@@ -37,7 +37,7 @@ class ChatMessageController(
     private val skillExecutor: SkillExecutor,
     internal val treeState: MutableStateFlow<ConversationTree>,
     private val treeSnapshotStore: ConversationTreeSnapshotStore?,
-    private val messagePageSize: Int = 50,
+    internal val messagePageSize: Int = 50,
 ) {
     /**
      * v2.6.7: 滚动位置落盘端口（默认不写）。
@@ -57,8 +57,11 @@ class ChatMessageController(
     internal suspend fun loadMessagesPaged(sessionId: String, selection: ConversationTree? = null): MessageHistoryPage {
         sessionRepository.recoverRegeneratedRepliesBeforeChatReads()
         val ids = selection?.snapshotVisibleIds.orEmpty()
-        return if (ids.isEmpty()) sessionRepository.readChatHistoryPage(sessionId, pageSize = messagePageSize)
-        else sessionRepository.readChatHistoryPage(sessionId, pageSize = messagePageSize, selectedPathIds = ids)
+        return if (ids.isEmpty()) {
+            sessionRepository.readChatHistoryPage(sessionId, pageSize = messagePageSize)
+        } else {
+            sessionRepository.readChatHistoryPage(sessionId, pageSize = messagePageSize, selectedPathIds = ids)
+        }
     }
 
     /**
@@ -93,7 +96,7 @@ class ChatMessageController(
             defaultStepTitle = { auditStateString(localizeString, R.string.audit_plan_default_step, "步骤 %1\$d", it) },
         )
         // UI 投影和工具执行缓存必须同时恢复；恢复只替换当前会话，避免并行会话串计划。
-        skillExecutor.restoreActivePlans(plans, sessionId)
+        skillExecutor.restoreActivePlans(plans.filter { (key, plan) -> key == plan.id }, sessionId)
         return plans
     }
 
@@ -112,11 +115,7 @@ class ChatMessageController(
     internal fun historyPageForCache(sessionId: String, messages: List<UIMessage>): MessageHistoryPage? =
         if (historySessionId == sessionId) MessageHistoryPage(messages, earlierHistory) else null
 
-    fun loadMoreHistory(
-        automatic: Boolean = false,
-        isCurrentSession: () -> Boolean = { true },
-        onFailure: () -> Unit = {},
-    ) {
+    fun loadMoreHistory(automatic: Boolean = false, isCurrentSession: () -> Boolean = { true }, onFailure: () -> Unit = {}) {
         val state = accessor.snapshot
         if (state.isStreaming || state.isSwitchingSession || state.isLoadingMore || !state.hasMoreHistory || !isCurrentSession()) return
         val sessionId = effectiveChatSessionId(state) ?: return
@@ -148,7 +147,9 @@ class ChatMessageController(
                     return@launch
                 }
                 val restoredAgentPlans = restoreAgentPlansForSession(
-                    sessionId, older + accessor.messagesSnapshot, shouldPublish = ::canPublish,
+                    sessionId,
+                    older + accessor.messagesSnapshot,
+                    shouldPublish = ::canPublish,
                 )
                 if (!canPublish()) return@launch
                 // Prefer the current projection for overlapping ids, including edits made while the page loaded.
@@ -171,16 +172,13 @@ class ChatMessageController(
         if (accessor.snapshot.isLoadingMore) accessor.update { it.copy(isLoadingMore = false) }
     }
 
-    internal fun stepMessageVersion(
-        sessionId: String,
-        sourceId: Uuid,
-        direction: Int,
-        onSelected: ((ConversationTree) -> Unit)? = null,
-    ) {
+    internal fun stepMessageVersion(sessionId: String, sourceId: Uuid, direction: Int, onSelected: ((ConversationTree) -> Unit)? = null) {
         val state = accessor.snapshot
         if (effectiveChatSessionId(state) != sessionId || state.isSwitchingSession || state.isStreaming ||
             accessor.messagesSnapshot.none { it.id == sourceId }
-        ) return
+        ) {
+            return
+        }
         val tree = treeState.value
         val info = tree.branchInfoFor(sourceId) ?: return
         val index = info.selectIndex + direction
@@ -188,8 +186,11 @@ class ChatMessageController(
         val parent = info.parentGroupId
         val updated = if (parent == null) {
             val user = tree.userNodes.firstOrNull { it.currentVariant?.message?.id == sourceId }
-            if (user != null) tree.selectUserVariant(user.userId, index)
-            else tree.selectStandaloneAssistantVariant(info.groupId, index)
+            if (user != null) {
+                tree.selectUserVariant(user.userId, index)
+            } else {
+                tree.selectStandaloneAssistantVariant(info.groupId, index)
+            }
         } else {
             tree.selectAssistantVariant(parent, info.groupId, index)
         }
@@ -267,7 +268,7 @@ class ChatMessageController(
         val persister = scrollPersister ?: return
         val snapshot = accessor.snapshot
         val sid = snapshot.currentSessionId
-        // 节流交给上层 UI（sample 100ms），这里直接写；DataStore 写是异步的，不阻塞滚动。
+        // 仅接收停止后的坐标，异步写入不会阻塞列表测量。
         if (!snapshot.isAgentMode && sid != null) {
             accessor.coroutineScope.launch {
                 // 守卫: launch 到真正执行之间可能已切会话，若变了就不写，
@@ -308,10 +309,10 @@ class ChatMessageController(
     }
 
     /** v1.64: 切换指定消息 reflection 块的展开/折叠状态。 */
-    fun toggleMessageReflectionExpanded(messageId: String) {
+    fun toggleMessageReflectionExpanded(messageId: String, defaultExpanded: Boolean? = null) {
         accessor.update { current ->
             val currentState = current.messageExpandedStates[messageId] ?: MessageExpandedState()
-            val default = current.chatPreferences.reflectionExpandedByDefault
+            val default = defaultExpanded ?: current.chatPreferences.reflectionExpandedByDefault
             val newExpanded = !(currentState.isReflectionExpanded ?: default)
             current.copy(
                 messageExpandedStates =

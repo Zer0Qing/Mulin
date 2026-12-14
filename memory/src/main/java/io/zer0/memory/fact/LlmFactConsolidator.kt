@@ -4,8 +4,15 @@ import io.zer0.ai.core.Model
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.memory.llm.MemoryLlmClient
+import io.zer0.memory.runtime.MemoryScopeKey
+import io.zer0.memory.runtime.MemoryWriteFence
+import io.zer0.memory.runtime.MemoryWriteGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -33,14 +40,19 @@ class LlmFactConsolidator(
     /** 目标模型,null 时由 [MemoryLlmClient] 实现侧用默认模型。 */
     private val model: Model? = null,
     /** 备份/恢复写闸。null 时不做闸检查(测试/旧装配),行为与接入前一致。 */
-    private val writeGate: io.zer0.memory.runtime.MemoryWriteGate? = null,
+    private val writeGate: MemoryWriteGate? = null,
 ) {
+    private class TargetLock {
+        val mutex = Mutex()
+        var users = 0
+    }
+
+    private val targetLocks = mutableMapOf<MemoryScopeKey, TargetLock>()
 
     /**
      * 对指定作用域执行 LLM 合并整合。
      *
-     * @param fence 入口取的恢复栅栏。传入时每个簇在 [FactStore.mergeIntoKeeper] 前复核闸,
-     *   被挡则跳过该簇(模型返回的合并文本基于旧库,不能据此删除任何事实)。
+     * @param fence 上层任务取的恢复栅栏。缺省时在等待目标锁前取栅栏。
      * @return 实际合并的簇数(0 = 没有可合并的簇或全部失败)
      */
     suspend fun consolidate(
@@ -48,22 +60,63 @@ class LlmFactConsolidator(
         scope: String,
         spaceId: String,
         maxGroups: Int = DEFAULT_MAX_GROUPS,
-        fence: io.zer0.memory.runtime.MemoryWriteFence? = null,
+        fence: MemoryWriteFence? = writeGate?.fence(),
+        strict: Boolean = false,
     ): Int = withContext(Dispatchers.IO) {
+        val target = gateScope(store, scope, spaceId)
+        val lock = synchronized(targetLocks) {
+            targetLocks.getOrPut(target) { TargetLock() }.also { it.users++ }
+        }
+        try {
+            // 同一目标的候选只在取得锁后读取，已合并的成员不会再次提交给模型。
+            lock.mutex.withLock {
+                consolidateLocked(store, target, scope, spaceId, maxGroups, fence, strict)
+            }
+        } finally {
+            // 等待中的任务也持有引用，直到最后一个调用退出才回收锁。
+            synchronized(targetLocks) {
+                lock.users--
+                if (lock.users == 0) targetLocks.remove(target)
+            }
+        }
+    }
+
+    private suspend fun consolidateLocked(
+        store: FactStore,
+        target: MemoryScopeKey,
+        scope: String,
+        spaceId: String,
+        maxGroups: Int,
+        fence: MemoryWriteFence?,
+        strict: Boolean,
+    ): Int {
+        val writesBlocked = {
+            val blocked = writeGate?.blocksWrite(target, fence) == true
+            if (blocked) {
+                if (strict) error("Memory write blocked")
+                Logger.d(TAG, "恢复窗口内跳过合并(scope=$scope, spaceId=$spaceId)")
+            }
+            blocked
+        }
+        if (writesBlocked()) return 0
         val groups = resultOf { store.findSimilarGroups(scope, spaceId, maxGroups) }
             .onError { msg, t -> Logger.w(TAG, "查找相似记忆簇失败: ${t?.message ?: msg}") }
-            .getOrNull() ?: return@withContext 0
+            .getOrNull() ?: if (strict) error("Memory group lookup failed") else return 0
 
         var mergedCount = 0
         for (group in groups) {
             if (group.size < 2) continue
             // 置顶记忆保护: 含置顶条目的簇不参与自动合并
             if (group.any { it.pinnedAt != null }) continue
-            val mergedText = mergeGroupWithLlm(group) ?: continue
+            if (writesBlocked()) break
+            currentCoroutineContext().ensureActive()
+            val mergedText = mergeGroupWithLlm(group)
+            currentCoroutineContext().ensureActive()
             // 合并会删成员:模型返回后、落库前按入口栅栏复核。恢复窗口内跳过,
             // 宁可这轮少合并,也不能拿旧库算出的结果去删现在的事实。
-            if (writeGate?.blocksWrite(gateScope(store, scope, spaceId), fence) == true) {
-                Logger.d(TAG, "恢复窗口内跳过合并(scope=$scope, spaceId=$spaceId)")
+            if (writesBlocked()) break
+            if (mergedText == null) {
+                if (strict) error("Memory consolidation failed")
                 continue
             }
             // 保留重要度最高的一条作为 keeper
@@ -81,15 +134,16 @@ class LlmFactConsolidator(
                     removableIds = removableIds,
                     scope = scope,
                     spaceId = spaceId,
+                    expected = group.associateBy { it.id },
                 )
             }.onError { msg, t -> Logger.w(TAG, "原子合并记忆失败: ${t?.message ?: msg}") }
                 .getOrNull()
-            if (removed != null && removed >= 0) mergedCount++
+            if (removed != null && removed > 0) mergedCount++ else if (strict) error("Memory merge failed")
         }
         if (mergedCount > 0) {
             Logger.i(TAG, "LLM 记忆整合: 合并 $mergedCount 组重复记忆 (scope=$scope)")
         }
-        mergedCount
+        return mergedCount
     }
 
     /**
@@ -98,11 +152,7 @@ class LlmFactConsolidator(
      * @param fence 每日流水线入口取的恢复栅栏,逐空间透传给 [consolidate]。
      * @return 实际合并的簇数
      */
-    suspend fun consolidateAll(
-        store: FactStore,
-        maxGroups: Int = DEFAULT_MAX_GROUPS,
-        fence: io.zer0.memory.runtime.MemoryWriteFence? = null,
-    ): Int {
+    suspend fun consolidateAll(store: FactStore, maxGroups: Int = DEFAULT_MAX_GROUPS, fence: MemoryWriteFence? = writeGate?.fence()): Int {
         val pairs = resultOf { store.listScopeSpacePairs() }
             .onError { msg, t -> Logger.w(TAG, "枚举记忆空间失败: ${t?.message ?: msg}") }
             .getOrNull() ?: return 0
@@ -116,12 +166,11 @@ class LlmFactConsolidator(
     /**
      * 合并落库的闸键:owner 取事实库所属助手,scope/space 取本簇的目标空间。
      */
-    private fun gateScope(store: FactStore, scope: String, spaceId: String): io.zer0.memory.runtime.MemoryScopeKey =
-        io.zer0.memory.runtime.MemoryScopeKey(
-            assistantId = store.assistantId.ifBlank { "default" },
-            scope = scope.ifBlank { "main" },
-            spaceId = spaceId.ifBlank { "default" },
-        )
+    private fun gateScope(store: FactStore, scope: String, spaceId: String): MemoryScopeKey = MemoryScopeKey(
+        assistantId = store.assistantId.ifBlank { "default" },
+        scope = scope.ifBlank { "main" },
+        spaceId = spaceId.ifBlank { "default" },
+    )
 
     /**
      * v19: 手动合并 —— 把用户选中的若干条记忆合成一条**草稿**,只返回文本、不落库。

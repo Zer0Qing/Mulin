@@ -10,16 +10,22 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import io.zer0.common.Logger
+import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.KeepAlivePolicy
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.core.context.GlobalContext
@@ -62,53 +68,72 @@ class KeepAliveService : Service() {
         private const val CHANNEL_ID = MuseNotificationManager.CHANNEL_KEEP_ALIVE
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
 
-        /** 启动常驻服务。已是常驻状态时重复调用无副作用。 */
-        fun start(context: Context) {
-            runCatching {
+        private val state = MutableStateFlow(KeepAliveStatus.Stopped)
+        internal val status = state.asStateFlow()
+
+        fun start(context: Context): Boolean {
+            if (state.value != KeepAliveStatus.Running) state.value = KeepAliveStatus.Starting
+            return resultOf {
                 val intent = Intent(context, KeepAliveService::class.java).setAction(ACTION_START)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
-            }.onFailure { t ->
-                Logger.w(TAG, "启动常驻服务失败: ${t.message}")
-            }
+                checkNotNull(started)
+                true
+            }.onError { _, error ->
+                Logger.w(TAG, "启动常驻服务失败", error)
+                state.compareAndSet(KeepAliveStatus.Starting, KeepAliveStatus.StartFailed)
+            }.getOrNull() == true
         }
 
-        /** 停止常驻服务。 */
         fun stop(context: Context) {
-            runCatching {
-                context.startService(Intent(context, KeepAliveService::class.java).setAction(ACTION_STOP))
-            }.onFailure { t ->
-                Logger.w(TAG, "停止常驻服务失败: ${t.message}")
+            resultOf {
+                context.stopService(Intent(context, KeepAliveService::class.java))
+                state.value = KeepAliveStatus.Stopped
+            }.onError { _, error ->
+                Logger.w(TAG, "停止常驻服务失败", error)
+                state.value = KeepAliveStatus.StopFailed
             }
         }
     }
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
-    private var heartbeatJob: Job? = null
+    // 服务回调、设置应用和锁的释放在同一线程串行，销毁后不会再补申请锁。
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var foreground = false
 
     override fun onCreate() {
         super.onCreate()
-        // Android 要求 startForeground 尽快调用，否则 ANR/崩溃。创建即进前台。
-        startForegroundCompat()
-        startHeartbeat()
-        acquireWakeLockIfEnabled()
-        Logger.i(TAG, "常驻服务已启动")
+        foreground = enterForeground()
+        if (!foreground) {
+            failStart()
+            return
+        }
+        state.value = KeepAliveStatus.Running
+        observePolicy()
+    }
+
+    private fun failStart() {
+        state.value = KeepAliveStatus.StartFailed
+        shutDown()
+    }
+
+    private fun shutDown() {
+        serviceScope.cancel()
+        releaseWakeLock()
+        if (foreground) stopForeground(STOP_FOREGROUND_REMOVE)
+        foreground = false
+        stopSelf()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                Logger.i(TAG, "收到停止指令")
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            else -> Logger.d(TAG, "常驻服务运行中")
+        if (intent?.action == ACTION_STOP) state.value = KeepAliveStatus.Stopped
+        if (!foreground || intent?.action == ACTION_STOP) {
+            shutDown()
+            return START_NOT_STICKY
         }
-        // START_STICKY: 系统内存回收后自动重建服务（不保留 intent）
         return START_STICKY
     }
 
@@ -121,70 +146,32 @@ class KeepAliveService : Service() {
      * 这个窗口内重启服务成功率较高。ROM 深度清理时仍会失败，属预期。
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        Logger.i(TAG, "任务被划掉，尝试重启常驻服务")
-        val restart = Intent(applicationContext, KeepAliveService::class.java).setAction(ACTION_START)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                applicationContext.startForegroundService(restart)
-            } else {
-                applicationContext.startService(restart)
-            }
-        }.onFailure { t ->
-            Logger.w(TAG, "重启常驻服务失败（可能被 ROM 限制）: ${t.message}")
-        }
+        if (foreground && state.value == KeepAliveStatus.Running) start(applicationContext)
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        heartbeatJob?.cancel()
-        releaseWakeLock()
         serviceScope.cancel()
-        Logger.i(TAG, "常驻服务已停止")
+        releaseWakeLock()
+        if (foreground) {
+            state.compareAndSet(KeepAliveStatus.Running, KeepAliveStatus.Stopped)
+            state.compareAndSet(KeepAliveStatus.StopFailed, KeepAliveStatus.Stopped)
+        }
         super.onDestroy()
     }
 
-    /** 进入前台并挂常驻通知。失败时必须仍调 startForeground，否则系统抛超时异常。 */
-    private fun startForegroundCompat() {
-        // 渠道统一由通知管理器注册（幂等）。
-        MuseNotificationManager(this).ensureChannels()
-        val notification = buildNotification()
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // Android 14+ 必须显式声明前台服务类型
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
-        }.onFailure { t ->
-            Logger.e(TAG, "startForeground 失败，放弃常驻", t)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                runCatching {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                    )
-                }
-            }
+    private fun enterForeground(customTitle: String = "", customText: String = ""): Boolean = resultOf {
+        if (!foreground) MuseNotificationManager(this).ensureChannels()
+        val notification = buildNotification(customTitle, customText)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
         }
-    }
+        true
+    }.onError { _, error -> Logger.e(TAG, "常驻通知启动失败", error) }.getOrNull() == true
 
-    private fun buildNotification(): Notification {
-        // v2.6.9: 读取用户自定义通知文案（空串 → 默认）。
-        // 读取是 suspend，而这里需要在 startForeground 前同步拿到，
-        // 故用 runBlocking 限时 200ms：拿不到就用默认，绝不阻塞启动。
-        val (customTitle, customText) = runCatching {
-            kotlinx.coroutines.runBlocking {
-                kotlinx.coroutines.withTimeoutOrNull(200L) {
-                    val settings = GlobalContext.get().get<SettingsRepository>()
-                    settings.keepAliveNotificationSnapshot()
-                }
-            }
-        }.getOrNull() ?: ("" to "")
+    private fun buildNotification(customTitle: String, customText: String): Notification {
         val title = customTitle.ifBlank { getString(R.string.keep_alive_notification_title) }
         val body = customText.ifBlank { getString(R.string.keep_alive_notification_text) }
 
@@ -222,7 +209,7 @@ class KeepAliveService : Service() {
      * 服务只保证进程活着，不重复实现调度逻辑（否则会出现双份轮询互抢）。
      */
     private fun startHeartbeat() {
-        heartbeatJob = serviceScope.launch {
+        serviceScope.launch {
             var tick = 0L
             while (isActive) {
                 delay(HEARTBEAT_INTERVAL_MS)
@@ -234,32 +221,92 @@ class KeepAliveService : Service() {
         }
     }
 
-    /** 用户显式开启「屏幕关闭也保持连接」时持有 WakeLock。 */
-    private fun acquireWakeLockIfEnabled() {
-        val settings = runCatching {
-            GlobalContext.get().get<SettingsRepository>()
-        }.getOrNull() ?: return
-        // 设置读取是 suspend，用 IO scope 异步取，取不到就不持有
+    private fun observePolicy() {
         serviceScope.launch {
-            val enabled = runCatching { settings.keepAliveWakeLockFlowSnapshot() }.getOrDefault(false)
-            if (!enabled) return@launch
-            runCatching {
-                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Muse::KeepAlive").apply {
-                    setReferenceCounted(false)
-                    acquire(24 * 60 * 60 * 1000L) // 最多 24 小时，到期自动释放，避免忘记释放耗电
+            val requested = MutableStateFlow(false)
+            launch { observeWakeLock(requested, ::acquireWakeLock, ::releaseWakeLock) }
+            val policy = KeepAlivePolicyApplier(
+                notify = ::enterForeground,
+                acquire = { requested.value = true },
+                release = { requested.value = false },
+            )
+            resultOf {
+                val settings = GlobalContext.get().get<SettingsRepository>()
+                var started = false
+                settings.keepAlivePolicyFlow.collect { current ->
+                    if (!current.enabled) {
+                        state.value = KeepAliveStatus.Stopped
+                        shutDown()
+                    } else if (!policy.apply(current)) {
+                        failStart()
+                    } else if (!started) {
+                        startHeartbeat()
+                        started = true
+                    }
                 }
-                Logger.i(TAG, "已获取 WakeLock（用户开启）")
-            }.onFailure { t ->
-                Logger.w(TAG, "获取 WakeLock 失败: ${t.message}")
+            }.onError { _, cause ->
+                Logger.w(TAG, "常驻设置读取失败", cause)
+                failStart()
             }
         }
     }
 
+    private fun acquireWakeLock() {
+        resultOf {
+            val power = requireNotNull(getSystemService(PowerManager::class.java))
+            val lock = wakeLock ?: power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Muse::KeepAlive").apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            lock.acquire(24 * 60 * 60 * 1000L)
+        }.onError { _, cause -> Logger.w(TAG, "获取 WakeLock 失败", cause) }
+    }
+
     private fun releaseWakeLock() {
-        runCatching {
+        resultOf {
             wakeLock?.let { if (it.isHeld) it.release() }
             wakeLock = null
+        }.onError { _, cause -> Logger.w(TAG, "释放 WakeLock 失败", cause) }
+    }
+}
+
+internal enum class KeepAliveStatus { Stopped, Starting, Running, StartFailed, StopFailed }
+
+internal class KeepAlivePolicyApplier(
+    private val notify: (String, String) -> Boolean,
+    private val acquire: () -> Unit,
+    private val release: () -> Unit,
+) {
+    private var previous = KeepAlivePolicy(enabled = true, wakeLock = false, title = "", text = "")
+
+    fun apply(current: KeepAlivePolicy): Boolean {
+        if ((current.title != previous.title || current.text != previous.text) &&
+            !notify(current.title, current.text)
+        ) {
+            return false
+        }
+        // 文案更新不应重置用户授权的锁超时。
+        if (current.wakeLock != previous.wakeLock) {
+            if (current.wakeLock) acquire() else release()
+        }
+        previous = current
+        return true
+    }
+}
+
+// 有限租期避免服务失联后无限持锁，开关保持开启时提前续期。
+internal suspend fun observeWakeLock(enabled: Flow<Boolean>, acquire: () -> Unit, release: () -> Unit) {
+    enabled.distinctUntilChanged().collectLatest { requested ->
+        if (!requested) return@collectLatest
+        try {
+            while (true) {
+                acquire()
+                delay(23 * 60 * 60 * 1000L)
+            }
+        } catch (error: SecurityException) {
+            Logger.w("KeepAlive", "获取唤醒锁失败", error)
+        } finally {
+            release()
         }
     }
 }

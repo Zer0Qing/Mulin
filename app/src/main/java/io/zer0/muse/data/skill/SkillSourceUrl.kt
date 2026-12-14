@@ -43,8 +43,8 @@ object SkillSourceUrl {
         if (segments.size < 2) return Parsed.Invalid("地址里缺少仓库名，应形如 https://github.com/作者/仓库")
         val owner = segments[0]
         val repo = segments[1].removeSuffix(".git")
-        if (!OWNER_OR_REPO.matches(owner)) return Parsed.Invalid("作者名不合法：$owner")
-        if (!OWNER_OR_REPO.matches(repo)) return Parsed.Invalid("仓库名不合法：$repo")
+        if (owner == "." || owner == ".." || !OWNER_OR_REPO.matches(owner)) return Parsed.Invalid("作者名不合法：$owner")
+        if (repo == "." || repo == ".." || !OWNER_OR_REPO.matches(repo)) return Parsed.Invalid("仓库名不合法：$repo")
         // 只允许两种形状：/owner/repo 与 /owner/repo/tree/<ref>。
         // 其它多余段一律拒绝 —— 否则 /owner/repo/../../etc 会被当成合法地址，
         // 用户以为自己指向了别的东西，实际装的是这个仓库。

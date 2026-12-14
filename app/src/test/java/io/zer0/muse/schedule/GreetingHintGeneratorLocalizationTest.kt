@@ -36,7 +36,13 @@ class GreetingHintGeneratorLocalizationTest {
 
         assertEquals("Mañana: examen", GreetingHintGenerator(service).generate(facts, resources))
         coVerify(exactly = 1) {
-            service.completeText(messages = any(), temperature = any(), maxTokens = any(), reasoningLevel = ReasoningLevel.OFF, utilityPurpose = io.zer0.ai.core.UtilityPurpose.GREETING)
+            service.completeText(
+                messages = any(),
+                temperature = any(),
+                maxTokens = any(),
+                reasoningLevel = ReasoningLevel.OFF,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.GREETING,
+            )
         }
     }
 }

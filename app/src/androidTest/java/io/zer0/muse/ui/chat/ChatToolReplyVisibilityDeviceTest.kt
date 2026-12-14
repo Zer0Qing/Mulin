@@ -29,10 +29,6 @@ import io.zer0.muse.tools.CoreToolsRegistrar
 import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
@@ -44,6 +40,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class ChatToolReplyVisibilityDeviceTest {
@@ -75,8 +75,12 @@ class ChatToolReplyVisibilityDeviceTest {
         val otherSessionId = id()
         val model = Model("fixture-tool-reply", providerId = id(), abilities = setOf(ModelAbility.TOOL))
         val assistant = AssistantEntity(
-            id = id(), name = "Tool reply fixture", providerId = model.providerId, modelId = model.id,
-            toolIdsJson = "[\"echo\"]", toolModelId = model.id,
+            id = id(),
+            name = "Tool reply fixture",
+            providerId = model.providerId,
+            modelId = model.id,
+            toolIdsJson = "[\"echo\"]",
+            toolModelId = model.id,
         )
         val question = "Run the fixture checks and give me the result."
         val prefix = "The fixture checks are complete."
@@ -91,8 +95,7 @@ class ChatToolReplyVisibilityDeviceTest {
         val mood = "Vibe: calm"
         val allowFinalFrames = CountDownLatch(1)
         val chatMounted = mutableStateOf(true)
-        val fallbackRequests = if (withMood) 1 else 0
-        val finalRequest = batches.size + fallbackRequests
+        val finalRequest = batches.size
         val invocations = ConcurrentLinkedQueue<String>()
         tools.registerOutcome(echo) { args ->
             val text = args.getValue("text")
@@ -104,23 +107,12 @@ class ChatToolReplyVisibilityDeviceTest {
             ChatReplyTestServer(
                 List(finalRequest + 1) { answer },
                 streamFrames = { index ->
-                    when {
-                        index == finalRequest -> listOf(textFrame(prefixFrame), textFrame(finalFrames, "stop"))
-                        withMood && index == 0 -> listOf(
-                            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"malformed","function":{"name":"","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}""",
-                        )
-                        else -> {
-                            val round = index - fallbackRequests
-                            val calls = toolCalls(round, batches[round])
-                            listOf("""{"choices":[{"delta":{"tool_calls":$calls},"finish_reason":"tool_calls"}]}""")
-                        }
+                    if (index == finalRequest) {
+                        listOf(textFrame(prefixFrame), textFrame(finalFrames, "stop"))
+                    } else {
+                        val calls = toolCalls(index, batches[index])
+                        listOf("""{"choices":[{"delta":{"tool_calls":$calls},"finish_reason":"tool_calls"}]}""")
                     }
-                },
-                jsonResponse = { index ->
-                    if (withMood && index == 1) {
-                        val calls = toolCalls(0, batches.first())
-                        """{"choices":[{"message":{"role":"assistant","content":"","tool_calls":$calls},"finish_reason":"tool_calls"}]}"""
-                    } else null
                 },
                 afterStreamFrame = { index, frame ->
                     if (index == finalRequest && frame == 0) check(allowFinalFrames.await(45, TimeUnit.SECONDS))
@@ -128,16 +120,33 @@ class ChatToolReplyVisibilityDeviceTest {
             ).use { server ->
                 try {
                     runBlocking {
-                        settings.upsertProvider(ProviderConfig(model.providerId, "Tool reply fixture", ProviderType.OPENAI, server.baseUrl, "fixture", listOf(model)))
+                        settings.upsertProvider(
+                            ProviderConfig(
+                                model.providerId,
+                                "Tool reply fixture",
+                                ProviderType.OPENAI,
+                                server.baseUrl,
+                                "fixture",
+                                listOf(model),
+                            ),
+                        )
                         settings.saveSessionProviderOverride(sessionId, model.providerId)
                         settings.saveSessionModelOverride(sessionId, model.id)
                         settings.saveRagConfig(previousRag.copy(enabled = false))
                         settings.updateChatPreferences {
-                            it.copy(streamResponse = true, autoScrollToBottom = true, pauseToolExecution = false, showToolCallDetails = true, showMoodBlock = true)
+                            it.copy(
+                                streamResponse = true,
+                                autoScrollToBottom = true,
+                                pauseToolExecution = false,
+                                showToolCallDetails = true,
+                                showMoodBlock = true,
+                            )
                         }
                         assistants.upsert(assistant)
                         database.sessionDao().insert(SessionEntity(sessionId, "Tool reply fixture", 1, 1, assistantId = assistant.id))
-                        database.sessionDao().insert(SessionEntity(otherSessionId, "Other test conversation", 1, 1, assistantId = assistant.id))
+                        database.sessionDao().insert(
+                            SessionEntity(otherSessionId, "Other test conversation", 1, 1, assistantId = assistant.id),
+                        )
                     }
                     compose.setContent {
                         MuseTheme { if (chatMounted.value) ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) }
@@ -175,7 +184,7 @@ class ChatToolReplyVisibilityDeviceTest {
                     val modes = server.requests.map {
                         AppJson.parseToJsonElement(it).jsonObject["stream"]?.jsonPrimitive?.boolean == true
                     }
-                    assertEquals(if (withMood) listOf(true, false, true) else List(finalRequest + 1) { true }, modes)
+                    assertEquals(List(finalRequest + 1) { true }, modes)
                     val expectedInvocations = batches.flatMapIndexed { round, successes ->
                         successes.mapIndexed { index, success -> toolInput(round, index, success) }
                     }
@@ -197,9 +206,13 @@ class ChatToolReplyVisibilityDeviceTest {
                         chatMounted.value = false
                         viewModel.switchSession(otherSessionId)
                     }
-                    compose.waitUntil(15_000) { effectiveChatSessionId(viewModel.snapshot) == otherSessionId && !viewModel.snapshot.isSwitchingSession }
+                    compose.waitUntil(
+                        15_000,
+                    ) { effectiveChatSessionId(viewModel.snapshot) == otherSessionId && !viewModel.snapshot.isSwitchingSession }
                     compose.runOnIdle { viewModel.switchSession(sessionId) }
-                    compose.waitUntil(15_000) { effectiveChatSessionId(viewModel.snapshot) == sessionId && !viewModel.snapshot.isSwitchingSession }
+                    compose.waitUntil(
+                        15_000,
+                    ) { effectiveChatSessionId(viewModel.snapshot) == sessionId && !viewModel.snapshot.isSwitchingSession }
                     compose.runOnIdle { chatMounted.value = true }
                     compose.waitUntil(10_000) { partial.isDisplayed() || finalText.isDisplayed() }
                     if (!finalText.isDisplayed()) finalText.performScrollTo()
@@ -228,8 +241,10 @@ class ChatToolReplyVisibilityDeviceTest {
                 settings.saveSessionModelOverride(sessionId, null)
                 settings.updateChatPreferences {
                     it.copy(
-                        streamResponse = previousPrefs.streamResponse, autoScrollToBottom = previousPrefs.autoScrollToBottom,
-                        pauseToolExecution = previousPrefs.pauseToolExecution, showToolCallDetails = previousPrefs.showToolCallDetails,
+                        streamResponse = previousPrefs.streamResponse,
+                        autoScrollToBottom = previousPrefs.autoScrollToBottom,
+                        pauseToolExecution = previousPrefs.pauseToolExecution,
+                        showToolCallDetails = previousPrefs.showToolCallDetails,
                         showMoodBlock = previousPrefs.showMoodBlock,
                     )
                 }
@@ -240,12 +255,11 @@ class ChatToolReplyVisibilityDeviceTest {
         }
     }
 
-    private fun toolCalls(round: Int, successes: List<Boolean>): String =
-        successes.mapIndexed { index, success ->
-            val input = toolInput(round, index, success)
-            val arguments = JsonPrimitive("""{"text":"$input"}""")
-            """{"index":$index,"id":"call-$round-$index","type":"function","function":{"name":"echo","arguments":$arguments}}"""
-        }.joinToString(",", prefix = "[", postfix = "]")
+    private fun toolCalls(round: Int, successes: List<Boolean>): String = successes.mapIndexed { index, success ->
+        val input = toolInput(round, index, success)
+        val arguments = JsonPrimitive("""{"text":"$input"}""")
+        """{"index":$index,"id":"call-$round-$index","type":"function","function":{"name":"echo","arguments":$arguments}}"""
+    }.joinToString(",", prefix = "[", postfix = "]")
 
     private fun toolInput(round: Int, index: Int, success: Boolean): String =
         (if (success) "Check passed" else "Check failed") + " ($round-$index)"

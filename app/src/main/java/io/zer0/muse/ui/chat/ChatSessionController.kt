@@ -6,7 +6,6 @@ import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.chat.ConversationTree
@@ -20,6 +19,8 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import io.zer0.muse.ui.memory.SessionMemoryCache
 import io.zer0.muse.ui.taskcard.AgentPlan
 import kotlinx.coroutines.flow.first
@@ -280,18 +281,29 @@ internal class ChatSessionController(
         val snapshot = accessor.snapshot
         val sourceSessionId =
             (if (snapshot.isAgentMode) snapshot.agentSessionId else snapshot.currentSessionId) ?: return
-        if (accessor.snapshot.isStreaming) bridge.detachStreaming()
+        if (snapshot.isSwitchingSession) return
+        val sourceToken = switchGuard.currentToken()
+        if (snapshot.isStreaming) bridge.detachStreaming()
+        fun isCurrentSource(): Boolean = !switchGuard.isStale(sourceToken) &&
+            effectiveChatSessionId(accessor.snapshot) == sourceSessionId && !accessor.snapshot.isSwitchingSession
         accessor.coroutineScope.launch {
             try {
                 val newId = sessionRepository.forkSession(sourceSessionId, messageId.toString())
-                if (newId != null) {
-                    switchSession(newId)
-                    // U-23: fork 成功后给出明确反馈,避免静默切换让用户困惑
-                    MuseToast.show(sessionDeps.appContext.getString(R.string.chat_fork_success))
+                if (newId == null) {
+                    if (isCurrentSource()) {
+                        MuseToast.show(sessionDeps.appContext.getString(R.string.chat_fork_source_unavailable))
+                    }
+                    return@launch
                 }
+                sessionDeps.settings.copySessionSelectionForFork(sourceSessionId, newId)
+                if (!isCurrentSource()) return@launch
+                switchSession(newId)
+                MuseToast.show(sessionDeps.appContext.getString(R.string.chat_fork_success))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 Logger.w("ChatViewModel", "forkSession failed: ${e.message}")
-                bridge.onForkError(e)
+                if (isCurrentSource()) bridge.onForkError(e)
             }
         }
     }
@@ -305,12 +317,14 @@ internal class ChatSessionController(
         folderId: String? = null,
         initialDraft: ChatInputDraft? = null,
         initialImages: List<String> = emptyList(),
+        prepareSharedDraft: (suspend (() -> Boolean) -> ChatInputDraft)? = null,
         onRequiredAssistantUnavailable: ((String?) -> Unit)? = null,
+        authorizeNewSession: (suspend (String) -> Boolean)? = null,
     ): Job {
         val switchToken = switchGuard.begin()
         val source = accessor.snapshot
         modeSwitch = null
-        return loadAfterSavingDraft(switchToken, source) {
+        return loadAfterSavingDraft(switchToken, source) { generation ->
             val assistant = if (onRequiredAssistantUnavailable != null) {
                 requiredShortcutAssistant(
                     assistantIdOverride,
@@ -331,11 +345,25 @@ internal class ChatSessionController(
                 return@loadAfterSavingDraft
             }
             val currentAssistantId = assistant.id
+            val canReceiveShare = {
+                !switchGuard.isStale(switchToken) && !ProcessWriteGate.restoring &&
+                    ProcessWriteGate.generation == generation
+            }
+            val draft = if (prepareSharedDraft == null) {
+                initialDraft
+            } else {
+                if (!canReceiveShare()) return@loadAfterSavingDraft
+                prepareSharedDraft(canReceiveShare).takeIf { it.hasContent } ?: return@loadAfterSavingDraft
+            }
+            if (prepareSharedDraft != null && !canReceiveShare()) return@loadAfterSavingDraft
             // 2026-11-20(P2-3):先进已有空会话,没有再新建。
             // 真机反馈「每次进对话页首页就多一条新会话」—— 新建即落库,而空会话用户往往
             // 一句话都没发。只有在「新建到指定文件夹」时才强制新建(那是明确的一次创建意图)。
-            val reusableId =
-                if (folderId == null && initialDraft == null) sessionRepository.findReusableEmptySession(currentAssistantId) else null
+            val reusableId = if (folderId == null && draft == null && authorizeNewSession == null) {
+                sessionRepository.findReusableEmptySession(currentAssistantId)
+            } else {
+                null
+            }
             val id = reusableId ?: if (folderId == null) {
                 sessionRepository.createSession(assistantId = currentAssistantId)
             } else {
@@ -345,10 +373,43 @@ internal class ChatSessionController(
                         MuseToast.show(sessionDeps.appContext.getString(R.string.folder_detail_create_failed))
                     }.getOrNull() ?: return@loadAfterSavingDraft
             }
-            if (initialDraft != null) {
-                val savedDraft = initialDraft.withRevision()
-                if (initialImages.isEmpty()) sessionRepository.saveInputDraft(id, savedDraft.encode())
-                else sessionRepository.saveComposerDraft(id, initialImages) { refs -> savedDraft.copy(imageRefs = refs).encode() }
+            if (authorizeNewSession != null) {
+                var authorized = false
+                try {
+                    authorized = canReceiveShare() && authorizeNewSession(id) && canReceiveShare()
+                } finally {
+                    if (!authorized) withContext(NonCancellable) {
+                        if (!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation) {
+                            sessionRepository.deleteSession(id)
+                        }
+                    }
+                }
+                if (!authorized) return@loadAfterSavingDraft
+            }
+            if (draft != null) {
+                val savedDraft = draft.withRevision()
+                if (prepareSharedDraft != null) {
+                    if (!canReceiveShare()) return@loadAfterSavingDraft
+                    val encoded = savedDraft.encode()
+                    var verified: Boolean
+                    try {
+                        resultOf { sessionRepository.saveInputDraft(id, encoded) }
+                            .onError { _, error -> Logger.w("ChatVM", "Shared draft write needs reconciliation", error) }
+                    } finally {
+                        // A cancelled write may already have committed. Keep the copies and verify the stored revision.
+                        verified = withContext(NonCancellable) {
+                            !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation &&
+                                resultOf { sessionRepository.readComposerDraft(id) == encoded }
+                                    .onError { _, error -> Logger.w("ChatVM", "Could not reconcile shared draft", error) }
+                                    .getOrNull() == true
+                        }
+                    }
+                    check(verified) { "Could not verify the shared draft" }
+                } else if (initialImages.isEmpty()) {
+                    sessionRepository.saveInputDraft(id, savedDraft.encode())
+                } else {
+                    sessionRepository.saveComposerDraft(id, initialImages) { refs -> savedDraft.copy(imageRefs = refs).encode() }
+                }
             }
             // v1.x: 新会话权限模式跟随全局默认
             val permissionMode =
@@ -365,9 +426,16 @@ internal class ChatSessionController(
             previous?.let { sessionDeps.sessionPermissionStore.clearSession(it) }
             transferSessionReference(previous, id)
             sessionDeps.stateStore.messages.value = emptyList()
+            sessionDeps.stateStore.conversationTree.value = ConversationTree()
             accessor.update {
                 it.copy(
                     currentSessionId = id,
+                    selectionMode = false,
+                    selectedMessageIds = emptySet(),
+                    hasMoreHistory = false,
+                    isLoadingMore = false,
+                    lastHistoryLoadCount = 0,
+                    pendingToolApprovals = emptyList(),
                     isAgentMode = false,
                     agentSessionId = null,
                     isSessionLocked = false,
@@ -376,12 +444,14 @@ internal class ChatSessionController(
                     isSwitchingSession = false,
                     activeProviderId = sessionDeps.globalActiveProviderId(),
                     selectedModelId = sessionDeps.globalSelectedModelId(),
-                    input = initialDraft?.text.orEmpty(),
-                    hasDraft = initialDraft?.hasContent == true || initialImages.isNotEmpty(),
+                    input = draft?.text.orEmpty(),
+                    hasDraft = draft?.hasContent == true || initialImages.isNotEmpty(),
                     pendingImages = initialImages,
-                    pendingDocuments = initialDraft?.documents.orEmpty(),
+                    pendingDocuments = draft?.documents.orEmpty(),
                     replyingTo = null,
                     replyQuoteOverride = null,
+                    pinnedMessageContent = null,
+                    pendingToolCallCount = 0,
                     errors = emptyList(),
                     isDrawerOpen = false,
                     currentAssistant = assistant,
@@ -426,13 +496,16 @@ internal class ChatSessionController(
     fun restartContext() {
         val token = switchGuard.begin()
         val source = accessor.snapshot
-        val assistantId = source.currentAssistant?.id ?: "default"
         modeSwitch = null
         loadAfterSavingDraft(token, source) {
-            val id = if (source.isAgentMode) sessionRepository.createAgentSession(assistantId)
-                else sessionRepository.createSession(assistantId)
-            val assistant = sessionDeps.assistantRepository.getById(assistantId)
-                ?: sessionDeps.assistantRepository.getById("default")
+            val assistant = assistantForNewSession(source.currentAssistant?.id)
+            if (switchGuard.isStale(token)) return@loadAfterSavingDraft
+            if (assistant == null) {
+                MuseToast.show(sessionDeps.appContext.getString(R.string.chat_switch_assistant_empty))
+                return@loadAfterSavingDraft
+            }
+            val id = if (source.isAgentMode) sessionRepository.createAgentSession(assistant.id)
+                else sessionRepository.createSession(assistant.id)
             if (switchGuard.isStale(token)) return@loadAfterSavingDraft
             stopComposerSideEffects()
             val previous = effectiveChatSessionId(source)
@@ -477,17 +550,18 @@ internal class ChatSessionController(
         val source = accessor.snapshot
         modeSwitch = null
         return loadAfterSavingDraft(switchToken, source) { generation ->
-            // v1.0.63: 新任务使用设置里的默认助手
-            val currentAssistantId = sessionDeps.settings.defaultAssistantIdFlow.first().ifBlank { "default" }
-            val id = sessionRepository.createSession(assistantId = currentAssistantId)
+            val assistant = assistantForNewSession(null)
+            if (switchGuard.isStale(switchToken)) return@loadAfterSavingDraft
+            if (assistant == null) {
+                MuseToast.show(sessionDeps.appContext.getString(R.string.chat_switch_assistant_empty))
+                return@loadAfterSavingDraft
+            }
+            val id = sessionRepository.createSession(assistantId = assistant.id)
             val permissionMode =
                 sessionDeps.sessionPermissionStore.getMode(
                     id,
                     sessionDeps.settings.defaultSessionPermissionModeFlow.first(),
                 )
-            val assistant =
-                sessionDeps.assistantRepository.getById(currentAssistantId)
-                    ?: sessionDeps.assistantRepository.getById("default")
             if (switchGuard.isStale(switchToken) || ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) {
                 Logger.i("ChatVM", "sendToNewChat 结果过期,丢弃: $id")
                 return@loadAfterSavingDraft
@@ -497,9 +571,16 @@ internal class ChatSessionController(
             previous?.let { sessionDeps.sessionPermissionStore.clearSession(it) }
             transferSessionReference(previous, id)
             sessionDeps.stateStore.messages.value = emptyList()
+            sessionDeps.stateStore.conversationTree.value = ConversationTree()
             accessor.update {
                 it.copy(
                     currentSessionId = id,
+                    selectionMode = false,
+                    selectedMessageIds = emptySet(),
+                    hasMoreHistory = false,
+                    isLoadingMore = false,
+                    lastHistoryLoadCount = 0,
+                    pendingToolApprovals = emptyList(),
                     agentSessionId = null,
                     isAgentMode = false,
                     isSessionLocked = false,
@@ -509,11 +590,15 @@ internal class ChatSessionController(
                     activeProviderId = sessionDeps.globalActiveProviderId(),
                     selectedModelId = sessionDeps.globalSelectedModelId(),
                     input = text,
+                    inputHistory = emptyList(),
+                    inputHistoryIndex = null,
                     hasDraft = false,
                     pendingImages = emptyList(),
                     pendingDocuments = emptyList(),
                     replyingTo = null,
                     replyQuoteOverride = null,
+                    pinnedMessageContent = null,
+                    pendingToolCallCount = 0,
                     errors = emptyList(),
                     isDrawerOpen = false,
                     currentAssistant = assistant,
@@ -529,6 +614,11 @@ internal class ChatSessionController(
             bridge.refreshContext()
             if (switchGuard.isStale(switchToken) || ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@loadAfterSavingDraft
             onReady?.invoke()
+            if (switchGuard.isStale(switchToken) || ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@loadAfterSavingDraft
+            if (sessionDeps.assistantRepository.getById(assistant.id)?.enabled != true) {
+                MuseToast.show(sessionDeps.appContext.getString(R.string.daily_briefing_assistant_unavailable))
+                return@loadAfterSavingDraft
+            }
             if (switchGuard.isStale(switchToken) || ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) return@loadAfterSavingDraft
             sessionDeps.onSend()
             // R-UI-02: 新建会话并发送时同步持久化查看焦点。
@@ -569,6 +659,7 @@ internal class ChatSessionController(
                         it.withRestoredComposer(RestoredComposer(ChatInputDraft(), emptyList())).copy(
                             isAgentMode = false,
                             agentSessionId = null,
+                            pendingToolApprovals = emptyList(),
                             isSessionLocked = false,
                             isStreaming = false,
                             isWaitingFirstToken = false,
@@ -626,21 +717,29 @@ internal class ChatSessionController(
         }
     }
 
+    private suspend fun historySelection(sessionId: String, windowed: Boolean): ConversationTree? {
+        val store = sessionDeps.treeSnapshotStore ?: return null
+        return if (windowed) store.loadForWindow(sessionId, sessionDeps.messageController.messagePageSize)
+        else store.load(sessionId)
+    }
+
     private suspend fun openAgentSession(
         token: Int,
         source: ChatUiState,
         sessionId: String,
         generation: Long,
         resolveTarget: (suspend () -> SessionEntity?)? = null,
+        expectedAssistantId: String? = null,
         onReady: (() -> Unit)?,
     ) {
         val activeAtRead = sessionDeps.chatGenerationManager.isStreaming(sessionId)
-        val tree = sessionDeps.treeSnapshotStore?.load(sessionId)
+        val tree = historySelection(sessionId, source.chatPreferences.performanceMode && source.agentScrollOwnerSessionId != sessionId)
         val page = sessionDeps.messageController.loadMessagesPaged(sessionId, tree)
         val composer = loadComposer(sessionId, page.messages, tree)
-        val assistantId = sessionRepository.getAssistantId(sessionId)
+        val assistantId = expectedAssistantId ?: sessionRepository.getAssistantId(sessionId)
         val assistant = sessionDeps.assistantRepository.getById(assistantId)
             ?: sessionDeps.assistantRepository.getById("default")
+        if (expectedAssistantId != null && (assistant?.id != expectedAssistantId || !assistant.enabled)) return
         val permission = sessionDeps.sessionPermissionStore.getMode(sessionId, sessionDeps.settings.defaultSessionPermissionModeFlow.first())
         val weakHint = WeakToolUseDetector.getWeakToolHint(resultOf { sessionDeps.settings.getSelectedModel() }.getOrNull())
         val transcript = finishReadingTranscript(sessionId, page, activeAtRead)
@@ -686,6 +785,7 @@ internal class ChatSessionController(
                 selectionMode = false,
                 selectedMessageIds = emptySet(),
                 pendingToolApprovals = emptyList(),
+                pendingToolCallCount = 0,
             )
         }
         sessionDeps.messageController.adoptHistoryPage(sessionId, transcript.page)
@@ -726,11 +826,27 @@ internal class ChatSessionController(
             }
         }
 
-    internal suspend fun switchToArchivedSession(sessionId: String): Int? =
-        awaitSessionSwitch(sessionId) { sessionRepository.getArchivedConversation(sessionId) }
+    internal suspend fun switchToArchivedSession(sessionId: String): Int? {
+        var expectedAssistantId: String? = null
+        return awaitSessionSwitch(sessionId) {
+            val target = sessionRepository.getArchivedConversation(sessionId) ?: return@awaitSessionSwitch null
+            val ownerId = expectedAssistantId ?: target.assistantId.also { expectedAssistantId = it }
+            target.takeIf {
+                it.assistantId == ownerId && sessionDeps.assistantRepository.getById(ownerId) != null
+            }
+        }
+    }
 
     internal suspend fun switchToFolderSession(sessionId: String, folderId: String): Int? =
         awaitSessionSwitch(sessionId) { sessionRepository.getFolderConversation(sessionId, folderId) }
+
+    internal suspend fun switchToWidgetSession(assistantId: String, sessionId: String, messageId: String?): Int? =
+        awaitReadySession { onReady ->
+            startSessionSwitch(sessionId, onReady = onReady, expectedAssistantId = assistantId) {
+                io.zer0.muse.data.session.MuseDb.get(sessionDeps.appContext).messageDao()
+                    .getWidgetConversation(assistantId, sessionId, messageId)
+            }
+        }
 
     internal suspend fun switchToTaskSession(sessionId: String): Int? =
         awaitSessionSwitch(sessionId) { sessionRepository.getTaskConversation(sessionId) }
@@ -773,6 +889,7 @@ internal class ChatSessionController(
         onReady: (() -> Unit)?,
         restoreScrollPosition: Boolean = false,
         modeChange: Boolean = false,
+        expectedAssistantId: String? = null,
         resolveTarget: (suspend () -> SessionEntity?)? = null,
     ): Job {
         val source = accessor.snapshot
@@ -789,18 +906,19 @@ internal class ChatSessionController(
             }
             if (target?.isAgentSession == true) {
                 modeSwitch = ModeSwitch(token, toAgent = true)
-                openAgentSession(token, source, sessionId, generation, resolveTarget, onReady)
+                openAgentSession(token, source, sessionId, generation, resolveTarget, expectedAssistantId, onReady)
                 return@loadAfterSavingDraft
             }
 
             val activeAtRead = sessionDeps.chatGenerationManager.isStreaming(sessionId)
             val cached = if (activeAtRead || origin == sessionId) null else sessionMemoryCache.get(sessionId)
-            val tree = sessionDeps.treeSnapshotStore?.load(sessionId)
+            val tree = historySelection(sessionId, source.chatPreferences.performanceMode && !restoreScrollPosition && cached == null)
             val page = cached ?: sessionDeps.messageController.loadMessagesPaged(sessionId, tree)
             val permission = sessionDeps.sessionPermissionStore.getMode(sessionId, sessionDeps.settings.defaultSessionPermissionModeFlow.first())
-            val assistantId = sessionRepository.getAssistantId(sessionId)
+            val assistantId = expectedAssistantId ?: sessionRepository.getAssistantId(sessionId)
             val assistant = sessionDeps.assistantRepository.getById(assistantId)
                 ?: sessionDeps.assistantRepository.getById("default")
+            if (expectedAssistantId != null && (assistant?.id != expectedAssistantId || !assistant.enabled)) return@loadAfterSavingDraft
             val composer = loadComposer(sessionId, page.messages, tree)
             val scroll = if (restoreScrollPosition) resultOf { sessionDeps.settings.getChatScrollPosition(sessionId) }.getOrNull()
                 else null // Opening a different chat starts at the newest message.
@@ -852,12 +970,12 @@ internal class ChatSessionController(
                     isSwitchingSession = false,
                     taskCards = emptyMap(),
                     pendingToolApprovals = emptyList(),
+                    pendingToolCallCount = 0,
                     pinnedMessageContent = null,
                     selectionMode = false,
                     selectedMessageIds = emptySet(),
                     toolCallHistory = emptyList(),
                     agentPlans = transcript.plans,
-                    sessionsError = null,
                     visionProgress = null,
                     sessionPermissionMode = permission,
                     listFirstVisibleItemIndex = scroll?.first?.takeIf { index -> index in messages.indices } ?: messages.lastIndex.coerceAtLeast(0),
@@ -917,11 +1035,8 @@ internal class ChatSessionController(
     private suspend fun restoreSessionWork(sessionId: String, token: Int) {
         if (switchGuard.isStale(token)) return
         sessionDeps.restorePendingApprovalsForSession(sessionId)
-        val pendingCount = resultOf { PendingToolCallStore.getForChat(sessionId) }
-            .onError { _, cause -> Logger.w("ChatVM", "Could not read unfinished tool calls", cause) }
-            .getOrNull()?.size ?: 0
+        refreshChatToolRecovery(accessor, sessionRepository, sessionId) { !switchGuard.isStale(token) }
         if (switchGuard.isStale(token)) return
-        accessor.update { it.copy(pendingToolCallCount = pendingCount) }
         sessionDeps.requeueOutboxForSession(sessionId)
     }
 
@@ -941,6 +1056,10 @@ internal class ChatSessionController(
     }
 
     private fun ChatUiState.withRestoredComposer(composer: RestoredComposer, sessionId: String? = null): ChatUiState = copy(
+        pinnedMessageContent = null,
+        selectionMode = false,
+        selectedMessageIds = emptySet(),
+        pendingToolCallCount = 0,
         input = composer.draft.text,
         hasDraft = composer.draft.hasContent,
         pendingImages = composer.images,
@@ -954,7 +1073,10 @@ internal class ChatSessionController(
             val live = sendQueue.filter { it.sessionId == sessionId && it.storageGeneration == generation }.associateBy { it.id }
             val restored = composer.queue
                 .filter { it.storageGeneration == generation && !sessionDeps.isQueuedSendInFlight(sessionId, it.id) }
-                .map { entry -> live[entry.id] ?: entry }
+                .map { entry ->
+                    val current = live[entry.id]
+                    if (current != null && current.replySource?.id == entry.replySource?.id) current else entry
+                }
             sendQueue.filterNot { it.sessionId == sessionId } + restored
         },
     )
@@ -970,7 +1092,10 @@ internal class ChatSessionController(
         val messages = tree.displayMessages
         val draft = active.copy(reply = active.reply?.takeIf { quote -> messages.any { it.id == quote.sourceId } })
         if (draft.revision != null || !draft.hasContent) return draft
-        val pendingTexts = resultOf { sessionRepository.getPendingOutbox(sessionId) }.getOrNull()?.map { it.text }.orEmpty()
+        val pendingTexts = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            resultOf { sessionRepository.getPendingOutbox(sessionId) }.getOrNull()
+                ?.mapNotNull { row -> row.restoreSubmittedSend()?.row?.text }.orEmpty()
+        }
         // 发送可能先落库，随后才清空草稿。恢复时同时检查待发队列和最近已写入的消息。
         val lastSent = messages.takeLast(RECENT_SENT_SCAN).lastOrNull { it.role == MessageRole.USER }?.content
         return draft.forRestore(pendingTexts, lastSent)

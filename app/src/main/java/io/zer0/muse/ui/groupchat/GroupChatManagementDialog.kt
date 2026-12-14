@@ -1,8 +1,14 @@
 package io.zer0.muse.ui.groupchat
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,6 +22,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.theme.MusePaddings
 import kotlinx.coroutines.launch
 
 internal enum class GroupChatFormResult { INVALID, FAILED, SAVED }
@@ -57,6 +64,7 @@ internal fun GroupChatManagementDialog(
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
     var failed by rememberSaveable { mutableStateOf(false) }
+    val errorPosition = remember { BringIntoViewRequester() }
     MuseDialog(
         title = title,
         onDismissRequest = { if (!saving) onDismiss() },
@@ -86,15 +94,22 @@ internal fun GroupChatManagementDialog(
             }
         },
         content = {
-            if (failed) {
-                Text(
-                    text = stringResource(failureText),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+            ) {
+                if (failed) {
+                    LaunchedEffect(errorPosition) { errorPosition.bringIntoView() }
+                    Text(
+                        text = stringResource(failureText),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.bringIntoViewRequester(errorPosition)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                content(saving)
             }
-            content(saving)
         },
     )
 }

@@ -61,8 +61,10 @@ internal fun ChatSessionPicker(
         content = {
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
                 if (sessions.isNotEmpty()) {
+                    val focus = androidx.compose.ui.platform.LocalFocusManager.current
                     MuseSearchField(
                         query = query,
+                        onSearch = { focus.clearFocus() },
                         onQueryChange = { if (!action.pending) query = it },
                         placeholder = stringResource(R.string.search_placeholder),
                     )
@@ -89,7 +91,9 @@ internal fun ChatSessionPicker(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 },
-                                supportingContent = if (details.isEmpty()) null else {
+                                supportingContent = if (details.isEmpty()) {
+                                    null
+                                } else {
                                     { Text(details, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 },
                                 modifier = Modifier.selectable(

@@ -9,6 +9,14 @@ import org.junit.Test
 
 class ChatModelPickerSelectionTest {
     @Test
+    fun searchStartsOpenButRespectsManualCollapse() {
+        assertFalse(modelGroupCollapsed(searching = true, selection = null))
+        assertTrue(modelGroupCollapsed(searching = true, selection = true))
+        assertFalse(modelGroupCollapsed(searching = true, selection = false))
+        assertTrue(modelGroupCollapsed(searching = false, selection = null))
+    }
+
+    @Test
     fun marksGlobalAndSessionModelsByProviderAsWellAsModelId() {
         val selection = ChatModelPickerSelection(
             globalDefault = ModelReference("provider-a", "shared"),

@@ -123,7 +123,9 @@ class VirtualDisplayClientTest {
         coEvery { manager.ensureStarted() } returns Result.success(service)
         every { service.requestScreenshotFrame(42) } throws RemoteException("display not found: 42")
         every { service.ensureDisplay(720, 1280, 320) } returns 43
-        every { service.requestScreenshotFrame(43) } returns ScreenshotFrame(byteArrayOf(1, 2, 3), System.nanoTime(), false, 720, 1280, 720, 1280, 360, 640)
+        every {
+            service.requestScreenshotFrame(43)
+        } returns ScreenshotFrame(byteArrayOf(1, 2, 3), System.nanoTime(), false, 720, 1280, 720, 1280, 360, 640)
         val client = VirtualDisplayClient(context, manager)
 
         assertEquals(byteArrayOf(1, 2, 3).toList(), client.screenshot()?.toList())

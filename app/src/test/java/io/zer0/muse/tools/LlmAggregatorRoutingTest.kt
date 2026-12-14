@@ -44,7 +44,9 @@ class LlmAggregatorRoutingTest {
         } returns ChatCompletion("reviewed")
 
         assertEquals("reviewed", aggregator.review(candidates, "Task"))
-        coVerify(exactly = 1) { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.TOOL) }
+        coVerify(exactly = 1) {
+            chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.TOOL)
+        }
     }
 
     @Test
@@ -78,14 +80,17 @@ class LlmAggregatorRoutingTest {
         assertNull(aggregator.compareTeamReplies(replies, "Task", displayed))
         settings.value = resolve(listOf(first, second), first.id).copy(enabled = false)
         assertNull(aggregator.compareTeamReplies(replies, "Task", displayed))
-        coVerify(exactly = 0) { chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.TOOL) }
+        coVerify(exactly = 0) {
+            chat.completeText(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), utilityPurpose = io.zer0.ai.core.UtilityPurpose.TOOL)
+        }
     }
 
-    private fun provider(id: String) =
-        ProviderConfig(
-            id = id, displayName = id, baseUrl = "https://$id.example.invalid/v1",
-            models = listOf(Model(id = "shared", providerId = id)),
-        )
+    private fun provider(id: String) = ProviderConfig(
+        id = id,
+        displayName = id,
+        baseUrl = "https://$id.example.invalid/v1",
+        models = listOf(Model(id = "shared", providerId = id)),
+    )
 
     private fun resolve(providers: List<ProviderConfig>, provider: String? = null) =
         resolveTeamReviewSettings(providers, first.id, null, provider, "shared", enabled = true)

@@ -75,7 +75,7 @@ class AgentMoodPipelineTest {
         val coordinator = AgentStreamCoordinator(
             streamingClient = { _, _, _, _, _ ->
                 flowOf(
-                    ChatStreamEvent.ReasoningDelta("先检查一下上下文"),
+                    ChatStreamEvent.ReasoningDelta("先检查一下上下文", isPublicSummary = true),
                     ChatStreamEvent.ContentDelta("<mood>状态：专注\n想法：帮用户快速查清</mood>"),
                     ChatStreamEvent.ContentDelta("好的，我马上帮你核对。"),
                     ChatStreamEvent.Done("stop"),
@@ -114,6 +114,7 @@ class AgentMoodPipelineTest {
         assertEquals("好的，我马上帮你核对。", published!!.text) // 上一行已 assertNotNull
         assertTrue("恢复后的消息必须保留 mood", published.mood.orEmpty().contains("专注"))
         assertNotNull("恢复后的消息必须保留 reasoningDurationMs", published.reasoningDurationMs)
+        assertEquals("先检查一下上下文", BotReasoningSummary.read(published.reasoningReceiptJson))
     }
 
     @Test

@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
@@ -92,6 +94,8 @@ fun MuseTextField(
     caretAtEndTick: Int = 0,
     /** Applies edits with the previous selection available, including replacements from the clipboard. */
     onTextEdit: ((TextFieldValue, TextFieldValue) -> TextFieldValue)? = null,
+    /** Names the editable node when the visual label is rendered outside it. */
+    fieldContentDescription: String? = null,
 ) {
     // v1.0.74 fix (前端审计 3.5): interactionSource 改为可空 + 内部 remember 兜底。
     // 原实现默认参数里 remember{...} 在调用方组合上下文求值,循环内多次调用共享同一实例。
@@ -132,6 +136,11 @@ fun MuseTextField(
             .fillMaxWidth()
             .then(
                 if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier,
+            )
+            .then(
+                if (fieldContentDescription == null) Modifier else Modifier.semantics {
+                    contentDescription = fieldContentDescription
+                },
             )
         val fieldColors = OutlinedTextFieldDefaults.colors(
             // 填充背景:聚焦时用 surfaceContainerHigh(略深),未聚焦用 surfaceVariant

@@ -62,6 +62,18 @@ class AgentWorkbenchSquadTest {
     }
 
     @Test
+    fun anExplicitNodeRequiresAnAssistantEvenWhenTheTeamHasMembers() {
+        val team = AgentTeam(id = "team", name = "Review", memberIds = listOf("a"))
+        val config = MultiAgentConfig(teams = listOf(team))
+        val node = DelegationContract.TeamWorkflowNode(id = "review", assistantId = " ")
+        val workflow = DelegationContract.TeamWorkflow(nodes = listOf(node))
+        assertNull(applyCollaborationTeamEdit(config, team, team.copy(workflow = workflow)))
+        val assigned = team.copy(workflow = workflow.copy(nodes = listOf(node.copy(assistantId = "a"))))
+        assertEquals(assigned, applyCollaborationTeamEdit(config, team, assigned)?.teams?.single())
+        assertEquals(team, applyCollaborationTeamEdit(config, team, team)?.teams?.single())
+    }
+
+    @Test
     fun removingANodeClearsItsDependantsAndCyclesCannotBeSaved() {
         val prepare = DelegationContract.TeamWorkflowNode(id = "prepare", assistantId = "a")
         val check = DelegationContract.TeamWorkflowNode(id = "check", assistantId = "b", dependsOn = listOf(prepare.id))

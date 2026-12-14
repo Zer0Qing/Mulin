@@ -45,7 +45,10 @@ class AppliedFalseNotSucceededTest {
             "没有写入能力时不能落 SUCCEEDED",
             !block.contains("applyTransition(task.taskId, decision)"),
         )
-        assertTrue("要转成待处理", block.contains("recordBlockedOutcome(") && applier.contains("transition = BotTaskStatusMachine.Event.REVIEW_NEEDS_USER"))
+        assertTrue(
+            "要转成待处理",
+            block.contains("recordBlockedOutcome(") && applier.contains("transition = BotTaskStatusMachine.Event.REVIEW_NEEDS_USER"),
+        )
     }
 
     @Test

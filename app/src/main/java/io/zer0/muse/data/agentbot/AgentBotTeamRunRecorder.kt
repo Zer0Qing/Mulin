@@ -37,27 +37,17 @@ class AgentBotTeamRunRecorder(
         )?.runId
     }
 
-    override suspend fun beginStep(
-        workflowRunId: String,
-        nodeId: String,
-        nodeIndex: Int,
-        assistantId: String,
-        task: String,
-    ): String? = repository.beginDelegatedStep(
-        runId = workflowRunId,
-        stepIndex = nodeIndex,
-        nodeId = nodeId,
-        assigneeBotId = assistantId,
-        displayLabel = task,
-        expectedGeneration = writeGeneration,
-    )?.stepId
+    override suspend fun beginStep(workflowRunId: String, nodeId: String, nodeIndex: Int, assistantId: String, task: String): String? =
+        repository.beginDelegatedStep(
+            runId = workflowRunId,
+            stepIndex = nodeIndex,
+            nodeId = nodeId,
+            assigneeBotId = assistantId,
+            displayLabel = task,
+            expectedGeneration = writeGeneration,
+        )?.stepId
 
-    override suspend fun finishStep(
-        stepId: String,
-        status: String,
-        summary: String,
-        childThreadId: String,
-    ) {
+    override suspend fun finishStep(stepId: String, status: String, summary: String, childThreadId: String) {
         repository.finishDelegatedStep(
             stepId = stepId,
             status = status,
@@ -67,12 +57,7 @@ class AgentBotTeamRunRecorder(
         )
     }
 
-    override suspend fun finishWorkflow(
-        workflowRunId: String,
-        status: String,
-        summary: String,
-        error: String,
-    ) {
+    override suspend fun finishWorkflow(workflowRunId: String, status: String, summary: String, error: String) {
         repository.finishDelegatedRun(
             runId = workflowRunId,
             status = status,

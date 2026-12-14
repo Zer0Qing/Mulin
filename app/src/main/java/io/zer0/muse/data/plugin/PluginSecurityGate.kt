@@ -140,6 +140,8 @@ object PluginSecurityGate {
         val publisherKeyFingerprint: String,
         val requiresPublisherTrust: Boolean,
         val catalogSha256: String = contentSha256,
+        val toolPkgApiVersion: String? = null,
+        val marketInstalledVersion: String? = null,
     )
 
     /**
@@ -173,6 +175,13 @@ object PluginSecurityGate {
         val signature = verifySignature(pluginPackage, trustedPublisherKeys)
         val preview = summarize(pluginPackage, signature)
         val policyReason = rejectionReason(pluginPackage.manifest)
+            ?: if (pluginPackage.manifest.isToolPkgHost() &&
+                !ToolPkgBundle.isBound(pluginPackage.manifest, pluginPackage.extraFiles, pluginPackage.toolPkgArchive)
+            ) {
+                "Invalid ToolPkg descriptor"
+            } else {
+                null
+            }
         // 无签名包可以进入“隔离草稿/预览”流程，便于 AI 生成插件后先审阅；但
         // isInstallable 会保持 false，只有受本机信任根信任的有效签名才能执行。
         // 篡改签名、错误格式和不支持算法仍在预览阶段 fail-closed。
@@ -200,7 +209,8 @@ object PluginSecurityGate {
     /**
      * 验证发行者签名和本机信任绑定。
      *
-     * 验证只使用内存中的 [pluginPackage]，调用方应在预览和确认阶段分别重新加载包。
+     * 签名覆盖清单、入口和附加文件。文件型 ToolPkg 的归档摘要位于已签名的目录中，
+     * 由 [review] 与磁盘上的归档再次比对。
      */
     fun verifySignature(
         pluginPackage: PluginPackageLoader.LoadedPluginPackage,
@@ -331,7 +341,7 @@ object PluginSecurityGate {
             if (!isSafeRelativePath(manifest.entry) || !manifest.entry.lowercase().endsWith(expectedExt)) {
                 return "插件入口文件路径非法"
             }
-            if (manifest.tools.isEmpty()) {
+            if (manifest.tools.isEmpty() && !manifest.hasToolPkgMain()) {
                 return "插件未声明任何工具"
             }
         }
@@ -341,7 +351,7 @@ object PluginSecurityGate {
         // v2.x（沙盒放开）：能力不再按固定名单拒绝，仅校验名称格式合法。
         // 声明用于安装预览展示，不再作为硬性拒绝条件。
         val invalidCapability = (manifest.capabilities + manifest.permissions)
-            .firstOrNull { !CAPABILITY_NAME_REGEX.matches(it) }
+            .firstOrNull { !isValidCapabilityName(it) }
         if (invalidCapability != null) {
             return "插件声明的能力名格式非法: $invalidCapability"
         }
@@ -395,6 +405,7 @@ object PluginSecurityGate {
             publisherId = signature.publisherId,
             publisherKeyFingerprint = signature.fingerprint,
             requiresPublisherTrust = signature.status == SignatureStatus.VALID_UNTRUSTED,
+            toolPkgApiVersion = pluginPackage.toolPkgApi?.normalizedVersion,
         )
     }
 
@@ -413,6 +424,7 @@ object PluginSecurityGate {
         expected.entry == actual.entry &&
         expected.entrySha256 == actual.entrySha256 &&
         expected.runtime == actual.runtime &&
+        expected.toolPkgApiVersion == actual.toolPkgApiVersion &&
         expected.contentSha256 == actual.contentSha256 &&
         expected.publisherId == actual.publisherId &&
         expected.publisherKeyFingerprint == actual.publisherKeyFingerprint
@@ -496,8 +508,7 @@ object PluginSecurityGate {
         packageSha256(pluginPackage, "muse-plugin-content-v2\u0000")
 
     /** Catalogs bind the archive independently and retain their existing digest format. */
-    internal fun catalogSha256(pluginPackage: PluginPackageLoader.LoadedPluginPackage): String =
-        packageSha256(pluginPackage, "")
+    internal fun catalogSha256(pluginPackage: PluginPackageLoader.LoadedPluginPackage): String = packageSha256(pluginPackage, "")
 
     private fun packageSha256(pluginPackage: PluginPackageLoader.LoadedPluginPackage, domain: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -519,8 +530,10 @@ object PluginSecurityGate {
     }
 
     /** 将 X.509 公钥规范化为无换行标准 Base64，供信任根持久化。 */
-    internal fun canonicalPublicKey(encoded: String): Result<String> =
-        publicKeyBytes(encoded).map { Base64.getEncoder().encodeToString(it) }
+    internal fun canonicalPublicKey(encoded: String): Result<String> = publicKeyBytes(encoded).mapCatching { bytes ->
+        val key = publicKey(bytes).getOrThrow()
+        Base64.getEncoder().encodeToString(key.encoded)
+    }
 
     /** 计算 X.509 公钥的 SHA-256 指纹。 */
     internal fun publicKeyFingerprint(encoded: ByteArray): String = sha256(encoded)

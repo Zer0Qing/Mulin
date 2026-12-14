@@ -18,7 +18,15 @@ import kotlinx.serialization.Serializable
 data class AutonomousAccessibilityLedger(
     val dateKey: String = "",
     val runCount: Int = 0,
-)
+) {
+    val unavailable: Boolean get() = runCount < 0
+
+    fun countFor(day: String): Int = when {
+        unavailable || dateKey > day -> Int.MAX_VALUE
+        dateKey == day -> runCount
+        else -> 0
+    }
+}
 
 /** Persistent local-only authorization for autonomous accessibility actions. */
 class AutomationSettingsStore(
@@ -66,19 +74,21 @@ class AutomationSettingsStore(
 
     val autonomousAccessibilityLedgerFlow: Flow<AutonomousAccessibilityLedger> =
         store.data
-            .map { prefs ->
-                decode(
-                    KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER,
-                    prefs[KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER],
-                    "本次按今日 0 次处理（当日上限会重新起算）",
-                ) { raw -> AppJson.decodeFromString(AutonomousAccessibilityLedger.serializer(), raw) }
-                    ?: AutonomousAccessibilityLedger()
-            }
+            .map { prefs -> readLedger(prefs) }
             .catch { error ->
-                Logger.w(TAG, "${KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER.name} 读取流失败，本次按今日 0 次处理: ${error.message}")
-                emit(AutonomousAccessibilityLedger())
+                Logger.w(TAG, "无法读取自主次数，暂停自动批准", error)
+                emit(UNAVAILABLE_LEDGER)
             }
             .distinctUntilChanged()
+
+    private fun readLedger(prefs: Preferences): AutonomousAccessibilityLedger {
+        val raw = prefs[KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER] ?: return AutonomousAccessibilityLedger()
+        return decode(KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER, raw, "暂停自动批准，保留原计数") {
+            AppJson.decodeFromString(AutonomousAccessibilityLedger.serializer(), it).also { ledger ->
+                require(ledger.runCount > 0 && java.time.LocalDate.parse(ledger.dateKey).toString() == ledger.dateKey)
+            }
+        } ?: UNAVAILABLE_LEDGER
+    }
 
     suspend fun saveAutonomousAccessibilityWindow(window: AutonomousAccessibilityWindow) {
         store.edit {
@@ -94,16 +104,43 @@ class AutomationSettingsStore(
         }
     }
 
+    /** 确认只写授权，不能顺带保存草稿，也不能覆盖另一窗口的新授权。 */
+    suspend fun confirmTask(
+        grant: AutonomousAccessibilityGrant,
+        expectedWindow: AutonomousAccessibilityWindow,
+        expectedGrant: AutonomousAccessibilityGrant?,
+    ): Boolean {
+        var saved = false
+        store.edit { prefs ->
+            val window = prefs[KEY_AUTONOMOUS_ACCESSIBILITY_WINDOW]?.let {
+                AppJson.decodeFromString(AutonomousAccessibilityWindow.serializer(), it)
+            }
+            val current = prefs[KEY_AUTONOMOUS_ACCESSIBILITY_GRANT]?.let {
+                AppJson.decodeFromString(AutonomousAccessibilityGrant.serializer(), it)
+            }
+            if (window != expectedWindow || grant.packageName !in expectedWindow.allowedPackages || current != expectedGrant) return@edit
+            prefs[KEY_AUTONOMOUS_ACCESSIBILITY_GRANT] =
+                AppJson.encodeToString(AutonomousAccessibilityGrant.serializer(), grant)
+            saved = true
+        }
+        return saved
+    }
+
     /** Compare-and-clear avoids deleting a newer task's confirmation. */
-    suspend fun clearAutonomousAccessibilityGrant(expected: AutonomousAccessibilityGrant) {
+    suspend fun clearAutonomousAccessibilityGrant(expected: AutonomousAccessibilityGrant): Boolean {
+        var removed = false
         store.edit { prefs ->
             val current = decode(
                 KEY_AUTONOMOUS_ACCESSIBILITY_GRANT,
                 prefs[KEY_AUTONOMOUS_ACCESSIBILITY_GRANT],
                 "无法确认是否同一条授权，故本次不删除（下次保存会覆盖）",
             ) { raw -> AppJson.decodeFromString(AutonomousAccessibilityGrant.serializer(), raw) }
-            if (current == expected) prefs.remove(KEY_AUTONOMOUS_ACCESSIBILITY_GRANT)
+            if (current == expected) {
+                prefs.remove(KEY_AUTONOMOUS_ACCESSIBILITY_GRANT)
+                removed = true
+            }
         }
+        return removed
     }
 
     /**
@@ -113,18 +150,9 @@ class AutomationSettingsStore(
     suspend fun incrementAutonomousRunCount(dateKey: String): Int {
         var updated = 0
         store.edit { prefs ->
-            val current = decode(
-                KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER,
-                prefs[KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER],
-                "今日的计数将从 1 重新开始（当日上限因此可能多放行几次）",
-            ) { raw -> AppJson.decodeFromString(AutonomousAccessibilityLedger.serializer(), raw) }
-            if (current != null && current.dateKey > dateKey) return@edit
-            val next =
-                if (current?.dateKey == dateKey) {
-                    AutonomousAccessibilityLedger(dateKey, current.runCount + 1)
-                } else {
-                    AutonomousAccessibilityLedger(dateKey, 1)
-                }
+            val count = readLedger(prefs).countFor(dateKey)
+            if (count == Int.MAX_VALUE) return@edit
+            val next = AutonomousAccessibilityLedger(dateKey, count + 1)
             prefs[KEY_AUTONOMOUS_ACCESSIBILITY_LEDGER] =
                 AppJson.encodeToString(AutonomousAccessibilityLedger.serializer(), next)
             updated = next.runCount
@@ -151,6 +179,7 @@ class AutomationSettingsStore(
     }
 
     private companion object {
+        val UNAVAILABLE_LEDGER = AutonomousAccessibilityLedger(runCount = -1)
         const val TAG = "AutomationSettings"
         val KEY_AUTONOMOUS_ACCESSIBILITY_WINDOW =
             stringPreferencesKey("autonomous_accessibility_window")

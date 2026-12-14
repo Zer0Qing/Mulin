@@ -121,23 +121,22 @@ data class DiagnosticsSnapshot(
         ),
     )
 
-    private fun exportDatabaseSizes(): List<ExportedDb> =
-        storage.databases.groupBy { db ->
-            when {
-                db.name in DatabaseFootprint.KNOWN_DB_NAMES -> db.name
-                db.name.startsWith("facts_") -> "scoped-facts"
-                db.name.startsWith("backup_") -> "backup"
-                else -> "other"
-            }
-        }.map { (name, entries) ->
-            ExportedDb(
-                name,
-                entries.sumOf { it.mainBytes },
-                entries.sumOf { it.walBytes },
-                entries.sumOf { it.shmBytes },
-                name != "other",
-            )
+    private fun exportDatabaseSizes(): List<ExportedDb> = storage.databases.groupBy { db ->
+        when {
+            db.name in DatabaseFootprint.KNOWN_DB_NAMES -> db.name
+            db.name.startsWith("facts_") -> "scoped-facts"
+            db.name.startsWith("backup_") -> "backup"
+            else -> "other"
         }
+    }.map { (name, entries) ->
+        ExportedDb(
+            name,
+            entries.sumOf { it.mainBytes },
+            entries.sumOf { it.walBytes },
+            entries.sumOf { it.shmBytes },
+            name != "other",
+        )
+    }
 
     suspend fun exportToCache(context: Context): File? = withContext(Dispatchers.IO) {
         resultOf {
@@ -203,7 +202,7 @@ data class DiagnosticsSnapshot(
                         WakeDiagnostics(
                             entries = emptyList(),
                             backgroundWorkEnabled = null,
-                            batteryOptimizationExempt = false,
+                            batteryOptimizationExempt = null,
                             exportedAtMillis = 0L,
                             appVersion = "",
                             androidVersion = "",

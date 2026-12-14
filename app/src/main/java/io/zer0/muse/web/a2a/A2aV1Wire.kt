@@ -100,9 +100,13 @@ internal object A2aV1Wire {
                 val runId = payload.requiredId("runId").lowercase()
                 if (!WORKFLOW_RUN_ID.matches(runId)) invalidA2aParams("runId is invalid")
                 val fileName = payload.optionalId("fileName")
-                if (fileName != null && (fileName == "." || fileName == ".." ||
-                        fileName.any { it in "/\\:" || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() })
-                ) invalidA2aParams("fileName must be a file name without a path")
+                if (fileName != null && (
+                        fileName == "." || fileName == ".." ||
+                            fileName.any { it in "/\\:" || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
+                        )
+                ) {
+                    invalidA2aParams("fileName must be a file name without a path")
+                }
                 PhoneTaskAction.ShareResult(WorkflowResultRequest(runId, fileName))
             }
             "run_workflow" -> {
@@ -144,31 +148,44 @@ internal object A2aV1Wire {
     fun task(task: A2aTask): JsonObject = buildJsonObject {
         put("id", task.id)
         task.contextId?.let { put("contextId", it) }
-        put("status", buildJsonObject {
-            put("state", wireState(task.state))
-            val error = task.error
-            val contextId = task.contextId
-            if (error != null && contextId != null) {
-                put("message", buildJsonObject {
-                    put("messageId", stableId("status", task.id, task.state))
-                    put("taskId", task.id)
-                    put("contextId", contextId)
-                    put("role", "ROLE_AGENT")
-                    put("parts", JsonArray(listOf(textPart(error))))
-                })
-            }
-        })
-        if (task.workflowRunId != null || task.error != null && task.contextId == null) put("metadata", buildJsonObject {
-            if (task.error != null && task.contextId == null) put("error", task.error)
-            task.workflowRunId?.let { put(PHONE_TASK_EXTENSION, buildJsonObject { put("runId", it) }) }
-        })
+        put(
+            "status",
+            buildJsonObject {
+                put("state", wireState(task.state))
+                val error = task.error
+                val contextId = task.contextId
+                if (error != null && contextId != null) {
+                    put(
+                        "message",
+                        buildJsonObject {
+                            put("messageId", stableId("status", task.id, task.state))
+                            put("taskId", task.id)
+                            put("contextId", contextId)
+                            put("role", "ROLE_AGENT")
+                            put("parts", JsonArray(listOf(textPart(error))))
+                        },
+                    )
+                }
+            },
+        )
+        if (task.workflowRunId != null || task.error != null && task.contextId == null) {
+            put(
+                "metadata",
+                buildJsonObject {
+                    if (task.error != null && task.contextId == null) put("error", task.error)
+                    task.workflowRunId?.let { put(PHONE_TASK_EXTENSION, buildJsonObject { put("runId", it) }) }
+                },
+            )
+        }
         val artifacts = task.artifacts.mapIndexedNotNull { index, item ->
             val parts = item.parts.mapNotNull { part ->
-                part.file?.let { file -> buildJsonObject {
-                    put("raw", file.fileWithBytes)
-                    put("filename", file.name)
-                    put("mediaType", file.mimeType)
-                } } ?: part.text?.let(::textPart)
+                part.file?.let { file ->
+                    buildJsonObject {
+                        put("raw", file.fileWithBytes)
+                        put("filename", file.name)
+                        put("mediaType", file.mimeType)
+                    }
+                } ?: part.text?.let(::textPart)
             }
             if (parts.isEmpty()) return@mapIndexedNotNull null
             buildJsonObject {
@@ -196,8 +213,7 @@ internal object A2aV1Wire {
 
     private fun textPart(text: String) = buildJsonObject { put("text", text) }
 
-    private fun stableId(type: String, owner: String, key: String): String =
-        a2aIdentityDigest("$type\u0000$owner\u0000$key")
+    private fun stableId(type: String, owner: String, key: String): String = a2aIdentityDigest("$type\u0000$owner\u0000$key")
 
     private val WORKFLOW_RUN_ID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 }

@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,6 +22,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.media.ReviewedMediaFormat
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.media.MuseVideoPlayerDialog
 import io.zer0.muse.ui.theme.MusePaddings

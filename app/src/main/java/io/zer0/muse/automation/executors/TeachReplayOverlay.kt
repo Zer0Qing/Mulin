@@ -43,11 +43,13 @@ internal class TeachReplayOverlay(
         orientation = LinearLayout.VERTICAL
         setBackgroundResource(android.R.drawable.dialog_holo_light_frame)
         addView(progressText)
-        addView(LinearLayout(theme).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(next)
-            addView(takeOver)
-        })
+        addView(
+            LinearLayout(theme).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(next)
+                addView(takeOver)
+            },
+        )
     }
     private var attached = false
 
@@ -119,9 +121,13 @@ internal class TeachReplayOverlay(
         next.isEnabled = progress.stop != TeachReplayStop.JOURNAL
         next.setOnClickListener {
             update {
-                if (progress.finished) replay.restartFinished(plan) else if (progress.needsReview) {
+                if (progress.finished) {
+                    replay.restartFinished(plan)
+                } else if (progress.needsReview) {
                     val updated = replay.acknowledge(
-                        plan, progress.completed, manualConfirmed = progress.stop == TeachReplayStop.MANUAL_STEP,
+                        plan,
+                        progress.completed,
+                        manualConfirmed = progress.stop == TeachReplayStop.MANUAL_STEP,
                     )
                     if (updated.stop == null && !updated.finished) replay.inspectNext(plan) else updated
                 } else {

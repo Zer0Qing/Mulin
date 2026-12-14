@@ -1,8 +1,8 @@
 package io.zer0.muse.ui.theme
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.graphics.Color
 
 /**
  * B6-02: 情绪皮肤专用调色板。

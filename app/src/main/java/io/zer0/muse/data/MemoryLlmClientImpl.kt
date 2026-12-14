@@ -2,18 +2,27 @@ package io.zer0.muse.data
 
 import android.content.Context
 import io.zer0.ai.ChatService
+import io.zer0.ai.ProviderConfigStore
 import io.zer0.ai.core.ChatRequestMode
-import io.zer0.ai.core.ChatStreamEvent
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
+import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ReasoningLevel
+import io.zer0.ai.core.isDispatchedProvider
+import io.zer0.ai.core.isToolPkgProvider
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.core.UtilityPurpose
 import io.zer0.ai.core.UtilityTrigger
+import io.zer0.common.AppJson
+import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.memory.llm.MemoryLlmClient
 import io.zer0.memory.prompt.MemoryPromptContract
+import io.zer0.memory.summary.RollingSummaryModelRoute
+import io.zer0.memory.summary.RollingSummaryRouteCapture
 import io.zer0.muse.R
 import io.zer0.muse.data.routing.UtilityModelHealth
 import io.zer0.muse.data.routing.UtilityModelRouter
@@ -57,7 +66,7 @@ class MemoryLlmClientImpl(
     private val chatService: ChatService,
     private val settings: SettingsRepository,
     private val context: Context,
-) : MemoryLlmClient {
+) : MemoryLlmClient, RollingSummaryModelRoute {
     /** v2.x: 辅助模型路由 — 记忆提取/编译归「大工具」档(留空级联小工具/主模型)。 */
     private val utilityRouter = UtilityModelRouter(settings)
 
@@ -68,8 +77,54 @@ class MemoryLlmClientImpl(
             ?: return null
         if (!provider.enabled) return null
         return listOf(
-            provider.id, provider.type.name, provider.resolvedBaseUrl(), selected.id,
-            MemoryPromptContract.VERSION, contractLocale(), settings.getOutputGuidance(),
+            provider.id,
+            provider.type.name,
+            provider.resolvedBaseUrl(),
+            selected.id,
+            MemoryPromptContract.VERSION,
+            contractLocale(),
+            settings.getOutputGuidance(),
+        )
+    }
+
+    override suspend fun rollingSummaryModelIdentity(model: Model?): String? {
+        val route = resolveTextRoute(model) ?: return null
+        if (route.model.providerId.isBlank()) return null
+        val current = settings.getAllProviders().firstOrNull { it.id == route.model.providerId } ?: return null
+        val selected = route.binding ?: current
+        if (!current.canAttestRollingRoute() || !selected.canAttestRollingRoute()) return null
+        val prepared = settings.prepareProviderForRequest(selected)
+        return rollingRouteIdentity(route.model, prepared, contractLocale(), settings.getOutputGuidance())
+    }
+
+    private data class TextRoute(val model: Model, val binding: ProviderConfig?)
+
+    private suspend fun resolveTextRoute(model: Model?): TextRoute? {
+        val routed = if (model == null) utilityRouter.resolve(UtilityTier.LARGE) else null
+        val selected = model ?: routed?.second ?: settings.getSelectedModel() ?: return null
+        return TextRoute(selected, routed?.first)
+    }
+
+    private fun ProviderConfig.canAttestRollingRoute(): Boolean =
+        enabled && !isToolPkgProvider && !isDispatchedProvider() && oauthConfig == null && oauthBinding == null &&
+            apiKey.none { it == ',' || it == '\n' || it == '\r' } &&
+            (resolvedSpecific() as? ProviderSpecificConfig.Gemini)?.useVertexAI != true
+
+    private fun rollingRouteIdentity(chosen: Model, prepared: ProviderConfig?, locale: String, guidance: String?): String? {
+        if (prepared == null || !prepared.canAttestRollingRoute() || guidance == null ||
+            chosen.providerId != prepared.id || prepared.models.none { it.id == chosen.id }
+        ) {
+            return null
+        }
+        return Hashing.sha256Hex(
+            listOf(
+                AppJson.encodeToString(Model.serializer(), chosen),
+                AppJson.encodeToString(ProviderConfig.serializer(), prepared),
+                prepared.catalogDisabled.toString(),
+                MemoryPromptContract.VERSION.toString(),
+                locale,
+                guidance,
+            ).joinToString(separator = "") { "${it.length}:$it" },
         )
     }
 
@@ -86,20 +141,37 @@ class MemoryLlmClientImpl(
         maxTokens: Int,
         timeoutMs: Long,
     ): String {
-        // v2.x: 调用方未显式指定模型时,优先走辅助模型路由「大工具」档(留空级联小工具/主模型)。
-        // 绑定带 provider,跨 Provider 精确命中用户配置的记忆模型。
-        val routed = if (model == null) {
-            utilityRouter.resolve(UtilityTier.LARGE)
+        val route = resolveTextRoute(model)
+            ?: throw IllegalStateException(context.getString(R.string.memory_llm_no_model_configured))
+        val resolvedModel = route.model
+        val resolvedProviderConfig = route.binding
+        val locale = contractLocale()
+        val effectiveSystemPrompt = MemoryPromptContract.append(systemPrompt, locale)
+
+        var observedProvider: ProviderConfig? = null
+        var observedGuidance: String? = null
+        val captureRoute = RollingSummaryRouteCapture.isActive()
+        // The request reports the provider and guidance it actually used, including the transport fallback.
+        val requestService = if (captureRoute) {
+            ChatService(object : ProviderConfigStore by settings {
+                override suspend fun prepareProviderForRequest(config: ProviderConfig): ProviderConfig =
+                    settings.prepareProviderForRequest(config).also { observedProvider = it }
+
+                override suspend fun getOutputGuidance(): String = settings.getOutputGuidance().also { observedGuidance = it }
+            })
         } else {
-            null
+            chatService
         }
-        val resolvedModel = model ?: routed?.second ?: settings.getSelectedModel()
-        if (resolvedModel == null) {
-            throw IllegalStateException(context.getString(R.string.memory_llm_no_model_configured))
+        suspend fun recordSuccessfulRoute() {
+            if (captureRoute) {
+                val identity = runCatching {
+                    rollingRouteIdentity(resolvedModel, observedProvider, locale, observedGuidance)
+                }.onFailure {
+                    Logger.w("MemoryLlmClient", "无法记录滚动摘要模型配置")
+                }.getOrNull()
+                RollingSummaryRouteCapture.record(identity)
+            }
         }
-        val resolvedProviderConfig = if (model == null) routed?.first else null
-        // v2.6.0: 按应用 locale 追加中/英契约(旧版无论语言都追中文)
-        val effectiveSystemPrompt = MemoryPromptContract.append(systemPrompt, contractLocale())
         val effectiveUserContent = buildString {
             appendLine("<memory_input>")
             appendLine(userContent.trim())
@@ -118,7 +190,7 @@ class MemoryLlmClientImpl(
         for (attempt in 1..maxAttempts) {
             try {
                 return withTimeout(timeoutMs) {
-                    val completion = chatService.completeText(
+                    val completion = requestService.completeText(
                         messages = messages,
                         model = resolvedModel,
                         providerConfig = resolvedProviderConfig,
@@ -146,7 +218,10 @@ class MemoryLlmClientImpl(
                         )
                     }
                     // v1.0.50: LLM 客户端层 think 标签清理(第一道防御)
-                    stripThinkTags(raw).also { UtilityModelHealth.recordSuccess(routed?.first?.id, resolvedModel.id) }
+                    stripThinkTags(raw).also {
+                        recordSuccessfulRoute()
+                        UtilityModelHealth.recordSuccess(resolvedProviderConfig?.id, resolvedModel.id)
+                    }
                 }
             } catch (e: CancellationException) {
                 // M-MEM1: 协程取消必须向上抛出,不可在下面的 catch (e: Exception) 中被吞掉或被记录为失败
@@ -157,9 +232,7 @@ class MemoryLlmClientImpl(
                 if (isHttp400(e) && attempt == 1) {
                     Logger.i("MemoryLlmClient", "completeText HTTP 400,降级为流式调用 (model=${resolvedModel.id})")
                     return@callText withTimeout(timeoutMs) {
-                        val contentSb = StringBuilder()
-                        val reasoningSb = StringBuilder()
-                        chatService.streamChat(
+                        val result = requestService.streamChat(
                             messages = messages,
                             model = resolvedModel,
                             providerConfig = resolvedProviderConfig,
@@ -169,34 +242,31 @@ class MemoryLlmClientImpl(
                             mode = ChatRequestMode.UTILITY,
                             utilityPurpose = UtilityPurpose.MEMORY,
                             utilityTrigger = UtilityTrigger.STREAM_FALLBACK,
-                        ).collect { event ->
-                            when (event) {
-                                is ChatStreamEvent.ContentDelta -> contentSb.append(event.delta)
-                                is ChatStreamEvent.ReasoningDelta -> reasoningSb.append(event.delta)
-                                else -> Unit
-                            }
-                        }
+                        ).collectCompletedText()
                         // 流式降级同样只接受真实正文/结构化 JSON,不接收纯思考内容
                         val raw = resolveMemoryLlmRawText(
                             systemPrompt = effectiveSystemPrompt,
-                            text = contentSb.toString(),
-                            reasoningContent = reasoningSb.toString(),
+                            text = result.text,
+                            reasoningContent = result.reasoning,
                         )
                         if (raw == null) {
                             // v1.0.53: 流式降级后仍为空,优先抛出原始 HTTP 400 错误(如 thinking 字段不支持),
                             // 而非"空响应"错误 — 避免掩盖真正的失败原因(如 UNKNOWN_FIELD: thinking)
                             throw e
                         }
-                        stripThinkTags(raw).also { UtilityModelHealth.recordSuccess(routed?.first?.id, resolvedModel.id) }
+                        stripThinkTags(raw).also {
+                            recordSuccessfulRoute()
+                            UtilityModelHealth.recordSuccess(resolvedProviderConfig?.id, resolvedModel.id)
+                        }
                     }
                 }
                 lastError = e
                 if (!isRetryable(e) || attempt == maxAttempts) {
                     // 记一笔给设置页看：这条链路不影响聊天，用户不翻日志就不知道它挂了。
-                    UtilityModelHealth.record(
-                        providerId = routed?.first?.id,
+                    UtilityModelHealth.recordFailure(
+                        providerId = resolvedProviderConfig?.id,
                         modelId = resolvedModel.id,
-                        message = e.message ?: e::class.simpleName.orEmpty(),
+                        error = e,
                     )
                     Logger.w(
                         "MemoryLlmClient",

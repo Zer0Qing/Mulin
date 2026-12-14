@@ -92,6 +92,7 @@ class ChatPagingControllerTest {
         onThreadOpened: () -> Unit = {},
     ): Pair<ChatPagingController, MutableStateFlow<ChatUiState>> {
         val writer = ChatMessageWriter(
+            db = db,
             threadId = THREAD_ID,
             messageDao = db.messageDao(),
             threadDao = db.threadDao(),

@@ -12,7 +12,8 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
-import android.widget.ImageView
+import androidx.appcompat.view.ContextThemeWrapper
+import androidx.appcompat.widget.AppCompatImageView
 import androidx.core.content.ContextCompat
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -23,12 +24,13 @@ import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal open class PetSpriteView(context: Context) : ImageView(context) {
+internal open class PetSpriteView(context: Context) : AppCompatImageView(
+    ContextThemeWrapper(context, androidx.appcompat.R.style.Theme_AppCompat_DayNight_NoActionBar),
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
     private val artStore = PetArtStore(context.applicationContext)
     private val player = PetMotionPlayer(scope, ::render)
-    private var appearance = PetAppearance()
-    private var loadedAppearance: PetAppearance? = null
+    private var appearance: PetAppearance? = null
     private var motions = PetMotionOptions()
     private var art = emptyMap<PetPose, Bitmap>()
     private var shownBitmap: Bitmap? = null
@@ -45,15 +47,23 @@ internal open class PetSpriteView(context: Context) : ImageView(context) {
 
     init {
         scaleType = ScaleType.FIT_CENTER
-        setImageResource(io.zer0.muse.R.drawable.desktop_pet_xiaoling)
     }
 
     fun configure(state: DesktopPetState) {
         motions = state.motionOptions
-        if (appearance != state.appearance) {
-            appearance = state.appearance
-            if (appearance.base != null && loadedAppearance == null) setImageDrawable(null)
-            player.configure(motions, emptySet())
+        val previous = appearance
+        val next = state.appearance
+        appearance = next
+        if (previous == null || previous.builtIn != next.builtIn || previous.activeCustom != next.activeCustom) {
+            art = emptyMap()
+            shownBitmap = null
+            if (next.activeCustom == null) {
+                setImageResource(next.builtIn.drawableRes(PetPose.STAND))
+            } else {
+                setImageDrawable(null)
+            }
+            render(PetPresentation())
+            applyMotions()
             if (isAttachedToWindow) loadArt()
         } else {
             applyMotions()
@@ -84,13 +94,20 @@ internal open class PetSpriteView(context: Context) : ImageView(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        context.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, animatorScale)
+        context.contentResolver.registerContentObserver(
+            Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+            false,
+            animatorScale,
+        )
         ContextCompat.registerReceiver(
-            context, powerMode, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+            context,
+            powerMode,
+            IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         visibleInTree = isShown
         syncVisibility()
-        loadArt()
+        if (art.isEmpty()) loadArt()
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
@@ -115,22 +132,24 @@ internal open class PetSpriteView(context: Context) : ImageView(context) {
     }
 
     private fun syncVisibility() {
-        player.setVisibility(hostAllowsMotion && visibleInTree && isAttachedToWindow && windowVisibility == View.VISIBLE, !ValueAnimator.areAnimatorsEnabled())
+        player.setVisibility(
+            hostAllowsMotion && visibleInTree && isAttachedToWindow && windowVisibility == View.VISIBLE,
+            !ValueAnimator.areAnimatorsEnabled(),
+        )
     }
 
     private fun loadArt() {
         load?.cancel()
-        val requested = appearance
+        val requested = appearance ?: return
         load = scope.launch {
             art = withContext(Dispatchers.IO) { artStore.load(requested) }
-            loadedAppearance = requested
             render(PetPresentation())
             applyMotions()
         }
     }
 
     private fun applyMotions() {
-        val available = if (appearance == loadedAppearance) PetMotion.entries.filter { it.pose in art }.toSet() else emptySet()
+        val available = PetMotion.entries.filterTo(mutableSetOf()) { it.pose in art }
         player.configure(motions, available)
     }
 

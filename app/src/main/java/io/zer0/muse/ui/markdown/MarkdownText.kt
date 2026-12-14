@@ -1,10 +1,5 @@
 package io.zer0.muse.ui.markdown
 
-import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
-import io.zer0.muse.ui.theme.bubbleCodeBackground
-import io.zer0.muse.ui.theme.readableBubbleLink
-
-import io.zer0.muse.ui.common.surface.MuseDivider
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,14 +7,13 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -31,11 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +51,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -65,16 +64,18 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -84,18 +85,23 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.common.markdown.FrontmatterParser
 import io.zer0.muse.perf.MarkdownParseCache
-import io.zer0.muse.tools.NativeChatDestination
-import io.zer0.muse.ui.navigation.LocalNativeChatLinkOpener
-import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
-import io.zer0.muse.ui.common.chat.LocalSelectableMessageBody
 import io.zer0.muse.quicktask.NativeTaskCard
 import io.zer0.muse.quicktask.NativeTaskCardContent
+import io.zer0.muse.tools.NativeChatDestination
 import io.zer0.muse.ui.chat.ChatScreen
 import io.zer0.muse.ui.chat.MessageBubble
+import io.zer0.muse.ui.common.chat.ChatMessageBodyColors
+import io.zer0.muse.ui.common.chat.LocalSelectableMessageBody
+import io.zer0.muse.ui.common.chat.chatMessageSurface
+import io.zer0.muse.ui.common.chat.withChatTextBackdrop
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.navigation.LocalNativeChatLinkOpener
+import io.zer0.muse.ui.navigation.LocalNativeChatLinkSource
 import io.zer0.muse.ui.screen.HtmlPreviewScreen
+import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseMarkdownRhythm
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
@@ -103,8 +109,12 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseQuoteTokens
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bubbleCodeBackground
+import io.zer0.muse.ui.theme.readableBubbleLink
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -164,7 +174,7 @@ internal fun hasUrlAnnotations(annotatedText: AnnotatedString): Boolean =
  *  - 代码块自动折叠(>30 行默认折叠,显示前 10 行 + "展开 N 行")
  */
 @Composable
-fun MarkdownText(
+internal fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     style: TextStyle = MaterialTheme.typography.bodyLarge,
@@ -216,6 +226,8 @@ fun MarkdownText(
      * 返回 null 表示解析失败,降级为纯正文渲染。
      */
     coverResolver: ((String) -> File?)? = null,
+    cardSegment: Int = 0,
+    messageColors: ChatMessageBodyColors? = null,
 ) {
     // v1.0.53: frontmatter 封面 — renderCover=true 且有 cover 字段时,
     // 正文用 strip 后的文本解析,封面区渲染在正文上方。
@@ -227,36 +239,24 @@ fun MarkdownText(
         null
     }
 
-    // v1.101 (P9): 流式时把 parseMarkdown 移到后台线程,避免主线程高频正则解析。
-    // 流式每 80ms 更新一次文本,原 remember(text) 会在主线程对全量文本(随消息增长
-    // 可达数千字符)反复正则扫描,是流式卡顿的主要剩余瓶颈。
-    // 用 produceState 在 Dispatchers.Default 解析:text 变化时取消旧协程、重启新协程,
-    // value 保留上一次解析结果(流式时视觉上本就有 ~80ms 延迟,滞后一帧可接受)。
-    // 非流式(历史消息)保持 remember(text) 同步解析,避免滚动入屏时闪空。
-    //
-    // A3 (v1.x): 流式路径改用 [IncrementalMarkdownParser]——只重扫追加的尾部,
-    // 已稳定的头部块保持同一实例,Compose 重组时跳过这些块的重新组合;
-    // 解析器实例以 remember 持有(无 key),消息完成/编辑后复用同一缓存,
-    // 内容非纯追加时解析器内部自动回退全量。
-    val allBlocks: List<MarkdownBlock> = if (isStreaming) {
-        val parser = remember { IncrementalMarkdownParser() }
-        val streamed by produceState<List<MarkdownBlock>>(emptyList(), bodyText, cardId) {
-            delay(16)
-            val parsed = withContext(Dispatchers.Default) { parser.parse(bodyText) }
-            MarkdownParseCache.put(cardId, bodyText, parsed)
-            value = parsed
+    // 只让当前渲染实例持有流式解析，历史缓存留给静态正文。
+    val allBlocks = if (isStreaming) {
+        val source = LocalNativeChatLinkSource.current
+        key(cardId, cardSegment, source, renderCover, disableLinks) {
+            val parser = remember { IncrementalMarkdownParser() }
+            val parserLock = remember { Mutex() }
+            val streamed by produceState<StreamingMarkdownBlocks?>(null, bodyText) {
+                delay(16)
+                val parsed = withContext(Dispatchers.Default) {
+                    parserLock.withLock { parser.parse(bodyText) }
+                }
+                value = StreamingMarkdownBlocks(bodyText, parsed)
+            }
+            streamed?.takeIf { bodyText.startsWith(it.text) }?.blocks.orEmpty()
         }
-        streamed
     } else {
-        // 非流式(历史消息):同步解析 + 进程级 LRU 命中。
-        // 滚动卡顿的根因是 LazyColumn 滚出即销毁 composition,remember 随之失效,
-        // 滚回来时全量重算;解析结果落到 [MarkdownParseCache] 后,滚出再滚回直接命中。
-        // 首帧仍走同步解析,不改成 Dispatchers.Default:无缓存时先出一帧空的,再切到
-        // 真实内容,本身就是一次高度跳变(滚动中比省下一次解析更刺眼)。
-        // key 的 id 部分用 [cardId]:聊天场景它就是消息 id(msg.id.toString()),
-        // 没传 cardId 的场景(文档预览等)退化成纯内容 hash。
-        val cacheKey = remember(cardId, bodyText) { MarkdownParseCache.keyOf(cardId, bodyText) }
-        remember(cacheKey) { MarkdownParseCache.getOrParse(cardId, bodyText) }
+        // 同一组合可能切换回复版本。用此刻的静态正文判等，避免将未完成的快照转入历史缓存。
+        remember(cardId, cardSegment, bodyText) { MarkdownParseCache.getOrParse(cardId, bodyText) }
     }
     // v1.97 (P2): 流式 + 块数超阈值时只渲染尾部,降低 Compose 重组成本
     val truncated = isStreaming && allBlocks.size > STREAMING_BLOCK_CAP
@@ -265,13 +265,27 @@ fun MarkdownText(
     // v1.97: URL 高亮色从 secondary 改为 primary(主题色),让链接更醒目
     val bubbleSurface = LocalBubbleSurfaceColor.current
     val scheme = MaterialTheme.colorScheme
-    val linkColor = bubbleSurface?.let { readableBubbleLink(scheme.primary, it, color) } ?: scheme.primary
+    val paint = messageColors?.paint(color)
+    val bodyStyle = style.withChatTextBackdrop(paint)
+    val foreground = paint?.foreground ?: color
+    val linkColor = if (messageColors != null && paint != null) {
+        messageColors.readableForeground(scheme.primary, paint)
+    } else {
+        bubbleSurface?.let { readableBubbleLink(scheme.primary, it, color) } ?: scheme.primary
+    }
     val codeBgColor = bubbleSurface?.let { bubbleCodeBackground(it, color) } ?: scheme.surfaceVariant
-    val quoteTextColor = if (bubbleSurface == null) scheme.onSurfaceVariant else color
+    val inlineCodeBackground = if (paint == null) codeBgColor else scheme.surfaceVariant
+    val inlineCodeColor = if (paint == null) Color.Unspecified else scheme.onSurfaceVariant
+    val focusForeground = scheme.onSecondaryContainer.takeIf { paint != null }
+    val quoteTextColor = paint?.foreground ?: if (bubbleSurface == null) scheme.onSurfaceVariant else color
     // Phase 8.4: 引用编号 [N] 颜色(用 secondary 突出,与超链接一致)
-    val citationColor = bubbleSurface?.let { readableBubbleLink(scheme.secondary, it, color) } ?: scheme.secondary
+    val citationColor = if (messageColors != null && paint != null) {
+        messageColors.readableForeground(scheme.secondary, paint)
+    } else {
+        bubbleSurface?.let { readableBubbleLink(scheme.secondary, it, color) } ?: scheme.secondary
+    }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    MarkdownColumn(modifier = modifier.fillMaxWidth(), identity = cardId ?: bodyText) {
         // v1.0.53: 封面区 — 16:5 横幅 + 底部渐变遮罩叠标题(仅文档场景)
         if (coverFile != null && coverFile.exists()) {
             Box(
@@ -352,6 +366,17 @@ fun MarkdownText(
         val markerWidth = with(LocalDensity.current) {
             textMeasurer.measure("8".repeat(markerChars) + ".", markerStyle, maxLines = 1).size.width.toDp() + MuseSpacing.sm
         }
+        // 首张保留历史消息绑定，后续卡片独立存取。按完整消息计数，避免滚动截断时串卡。
+        val blockIds = remember(allBlocks, cardId, cardSegment) {
+            val ids = java.util.IdentityHashMap<MarkdownBlock.CodeBlock, String>()
+            if (cardId != null) {
+                allBlocks.filterIsInstance<MarkdownBlock.CodeBlock>().filter { block ->
+                    block.language?.trim()?.lowercase() in setOf("html", "svg", "chart") ||
+                        isMermaidCodeBlock(block.language, block.code)
+                }.forEachIndexed { ordinal, block -> ids[block] = richBlockId(cardId, ordinal, cardSegment) }
+            }
+            ids
+        }
         val globalBlockOffset = allBlocks.size - blocks.size
         renderedBlocks.forEachIndexed { idx, (block, blankBetween) ->
             key(globalBlockOffset + idx) {
@@ -361,22 +386,41 @@ fun MarkdownText(
                     is MarkdownBlock.Paragraph -> {
                         // Phase 8.5 修复: parseInline 用 remember 缓存,避免每次重组重新解析行内格式。
                         // 键包含 text + 所有颜色 + citationUrls,任一变化才重新解析。
-                        val annotated = remember(block.text, color, linkColor, codeBgColor, citationUrls, citationColor) {
-                            parseInline(block.text, color, linkColor, codeBgColor, citationUrls, citationColor)
-                        }
+                        val annotated =
+                            remember(
+                                block.text,
+                                foreground,
+                                linkColor,
+                                inlineCodeBackground,
+                                citationUrls,
+                                citationColor,
+                                inlineCodeColor,
+                            ) {
+                                parseInline(
+                                    block.text,
+                                    foreground,
+                                    linkColor,
+                                    inlineCodeBackground,
+                                    citationUrls,
+                                    citationColor,
+                                    inlineCodeColor,
+                                )
+                            }
                         if (isStreaming || disableLinks) {
                             // v1.42: 流式中直接用 Text 渲染,避免 LinkableText 的 pointerInput 随内容变化反复重建。
                             // v1.0.63: 多选模式下同样用 Text,保证点击消息本体可选中。
                             Text(
                                 text = annotated,
-                                style = style,
-                                color = color,
+                                style = bodyStyle,
+                                color = foreground,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
                             LinkableText(
                                 annotatedText = annotated,
-                                style = style,
+                                style = bodyStyle,
+                                color = paint?.foreground ?: Color.Unspecified,
+                                focusForeground = focusForeground,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -392,23 +436,41 @@ fun MarkdownText(
                             4 -> MaterialTheme.typography.titleSmall
                             else -> MaterialTheme.typography.labelLarge
                         }
-                        val annotated = remember(block.text, color, linkColor, codeBgColor, citationUrls, citationColor) {
-                            parseInline(block.text, color, linkColor, codeBgColor, citationUrls, citationColor)
-                        }
+                        val annotated =
+                            remember(
+                                block.text,
+                                foreground,
+                                linkColor,
+                                inlineCodeBackground,
+                                citationUrls,
+                                citationColor,
+                                inlineCodeColor,
+                            ) {
+                                parseInline(
+                                    block.text,
+                                    foreground,
+                                    linkColor,
+                                    inlineCodeBackground,
+                                    citationUrls,
+                                    citationColor,
+                                    inlineCodeColor,
+                                )
+                            }
                         // v2.x: 显式取主题正文墨色(此前未传 color,依赖 LocalContentColor 兜底)
-                        val headingColor = color
+                        val headingColor = foreground
                         if (isStreaming || disableLinks) {
                             Text(
                                 text = annotated,
-                                style = headingStyle,
+                                style = headingStyle.withChatTextBackdrop(paint),
                                 color = headingColor,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
                             LinkableText(
                                 annotatedText = annotated,
-                                style = headingStyle,
+                                style = headingStyle.withChatTextBackdrop(paint),
                                 color = headingColor,
+                                focusForeground = focusForeground,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -428,7 +490,8 @@ fun MarkdownText(
                                 content = block.code,
                                 onHtmlPreview = onHtmlPreview,
                                 onCardAction = onCardAction,
-                                cardId = cardId,
+                                cardId = blockIds[block] ?: cardId,
+                                sourceMessageId = cardId,
                                 progressive = isStreaming,
                             )
                         } else if (isStreaming) {
@@ -458,7 +521,8 @@ fun MarkdownText(
                                     content = block.code,
                                     onHtmlPreview = onHtmlPreview,
                                     onCardAction = onCardAction,
-                                    cardId = cardId,
+                                    cardId = blockIds[block] ?: cardId,
+                                    sourceMessageId = cardId,
                                 )
                                 isPlantUmlCodeBlock(block.language, block.code) -> PlantUmlBlock(code = block.code)
                                 richLang in setOf("svg", "html", "chart") ->
@@ -467,7 +531,8 @@ fun MarkdownText(
                                         content = block.code,
                                         onHtmlPreview = onHtmlPreview,
                                         onCardAction = onCardAction,
-                                        cardId = cardId,
+                                        cardId = blockIds[block] ?: cardId,
+                                        sourceMessageId = cardId,
                                     )
                                 else -> CodeBlockView(block)
                             }
@@ -475,19 +540,23 @@ fun MarkdownText(
                     }
 
                     is MarkdownBlock.ListItem -> ListItemView(
-                        block, style, color, linkColor, codeBgColor, citationUrls, citationColor,
-                        markerStyle, markerWidth, isStreaming || disableLinks,
+                        block, bodyStyle, foreground, linkColor, inlineCodeBackground, citationUrls, citationColor,
+                        markerStyle.withChatTextBackdrop(paint), markerWidth, isStreaming || disableLinks,
+                        inlineCodeColor = inlineCodeColor, focusForeground = focusForeground,
                     )
 
                     is MarkdownBlock.Quote -> QuoteView(
                         block,
-                        style,
-                        color,
+                        bodyStyle,
+                        foreground,
                         linkColor,
-                        codeBgColor,
+                        inlineCodeBackground,
                         quoteTextColor,
                         citationUrls,
                         citationColor,
+                        disableLinks = isStreaming || disableLinks,
+                        inlineCodeColor = inlineCodeColor,
+                        focusForeground = focusForeground,
                     )
 
                     // Phase 8.6: LaTeX 公式块(JLatexMath 渲染)
@@ -496,12 +565,16 @@ fun MarkdownText(
                         if (isStreaming) {
                             Text(
                                 text = block.latex,
-                                style = style.copy(fontFamily = MuseMonoFontFamily),
+                                style = bodyStyle.copy(fontFamily = MuseMonoFontFamily),
                                 color = quoteTextColor,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         } else {
-                            FormulaView(block.latex, foreground = color.takeIf { bubbleSurface != null })
+                            FormulaView(
+                                block.latex,
+                                foreground = paint?.foreground ?: color.takeIf { bubbleSurface != null },
+                                backdrop = paint?.backdrop,
+                            )
                         }
                     }
 
@@ -515,7 +588,7 @@ fun MarkdownText(
                             }
                             Text(
                                 text = plain,
-                                style = style.copy(fontFamily = MuseMonoFontFamily),
+                                style = bodyStyle.copy(fontFamily = MuseMonoFontFamily),
                                 color = quoteTextColor,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -527,6 +600,7 @@ fun MarkdownText(
                                 codeBgColor = scheme.surfaceVariant,
                                 citationUrls = citationUrls,
                                 citationColor = if (bubbleSurface == null) citationColor else scheme.secondary,
+                                messageColors = messageColors,
                             )
                         }
                     }
@@ -614,6 +688,8 @@ private fun StreamingCodePreview(block: MarkdownBlock.CodeBlock, style: TextStyl
  * 选 30: 普通长回复(几千字)通常 10-25 块,30 足以覆盖;
  *        超长回复(万字级)截断后仍能看到最新内容,流式结束后恢复全量。
  */
+private data class StreamingMarkdownBlocks(val text: String, val blocks: List<MarkdownBlock>)
+
 private const val STREAMING_BLOCK_CAP = 30
 
 // 流式渐进卡片的最小代码长度与档位口径统一由 [ProgressiveCard] 提供：
@@ -635,6 +711,7 @@ private fun LinkableText(
     style: TextStyle,
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
+    focusForeground: Color? = null,
 ) {
     if (!hasUrlAnnotations(annotatedText)) {
         Text(
@@ -662,134 +739,204 @@ private fun LinkableText(
         return true
     }
 
-    val nativeLinks = remember(annotatedText) {
-        annotatedText.getStringAnnotations("URL", 0, annotatedText.length)
-            .filter { NativeChatDestination.parse(it.item) != null }
-            .distinctBy { it.item }
+    val requestWebLink = LocalWebLinkAction.current
+    val activate by rememberUpdatedState<(String) -> Unit> { url ->
+        if (!openNativeUrl(url)) requestWebLink(url, false)
     }
-    val accessibleModifier = if (nativeLinks.isNotEmpty() && nativeSource != null && nativeOpener != null) {
-        modifier.semantics {
-            customActions = nativeLinks.map { link ->
-                CustomAccessibilityAction(annotatedText.subSequence(link.start, link.end).text) {
-                    openNativeUrl(link.item)
-                }
+    val links = remember(annotatedText) {
+        annotatedText.getStringAnnotations("URL", 0, annotatedText.length).filter { it.start < it.end }
+    }
+    val focusColor = MaterialTheme.colorScheme.secondaryContainer
+    val linkedText = remember(annotatedText, focusColor, focusForeground) {
+        buildAnnotatedString {
+            append(annotatedText)
+            links.forEach { link ->
+                addLink(
+                    LinkAnnotation.Clickable(
+                        tag = link.item,
+                        styles = TextLinkStyles(
+                            focusedStyle = SpanStyle(color = focusForeground ?: Color.Unspecified, background = focusColor),
+                        ),
+                        linkInteractionListener = { activate(link.item) },
+                    ),
+                    link.start,
+                    link.end,
+                )
             }
-        }
-    } else {
-        modifier
-    }
-    var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
-    // v1.97: 待确认的 URL(null 表示无待确认链接)
-    var pendingUrl by remember { mutableStateOf<String?>(null) }
-    // v1.97: 本会话是否已选择"不再确认"(长按或勾选后置 true,本会话内点击直接打开)
-    var skipConfirm by remember { mutableStateOf(false) }
-
-    // v1.97: 打开 URL 的公共逻辑(确认后或跳过确认时调用)
-    val openUrl: (String) -> Unit = { url ->
-        resultOf {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        }.onError { msg, _ ->
-            MuseToast.show(context.getString(R.string.markdown_open_link_failed, msg))
-        }
-    }
-
-    fun linkAt(offset: Offset): String? {
-        val layout = layoutResult ?: return null
-        val position = layout.getOffsetForPosition(offset)
-        if (position !in annotatedText.indices || !layout.getBoundingBox(position).contains(offset)) return null
-        return annotatedText.getStringAnnotations("URL", position, position + 1).firstOrNull()?.item
-    }
-    val tapLink by rememberUpdatedState<(String) -> Unit> { url ->
-        when {
-            openNativeUrl(url) -> Unit
-            !url.startsWith("http://") && !url.startsWith("https://") ->
-                MuseToast.show(context.getString(R.string.markdown_only_http))
-            skipConfirm -> openUrl(url)
-            else -> pendingUrl = url
         }
     }
     val selectableBody = LocalSelectableMessageBody.current
+    val resources = LocalResources.current
+    val actions = buildList {
+        val distinct = links.distinctBy { it.item }
+        distinct.forEach { link ->
+            val label = annotatedText.subSequence(link.start, link.end).text
+            if (link.item.isWebLink()) {
+                val target = if (label == link.item) label else "$label (${link.item})"
+                add(
+                    CustomAccessibilityAction(target) {
+                        requestWebLink(link.item, false)
+                        true
+                    },
+                )
+            } else if (NativeChatDestination.parse(link.item) != null && nativeSource != null && nativeOpener != null) {
+                add(CustomAccessibilityAction(label) { openNativeUrl(link.item) })
+            }
+        }
+        if (!selectableBody) {
+            distinct.filter { it.item.isWebLink() }.forEach { link ->
+                val label = annotatedText.subSequence(link.start, link.end).text
+                add(
+                    CustomAccessibilityAction(resources.getString(R.string.access_open_direct, label, link.item)) {
+                        requestWebLink(link.item, true)
+                        true
+                    },
+                )
+            }
+        }
+    }
+    var layoutResult by remember(annotatedText) { mutableStateOf<TextLayoutResult?>(null) }
+    val latestRequest by rememberUpdatedState(requestWebLink)
     Text(
-        text = annotatedText,
+        text = linkedText,
         style = style,
         color = color,
         onTextLayout = { layoutResult = it },
-        modifier = accessibleModifier.pointerInput(annotatedText, selectableBody) {
-            if (selectableBody) {
-                awaitEachGesture {
-                    // An actual link tap claims the lift. A long press anywhere still belongs to selection.
-                    val down = awaitFirstDown()
-                    val url = linkAt(down.position) ?: return@awaitEachGesture
-                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
-                    if (up.uptimeMillis - down.uptimeMillis < viewConfiguration.longPressTimeoutMillis &&
-                        (up.position - down.position).getDistance() <= viewConfiguration.touchSlop && linkAt(up.position) == url
-                    ) {
-                        up.consume()
-                        tapLink(url)
-                    }
+        modifier = modifier.semantics {
+            // 每条链接自带焦点和点击动作，附加快捷动作受平台数量限制。
+            if (actions.isNotEmpty()) customActions = actions.take(30)
+        }.pointerInput(annotatedText, selectableBody) {
+            if (selectableBody) return@pointerInput
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val layout = layoutResult ?: return@awaitEachGesture
+                val position = layout.getOffsetForPosition(down.position)
+                if (position !in annotatedText.indices || !layout.getBoundingBox(position).contains(down.position)) {
+                    return@awaitEachGesture
                 }
-            } else {
-                detectTapGestures(onTap = { offset -> linkAt(offset)?.let(tapLink) }, onLongPress = { offset ->
-                    val url = linkAt(offset) ?: return@detectTapGestures
-                    if (NativeChatDestination.isNativeUrl(url)) return@detectTapGestures
-                    if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                        MuseToast.show(context.getString(R.string.markdown_only_http))
-                        return@detectTapGestures
+                val link = links.firstOrNull { position in it.start until it.end && it.item.isWebLink() }
+                    ?: return@awaitEachGesture
+                val finished = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.singleOrNull() ?: break
+                        if (!change.pressed || change.isConsumed ||
+                            (change.position - down.position).getDistance() > viewConfiguration.touchSlop
+                        ) {
+                            break
+                        }
                     }
-                    skipConfirm = true
-                    openUrl(url)
-                })
+                    true
+                }
+                if (finished == null) {
+                    latestRequest(link.item, true)
+                    // 长按已执行，抬手时不能再触发一次普通点击。
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.forEach { it.consume() }
+                    } while (event.changes.any { it.pressed })
+                }
             }
         },
     )
+}
 
-    // v1.97: URL 点击二级确认对话框(含"本会话不再确认"选项)
+private fun String.isWebLink(): Boolean = startsWith("http://") || startsWith("https://")
+
+private val LocalWebLinkAction = staticCompositionLocalOf<(String, Boolean) -> Unit> {
+    error("Markdown link scope missing")
+}
+
+@Composable
+private fun MarkdownColumn(modifier: Modifier, identity: String, content: @Composable ColumnScope.() -> Unit) {
+    val request = rememberWebLinkAction(identity)
+    CompositionLocalProvider(LocalWebLinkAction provides request) {
+        Column(modifier = modifier, content = content)
+    }
+}
+
+internal class LinkConfirmation {
+    var skip by mutableStateOf(false)
+        private set
+
+    fun confirmed(rememberChoice: Boolean, launched: Boolean) {
+        if (rememberChoice && launched) skip = true
+    }
+}
+
+internal val LocalChatLinkConsent = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
+@Composable
+internal fun rememberChatLinkConsent(sessionId: String?): MutableState<Boolean>? =
+    remember(sessionId) { if (sessionId.isNullOrBlank()) null else mutableStateOf(false) }
+
+@Composable
+internal fun rememberWebLinkAction(identity: String): (String, Boolean) -> Unit {
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val sessionConsent = LocalChatLinkConsent.current
+    var pendingUrl by remember(identity, sessionConsent) { mutableStateOf<String?>(null) }
+    val consent: MutableState<Boolean> = sessionConsent ?: remember(identity) { mutableStateOf(false) }
+
+    fun openUrl(url: String): Boolean = resultOf {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }.onError { msg, _ ->
+        MuseToast.show(resources.getString(R.string.markdown_open_link_failed, msg))
+    }.getOrNull() != null
+
     pendingUrl?.let { url ->
+        var skipDraft by remember(identity, sessionConsent, url) { mutableStateOf(false) }
         io.zer0.muse.ui.common.feedback.MuseDialog(
             onDismissRequest = { pendingUrl = null },
-            title = context.getString(R.string.markdown_open_link_confirm_title),
+            title = stringResource(R.string.markdown_open_link_confirm_title),
             content = {
                 Column {
-                    Text(context.getString(R.string.markdown_open_link_confirm_message))
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = url,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.height(12.dp))
+                    Text(stringResource(R.string.markdown_open_link_confirm_message))
+                    Spacer(Modifier.height(MuseSpacing.sm))
+                    Text(text = url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(MuseSpacing.md))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth()
+                            .toggleable(value = skipDraft, role = Role.Checkbox) { skipDraft = it }
+                            .heightIn(min = MusePaddings.touchTarget),
+                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                     ) {
-                        io.zer0.muse.ui.common.form.MuseCheckbox(
-                            checked = skipConfirm,
-                            onCheckedChange = { skipConfirm = it },
-                        )
+                        io.zer0.muse.ui.common.form.MuseCheckbox(checked = skipDraft, onCheckedChange = null)
                         Text(
-                            text = context.getString(R.string.markdown_open_link_dont_ask_again),
+                            text = stringResource(
+                                if (sessionConsent == null) R.string.access_skip_links else R.string.access_skip_chat_links,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             },
-            confirmText = context.getString(R.string.markdown_open_link_confirm_open),
+            confirmText = stringResource(R.string.markdown_open_link_confirm_open),
             onConfirm = {
                 pendingUrl = null
-                openUrl(url)
+                val confirmation = LinkConfirmation()
+                confirmation.confirmed(skipDraft, openUrl(url))
+                if (confirmation.skip) consent.value = true
             },
-            dismissText = context.getString(R.string.markdown_open_link_confirm_copy),
+            dismissText = stringResource(R.string.markdown_open_link_confirm_copy),
             onDismiss = {
-                // v1.97: "复制链接"按钮 — 复制 URL 到剪贴板
                 pendingUrl = null
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("url", url))
-                MuseToast.show(context.getString(R.string.markdown_link_copied))
+                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                resultOf { checkNotNull(clipboard).setPrimaryClip(ClipData.newPlainText("url", url)) }
+                    .onSuccess { MuseToast.show(resources.getString(R.string.markdown_link_copied)) }
+                    .onError { _, _ -> MuseToast.show(resources.getString(R.string.common_save_failed)) }
             },
         )
+    }
+    return { url, direct ->
+        when {
+            !url.isWebLink() -> MuseToast.show(resources.getString(R.string.markdown_only_http))
+            direct || consent.value -> openUrl(url)
+            else -> pendingUrl = url
+        }
     }
 }
 
@@ -994,11 +1141,13 @@ private fun ListItemView(
     markerStyle: TextStyle,
     markerWidth: Dp,
     disableLinks: Boolean,
+    inlineCodeColor: Color,
+    focusForeground: Color?,
 ) {
     val marker = if (block.ordered) "${block.index}." else "•"
     // Phase 8.5 修复: parseInline 用 remember 缓存,与 Paragraph/Heading 路径保持一致
-    val annotated = remember(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor) {
-        parseInline(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor)
+    val annotated = remember(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor, inlineCodeColor) {
+        parseInline(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor, inlineCodeColor)
     }
     Row(modifier = Modifier.fillMaxWidth()) {
         Text(
@@ -1014,6 +1163,8 @@ private fun ListItemView(
             LinkableText(
                 annotatedText = annotated,
                 style = baseStyle,
+                color = baseColor.takeIf { focusForeground != null } ?: Color.Unspecified,
+                focusForeground = focusForeground,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1031,10 +1182,13 @@ private fun QuoteView(
     quoteTextColor: Color,
     citationUrls: List<String> = emptyList(),
     citationColor: Color = linkColor,
+    disableLinks: Boolean = false,
+    inlineCodeColor: Color = Color.Unspecified,
+    focusForeground: Color? = null,
 ) {
     // Phase 8.5 修复: parseInline 用 remember 缓存,与 Paragraph/Heading 路径保持一致
-    val annotated = remember(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor) {
-        parseInline(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor)
+    val annotated = remember(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor, inlineCodeColor) {
+        parseInline(block.text, baseColor, linkColor, codeBgColor, citationUrls, citationColor, inlineCodeColor)
     }
     // 引用排版统一走 MuseQuoteTokens（2dp 竖条 + 12dp 间距 + 正体高可读性，避免中文字体伪斜体发虚）
     val accentColor = MaterialTheme.colorScheme.outline
@@ -1059,12 +1213,17 @@ private fun QuoteView(
                 end = MuseQuoteTokens.paddingEnd,
             ),
     ) {
-        LinkableText(
-            annotatedText = annotated,
-            style = baseStyle,
-            color = quoteTextColor,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        if (disableLinks) {
+            Text(text = annotated, style = baseStyle, color = quoteTextColor, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinkableText(
+                annotatedText = annotated,
+                style = baseStyle,
+                color = quoteTextColor,
+                focusForeground = focusForeground,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -1087,6 +1246,7 @@ fun parseInline(
     codeBgColor: Color = Color.Unspecified,
     citationUrls: List<String> = emptyList(),
     citationColor: Color = linkColor,
+    inlineCodeColor: Color = Color.Unspecified,
 ): AnnotatedString {
     if (!hasInlineMarkdownSyntax(text, citationUrls.isNotEmpty())) {
         return AnnotatedString(CjkLatinSpacing.format(text))
@@ -1145,6 +1305,7 @@ fun parseInline(
                     withStyle(
                         SpanStyle(
                             fontFamily = MuseMonoFontFamily,
+                            color = inlineCodeColor,
                             background = codeBgColor,
                         ),
                     ) {
@@ -1297,6 +1458,8 @@ private fun AnnotatedString.Builder.appendCitationOnly(
 /**
  * Markdown 表格渲染：宽表（>= 4 列）自动横向滚动，单元格支持行内格式解析。
  */
+internal val LocalMarkdownTableExport = staticCompositionLocalOf<((MarkdownTableCsv) -> Unit)?> { null }
+
 @Composable
 private fun TableView(
     table: MarkdownBlock.Table,
@@ -1305,14 +1468,43 @@ private fun TableView(
     codeBgColor: Color,
     citationUrls: List<String>,
     citationColor: Color,
+    messageColors: ChatMessageBodyColors? = null,
 ) {
-    val headerColor = MaterialTheme.colorScheme.onSurface
-    val rowLineColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.13f)
-    val headerBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    val scheme = MaterialTheme.colorScheme
+    val rowLineColor = scheme.onSurface.copy(alpha = 0.13f)
+    val headerBg = scheme.primary.copy(alpha = 0.08f)
+    val rowSurface = chatMessageSurface(scheme.surfaceVariant, messageColors?.surface)
+    val headerSurface = chatMessageSurface(headerBg, rowSurface)
+    val headerPaint = messageColors?.paint(scheme.onSurface, headerSurface)
+    val rowPaint = messageColors?.paint(scheme.onSurfaceVariant, rowSurface)
+    val headerColor = headerPaint?.foreground ?: scheme.onSurface
+    val rowColor = rowPaint?.foreground ?: baseColor
+    val headerLink = if (messageColors != null && headerPaint != null) {
+        messageColors.readableForeground(scheme.primary, headerPaint, headerSurface)
+    } else {
+        linkColor
+    }
+    val headerCitation = if (messageColors != null && headerPaint != null) {
+        messageColors.readableForeground(scheme.secondary, headerPaint, headerSurface)
+    } else {
+        citationColor
+    }
+    val rowLink = if (messageColors != null && rowPaint != null) {
+        messageColors.readableForeground(scheme.primary, rowPaint, rowSurface)
+    } else {
+        linkColor
+    }
+    val rowCitation = if (messageColors != null && rowPaint != null) {
+        messageColors.readableForeground(scheme.secondary, rowPaint, rowSurface)
+    } else {
+        citationColor
+    }
+    val inlineCodeColor = scheme.onSurfaceVariant.takeIf { messageColors != null } ?: Color.Unspecified
     val columnCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0, 1)
     val wideTable = columnCount >= 4
     val colMinWidth = MusePaddings.maxInlineWidth
 
+    val export = LocalMarkdownTableExport.current
     val tableModifier = if (wideTable) {
         Modifier.horizontalScroll(rememberScrollState())
     } else {
@@ -1325,16 +1517,31 @@ private fun TableView(
             .clip(MuseShapes.medium)
             .background(MaterialTheme.colorScheme.surfaceVariant),
     ) {
+        if (export != null) {
+            io.zer0.muse.ui.common.form.MuseTactileButton(
+                icon = MuseIcons.download,
+                contentDescription = stringResource(R.string.chat_table_save_csv),
+                modifier = Modifier.align(Alignment.End),
+                onClick = {
+                    val rows = (listOf(table.headers) + table.rows).map { row ->
+                        row.map { cell ->
+                            parseInline(cell, baseColor, linkColor, codeBgColor, citationUrls, citationColor).text
+                        }
+                    }
+                    export(MarkdownTableCsv(columnCount, rows))
+                },
+            )
+        }
         Column(modifier = tableModifier) {
             Row(modifier = if (wideTable) Modifier else Modifier.fillMaxWidth()) {
                 for (colIndex in 0 until columnCount) {
                     val header = table.headers.getOrElse(colIndex) { "" }
-                    val annotated = remember(header, headerColor, linkColor, codeBgColor, citationUrls, citationColor) {
-                        parseInline(header, headerColor, linkColor, codeBgColor, citationUrls, citationColor)
+                    val annotated = remember(header, headerColor, headerLink, codeBgColor, citationUrls, headerCitation, inlineCodeColor) {
+                        parseInline(header, headerColor, headerLink, codeBgColor, citationUrls, headerCitation, inlineCodeColor)
                     }
                     Text(
                         text = annotated,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.withChatTextBackdrop(headerPaint),
                         color = headerColor,
                         modifier = (if (wideTable) Modifier.width(colMinWidth) else Modifier.weight(1f))
                             .background(headerBg)
@@ -1348,13 +1555,13 @@ private fun TableView(
                 Row(modifier = if (wideTable) Modifier else Modifier.fillMaxWidth()) {
                     for (colIndex in 0 until columnCount) {
                         val cell = row.getOrElse(colIndex) { "" }
-                        val annotated = remember(cell, baseColor, linkColor, codeBgColor, citationUrls, citationColor) {
-                            parseInline(cell, baseColor, linkColor, codeBgColor, citationUrls, citationColor)
+                        val annotated = remember(cell, rowColor, rowLink, codeBgColor, citationUrls, rowCitation, inlineCodeColor) {
+                            parseInline(cell, rowColor, rowLink, codeBgColor, citationUrls, rowCitation, inlineCodeColor)
                         }
                         Text(
                             text = annotated,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = baseColor,
+                            style = MaterialTheme.typography.bodySmall.withChatTextBackdrop(rowPaint),
+                            color = rowColor,
                             modifier = (if (wideTable) Modifier.width(colMinWidth) else Modifier.weight(1f))
                                 .padding(MuseMarkdownRhythm.tableCellBody),
                             textAlign = TextAlign.Start,
@@ -1387,4 +1594,9 @@ private fun resolveCoverFile(cover: String, resolver: ((String) -> File?)?): Fil
         cover.startsWith("file://") -> File(cover.removePrefix("file://"))
         else -> File(context.filesDir, cover)
     }
+}
+
+internal fun richBlockId(messageId: String, ordinal: Int, segment: Int = 0): String {
+    val source = if (segment == 0) messageId else "$messageId:segment:$segment"
+    return if (ordinal == 0) source else "$source:card:$ordinal"
 }

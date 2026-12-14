@@ -2,6 +2,8 @@ package io.zer0.muse.transformer
 
 import io.zer0.common.Logger
 import io.zer0.muse.data.assistant.AssistantRegex
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
@@ -9,8 +11,6 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.regex.PatternSyntaxException
 import kotlin.coroutines.resume
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class RegexRuleError { EMPTY_PATTERN, INVALID_PATTERN, INVALID_REPLACEMENT }
 

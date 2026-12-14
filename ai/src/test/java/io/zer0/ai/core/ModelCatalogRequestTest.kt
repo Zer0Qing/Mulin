@@ -26,12 +26,17 @@ class ModelCatalogRequestTest {
     fun exactWireIdWinsAndNewCatalogControlsTheNextRequest() = runBlocking {
         MockWebServer().use { server ->
             val stale = Model(
-                id = "opencode-go/same", providerId = "preset_opencode", maxOutputTokens = 1024,
+                id = "opencode-go/same",
+                providerId = "preset_opencode",
+                maxOutputTokens = 1024,
                 abilities = setOf(ModelAbility.REASONING, ModelAbility.TOOL),
             )
             val config = ProviderConfig(
-                id = stale.providerId, displayName = "Test", specId = "opencode",
-                baseUrl = server.url("/v1").toString(), apiKey = "fixture",
+                id = stale.providerId,
+                displayName = "Test",
+                specId = "opencode",
+                baseUrl = server.url("/v1").toString(),
+                apiKey = "fixture",
                 models = listOf(stale),
                 specific = ProviderSpecificConfig.OpenAI(stripModelPrefix = "opencode-go/"),
             )
@@ -40,20 +45,27 @@ class ModelCatalogRequestTest {
                 override suspend fun getAllProviders() = listOf(config)
             })
             fun install(row: ModelCatalogEntry) {
-                ModelRegistry.installCatalog(ModelCatalog(providers = mapOf(
-                    "opencode-go" to mapOf(
-                        "same" to row,
-                        "opencode-go/same" to ModelCatalogEntry(maxOutput = 999, toolUse = ToolUseSpec(true)),
+                ModelRegistry.installCatalog(
+                    ModelCatalog(
+                        providers = mapOf(
+                            "opencode-go" to mapOf(
+                                "same" to row,
+                                "opencode-go/same" to ModelCatalogEntry(maxOutput = 999, toolUse = ToolUseSpec(true)),
+                            ),
+                            "siliconflow" to mapOf("same" to ModelCatalogEntry(image = true, toolUse = ToolUseSpec(true))),
+                        ),
                     ),
-                    "siliconflow" to mapOf("same" to ModelCatalogEntry(image = true, toolUse = ToolUseSpec(true))),
-                )))
+                )
             }
             suspend fun send() {
-                server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(
-                    """{"id":"catalog","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}""",
-                ))
+                server.enqueue(
+                    MockResponse().setHeader("Content-Type", "application/json").setBody(
+                        """{"id":"catalog","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}""",
+                    ),
+                )
                 chat.completeText(
-                    listOf(UIMessage(role = MessageRole.USER, content = "Hi")), stale,
+                    listOf(UIMessage(role = MessageRole.USER, content = "Hi")),
+                    stale,
                     tools = listOf(ToolDefinition("fixture", "Fixture", """{"type":"object"}""")),
                 )
             }
@@ -86,8 +98,14 @@ class ModelCatalogRequestTest {
     @Test
     fun explicitAliasIsScopedAndModalityDirectionAndLimitsArePreserved() {
         val entry = ModelCatalogEntry(
-            aliases = setOf("alias"), context = 8000, maxInput = 2000, image = false, audio = true, video = true,
-            inputModalities = setOf("text", "image"), outputModalities = setOf("text"),
+            aliases = setOf("alias"),
+            context = 8000,
+            maxInput = 2000,
+            image = false,
+            audio = true,
+            video = true,
+            inputModalities = setOf("text", "image"),
+            outputModalities = setOf("text"),
         )
         ModelRegistry.installCatalog(ModelCatalog(providers = mapOf("factory" to mapOf("exact" to entry))))
         val model = ModelRegistry.enhanceModel(Model(id = "alias", providerId = "factory", supportsVideo = true))

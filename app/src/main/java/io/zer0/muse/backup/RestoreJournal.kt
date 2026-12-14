@@ -120,6 +120,7 @@ class RestoreJournal(context: Context) {
     enum class RecoveryFormat {
         JSON,
         NDJSON,
+        TASK_MERGE,
     }
 
     @Serializable

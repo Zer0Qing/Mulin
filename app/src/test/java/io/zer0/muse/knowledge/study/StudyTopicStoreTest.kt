@@ -95,7 +95,10 @@ class StudyTopicStoreTest {
 
     @Test
     fun `only explicitly selected same-library sources are sent and indexed chunks bind their current text`() = runTest {
-        val doc = document("large", "Original source excerpt.").copy(content = "Preview only", filePath = "content://document/large", chunkCount = 1)
+        val doc = document(
+            "large",
+            "Original source excerpt.",
+        ).copy(content = "Preview only", filePath = "content://document/large", chunkCount = 1)
         database.knowledgeDocDao().upsert(doc)
         database.knowledgeDocDao().upsert(document("other", "Not selected").copy(kbId = "different"))
         database.knowledgeDocDao().upsert(document("attachment", "Do not include").copy(fileType = SessionAttachment.FILE_TYPE))
@@ -136,6 +139,33 @@ class StudyTopicStoreTest {
         assertEquals(1, database.knowledgeStudyTopicDao().count())
         assertTrue(runCatching { store.create("default", "Different topic", ids, id = "creation-request") }.isFailure)
         assertEquals("Getting started", database.knowledgeStudyTopicDao().get(topic)?.title)
+    }
+
+    @Test
+    fun `graded choice and completed progress survive store recreation`() = runTest {
+        val source = document("answer", "The entrance is on the north side.")
+        database.knowledgeDocDao().upsert(source)
+        val id = store.create("default", "Directions", listOf(source.id))
+        val input = checkNotNull(store.prepare(id))
+        val quote = source.content
+        val valid = """
+            {"brief":[{"text":"$quote","citations":[{"source":1,"quote":"$quote"}]}],
+            "cards":[{"question":"Which side?","options":["East","North"],"correctIndex":1,"answer":"$quote",
+            "citations":[{"source":1,"quote":"$quote"}]}]}
+        """.trimIndent()
+        val invalid = valid.replace("\"correctIndex\":1", "\"correctIndex\":2")
+        assertTrue(runCatching { store.publish(input, invalid) }.isFailure)
+        assertTrue(store.publish(input, valid))
+        val detail = checkNotNull(store.observeTopic(id).first())
+        val card = checkNotNull(detail.material).cards.single()
+        assertEquals(1, card.correctIndex)
+        assertFalse(card.hasBeenReviewed)
+        assertTrue(store.review(detail.topic, card.id, remembered = false))
+        val reopened = StudyTopicStore(database) { clock }
+        val saved = checkNotNull(reopened.observeTopic(id).first()?.material).cards.single()
+        assertEquals(clock, saved.lastReviewedAt)
+        assertTrue(saved.hasBeenReviewed)
+        assertEquals(clock + 600_000L, saved.dueAt)
     }
 
     private fun document(id: String, text: String) = KnowledgeDocEntity(id, id, text, contentHash = Hashing.sha256Hex(text), createdAt = 1)

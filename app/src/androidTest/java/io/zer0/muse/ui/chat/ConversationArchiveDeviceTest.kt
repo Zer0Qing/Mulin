@@ -31,8 +31,6 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.screen.ArchivedChatsScreen
 import io.zer0.muse.ui.screen.RecentlyDeletedScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -41,6 +39,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ConversationArchiveDeviceTest {
@@ -70,17 +70,20 @@ class ConversationArchiveDeviceTest {
             compose.setContent {
                 MuseTheme {
                     val state by viewModel.state.collectAsStateWithLifecycle()
-                    if (opened.value) Text("Destination reached")
-                    else ArchivedChatsScreen(
-                        sessions = state.archivedSessions,
-                        onBack = {},
-                        onChangeArchived = viewModel::setSessionArchived,
-                        onOpenSession = viewModel::openArchivedConversation,
-                        onSessionOpened = { opened.value = true },
-                        loading = state.isArchivedSessionsLoading,
-                        error = state.archivedSessionsError,
-                        onRetry = viewModel::retryLoadArchivedSessions,
-                    )
+                    if (opened.value) {
+                        Text("Destination reached")
+                    } else {
+                        ArchivedChatsScreen(
+                            sessions = state.archivedSessions,
+                            onBack = {},
+                            onChangeArchived = viewModel::setSessionArchived,
+                            onOpenSession = viewModel::openArchivedConversation,
+                            onSessionOpened = { opened.value = true },
+                            loading = state.isArchivedSessionsLoading,
+                            error = state.archivedSessionsError,
+                            onRetry = viewModel::retryLoadArchivedSessions,
+                        )
+                    }
                 }
             }
             compose.runOnIdle { viewModel.switchSession(origin) }

@@ -18,7 +18,6 @@ import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.speech.VoiceConversationOrigin
 import io.zer0.muse.ui.speech.voiceConversationMatches
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
-import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,6 +27,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 internal enum class LiveBackground { OFF, STARTING, ACTIVE, UNAVAILABLE }
 
@@ -165,7 +165,9 @@ internal class LiveCallController(
         return !state.isSwitchingSession && voiceConversationMatches(state, origin)
     }
 
-    fun expand() { isExpanded.value = true }
+    fun expand() {
+        isExpanded.value = true
+    }
 
     fun collapse() {
         when (session.state.value.phase) {
@@ -259,7 +261,9 @@ internal class LiveCallController(
     private fun requestReadyFrame(share: LiveShareState?) {
         if (share?.owner != id || share.mode != LiveShareMode.ONCE || !share.ready || repliedScreenRequest == share.request ||
             projectionPending || awaitingResume || !liveScreenUnlocked(context)
-        ) return
+        ) {
+            return
+        }
         repliedScreenRequest = share.request
         session.requestScreenReply()
     }

@@ -39,13 +39,7 @@ internal object RuntimeUpdatePolicy {
         return null
     }
 
-    fun permits(
-        installed: RuntimeGeneration,
-        hasPython: Boolean,
-        manifest: RuntimeManifest,
-        id: RuntimeId,
-        abi: String,
-    ): Boolean {
+    fun permits(installed: RuntimeGeneration, hasPython: Boolean, manifest: RuntimeManifest, id: RuntimeId, abi: String): Boolean {
         val old = revisionNumber(installed.revision) ?: return false
         val next = revisionNumber(manifest.revision) ?: return false
         return installed.origin in setOf(null, RuntimeInstallOrigin.OFFICIAL) &&

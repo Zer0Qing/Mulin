@@ -85,7 +85,7 @@ class QuickCaptureOverlayService : Service() {
     private var expandedScreenAction: Button? = null
     private var screenCaptureJob: Job? = null
     private var saveJob: Job? = null
-    private var noteBeforeScreenQuestion = ""
+    private val draft = QuickCaptureDraft()
 
     override fun onCreate() {
         super.onCreate()
@@ -139,6 +139,7 @@ class QuickCaptureOverlayService : Service() {
     }
 
     private fun showCollapsed() {
+        draft.collapse(expandedInput?.text?.toString())
         expanded = false
         removeOverlay()
         val colors = currentThemeColors()
@@ -222,7 +223,7 @@ class QuickCaptureOverlayService : Service() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                 android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            setText(noteBeforeScreenQuestion)
+            setText(draft.text)
             setSelection(length())
         }
         panel.addView(
@@ -282,7 +283,6 @@ class QuickCaptureOverlayService : Service() {
         expandedInput = input
         expandedSave = save
         expandedScreenAction = askScreen
-        if (overlayView === panel) noteBeforeScreenQuestion = ""
         makeDraggable(header, null)
         input.requestFocus()
         val inputMethod = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
@@ -304,16 +304,19 @@ class QuickCaptureOverlayService : Service() {
                 when (result) {
                     is OverlayScreenCapture.Result.Captured -> {
                         if (openAssistPreview(this@QuickCaptureOverlayService, captureId, result.snapshot)) {
-                            noteBeforeScreenQuestion = expandedInput?.text?.toString().orEmpty()
                             showCollapsed()
+                        } else {
+                            Toast.makeText(this@QuickCaptureOverlayService, R.string.assist_screen_preview_image_failed, Toast.LENGTH_LONG).show()
                         }
                     }
                     is OverlayScreenCapture.Result.Failure -> showScreenQuestionFailure(result)
                 }
             } finally {
-                if (overlayView === panel) expandedScreenAction?.apply {
-                    isEnabled = true
-                    text = getString(R.string.quick_capture_ask_current_screen)
+                if (overlayView === panel) {
+                    expandedScreenAction?.apply {
+                        isEnabled = true
+                        text = getString(R.string.quick_capture_ask_current_screen)
+                    }
                 }
             }
         }
@@ -347,6 +350,8 @@ class QuickCaptureOverlayService : Service() {
             .ifBlank { getString(R.string.quick_notes_title) }
         saveJob = serviceScope.launch {
             input.isEnabled = false
+            expandedClose?.isEnabled = false
+            expandedScreenAction?.isEnabled = false
             resultOf {
                 withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
@@ -355,11 +360,17 @@ class QuickCaptureOverlayService : Service() {
                     )
                 }
             }.onSuccess {
-                if (expandedInput === input) requestShowCollapsed()
+                draft.saved(text)
+                if (expandedInput === input) {
+                    input.text.clear()
+                    requestShowCollapsed()
+                }
                 Toast.makeText(this@QuickCaptureOverlayService, R.string.quick_notes_saved, Toast.LENGTH_SHORT).show()
             }.onError { _, cause ->
                 Logger.w("QuickCaptureOverlayService", "保存随手记失败", cause)
                 input.isEnabled = true
+                expandedClose?.isEnabled = true
+                expandedScreenAction?.isEnabled = true
                 Toast.makeText(this@QuickCaptureOverlayService, R.string.common_save_failed, Toast.LENGTH_SHORT).show()
             }
         }
@@ -640,5 +651,19 @@ class QuickCaptureOverlayService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, QuickCaptureOverlayService::class.java))
         }
+    }
+}
+
+/** 草稿只在服务存活期间保留，折叠态重新布局时没有输入框可读。 */
+internal class QuickCaptureDraft {
+    var text: String = ""
+        private set
+
+    fun collapse(input: String?, saved: Boolean = false) {
+        if (saved) text = "" else if (input != null) text = input
+    }
+
+    fun saved(submitted: String) {
+        if (text.trim() == submitted) text = ""
     }
 }

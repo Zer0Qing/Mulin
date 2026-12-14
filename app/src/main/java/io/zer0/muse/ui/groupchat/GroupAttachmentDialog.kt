@@ -38,13 +38,12 @@ import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.util.ShareIntentHelper
 import io.zer0.muse.util.launchSafely
+import io.zer0.muse.util.writeCreatedDocument
 import io.zer0.muse.workspace.copyWorkspaceStream
-import java.io.File
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.io.File
 
 internal data class GroupAttachmentKey(
     val chatId: String,
@@ -102,25 +101,19 @@ internal fun GroupAttachmentDialog(key: GroupAttachmentKey, viewModel: GroupChat
         saving = true
         scope.launch {
             try {
-                val resolved = readFile()
-                val saved = resolved != null && withContext(Dispatchers.IO) {
-                    resultOf {
-                        val (attachment, file) = resolved
-                        val size = requireNotNull(attachment.sizeBytes)
-                        val operation = currentCoroutineContext()
-                        file.inputStream().use { input ->
-                            checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
-                                val copied = copyWorkspaceStream(input, output, size) {
-                                    operation.ensureActive()
-                                    check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == key.generation)
-                                }
-                                check(copied == size)
-                            }
+                val error = writeCreatedDocument(context, uri, R.string.workspace_export_failed) { output ->
+                    val (attachment, file) = requireNotNull(readFile())
+                    val size = requireNotNull(attachment.sizeBytes)
+                    val operation = currentCoroutineContext()
+                    file.inputStream().use { input ->
+                        val copied = copyWorkspaceStream(input, output, size) {
+                            operation.ensureActive()
+                            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == key.generation)
                         }
-                    }.onError { _, error -> Logger.w("GroupAttachment", "Unable to save a copy", error) }.isSuccess
+                        check(copied == size)
+                    }
                 }
-                val label = if (saved) R.string.workspace_export_saved else R.string.workspace_export_failed
-                MuseToast.show(localizedResources.getString(label))
+                MuseToast.show(localizedResources.getString(error ?: R.string.workspace_export_saved))
             } finally {
                 saving = false
             }
@@ -153,7 +146,10 @@ internal fun GroupAttachmentDialog(key: GroupAttachmentKey, viewModel: GroupChat
                                         resultOf {
                                             val (attachment, file) = resolved
                                             val contentUri = FileProvider.getUriForFile(
-                                                context, "${context.packageName}.fileprovider", file, attachment.name,
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                file,
+                                                attachment.name,
                                             )
                                             val intent = Intent(Intent.ACTION_VIEW).apply {
                                                 setDataAndType(contentUri, attachment.mimeType)

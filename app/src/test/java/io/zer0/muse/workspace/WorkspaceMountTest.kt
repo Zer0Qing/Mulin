@@ -143,6 +143,28 @@ class WorkspaceMountTest {
     }
 
     @Test
+    fun failedReadbackRollsBackOnlyNewModesAndKeepsFailedCleanupRetryable() = runTest {
+        val uri = Uri.parse("content://example.documents/tree/notes")
+        val grants = FakeTreeGrants(TREE_READ or TREE_WRITE).apply { held = TREE_READ }
+        val workspace = WorkspaceManager(context, grants)
+        for (reject in listOf(false, true)) {
+            grants.rejectRelease = reject
+            grants.failAfterPersist = true
+            assertTrue(workspace.registerSafDirectory(uri, "notes", "Notes") is WorkspaceMountStore.MountStoreResult.Error)
+            if (reject) {
+                assertTrue(requireNotNull(workspace.findMount("notes")).removalPending)
+                grants.rejectRelease = false
+                assertTrue(WorkspaceManager(context, grants).removeMount("notes"))
+            }
+            assertEquals(TREE_READ, grants.held)
+            assertNull(workspace.findMount("notes"))
+        }
+        assertTrue(workspace.registerSafDirectory(uri, "notes", "Notes") is WorkspaceMountStore.MountStoreResult.Success)
+        assertTrue(workspace.removeMount("notes"))
+        assertEquals(TREE_READ, grants.held)
+    }
+
+    @Test
     fun removingSafMountReleasesOnlyItsOwnPersistedModes() = runTest {
         val uri = Uri.parse("content://example.documents/tree/notes")
         val grants = FakeTreeGrants(offered = TREE_READ or TREE_WRITE).apply { held = TREE_READ }
@@ -390,8 +412,13 @@ class WorkspaceMountTest {
             val provider = object : ContentProvider() {
                 override fun onCreate(): Boolean = true
                 override fun getType(uri: Uri): String = "audio/wav"
-                override fun query(uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?): Cursor? =
-                    throw UnsupportedOperationException()
+                override fun query(
+                    uri: Uri,
+                    projection: Array<out String>?,
+                    selection: String?,
+                    selectionArgs: Array<out String>?,
+                    sortOrder: String?,
+                ): Cursor? = throw UnsupportedOperationException()
                 override fun insert(uri: Uri, values: ContentValues?): Uri? = throw UnsupportedOperationException()
                 override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
                     throw UnsupportedOperationException()
@@ -413,7 +440,10 @@ class WorkspaceMountTest {
             }
             val packages = shadowOf(context.packageManager)
             packages.addOrUpdateProvider(info)
-            packages.addIntentFilterForProvider(ComponentName(info.packageName, info.name), IntentFilter(DocumentsContract.PROVIDER_INTERFACE))
+            packages.addIntentFilterForProvider(
+                ComponentName(info.packageName, info.name),
+                IntentFilter(DocumentsContract.PROVIDER_INTERFACE),
+            )
             provider.attachInfo(context, info)
             ShadowContentResolver.registerProviderInternal(authority, provider)
             shadowOf(context.contentResolver).registerOutputStream(uri, output)
@@ -576,11 +606,21 @@ class WorkspaceMountTest {
         var releaseCalls = 0
         var afterRelease: () -> Unit = {}
 
-        override fun modes(uri: Uri): Int = held
+        var failAfterPersist = false
+        private var persisted = false
+        override fun modes(uri: Uri): Int {
+            if (persisted && failAfterPersist) {
+                failAfterPersist = false
+                persisted = false
+                throw SecurityException("Readback unavailable")
+            }
+            return held
+        }
 
         override fun persist(uri: Uri, modes: Int) {
             if ((modes and offered) != modes) throw SecurityException("Requested modes unavailable")
             held = held or modes
+            persisted = true
         }
 
         override fun release(uri: Uri, modes: Int) {

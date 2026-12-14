@@ -128,5 +128,4 @@ internal fun canRestoreComposerDraft(state: ChatUiState, requestSessionId: Strin
  * 判定单独成函数并被单测钉住 —— 发送闸门与将来的可用性提示都读它,
  * 两处各写一套条件迟早漂移成"这里能发、那里不能发"。
  */
-internal fun usableProviderPresent(providers: List<io.zer0.ai.core.ProviderConfig>): Boolean =
-    providers.any { it.canSubmitChat() }
+internal fun usableProviderPresent(providers: List<io.zer0.ai.core.ProviderConfig>): Boolean = providers.any { it.canSubmitChat() }

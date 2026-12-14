@@ -82,8 +82,11 @@ class KnowledgeParsedArtifactTest {
         assertTrue(saved.contains("folderPath"))
         assertNull(KnowledgeParsedArtifact.read(saved))
         val doc = KnowledgeDocEntity(
-            id = "large-doc", title = "Large PDF", fileType = "pdf",
-            contentHash = artifact.contentHash, metadataJson = saved,
+            id = "large-doc",
+            title = "Large PDF",
+            fileType = "pdf",
+            contentHash = artifact.contentHash,
+            metadataJson = saved,
         )
         val layout = checkNotNull(KnowledgeParsedArtifact.readPdfLayout(doc))
         val content = KnowledgeParsedArtifact.joinedText(pages)

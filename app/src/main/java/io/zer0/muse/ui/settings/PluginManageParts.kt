@@ -1,8 +1,6 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.theme.titleSmallStrong
 import android.net.Uri
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +12,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,11 +23,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -35,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.plugin.ProviderPlugin
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.ConfigItem
@@ -45,6 +44,7 @@ import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.plugin.PluginRuntimeHealth
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import io.zer0.muse.data.plugin.PluginVersion
+import io.zer0.muse.data.plugin.market.CatalogEntryIssue
 import io.zer0.muse.data.plugin.market.MarketVersionAdvice
 import io.zer0.muse.data.plugin.market.MarketVersionView
 import io.zer0.muse.data.plugin.market.PluginCatalogEntry
@@ -65,6 +65,7 @@ import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.MuseSurface
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.markdown.RichContentCard
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAlpha
@@ -72,9 +73,10 @@ import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.largeCard
+import io.zer0.muse.ui.theme.titleSmallStrong
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -92,6 +94,7 @@ import kotlinx.serialization.json.contentOrNull
 internal data class PendingExternalInstall(
     val uri: Uri,
     val preview: PluginSecurityGate.InstallPreview,
+    val baseline: io.zer0.muse.data.plugin.market.MarketInstallBaseline,
 )
 
 /**
@@ -128,7 +131,7 @@ internal fun InstalledPluginRow(
     configEntries: List<Pair<ConfigItem, JsonElement?>>? = null,
     /** v1.0.92: 插件 UI 面板 HTML;null 表示未声明。(调用方预加载,避免行内读盘) */
     panelHtml: String? = null,
-    onConfigChanged: suspend (String, JsonElement) -> Unit = { _, _ -> },
+    onConfigChanged: (String, JsonElement) -> Unit = { _, _ -> },
 ) {
     // 行自身就是一张卡：页面按单个插件逐张渲染，外层没有分组容器可依附，
     // 而权限面板展开后内部还有分组卡 —— 那时再套一层就成了卡里套卡。
@@ -147,16 +150,17 @@ internal fun InstalledPluginRow(
                     Text(
                         text = plugin.name,
                         style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     // P0-5: Python 档在列表上就要看得见 —— 它等同高信任，不能只藏在折叠面板里。
                     // 判据用入口扩展名：安全门强制 runtime=python 的包入口必须是 .py
                     // （PluginSecurityGate.kt:319-322），因此不需要给 InstalledPlugin 加字段、
                     // 也不需要改 InstalledPluginRow 签名（它被三条 detekt 基线按签名压着）。
                     if (plugin.entry.lowercase().endsWith(".py")) {
-                        val trusted = PluginCapabilityLedgers.shared(LocalContext.current)
-                            .isApproved(plugin.id, PluginCapabilityGateway.RUNTIME_PYTHON)
+                        val gateway = PluginCapabilityLedgers.shared(LocalContext.current)
+                        val revision by gateway.changes.collectAsStateWithLifecycle()
+                        val trusted = remember(plugin.id, revision) {
+                            gateway.isApproved(plugin.id, PluginCapabilityGateway.RUNTIME_PYTHON)
+                        }
                         Text(
                             text = stringResource(
                                 if (trusted) R.string.plugin_row_python_trusted else R.string.plugin_row_python_locked,
@@ -222,29 +226,27 @@ internal fun InstalledPluginRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = if (!plugin.installationConfirmed) {
+                            stringResource(R.string.muse_plugins_draft)
+                        } else {
+                            stringResource(if (plugin.enabled) R.string.common_state_enabled else R.string.common_state_disabled)
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (plugin.enabled && plugin.installationConfirmed) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
                 }
-                Text(
-                    text = if (!plugin.installationConfirmed) {
-                        stringResource(R.string.muse_plugins_draft)
-                    } else {
-                        stringResource(if (plugin.enabled) R.string.common_state_enabled else R.string.common_state_disabled)
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (plugin.enabled && plugin.installationConfirmed) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
             }
             Spacer(Modifier.height(MusePaddings.itemGap))
             // 多动作收拢进右侧菜单：原先"启用/禁用 + 删除"两个等宽胶囊按钮并排，
             // 一旦行内再出现"签名并启用""确认安装""回滚"，四个按钮挤一行就只剩图标宽度。
             // 现在默认只留一个常驻状态入口，其余动作点「更多」再选；删除仍在菜单里走二次确认。
             val primaryActionLabel = when {
-                plugin.installationConfirmed -> stringResource(
-                    if (plugin.enabled) R.string.common_state_disabled else R.string.common_state_enabled,
-                )
+                plugin.installationConfirmed -> null
                 // 助手自写草稿：签名并启用是本行唯一能把它变成可执行的入口。
                 onSignAndEnable != null -> stringResource(R.string.muse_plugins_sign_enable_action)
                 onConfirm != null -> stringResource(
@@ -262,12 +264,12 @@ internal fun InstalledPluginRow(
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
             ) {
                 if (plugin.installationConfirmed) {
-                    MuseCapsuleButton(
-                        text = primaryActionLabel.orEmpty(),
-                        onClick = onToggle,
-                        modifier = Modifier.weight(1f),
-                        variant = IosCapsuleButtonVariant.Secondary,
+                    MuseSwitch(
+                        checked = plugin.enabled,
+                        onCheckedChange = { onToggle() },
+                        contentDescription = plugin.name.ifBlank { plugin.id },
                     )
+                    Spacer(Modifier.weight(1f))
                 } else if (onSignAndEnable != null) {
                     MuseCapsuleButton(
                         text = primaryActionLabel.orEmpty(),
@@ -474,7 +476,6 @@ internal fun InstalledPluginRow(
             }
             // B7-01: 插件配置表单 — 仅当插件声明了配置项且已启用时才显示
             if (!configEntries.isNullOrEmpty()) {
-                val configScope = rememberCoroutineScope()
                 var showConfig by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
@@ -509,11 +510,7 @@ internal fun InstalledPluginRow(
                             ConfigFieldRow(
                                 item = item,
                                 currentValue = value,
-                                onChanged = { newValue ->
-                                    configScope.launch {
-                                        onConfigChanged(item.key, newValue)
-                                    }
-                                },
+                                onChanged = { newValue -> onConfigChanged(item.key, newValue) },
                             )
                         }
                     }
@@ -557,6 +554,7 @@ internal fun ConfigFieldRow(item: ConfigItem, currentValue: JsonElement?, onChan
                         overflow = TextOverflow.Ellipsis,
                     )
                     MuseSwitch(
+                        contentDescription = item.key,
                         checked = checked,
                         onCheckedChange = { onChanged(JsonPrimitive(it)) },
                     )
@@ -587,7 +585,9 @@ internal fun ConfigFieldRow(item: ConfigItem, currentValue: JsonElement?, onChan
                             .width(120.dp)
                             .onFocusChanged { focus ->
                                 if (!focus.isFocused && text != committed) {
-                                    text.toDoubleOrNull()?.let { onChanged(JsonPrimitive(it)) }
+                                    val number = pluginConfigNumber(text)
+                                    text = committed
+                                    if (number != null) onChanged(JsonPrimitive(number))
                                 }
                             },
                     )
@@ -628,7 +628,9 @@ internal fun ConfigFieldRow(item: ConfigItem, currentValue: JsonElement?, onChan
                             .width(200.dp)
                             .onFocusChanged { focus ->
                                 if (!focus.isFocused && text != committed) {
-                                    onChanged(JsonPrimitive(text))
+                                    val next = text
+                                    text = committed
+                                    onChanged(JsonPrimitive(next))
                                 }
                             },
                     )
@@ -815,6 +817,51 @@ internal fun MarketErrorRow(reason: String, onRetry: () -> Unit) {
     }
 }
 
+internal fun LazyListScope.marketCatalogIssues(
+    issues: List<CatalogEntryIssue>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    if (issues.isEmpty()) return
+    item(key = "market_catalog_issues") {
+        CardGroup {
+            navigationItem(
+                title = stringResource(R.string.plugin_market_uninstallable_count, issues.size),
+                expanded = expanded,
+                titleMaxLines = 3,
+                onClick = onToggle,
+            )
+        }
+    }
+    if (expanded) {
+        itemsIndexed(issues, key = { index, _ -> "market_catalog_issue_$index" }) { _, issue ->
+            CardGroup {
+                content {
+                    val missing = stringResource(R.string.plugin_market_issue_missing_value)
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.plugin_market_issue_identity,
+                                issue.id.ifBlank { missing },
+                                issue.version.ifBlank { missing },
+                            ),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = issue.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** 目录版本低于已安装版本时不允许安装：降级会被版本策略拒绝，界面不应给出死路入口。 */
 internal fun isDowngrade(installedVersion: String?, catalogVersion: String): Boolean {
     val installed = installedVersion?.let(PluginVersion::parse) ?: return false
@@ -843,54 +890,57 @@ internal fun MarketEntryCell(
         retainedVersions = retainedVersions,
         appVersion = appVersion,
     )
-    // 双平面：层次靠"底色 vs 卡面"的明度差，不再画描边 ——
-    // 描边在同一屏里会和卡片组的无边框叠成两套分层语言。
     MuseSurface(
         onClick = onClick,
         modifier = modifier,
         shape = MuseShapes.largeCard,
         color = MaterialTheme.colorScheme.surface,
-        elevation = MuseElevation.micro,
+        elevation = MuseElevation.none,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(MusePaddings.cardInner),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(MuseIconSizes.controlTouch)
-                    .clip(MuseShapes.medium)
-                    .background(MuseActionColors.tonalContainer),
-                contentAlignment = Alignment.Center,
+            Icon(
+                imageVector = MuseIcons.puzzle,
+                contentDescription = null,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
-                Icon(
-                    imageVector = MuseIcons.puzzle,
-                    contentDescription = null,
-                    tint = MuseActionColors.tonalContent,
-                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                Text(
+                    text = entry.name.ifBlank { entry.id },
+                    style = MaterialTheme.typography.titleSmallStrong,
+                )
+                if (entry.description.isNotBlank()) {
+                    Text(
+                        text = entry.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.muse_plugins_market_entry_meta, entry.version, entry.publisherId),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                MarketEntryStateLine(
+                    entryVersion = entry.version,
+                    installedVersion = installedVersion,
+                    phase = phase,
+                    advice = versionView.advice,
                 )
             }
-            Text(
-                // 目录允许缺展示名/翻译：空名回落到稳定 ID，卡片仍可点开查看原因。
-                text = entry.name.ifBlank { entry.id },
-                style = MaterialTheme.typography.titleSmallStrong,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = stringResource(R.string.muse_plugins_market_entry_meta, entry.version, entry.publisherId),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            MarketEntryStateLine(
-                entryVersion = entry.version,
-                installedVersion = installedVersion,
-                phase = phase,
-                advice = versionView.advice,
+            Icon(
+                imageVector = MuseIcons.chevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconSmall),
             )
         }
     }
@@ -1287,6 +1337,13 @@ internal fun PluginInstallPreviewContent(preview: PluginSecurityGate.InstallPrev
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        preview.toolPkgApiVersion?.let { api ->
+            Text(
+                text = stringResource(R.string.toolpkg_standalone_preview, preview.version, api),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         // 与权限面板同一份表述：安装页写"这会做什么"，面板写同一个词，
         // 用户在两处看到的必须是同一件事。（context 只能在组合上下文里取，不能写进 joinToString 的 lambda。）
         val capabilityCopyContext = LocalContext.current
@@ -1371,3 +1428,5 @@ internal fun PluginInstallPreviewContent(preview: PluginSecurityGate.InstallPrev
         )
     }
 }
+
+internal fun pluginConfigNumber(text: String): Double? = text.toDoubleOrNull()?.takeIf { it.isFinite() }

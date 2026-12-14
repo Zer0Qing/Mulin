@@ -15,7 +15,6 @@ import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.data.groupchat.GroupRoundCheckpointWrite
 import io.zer0.muse.schedule.GroupChatScheduler
 import io.zer0.muse.ui.chat.ChatReplyTestServer
-import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -25,6 +24,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class GroupRoundRecoveryDeviceTest {
@@ -38,7 +38,11 @@ class GroupRoundRecoveryDeviceTest {
         withGroup("round_robin", listOf("First", "Next")) { chatId, members ->
             val (first, next) = members
             val ledger = GroupChatGenerationLedgerEntity(
-                "gc-ledger-legacy-$chatId", chatId, "round_robin", 1, 0,
+                "gc-ledger-legacy-$chatId",
+                chatId,
+                "round_robin",
+                1,
+                0,
                 memberIdsJson = groups.serializeMemberIds(members.map(AssistantEntity::id)),
             )
             checkNotNull(groups.sendMessage(chatId, "user", "local_user", "User", "Legacy question"))
@@ -58,10 +62,16 @@ class GroupRoundRecoveryDeviceTest {
     fun debateContinuesWithItsLastSpeakerAfterAnEarlierSlotIsRemoved() = runBlocking {
         withGroup("debate", listOf("Former speaker", "Remaining speaker")) { chatId, members ->
             val remaining = members.last()
-            val checkpoint = start(GroupChatGenerationLedgerEntity(
-                "$GROUP_ROUND_CHECKPOINT_PREFIX$chatId", chatId, "debate", 1, 1,
-                memberIdsJson = groups.serializeMemberIds(members.map(AssistantEntity::id)),
-            ))
+            val checkpoint = start(
+                GroupChatGenerationLedgerEntity(
+                    "$GROUP_ROUND_CHECKPOINT_PREFIX$chatId",
+                    chatId,
+                    "debate",
+                    1,
+                    1,
+                    memberIdsJson = groups.serializeMemberIds(members.map(AssistantEntity::id)),
+                ),
+            )
             assertTrue(groups.updateChat(chatId, memberIds = listOf(remaining.id), discussionMode = "round_robin"))
 
             recover(checkpoint)
@@ -76,7 +86,11 @@ class GroupRoundRecoveryDeviceTest {
         withGroup("host", listOf("Original host", "Removed", "Committed", "Pending")) { chatId, members ->
             val (_, removed, completed, pending) = members
             val original = GroupChatGenerationLedgerEntity(
-                "$GROUP_ROUND_CHECKPOINT_PREFIX$chatId", chatId, "host", 1, 1,
+                "$GROUP_ROUND_CHECKPOINT_PREFIX$chatId",
+                chatId,
+                "host",
+                1,
+                1,
                 memberIdsJson = groups.serializeMemberIds(listOf(removed.id, completed.id, pending.id)),
             )
             val checkpoint = start(original)
@@ -86,9 +100,14 @@ class GroupRoundRecoveryDeviceTest {
             val advanced = checkNotNull(groups.getGenerationLedger(checkpoint.id))
             assertEquals(2, advanced.memberIndex)
             assertNull(saveReply(checkpoint, completed, "Stale response"))
-            assertTrue(groups.updateChat(
-                chatId, memberIds = listOf(completed.id, pending.id), discussionMode = "round_robin", hostId = "",
-            ))
+            assertTrue(
+                groups.updateChat(
+                    chatId,
+                    memberIds = listOf(completed.id, pending.id),
+                    discussionMode = "round_robin",
+                    hostId = "",
+                ),
+            )
 
             recover(advanced)
             val messages = groups.getRecentPublicMessages(chatId, 8)
@@ -104,7 +123,11 @@ class GroupRoundRecoveryDeviceTest {
             val speaker = members.single()
             assertTrue(groups.updateChat(chatId, autoMaxRounds = 2))
             val original = GroupChatGenerationLedgerEntity(
-                "$GROUP_ROUND_CHECKPOINT_PREFIX$chatId", chatId, "auto", 1, 0,
+                "$GROUP_ROUND_CHECKPOINT_PREFIX$chatId",
+                chatId,
+                "auto",
+                1,
+                0,
                 memberIdsJson = groups.serializeMemberIds(listOf(speaker.id)),
             )
             val checkpoint = start(original)
@@ -120,17 +143,27 @@ class GroupRoundRecoveryDeviceTest {
     }
 
     private suspend fun start(checkpoint: GroupChatGenerationLedgerEntity): GroupChatGenerationLedgerEntity {
-        checkNotNull(groups.sendMessage(
-            checkpoint.chatId, "user", "local_user", "User", "Question before interruption",
-            expectedWriteGeneration = ProcessWriteGate.generation,
-            roundCheckpoint = GroupRoundCheckpointWrite.Start(checkpoint),
-        ))
+        checkNotNull(
+            groups.sendMessage(
+                checkpoint.chatId,
+                "user",
+                "local_user",
+                "User",
+                "Question before interruption",
+                expectedWriteGeneration = ProcessWriteGate.generation,
+                roundCheckpoint = GroupRoundCheckpointWrite.Start(checkpoint),
+            ),
+        )
         return checkNotNull(groups.getGenerationLedger(checkpoint.id))
     }
 
     private suspend fun saveReply(checkpoint: GroupChatGenerationLedgerEntity, member: AssistantEntity, body: String): String? =
         groups.sendMessage(
-            checkpoint.chatId, "assistant", member.id, member.name, body,
+            checkpoint.chatId,
+            "assistant",
+            member.id,
+            member.name,
+            body,
             expectedWriteGeneration = ProcessWriteGate.generation,
             expectedPublicSpeakerId = member.id,
             roundCheckpoint = GroupRoundCheckpointWrite.Advance(checkpoint),
@@ -145,11 +178,7 @@ class GroupRoundRecoveryDeviceTest {
         }
     }
 
-    private suspend fun withGroup(
-        mode: String,
-        memberNames: List<String>,
-        exercise: suspend (String, List<AssistantEntity>) -> Unit,
-    ) {
+    private suspend fun withGroup(mode: String, memberNames: List<String>, exercise: suspend (String, List<AssistantEntity>) -> Unit) {
         val previousRag = settings.getRagConfig()
         val model = Model("recovery-fixture", providerId = "group-recovery-${UUID.randomUUID()}")
         val members = memberNames.map {
@@ -159,10 +188,16 @@ class GroupRoundRecoveryDeviceTest {
         try {
             ChatReplyTestServer(listOf("Recovered speaker reply")).use { server ->
                 settings.saveRagConfig(previousRag.copy(enabled = false))
-                settings.upsertProvider(ProviderConfig(
-                    model.providerId, "Group recovery fixture", type = ProviderType.OPENAI,
-                    apiKey = "fixture", baseUrl = server.baseUrl, models = listOf(model),
-                ))
+                settings.upsertProvider(
+                    ProviderConfig(
+                        model.providerId,
+                        "Group recovery fixture",
+                        type = ProviderType.OPENAI,
+                        apiKey = "fixture",
+                        baseUrl = server.baseUrl,
+                        models = listOf(model),
+                    ),
+                )
                 members.forEach { assistants.upsert(it) }
                 exercise(chatId, members)
                 server.awaitResponses()

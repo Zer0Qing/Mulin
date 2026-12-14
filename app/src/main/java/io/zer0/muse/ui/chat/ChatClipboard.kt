@@ -24,16 +24,13 @@ internal fun messageCopyText(message: UIMessage): String {
 internal fun messageReasoningCopyText(message: UIMessage): String =
     if (message.role == MessageRole.ASSISTANT) MoodSkinParser.cleanForExport(message.reasoning.orEmpty()) else ""
 
-internal fun selectedMessageCopyText(
-    messages: List<UIMessage>,
-    selectedIds: Set<String>,
-    roleLabel: (MessageRole) -> String,
-): String = messages.asSequence()
-    .filter { it.id.toString() in selectedIds }
-    .mapNotNull { message ->
-        messageCopyText(message).takeIf(String::isNotBlank)?.let { "${roleLabel(message.role)}\n$it" }
-    }
-    .joinToString("\n\n")
+internal fun selectedMessageCopyText(messages: List<UIMessage>, selectedIds: Set<String>, roleLabel: (MessageRole) -> String): String =
+    messages.asSequence()
+        .filter { it.id.toString() in selectedIds }
+        .mapNotNull { message ->
+            messageCopyText(message).takeIf(String::isNotBlank)?.let { "${roleLabel(message.role)}\n$it" }
+        }
+        .joinToString("\n\n")
 
 internal suspend fun copyChatText(context: Context, text: String) {
     if (text.isBlank()) return

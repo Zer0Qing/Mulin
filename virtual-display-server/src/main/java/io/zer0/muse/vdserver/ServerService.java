@@ -18,6 +18,7 @@ import java.io.ByteArrayOutputStream;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /**
  * v2.2.1 虚拟屏:服务端实现。
@@ -35,9 +36,10 @@ public final class ServerService extends IVirtualDisplayService.Stub {
     private static final long PUBLISH_INTERVAL_MS = 5_000L;
     private static final long SCREENSHOT_TIMEOUT_MS = 1_000L;
     /** 缓存帧的可用窗口：超过后调用方应视为「没有新帧」，而不是继续展示旧画面。 */
-    private static final long MAX_CACHED_FRAME_AGE_MS = 3_000L;
+    private static final long MAX_CACHED_FRAME_AGE_NS = TimeUnit.SECONDS.toNanos(3);
     private static final long MAX_HANDOFF_TTL_MS = 5 * 60_000L;
     private static final long SHELL_TIMEOUT_MS = 10_000L;
+    private static final Pattern LAUNCH_OK = Pattern.compile("(?m)^Status: ok[ \\t]*\\r?$");
     private static final int MAX_JPEG_BYTES = 900_000;
     private static final int MAX_ACTIVE_DISPLAYS = 3;
 
@@ -141,25 +143,32 @@ public final class ServerService extends IVirtualDisplayService.Stub {
             if (state.launching) return false;
             state.launching = true;
         }
+        boolean dispatched = false;
+        boolean confirmed = false;
         try {
             String component = resolveLauncherComponent(packageName);
             if (component == null) return false;
             synchronized (this) {
-                if (state.destroyRequested) return false;
+                if (displays.get(id) != state || state.destroyRequested) return false;
+                state.freshness.beginLaunch();
+                state.lastFrame = null;
+                dispatched = true;
             }
             ShellCommand.Result result = ShellCommand.run(SHELL_TIMEOUT_MS,
-                    "am", "start", "--display", Integer.toString(id),
+                    "am", "start", "-W", "--display", Integer.toString(id),
                     "--activity-multiple-task", "-n", component);
-            boolean ok = result.succeeded() && !result.output.contains("Error:")
+            confirmed = result.succeeded() && LAUNCH_OK.matcher(result.output).find()
+                    && !result.output.contains("Error:")
                     && !result.output.contains("Error type")
                     && !result.output.contains("Exception")
                     && !result.output.contains("Warning: Activity not started");
             Main.log("launchApp exit=" + result.exitCode + " timeout=" + result.timedOut);
             synchronized (this) {
-                return ok && !state.destroyRequested;
+                return confirmed && !state.destroyRequested;
             }
         } finally {
             synchronized (this) {
+                if (dispatched) state.freshness.finishLaunch(System.nanoTime(), confirmed);
                 state.launching = false;
                 if (state.destroyRequested && !destroyDisplayLocked(id)) {
                     Main.log("Display release pending: " + id);
@@ -206,11 +215,16 @@ public final class ServerService extends IVirtualDisplayService.Stub {
     public ScreenshotFrame requestScreenshotFrame(int id) {
         touch();
         DisplayState state;
+        long generation;
         synchronized (this) {
             state = displays.get(id);
             if (state == null || state.destroyRequested) {
                 throw new IllegalStateException("display not found: " + id);
             }
+            if (!state.freshness.canCapture()) {
+                throw new IllegalStateException("no fresh frame: " + id + " (launch unconfirmed)");
+            }
+            generation = state.freshness.generation();
         }
         Image image = null;
         try {
@@ -223,19 +237,19 @@ public final class ServerService extends IVirtualDisplayService.Stub {
             }
             if (image != null) {
                 long imageTimestamp = image.getTimestamp();
-                long frameAge = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - imageTimestamp);
-                EncodedFrame encoded = frameAge >= 0 && frameAge <= MAX_CACHED_FRAME_AGE_MS
-                        ? imageToJpeg(image) : null;
+                boolean eligible;
+                synchronized (this) {
+                    eligible = canPublishFrame(id, state, generation, imageTimestamp);
+                }
+                EncodedFrame encoded = eligible ? imageToJpeg(image) : null;
                 if (encoded != null) {
                     Point logical = new Point();
                     state.virtualDisplay.getDisplay().getRealSize(logical);
                     ScreenshotFrame frame = new ScreenshotFrame(encoded.bytes, imageTimestamp, false,
                             image.getWidth(), image.getHeight(), logical.x, logical.y, encoded.width, encoded.height);
                     synchronized (this) {
-                        if (displays.get(id) != state || state.destroyRequested) {
-                            throw new IllegalStateException("display not found: " + id);
-                        }
-                        if (state.lastFrame == null || imageTimestamp >= state.lastFrame.timestampNanos) {
+                        if (canPublishFrame(id, state, generation, imageTimestamp)
+                                && (state.lastFrame == null || imageTimestamp >= state.lastFrame.timestampNanos)) {
                             state.lastFrame = frame;
                             return frame;
                         }
@@ -243,25 +257,12 @@ public final class ServerService extends IVirtualDisplayService.Stub {
                 }
             }
             synchronized (this) {
-                if (displays.get(id) != state || state.destroyRequested) {
-                    throw new IllegalStateException("display not found: " + id);
-                }
-            }
-            ScreenshotFrame cached = state.lastFrame;
-            long capturedAt = cached == null ? 0L : TimeUnit.NANOSECONDS.toMillis(cached.timestampNanos);
-            long now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
-            ScreenshotFreshness.State freshness = ScreenshotFreshness.classify(
-                    now, capturedAt, cached != null, MAX_CACHED_FRAME_AGE_MS);
-            switch (freshness) {
-                case FRESH:
-                case CACHED:
+                ScreenshotFrame cached = state.lastFrame;
+                if (canPublishFrame(id, state, generation, cached == null ? 0L : cached.timestampNanos)
+                        && cached != null) {
                     return cached.cached();
-                case NONE:
-                    throw new IllegalStateException("no fresh frame: " + id + " (no frame yet)");
-                case TOO_OLD:
-                default:
-                    throw new IllegalStateException(
-                            "no fresh frame: " + id + " (age=" + Math.max(0L, now - capturedAt) + "ms)");
+                }
+                throw new IllegalStateException("no fresh frame: " + id);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -280,6 +281,13 @@ public final class ServerService extends IVirtualDisplayService.Stub {
                 }
             }
         }
+    }
+
+    private boolean canPublishFrame(int id, DisplayState state, long generation, long capturedAtNanos) {
+        if (displays.get(id) != state || state.destroyRequested) {
+            throw new IllegalStateException("display not found: " + id);
+        }
+        return state.freshness.accepts(generation, capturedAtNanos, System.nanoTime(), MAX_CACHED_FRAME_AGE_NS);
     }
 
     @Override
@@ -344,7 +352,8 @@ public final class ServerService extends IVirtualDisplayService.Stub {
         final int dpi;
         final VirtualDisplay virtualDisplay;
         final ImageReader imageReader;
-        volatile ScreenshotFrame lastFrame;
+        final ScreenshotFreshness freshness = new ScreenshotFreshness();
+        ScreenshotFrame lastFrame;
         boolean launching;
         boolean destroyRequested;
         long handoffUntilMs;

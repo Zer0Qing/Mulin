@@ -74,6 +74,20 @@ class ProactiveOutcomeFeedbackTest {
         )
     }
 
+    @Test
+    fun ledgerPreservesFullTextWhenOnlyTimeChangesAndRejectsBlankEdits() = runTest {
+        val repo = ProactiveThoughtRepository(database.pendingThoughtDao(), database.pendingThoughtWriteDao(), database)
+        val seed = "甲".repeat(199) + "🌙结尾"
+        val thought = PendingThoughtEntity("long", ASSISTANT, seed = seed)
+        assertTrue(repo.note(thought))
+        assertTrue(!repo.edit(thought.id, "   ", ThoughtKind.REMINDER, now + HOUR, now))
+        assertEquals(thought, repo.getOpen(ASSISTANT).single())
+        assertTrue(repo.edit(thought.id, seed, thought.kindEnum(), now + HOUR, now))
+        val replacement = repo.getOpen(ASSISTANT).single()
+        assertEquals(seed, replacement.seed)
+        assertEquals(now + HOUR, replacement.triggerAt)
+    }
+
     @After
     fun tearDown() {
         database.close()

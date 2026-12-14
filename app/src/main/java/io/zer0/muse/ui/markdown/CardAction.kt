@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
 import io.zer0.common.Logger
+import io.zer0.muse.data.card.CardSilentAiCoordinator
 import org.json.JSONObject
 
 /**
@@ -86,7 +87,8 @@ internal class MuseCardBridge(
     /** 卡内静默 AI 请求回调；不走聊天记录。 */
     private val onSilentAsk: ((requestId: String, payloadJson: String) -> Unit)? = null,
     /** 卡内状态静默落盘回调；不发聊天消息。 */
-    private val onSaveState: ((cardId: String, stateJson: String) -> Unit)? = null,
+    private val onSaveState: ((cardId: String, stateJson: String) -> Boolean)? = null,
+    private val onStateFailure: ((tooLong: Boolean) -> Unit)? = null,
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -116,7 +118,15 @@ internal class MuseCardBridge(
     fun sendWithData(text: String, data: String?) {
         val actionHandler = onAction ?: return
         val trimmed = text.trim().take(MAX_ACTION_TEXT_LENGTH)
-        val payload = data?.trim()?.take(MAX_ACTION_DATA_LENGTH)?.takeIf { it.isNotEmpty() }
+        val payload = data?.trim()?.takeIf { it.isNotEmpty() }
+        if (data != null && (
+                data.length > CardSilentAiCoordinator.MAX_STATE_CHARS ||
+                    (payload != null && !CardSilentAiCoordinator.validCardState(payload))
+                )
+        ) {
+            reportStateFailure(data)
+            return
+        }
         if (trimmed.isEmpty() && payload == null) return
         // 纯状态、无摘要时留空串，由 ViewModel 侧补本地化文案。
         mainHandler.post { actionHandler(CardAction.Send(trimmed, cardId, payload)) }
@@ -139,10 +149,19 @@ internal class MuseCardBridge(
     fun saveState(stateJson: String): Boolean {
         val saveHandler = onSaveState ?: return false
         val targetId = cardId?.takeIf { it.isNotBlank() } ?: return false
-        val payload = stateJson.trim().take(MAX_ACTION_DATA_LENGTH)
-        if (payload.isEmpty()) return false
-        mainHandler.post { saveHandler(targetId, payload) }
-        return true
+        val payload = stateJson.trim()
+        // WebView 在独立桥接线程调用，需要给脚本返回实际落盘结果。
+        val saved = stateJson.length <= CardSilentAiCoordinator.MAX_STATE_CHARS &&
+            CardSilentAiCoordinator.validCardState(payload) && saveHandler(targetId, payload)
+        if (!saved) reportStateFailure(stateJson)
+        return saved
+    }
+
+    private fun reportStateFailure(payload: String) {
+        onStateFailure?.let { report ->
+            val tooLong = payload.length > CardSilentAiCoordinator.MAX_STATE_CHARS
+            mainHandler.post { report(tooLong) }
+        }
     }
 
     /**
@@ -245,8 +264,6 @@ internal class MuseCardBridge(
         // 不限长度就等于让一张写坏的卡把日志刷满。
         private const val MAX_REPORT_LENGTH = 500
 
-        /** 单次回传状态上限(字符)。状态是结构化数据，比摘要允许更长，但仍需设上限。 */
-        private const val MAX_ACTION_DATA_LENGTH = 16_000
         private const val MAX_REQUEST_ID_LENGTH = 64
         private const val MAX_ASK_PAYLOAD_LENGTH = 20_000
 

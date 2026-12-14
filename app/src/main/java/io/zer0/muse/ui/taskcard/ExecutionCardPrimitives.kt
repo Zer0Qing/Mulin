@@ -33,10 +33,7 @@ import io.zer0.muse.ui.theme.MuseShapes
  * 收口外框圆角、发丝描边、标题行与窄屏自适应审批按钮行，避免多套执行卡片各自漂移。
  */
 @Composable
-internal fun ExecutionCardSurface(
-    modifier: Modifier = Modifier,
-    content: @Composable ColumnScope.() -> Unit,
-) {
+internal fun ExecutionCardSurface(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth(),

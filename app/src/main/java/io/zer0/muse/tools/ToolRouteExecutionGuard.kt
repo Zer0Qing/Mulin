@@ -21,7 +21,7 @@ class ToolRouteExecutionGuard(private val registry: ToolRegistry) {
                     // ToolDef.rawParametersJsonSchema is null for built-in tools whose schema is generated
                     // from parameters/required/parameterTypes; comparing it directly would reject every
                     // such tool as "definition changed" on resumed execution.
-                    val currentDefinition = registry.listToolsAsToolDefinitions()
+                    val currentDefinition = registry.listToolsAsToolDefinitions(includeAppUiVisibility = name == AppUiVisibilityTool.NAME)
                         .firstOrNull { it.name == name }
                     if (expected != null &&
                         (currentDefinition == null || !definitionMatches(expected, currentDefinition))

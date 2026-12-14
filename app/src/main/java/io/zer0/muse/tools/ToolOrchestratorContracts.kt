@@ -197,7 +197,7 @@ internal fun classifyToolExecution(toolName: String): ToolExecCategory =
  * 嵌套对象/数组→JSON 文本。旧实现对 JsonPrimitive 一律取 .content，
  * 把数字/布尔都变成字符串，导致参数策略按类型判定时与执行路径行为不一致。
  */
-internal fun toolArgsToMap(obj: JsonObject): Map<String, Any> = obj.mapValues { (_, v) ->
+internal fun toolArgsToMap(obj: JsonObject): Map<String, Any> = obj.mapValuesTo(TypedToolArguments(obj)) { (_, v) ->
     when (v) {
         is JsonPrimitive -> when {
             v.isString -> v.content
@@ -208,6 +208,11 @@ internal fun toolArgsToMap(obj: JsonObject): Map<String, Any> = obj.mapValues { 
         else -> v.toString()
     }
 }
+
+/**
+ * 保留解析时的类型树，审批详情可以区分 JSON 字符串和真正的嵌套对象。
+ */
+internal class TypedToolArguments(val source: JsonObject) : LinkedHashMap<String, Any>()
 
 /**
  * Phase 3: 工具输出默认写盘实现(IO 线程覆盖写)。
@@ -254,6 +259,8 @@ data class StreamRoundParams(
     //   原计数器声明在 launchStream 外层,跨所有 tool round 共享,导致第 1 轮耗尽后后续轮次无法重试。
     //   移入 params 后每轮独立,且递归重试通过 copy(retryCount = ...) 传递。
     val retryCount: Int = 0,
+    val rateLimitRetry: Boolean = false,
+    val toolChoiceCompatibilityUsed: Boolean = false,
     /**
      * v1.0.17: StreamInterrupted 智能续传标志 — true 时跳过 builder/reasoningBuilder 的 clear()。
      *
@@ -277,6 +284,8 @@ data class StreamRoundParams(
      * 用户暂停工具后的纯文本收尾轮。
      */
     val forceFinalResponse: Boolean = false,
+    val hasDeliveredToolPayload: Boolean = false,
+    val handoffHasAnswer: Boolean = false,
 )
 
 /**
@@ -301,6 +310,7 @@ sealed class StreamRoundResult {
         val firstTokenTime: Long,
         val citationUrls: List<String> = emptyList(),
         val toolCallsTruncated: Boolean = false,
+        val missingVisibleReply: Boolean = false,
     ) : StreamRoundResult()
 
     /**
@@ -450,7 +460,7 @@ interface ToolLoopHost {
      * v1.x: 单个工具执行结束回调。
      *
      * @param success 是否成功(按工具结果判定)
-     * @param durationMs 工具执行耗时(毫秒,含审批等待)
+     * @param durationMs 工具实际执行耗时，未派发时为零
      * 默认空实现,宿主可选覆盖。
      */
     fun onToolFinish(toolCallId: String, toolName: String, success: Boolean, durationMs: Long) {}
@@ -532,6 +542,7 @@ data class ToolLoopParams(
     val allowToolExecution: Boolean = true,
     val reuseReplyAcrossToolRounds: Boolean = false,
     val knowledgeTurnEvidence: io.zer0.muse.knowledge.integration.KnowledgeTurnEvidence? = null,
+    val recoveryQuestionId: String? = null,
 )
 
 /**
@@ -565,6 +576,7 @@ enum class ToolLoopTerminationReason {
     /** 流式请求错误(网络 / 限流 / API 错误),循环失败退出。 */
     STREAM_ERROR,
 
+    MISSING_VISIBLE_REPLY,
 }
 
 /**

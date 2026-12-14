@@ -18,13 +18,11 @@ val appToolModule = module {
         val settings = get<io.zer0.muse.data.SettingsRepository>()
         ToolRegistry(
             androidContext(),
-            get(),
+            browserRegistry = get(),
             screenAutomationAuthorization = settings::readScreenAutomationAuthorization,
-        )
+        ).also { registry -> io.zer0.muse.tools.AppUiVisibilityTool.register(registry, androidContext(), settings) }
     }
 
-    // P2-6: BrowserManager 浏览器自动化(Headless WebView,供 AI 工具调用)
-    // 注:ToolRegistry 与 UI(浏览器状态胶囊)共享同一实例,AI 操作实时可看
     // v1.0.92: 消息渠道(外部 IM 桥接) — 管理器 + 发送工具注册器
     single {
         val assistants = get<io.zer0.muse.data.assistant.AssistantRepository>()
@@ -35,7 +33,11 @@ val appToolModule = module {
     single {
         val settings = get<io.zer0.muse.data.SettingsRepository>()
         io.zer0.muse.channel.ChannelWorkflowNoticeDelivery(
-            androidContext(), get(), get(), get(), enabled = { settings.scheduleWorkEnabledFlow.first() },
+            androidContext(),
+            get(),
+            get(),
+            get(),
+            enabled = { settings.scheduleWorkEnabledFlow.first() },
         )
     }
     single { io.zer0.muse.tools.ChannelToolsRegistrar(get(), get()) }
@@ -98,13 +100,7 @@ val appToolModule = module {
     // 但 Koin 中未注册,导致点击"为每个工具设置是否批准"按钮进入页面时 Compose 重组崩溃
     single { ToolConfigStore(androidContext()) }
 
-    // P2-6: BrowserManager 浏览器自动化(Headless WebView,供 AI 工具调用)
-    // 注:ToolRegistry 与 UI(浏览器状态胶囊)共享同一实例,AI 操作实时可看
-    single { io.zer0.muse.tools.BrowserManager(androidContext()) }
-
-    // P2-21: 浏览器注册表 — 转发到全局共享 BrowserManager(与 ToolRegistry/UI 胶囊同实例),
-    // 消除「会话级 registry vs 全局单例」的双实例状态分叉
-    single { io.zer0.muse.tools.BrowserManagerRegistry(androidContext(), get()) }
+    single { io.zer0.muse.tools.BrowserManagerRegistry(androidContext()) }
 
     // v2.0.1: 插件市场工具(检索 + 审批安装) — 与插件管理页共享市场组件(见 AppKoinModule)
     single<io.zer0.muse.data.plugin.market.PluginMarketToolGateway> {

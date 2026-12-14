@@ -10,10 +10,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -25,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,28 +37,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.image.ImageModelCatalog
 import io.zer0.ai.image.ImageService
 import io.zer0.ai.video.VideoProviderRegistry
 import io.zer0.common.Logger
 import io.zer0.muse.R
-import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.ImageGenConfig
 import io.zer0.muse.data.VideoGenConfig
+import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationRouting
 import io.zer0.muse.data.media.MediaReferenceUnavailableException
-import org.koin.compose.koinInject
 import io.zer0.muse.data.media.StudioImageRequest
 import io.zer0.muse.data.media.StudioVideoRequest
 import io.zer0.muse.ui.chat.SmartImage
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -68,14 +67,14 @@ import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.util.launchSafely
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -90,8 +89,12 @@ internal fun MediaStudioImageTab(
     onSubmit: suspend (StudioImageRequest) -> String,
     onCancelTask: suspend (String) -> Boolean,
     scope: CoroutineScope,
+    onReferenceChanged: (String) -> Unit = {},
+    submissionState: MutableState<Boolean>? = null,
+    onTaskQueued: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     val imageService: ImageService = koinInject()
     val enabledProviders = remember(providers) {
         providers.filter(MediaGenerationRouting::imageCandidate)
@@ -106,21 +109,34 @@ internal fun MediaStudioImageTab(
     var selectedStyle by rememberSaveable { mutableStateOf(defaults.style) }
     var responseFormat by rememberSaveable { mutableStateOf(defaults.responseFormat) }
     var selectedCount by rememberSaveable { mutableIntStateOf(defaults.n.coerceIn(1, 4)) }
+    var reusedModel by rememberSaveable { mutableStateOf<String?>(null) }
     var referenceUri by rememberSaveable { mutableStateOf("") }
-    var submitting by remember { mutableStateOf(false) }
-    val referencePicker = rememberStudioReferencePicker { referenceUri = it }
+    fun replaceReference(next: String) {
+        val previous = referenceUri
+        referenceUri = next
+        onReferenceChanged(next)
+        if (previous.isNotBlank() && previous != next) {
+            scope.launch(Dispatchers.IO) { cleanReferenceDrafts(context, previous) }
+        }
+    }
+    val activeSubmissionState: MutableState<Boolean> = submissionState ?: remember { mutableStateOf(false) }
+    var submitting by activeSubmissionState
+    var pendingRequest by remember { mutableStateOf<StudioImageRequest?>(null) }
+    val referencePicker = rememberStudioReferencePicker(onPicked = ::replaceReference)
 
     LaunchedEffect(prefillRequest) {
         val req = prefillRequest ?: return@LaunchedEffect
         prompt = req.prompt
-        if (req.providerId.isNotBlank()) selectedProviderId = req.providerId
-        if (req.modelId.isNotBlank()) selectedModelId = req.modelId
+        selectedProviderId = req.providerId
+        selectedModelId = req.modelId
         selectedSize = req.size
         selectedQuality = req.quality
         selectedStyle = req.style
         responseFormat = req.responseFormat
-        selectedCount = req.n.coerceIn(1, 4)
-        referenceUri = req.referenceImageUri.orEmpty()
+        selectedCount = req.n
+        reusedModel = req.modelId
+        showParameters = true
+        replaceReference(req.referenceImageUri.orEmpty())
         onConsumePrefill()
     }
 
@@ -135,11 +151,17 @@ internal fun MediaStudioImageTab(
     val selectedProvider = enabledProviders.firstOrNull { it.id == selectedProviderId }
 
     val modelIds = remember(selectedProvider, imageService) {
-        val configured = selectedProvider?.models?.filter { it.supportsImageOutput() }?.map { it.id }.orEmpty()
-        configured.ifEmpty { listOfNotNull(selectedProvider?.let(imageService::defaultModelFor)) }
+        val provider = selectedProvider ?: return@remember emptyList()
+        val configured = provider.models.filter { it.supportsImageOutput() }.map { it.id }
+        configured.ifEmpty { listOfNotNull(imageService.defaultModelFor(provider)) }
+            .filterNot { it in provider.hiddenModelIds }
     }
 
-    val modelId = selectedModelId.takeIf { it in modelIds } ?: modelIds.firstOrNull().orEmpty()
+    val modelId = if (reusedModel != null && selectedModelId.isNotBlank()) {
+        selectedModelId.takeIf { it in modelIds }.orEmpty()
+    } else {
+        selectedModelId.takeIf { it in modelIds } ?: modelIds.firstOrNull().orEmpty()
+    }
     val modelMeta = remember(modelId) { ImageModelCatalog.resolveById(modelId) }
     val sizeOptions = modelMeta?.supportedSizes?.takeIf { it.isNotEmpty() }
         ?: listOf("1024x1024", "16:9", "9:16", "4:3")
@@ -152,13 +174,18 @@ internal fun MediaStudioImageTab(
     val style = selectedStyle.takeIf { it in styleOptions } ?: modelMeta?.defaultStyle.orEmpty()
     val count = selectedCount.coerceIn(1, maxN)
     val referenceSupported = supportsRef || referenceUri.isBlank()
+    val adjusted = reusedModel != null && (
+        reusedModel != modelId || size != selectedSize ||
+            quality != selectedQuality || style != selectedStyle || count != selectedCount
+        )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = MuseSpacing.lg),
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
     ) {
         StudioSectionLabel(stringResource(R.string.media_studio_prompt_label))
@@ -182,16 +209,27 @@ internal fun MediaStudioImageTab(
             return@Column
         }
 
+        if (supportsRef || referenceUri.isNotBlank()) {
+            StudioReferenceImageBlock(
+                referenceUri = referenceUri,
+                onPick = referencePicker.pick,
+                onClear = { replaceReference("") },
+                importing = referencePicker.importing,
+                supported = supportsRef,
+                enabled = !submitting,
+            )
+        }
+
         StudioSectionLabel(stringResource(R.string.media_studio_provider_label))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
             enabledProviders.forEach { provider ->
-                MuseChip(
+                Ui106MediaOption(
                     selected = provider.id == selectedProvider?.id,
                     onClick = { selectedProviderId = provider.id },
-                    label = provider.displayName.ifBlank { provider.id },
+                    title = provider.displayName.ifBlank { provider.id },
                 )
             }
         }
@@ -209,27 +247,22 @@ internal fun MediaStudioImageTab(
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
             modelIds.forEach { id ->
-                MuseChip(
+                Ui106MediaOption(
                     selected = id == modelId,
                     onClick = { selectedModelId = id },
-                    label = id,
+                    title = id,
                 )
             }
         }
 
         if (modelId.isNotBlank()) {
-            MuseTextAction(
-                text = stringResource(
-                    if (showParameters) R.string.media_studio_hide_parameters else R.string.media_studio_show_parameters,
-                ),
-                onClick = { showParameters = !showParameters },
+            Ui106MediaParametersRow(
+                expanded = showParameters,
+                summary = listOf(size, stringResource(R.string.media_studio_count_chip, count)),
+                onToggle = { showParameters = !showParameters },
             )
         }
-        AnimatedVisibility(
-            visible = showParameters && modelId.isNotBlank(),
-            enter = MuseMotion.fadeEnter(),
-            exit = MuseMotion.fadeExit(),
-        ) {
+        Ui106StudioParameters(expanded = showParameters && modelId.isNotBlank()) { parametersEnabled ->
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 StudioSectionLabel(stringResource(R.string.media_studio_size_label))
                 FlowRow(
@@ -237,10 +270,11 @@ internal fun MediaStudioImageTab(
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
                     sizeOptions.forEach { option ->
-                        MuseChip(
+                        Ui106MediaOption(
+                            enabled = parametersEnabled,
                             selected = option == size,
                             onClick = { selectedSize = option },
-                            label = option,
+                            title = option,
                         )
                     }
                 }
@@ -252,10 +286,11 @@ internal fun MediaStudioImageTab(
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         qualityOptions.forEach { q ->
-                            MuseChip(
+                            Ui106MediaOption(
+                                enabled = parametersEnabled,
                                 selected = q == quality,
                                 onClick = { selectedQuality = q },
-                                label = q,
+                                title = q,
                             )
                         }
                     }
@@ -268,10 +303,11 @@ internal fun MediaStudioImageTab(
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         styleOptions.forEach { st ->
-                            MuseChip(
+                            Ui106MediaOption(
+                                enabled = parametersEnabled,
                                 selected = st == style,
                                 onClick = { selectedStyle = st },
-                                label = st,
+                                title = st,
                             )
                         }
                     }
@@ -284,36 +320,52 @@ internal fun MediaStudioImageTab(
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         (1..maxN).forEach { option ->
-                            MuseChip(
+                            Ui106MediaOption(
+                                enabled = parametersEnabled,
                                 selected = option == count,
                                 onClick = { selectedCount = option },
-                                label = stringResource(R.string.media_studio_count_chip, option),
+                                title = stringResource(R.string.media_studio_count_chip, option),
                             )
                         }
                     }
                 }
+                MuseTextAction(
+                    text = stringResource(R.string.ui106_media_reset_parameters),
+                    enabled = parametersEnabled,
+                    onClick = {
+                        selectedSize = defaults.size
+                        selectedQuality = defaults.quality
+                        selectedStyle = defaults.style
+                        selectedCount = defaults.n
+                        responseFormat = defaults.responseFormat
+                        reusedModel = null
+                    },
+                )
             }
         }
 
-        if (supportsRef || referenceUri.isNotBlank()) {
-            StudioReferenceImageBlock(
-                referenceUri = referenceUri,
-                onPick = referencePicker.pick,
-                onClear = { referenceUri = "" },
-                importing = referencePicker.importing,
-                supported = supportsRef,
-                enabled = !submitting,
-            )
+        if (adjusted) {
+            Text(stringResource(R.string.media_reuse_review), style = MaterialTheme.typography.bodySmall)
         }
+
+        StudioPromptTemplates(
+            prompt = prompt,
+            enabled = !submitting,
+            onPromptChanged = { prompt = it },
+        )
 
         val submitEnabled = prompt.isNotBlank() && selectedProvider != null && modelId.isNotBlank() &&
             referenceSupported && !submitting && !referencePicker.importing
         MuseCapsuleButton(
             text = stringResource(R.string.media_studio_submit_image),
             enabled = submitEnabled,
+            loading = submitting,
+            fillWidth = false,
+            labelMaxLines = 2,
             leadingIcon = MuseIcons.wand,
             onClick = {
                 if (!submitEnabled || submitting) return@MuseCapsuleButton
+                focus.clearFocus()
                 val request = StudioImageRequest(
                     prompt = prompt.trim(),
                     providerId = selectedProvider.id,
@@ -324,17 +376,35 @@ internal fun MediaStudioImageTab(
                     n = count,
                     referenceImageUri = referenceUri.takeIf(String::isNotBlank),
                     responseFormat = responseFormat,
+                    requireAvailableModel = true,
                 )
-                submitting = true
-                scope.launch {
-                    try {
-                        submitStudioTask(context) { onSubmit(request) }
-                    } finally {
-                        submitting = false
-                    }
-                }
+                pendingRequest = request
             },
         )
+
+        pendingRequest?.let { request ->
+            StudioGenerationConfirmation(
+                provider = selectedProvider?.displayName.orEmpty(),
+                modelId = request.modelId,
+                parameters = listOf(request.size, stringResource(R.string.media_studio_count_chip, request.n)),
+                hasReference = request.referenceImageUri != null,
+                valid = submitEnabled && selectedProvider?.id == request.providerId && modelId == request.modelId,
+                onDismiss = { pendingRequest = null },
+                onConfirm = {
+                    if (pendingRequest === request && !submitting) {
+                        pendingRequest = null
+                        submitting = true
+                        scope.launch {
+                            try {
+                                if (submitStudioTask(context) { onSubmit(request) }) onTaskQueued()
+                            } finally {
+                                submitting = false
+                            }
+                        }
+                    }
+                },
+            )
+        }
 
         ActiveStudioTasksList(
             tasks = activeTasks,
@@ -358,8 +428,12 @@ internal fun MediaStudioVideoTab(
     scope: CoroutineScope,
     prefillRequest: StudioVideoRequest? = null,
     onConsumePrefill: () -> Unit = {},
+    onReferenceChanged: (String) -> Unit = {},
+    submissionState: MutableState<Boolean>? = null,
+    onTaskQueued: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     val videoRegistry: VideoProviderRegistry = koinInject()
     val videoProviders = remember(providers) {
         providers.filter(MediaGenerationRouting::videoCandidate)
@@ -372,9 +446,20 @@ internal fun MediaStudioVideoTab(
     var duration by rememberSaveable { mutableIntStateOf(defaults.duration) }
     var resolution by rememberSaveable { mutableStateOf(defaults.resolution) }
     var aspectRatio by rememberSaveable { mutableStateOf("16:9") }
+    var reusedVideo by rememberSaveable { mutableStateOf(false) }
     var referenceUri by rememberSaveable { mutableStateOf("") }
-    var submitting by remember { mutableStateOf(false) }
-    val referencePicker = rememberStudioReferencePicker(prefillRefUri, onConsumePrefillRef) { referenceUri = it }
+    fun replaceReference(next: String) {
+        val previous = referenceUri
+        referenceUri = next
+        onReferenceChanged(next)
+        if (previous.isNotBlank() && previous != next) {
+            scope.launch(Dispatchers.IO) { cleanReferenceDrafts(context, previous) }
+        }
+    }
+    val activeSubmissionState: MutableState<Boolean> = submissionState ?: remember { mutableStateOf(false) }
+    var submitting by activeSubmissionState
+    var pendingRequest by remember { mutableStateOf<StudioVideoRequest?>(null) }
+    val referencePicker = rememberStudioReferencePicker(prefillRefUri, onConsumePrefillRef, ::replaceReference)
 
     LaunchedEffect(prefillRequest) {
         val request = prefillRequest ?: return@LaunchedEffect
@@ -384,7 +469,9 @@ internal fun MediaStudioVideoTab(
         duration = request.duration
         resolution = request.resolution
         aspectRatio = request.aspectRatio
-        referenceUri = ""
+        reusedVideo = true
+        showParameters = true
+        replaceReference(request.referenceImageUri.orEmpty())
         onConsumePrefill()
     }
 
@@ -399,9 +486,11 @@ internal fun MediaStudioVideoTab(
 
     val selectedProvider = videoProviders.firstOrNull { it.id == selectedProviderId }
     val videoModels = remember(selectedProvider) {
-        selectedProvider?.models?.filter { it.supportsVideoOutput() }.orEmpty()
+        val provider = selectedProvider ?: return@remember emptyList()
+        provider.models.filter { it.supportsVideoOutput() && it.id !in provider.hiddenModelIds }
     }
-    val modelId = videoModels.firstOrNull { it.id == selectedModelId }?.id ?: videoModels.firstOrNull()?.id.orEmpty()
+    val modelId = videoModels.firstOrNull { it.id == selectedModelId }?.id
+        ?: videoModels.firstOrNull()?.id.orEmpty().takeUnless { reusedVideo && selectedModelId.isNotBlank() }.orEmpty()
     val adapter = remember(videoRegistry, selectedProvider) { selectedProvider?.let(videoRegistry::selectFor) }
     val durationOptions = listOf(5, 10, defaults.duration, duration).distinct().sorted()
         .filter { it > 0 && adapter?.supportsDuration(it) != false }
@@ -416,7 +505,8 @@ internal fun MediaStudioVideoTab(
             .fillMaxSize()
             .imePadding()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = MuseSpacing.lg),
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
     ) {
         StudioSectionLabel(stringResource(R.string.media_studio_prompt_label))
@@ -440,16 +530,24 @@ internal fun MediaStudioVideoTab(
             return@Column
         }
 
+        StudioReferenceImageBlock(
+            referenceUri = referenceUri,
+            onPick = referencePicker.pick,
+            onClear = { replaceReference("") },
+            importing = referencePicker.importing,
+            enabled = !submitting,
+        )
+
         StudioSectionLabel(stringResource(R.string.media_studio_provider_label))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
             videoProviders.forEach { provider ->
-                MuseChip(
+                Ui106MediaOption(
                     selected = provider.id == selectedProvider?.id,
                     onClick = { selectedProviderId = provider.id },
-                    label = provider.displayName.ifBlank { provider.id },
+                    title = provider.displayName.ifBlank { provider.id },
                 )
             }
         }
@@ -468,27 +566,26 @@ internal fun MediaStudioVideoTab(
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
         ) {
             videoModels.forEach { model ->
-                MuseChip(
+                Ui106MediaOption(
                     selected = model.id == modelId,
                     onClick = { selectedModelId = model.id },
-                    label = model.name.ifBlank { model.id },
+                    title = model.name.ifBlank { model.id },
                 )
             }
         }
 
         if (modelId.isNotBlank()) {
-            MuseTextAction(
-                text = stringResource(
-                    if (showParameters) R.string.media_studio_hide_parameters else R.string.media_studio_show_parameters,
+            Ui106MediaParametersRow(
+                expanded = showParameters,
+                summary = listOf(
+                    aspectRatio,
+                    stringResource(R.string.media_studio_video_seconds, effectiveDuration),
+                    effectiveResolution.takeIf { canSetResolution }.orEmpty(),
                 ),
-                onClick = { showParameters = !showParameters },
+                onToggle = { showParameters = !showParameters },
             )
         }
-        AnimatedVisibility(
-            visible = showParameters && modelId.isNotBlank(),
-            enter = MuseMotion.fadeEnter(),
-            exit = MuseMotion.fadeExit(),
-        ) {
+        Ui106StudioParameters(expanded = showParameters && modelId.isNotBlank()) { parametersEnabled ->
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 StudioSectionLabel(stringResource(R.string.video_gen_duration))
                 FlowRow(
@@ -496,10 +593,11 @@ internal fun MediaStudioVideoTab(
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
                     durationOptions.forEach { sec ->
-                        MuseChip(
+                        Ui106MediaOption(
+                            enabled = parametersEnabled,
                             selected = effectiveDuration == sec,
                             onClick = { duration = sec },
-                            label = stringResource(R.string.media_studio_video_seconds, sec),
+                            title = stringResource(R.string.media_studio_video_seconds, sec),
                         )
                     }
                 }
@@ -511,10 +609,11 @@ internal fun MediaStudioVideoTab(
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         resolutionOptions.forEach { res ->
-                            MuseChip(
+                            Ui106MediaOption(
+                                enabled = parametersEnabled,
                                 selected = effectiveResolution == res,
                                 onClick = { resolution = res },
-                                label = res,
+                                title = res,
                             )
                         }
                     }
@@ -526,22 +625,36 @@ internal fun MediaStudioVideoTab(
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
                     listOf("16:9", "9:16", "1:1").forEach { ratio ->
-                        MuseChip(
+                        Ui106MediaOption(
+                            enabled = parametersEnabled,
                             selected = aspectRatio == ratio,
                             onClick = { aspectRatio = ratio },
-                            label = ratio,
+                            title = ratio,
                         )
                     }
                 }
+                MuseTextAction(
+                    text = stringResource(R.string.ui106_media_reset_parameters),
+                    enabled = parametersEnabled,
+                    onClick = {
+                        duration = defaults.duration
+                        resolution = defaults.resolution
+                        aspectRatio = "16:9"
+                    },
+                )
             }
         }
 
-        StudioReferenceImageBlock(
-            referenceUri = referenceUri,
-            onPick = referencePicker.pick,
-            onClear = { referenceUri = "" },
-            importing = referencePicker.importing,
+        if (reusedVideo && (selectedModelId != modelId || effectiveDuration != duration ||
+                (canSetResolution && effectiveResolution != resolution) || (!canSetResolution && resolution.isNotBlank()))
+        ) {
+            Text(stringResource(R.string.media_reuse_review), style = MaterialTheme.typography.bodySmall)
+        }
+
+        StudioPromptTemplates(
+            prompt = prompt,
             enabled = !submitting,
+            onPromptChanged = { prompt = it },
         )
 
         val submitEnabled = prompt.isNotBlank() && selectedProvider != null && modelId.isNotBlank() &&
@@ -549,9 +662,13 @@ internal fun MediaStudioVideoTab(
         MuseCapsuleButton(
             text = stringResource(R.string.media_studio_submit_video),
             enabled = submitEnabled,
+            loading = submitting,
+            fillWidth = false,
+            labelMaxLines = 2,
             leadingIcon = MuseIcons.video,
             onClick = {
                 if (!submitEnabled || submitting) return@MuseCapsuleButton
+                focus.clearFocus()
                 val request = StudioVideoRequest(
                     prompt = prompt.trim(),
                     providerId = selectedProvider.id,
@@ -560,17 +677,35 @@ internal fun MediaStudioVideoTab(
                     resolution = effectiveResolution.takeIf { canSetResolution }.orEmpty(),
                     aspectRatio = aspectRatio,
                     referenceImageUri = referenceUri.takeIf(String::isNotBlank),
+                    requireAvailableModel = true,
                 )
-                submitting = true
-                scope.launch {
-                    try {
-                        submitStudioTask(context) { onSubmit(request) }
-                    } finally {
-                        submitting = false
-                    }
-                }
+                pendingRequest = request
             },
         )
+
+        pendingRequest?.let { request ->
+            StudioGenerationConfirmation(
+                provider = selectedProvider?.displayName.orEmpty(),
+                modelId = request.modelId,
+                parameters = listOf(request.resolution, request.aspectRatio, stringResource(R.string.media_studio_video_seconds, request.duration)),
+                hasReference = request.referenceImageUri != null,
+                valid = submitEnabled && selectedProvider?.id == request.providerId && modelId == request.modelId,
+                onDismiss = { pendingRequest = null },
+                onConfirm = {
+                    if (pendingRequest === request && !submitting) {
+                        pendingRequest = null
+                        submitting = true
+                        scope.launch {
+                            try {
+                                if (submitStudioTask(context) { onSubmit(request) }) onTaskQueued()
+                            } finally {
+                                submitting = false
+                            }
+                        }
+                    }
+                },
+            )
+        }
 
         ActiveStudioTasksList(
             tasks = activeTasks,
@@ -627,17 +762,53 @@ private fun rememberStudioReferencePicker(
     return StudioReferencePicker(importing || incoming != null) { launcher.launchSafely("image/*", context) }
 }
 
-private suspend fun submitStudioTask(context: Context, submit: suspend () -> String) {
+@Composable
+private fun StudioGenerationConfirmation(
+    provider: String,
+    modelId: String,
+    parameters: List<String>,
+    hasReference: Boolean,
+    valid: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    MuseDialog(
+        title = stringResource(R.string.ui107_media_confirm_generation),
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                Text(stringResource(R.string.ui107_media_generation_destination, provider, modelId))
+                Text(parameters.filter(String::isNotBlank).joinToString(" · "))
+                Text(stringResource(if (hasReference) {
+                    R.string.ui107_media_generation_upload_reference
+                } else {
+                    R.string.ui107_media_generation_upload_prompt
+                }))
+            }
+        },
+        confirmText = stringResource(R.string.ui107_media_submit_generation),
+        onConfirm = onConfirm,
+        confirmEnabled = valid,
+        onDismissRequest = onDismiss,
+        onDismiss = onDismiss,
+    )
+}
+
+private suspend fun submitStudioTask(context: Context, submit: suspend () -> String): Boolean {
     try {
         submit()
         MuseToast.show(context.getString(R.string.media_studio_task_queued_hint))
+        return true
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
         Logger.w("MediaStudio", "生成任务未能加入队列", error)
-        val message = if (error is MediaReferenceUnavailableException) R.string.media_studio_reference_unavailable
-        else R.string.media_studio_submit_failed
+        val message = if (error is MediaReferenceUnavailableException) {
+            R.string.media_studio_reference_unavailable
+        } else {
+            R.string.media_studio_submit_failed
+        }
         MuseToast.show(context.getString(message))
+        return false
     }
 }
 
@@ -650,22 +821,23 @@ private fun StudioReferenceImageBlock(
     enabled: Boolean,
     supported: Boolean = true,
 ) {
-    StudioSectionLabel(stringResource(R.string.media_studio_reference_label))
     if (importing) {
-        MuseSpinner()
+        StudioSectionLabel(stringResource(R.string.media_studio_reference_label))
+        MuseSpinner(size = MuseIconSizes.iconMedium)
     } else if (referenceUri.isBlank()) {
-        MuseCapsuleButton(
-            text = stringResource(R.string.media_studio_reference_pick),
+        MuseChoiceRow(
+            title = stringResource(R.string.media_studio_reference_pick),
+            modifier = Modifier.fillMaxWidth(),
+            trailingIcon = MuseIcons.image,
             onClick = onPick,
-            variant = IosCapsuleButtonVariant.Secondary,
-            leadingIcon = MuseIcons.image,
             enabled = enabled && supported,
         )
     } else {
+        StudioSectionLabel(stringResource(R.string.media_studio_reference_label))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 180.dp)
+                .aspectRatio(16f / 9f)
                 .clip(MuseShapes.semiLarge),
         ) {
             SmartImage(
@@ -685,7 +857,7 @@ private fun StudioReferenceImageBlock(
                     .align(Alignment.TopEnd)
                     .padding(MuseSpacing.xs)
                     .background(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        color = MaterialTheme.colorScheme.surface,
                         shape = CircleShape,
                     ),
             )

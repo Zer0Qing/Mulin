@@ -1,5 +1,6 @@
 package io.zer0.muse.data.plugin.market
 
+import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,6 +17,8 @@ class PluginInstallPlanTest {
     @Test
     fun preparePlanAcceptsMatchingArtifactAndContentDigest() {
         val fixture = signedCatalog()
+        val installed = PluginManager.InstalledPlugin("safe-plugin", "Safe Plugin", "0.9.0")
+        val baseline = MarketInstallBaseline(installed.id, listOf(installed))
         val staged = File.createTempFile("plugin", ".muse-plugin").apply {
             writeText("staged bytes")
             deleteOnExit()
@@ -27,12 +30,32 @@ class PluginInstallPlanTest {
             artifactSha256 = "b".repeat(64),
             reviewedPackage = review(version = "1.0.0", contentSha = "c".repeat(64)),
             nowEpochMs = 1_000L,
+            installedBaseline = baseline,
         )
 
         assertTrue(result is InstallPlanResult.Ready)
         val plan = (result as InstallPlanResult.Ready).plan
         assertEquals("safe-plugin", plan.preview.id)
+        assertEquals("0.9.0", plan.preview.marketInstalledVersion)
         assertEquals(staged, plan.stagedFile)
+    }
+
+    @Test
+    fun installedBaselineMatchesOnlyTheReviewedRow() {
+        val installed = PluginManager.InstalledPlugin("safe-plugin", "Safe Plugin", "1.0.0")
+        val baseline = MarketInstallBaseline(installed.id, listOf(installed))
+        assertTrue(baseline.matches(installed.id, listOf(installed)))
+        assertFalse(baseline.matches(installed.id, listOf(installed.copy())))
+        assertFalse(baseline.matches(installed.id, emptyList()))
+        assertFalse(baseline.matches("other-plugin", listOf(installed)))
+    }
+
+    @Test
+    fun absentBaselineCannotBeReusedAfterTheRegistryChanges() {
+        val registry = emptyList<PluginManager.InstalledPlugin>()
+        val baseline = MarketInstallBaseline("safe-plugin", registry)
+        assertTrue(baseline.matches("safe-plugin", registry))
+        assertFalse(baseline.matches("safe-plugin", ArrayList()))
     }
 
     @Test

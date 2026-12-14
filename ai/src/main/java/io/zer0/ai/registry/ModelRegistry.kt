@@ -5,11 +5,12 @@ import io.zer0.ai.core.KnownModels.Modality
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ModelCatalogEntry
-import io.zer0.ai.core.ProviderConfig
-import io.zer0.ai.core.catalogProviderId
-import io.zer0.ai.core.withModelEdits
 import io.zer0.ai.core.ModelContextWindowRegistry
 import io.zer0.ai.core.ModelVerification
+import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.catalogProviderId
+import io.zer0.ai.core.isToolPkgProvider
+import io.zer0.ai.core.withModelEdits
 
 /**
  * 模型能力注册表。
@@ -492,12 +493,7 @@ object ModelRegistry {
     fun catalogEntryOf(modelId: String, providerId: String? = null): ModelCatalogEntry? =
         providerId?.let { io.zer0.ai.core.ProviderCompatRules.catalogEntry(it, modelId) }
 
-    fun projectCatalogModel(
-        model: Model,
-        entry: ModelCatalogEntry,
-        providerId: String,
-        requestId: String,
-    ): Model {
+    fun projectCatalogModel(model: Model, entry: ModelCatalogEntry, providerId: String, requestId: String): Model {
         val input = (entry.inputModalities ?: setOf("text")).toMutableSet().apply {
             for (modality in listOf("image", "audio", "video")) {
                 when (entry.takesModality(modality)) {
@@ -534,19 +530,26 @@ object ModelRegistry {
     }
 
     private fun verifyCatalogEntry(entry: ModelCatalogEntry): ModelVerification = when {
-        entry.context != null && (entry.maxOutput?.let { it > entry.context } == true ||
-            entry.maxInput?.let { it > entry.context } == true) -> ModelVerification.SUSPICIOUS
+        entry.context != null && (
+            entry.maxOutput?.let { it > entry.context } == true ||
+                entry.maxInput?.let { it > entry.context } == true
+            ) -> ModelVerification.SUSPICIOUS
         entry.context != null || entry.maxOutput != null || entry.image != null ||
             entry.reasoning != null || entry.toolUse?.supportsTools != null -> ModelVerification.VERIFIED
         else -> ModelVerification.UNVERIFIED
     }
 
     fun enhanceForProvider(model: Model, config: ProviderConfig): Model {
+        if (config.isToolPkgProvider) return model.copy(providerId = config.id)
         val providerId = config.catalogId.orEmpty()
         val requestId = config.catalogRequestId(model.id)
         val base = if (model.hasCatalogEntry &&
             (model.catalogProviderId != providerId || model.catalogModelId != requestId)
-        ) model.forPersistence() else model
+        ) {
+            model.forPersistence()
+        } else {
+            model
+        }
         return enhanceModel(base.copy(catalogProviderId = providerId, catalogModelId = requestId))
     }
 
@@ -557,7 +560,9 @@ object ModelRegistry {
             val currentEntry = catalogEntryOf(requestId, providerId)
             return if (currentEntry != null && model.catalogEntry != currentEntry) {
                 projectCatalogModel(model.forPersistence(), currentEntry, providerId, requestId)
-            } else model
+            } else {
+                model
+            }
         }
         val providerId = model.catalogProviderId
             ?: model.providerId.removePrefix("preset_").let(::catalogProviderId)

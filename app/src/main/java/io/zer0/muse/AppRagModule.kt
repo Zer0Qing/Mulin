@@ -146,6 +146,7 @@ val appRagModule = module {
                 parentFile?.mkdirs()
             },
             reindexStagingDirectory = java.io.File(androidContext().cacheDir, "knowledge-index"),
+            importSourceDirectory = io.zer0.muse.knowledge.ingest.KnowledgeImportService.sourceDirectory(androidContext()),
             originalDocumentSource = { doc, config ->
                 io.zer0.muse.knowledge.ingest.KnowledgeOriginalDocumentSource(androidContext(), get(), get()).read(doc, config)
             },

@@ -60,10 +60,16 @@ class AcceptanceAEntryTest {
     @Test
     fun `A4 task board is rendered from state`() {
         assertTrue("页面必须消费四态作用域", screen.contains("viewModel.scopeState.collectAsStateWithLifecycle()"))
-        assertTrue("对话中的任务操作必须来自页面投影", screen.contains("tasksByAnchor[message.messageId]") &&
-            screen.contains("BotConversationTaskAction("))
-        assertTrue("工作台必须接收当前会话的投影并渲染任务", screen.contains("projection?.takeIf { it.sessionId == boundSessionId }") &&
-            workbench.contains("WorkbenchFollowUpTab(") && followUp.contains("AgentLiveMissionCard("))
+        assertTrue(
+            "对话中的任务操作必须来自页面投影",
+            screen.contains("tasksByAnchor[message.messageId]") &&
+                screen.contains("BotConversationTaskAction("),
+        )
+        assertTrue(
+            "工作台必须接收当前会话的投影并渲染任务",
+            screen.contains("projection?.takeIf { it.sessionId == boundSessionId }") &&
+                workbench.contains("WorkbenchFollowUpTab(") && followUp.contains("AgentLiveMissionCard("),
+        )
         assertTrue("加载与失败状态要参与投影", screen.contains("AgentBotScopeState.Error"))
     }
 

@@ -20,7 +20,7 @@ internal const val MAX_PENDING_SEND_QUEUE = 8
 internal class ChatInputController(
     private val accessor: ChatStateAccessor,
     private val appContext: Context,
-    private val onEnqueueSend: (message: PendingMessage, sessionId: String) -> Boolean,
+    private val onEnqueueSend: (messages: List<PendingMessage>, sessionId: String) -> Boolean,
     private val persistQueueChange: suspend (ComposerQueueChange) -> Boolean,
 ) {
 
@@ -39,20 +39,30 @@ internal class ChatInputController(
         }
     }
 
-    suspend fun enqueuePendingSend(): Boolean {
+    suspend fun enqueuePendingSend(preview: ChatDraftSplitPreview? = null): Boolean {
         val state = accessor.snapshot
         val sessionId = activeQueueSession(state) ?: return false
-        if (state.visiblePendingMessages().size >= MAX_PENDING_SEND_QUEUE) {
-            MuseToast.show(appContext.getString(R.string.chat_pending_queue_full))
+        if (state.isDrawMode || preview?.composer?.let { it != state.currentComposerSnapshot() } == true) return false
+        val item = state.pendingMessage(sessionId, autoSteer = false)
+        if (!item.hasContent) return false
+        val added = preview?.bubbles?.mapIndexed { index, text ->
+            if (index == 0) {
+                item.copy(text = text)
+            } else {
+                PendingMessage(text = text, sessionId = sessionId, autoSteer = false)
+            }
+        } ?: listOf(item)
+        if (state.visiblePendingMessages().size + added.size > MAX_PENDING_SEND_QUEUE) {
+            MuseToast.show(appContext.getString(R.string.chat_draft_full, MAX_PENDING_SEND_QUEUE))
             return false
         }
-        val item = state.pendingMessage(sessionId, autoSteer = true)
-        if (!item.hasContent) return false
-        return commitQueueChange(ComposerQueueChange(
-            sessionId,
-            added = item,
-            composer = ComposerDraftSnapshot("", emptyList(), emptyList(), null, null),
-        ))
+        return commitQueueChange(
+            ComposerQueueChange(
+                sessionId,
+                added = added,
+                composer = ComposerDraftSnapshot("", emptyList(), emptyList(), null, null),
+            ),
+        )
     }
 
     suspend fun removePendingSend(id: Uuid): Boolean {
@@ -60,39 +70,36 @@ internal class ChatInputController(
         return commitQueueChange(ComposerQueueChange(requireNotNull(item.sessionId), removed = listOf(id)))
     }
 
-    fun sendPendingSend(id: Uuid) {
-        var claimed: PendingMessage? = null
+    fun sendPendingSend(id: Uuid) = sendPendingGroup(listOf(id))
+
+    fun sendPendingGroup(ids: List<Uuid>) {
+        if (ids.isEmpty()) return
+        var claimed = emptyList<PendingMessage>()
         accessor.update { state ->
-            val item = state.pendingMessageById(id)
-            claimed = item?.takeIf { !state.isStreaming && !state.isDrawMode && it.hasContent }
-            val request = claimed
-            if (request == null) state else state.copy(sendQueue = state.sendQueue.filterNot { it.id == request.id })
+            claimed = emptyList()
+            if (state.isStreaming || state.isDrawMode) return@update state
+            val selection = state.visiblePendingMessages().filter { it.id in ids }
+            if (selection.size != ids.size || selection.any { !it.hasContent }) return@update state
+            claimed = selection.sortedBy(PendingMessage::queueOrder)
+            state.copy(sendQueue = state.sendQueue - claimed.toSet())
         }
-        val message = claimed ?: return
-        val sessionId = requireNotNull(message.sessionId)
-        if (!onEnqueueSend(message, sessionId)) accessor.restorePendingMessages(listOf(message))
+        val first = claimed.firstOrNull() ?: return
+        val sessionId = requireNotNull(first.sessionId)
+        if (!onEnqueueSend(claimed, sessionId)) accessor.restorePendingMessages(claimed)
     }
 
-    /** 原草稿只能在用户明确同意后暂存；暂存草稿不会在工具轮之间自动发出。 */
-    suspend fun editPendingSend(id: Uuid, keepCurrentDraft: Boolean): Boolean {
+    suspend fun editPendingSend(id: Uuid, text: String): Boolean {
         val state = accessor.snapshot
         val item = state.pendingMessageById(id)?.takeUnless { state.isDrawMode } ?: return false
-        val sessionId = requireNotNull(item.sessionId)
-        val hasDraft = state.hasPendingComposerDraft()
-        if (hasDraft && !keepCurrentDraft) {
-            MuseToast.show(appContext.getString(R.string.chat_pending_edit_draft))
-            return false
-        }
-        val parked = state.takeIf { hasDraft }?.pendingMessage(sessionId, autoSteer = false)?.copy(
-            text = state.inputHistoryDraft ?: state.input,
-            queueOrder = item.queueOrder,
+        val edited = item.copy(text = text, autoSteer = false)
+        if (!edited.hasContent) return false
+        return commitQueueChange(
+            ComposerQueueChange(
+                requireNotNull(item.sessionId),
+                removed = listOf(id),
+                added = listOf(edited),
+            ),
         )
-        return commitQueueChange(ComposerQueueChange(
-            sessionId,
-            removed = listOf(id),
-            added = parked,
-            composer = ComposerDraftSnapshot(item.text, item.images, item.documents, item.replySource, item.replyOverride),
-        ))
     }
 
     suspend fun clearPendingQueue(expectedSessionId: String?): Boolean {
@@ -109,20 +116,24 @@ internal class ChatInputController(
         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != change.generation) return false
         accessor.update { state ->
             val queue = state.sendQueue.filterNot { it.sessionId == change.sessionId && it.id in change.removed } +
-                listOfNotNull(change.added)
+                change.added
             val updated = state.copy(sendQueue = queue.sortedBy(PendingMessage::queueOrder))
             val composer = change.composer
-            if (composer == null || effectiveChatSessionId(state) != change.sessionId) updated
-            else updated.copy(
-                input = composer.input,
-                pendingImages = composer.images,
-                pendingDocuments = composer.documents,
-                replyingTo = composer.replyingTo,
-                replyQuoteOverride = composer.replyQuoteOverride,
-                hasDraft = composer.input.isNotBlank() || composer.images.isNotEmpty() ||
-                    composer.documents.isNotEmpty() || composer.replyingTo != null,
-                inputHistoryIndex = null,
-            )
+            if (composer == null || effectiveChatSessionId(state) != change.sessionId) {
+                updated
+            } else {
+                updated.copy(
+                    input = composer.input,
+                    pendingImages = composer.images,
+                    pendingDocuments = composer.documents,
+                    replyingTo = composer.replyingTo,
+                    replyQuoteOverride = composer.replyQuoteOverride,
+                    hasDraft = composer.input.isNotBlank() || composer.images.isNotEmpty() ||
+                        composer.documents.isNotEmpty() || composer.replyingTo != null,
+                    inputHistoryIndex = null,
+                    inputHistoryDraft = null,
+                )
+            }
         }
         return true
     }
@@ -154,7 +165,9 @@ internal class ChatInputController(
         accessor.update { state ->
             if (state.isSwitchingSession || state.isDrawMode || ProcessWriteGate.restoring ||
                 (state.inputHistoryIndex == null && '\n' in state.input)
-            ) return@update state
+            ) {
+                return@update state
+            }
             val target = historyNavigationTarget(direction, state.inputHistory, state.inputHistoryIndex) ?: return@update state
             handled = true
             if (target == -1) {
@@ -195,7 +208,7 @@ internal data class ComposerQueueChange(
     val sessionId: String,
     val generation: Long = ProcessWriteGate.generation,
     val removed: List<Uuid> = emptyList(),
-    val added: PendingMessage? = null,
+    val added: List<PendingMessage> = emptyList(),
     val composer: ComposerDraftSnapshot? = null,
 )
 

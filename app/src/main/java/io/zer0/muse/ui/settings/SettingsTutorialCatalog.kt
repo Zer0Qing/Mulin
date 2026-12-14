@@ -28,73 +28,124 @@ internal enum class TutorialTopic(
     vararg val destinations: TutorialDestination,
 ) {
     MODEL(
-        TutorialChapter.START, R.string.settings_tutorial_model, R.string.settings_tutorial_model_body,
-        MuseIcons.provider, TutorialDestination.MODELS,
+        TutorialChapter.START,
+        R.string.settings_tutorial_model,
+        R.string.settings_tutorial_model_body,
+        MuseIcons.provider,
+        TutorialDestination.MODELS,
     ),
     FIRST_CHAT(
-        TutorialChapter.START, R.string.settings_tutorial_first_chat, R.string.settings_tutorial_first_chat_body,
-        MuseIcons.chat, TutorialDestination.DEMO,
+        TutorialChapter.START,
+        R.string.settings_tutorial_first_chat,
+        R.string.settings_tutorial_first_chat_body,
+        MuseIcons.chat,
+        TutorialDestination.DEMO,
     ),
     ASSISTANTS(
-        TutorialChapter.CHAT, R.string.settings_tutorial_assistants, R.string.settings_tutorial_assistants_body,
-        MuseIcons.users, TutorialDestination.ASSISTANTS,
+        TutorialChapter.CHAT,
+        R.string.settings_tutorial_assistants,
+        R.string.settings_tutorial_assistants_body,
+        MuseIcons.users,
+        TutorialDestination.ASSISTANTS,
     ),
     GROUP(
-        TutorialChapter.CHAT, R.string.settings_tutorial_group, R.string.settings_tutorial_group_body,
+        TutorialChapter.CHAT,
+        R.string.settings_tutorial_group,
+        R.string.settings_tutorial_group_body,
         MuseIcons.messages,
     ),
     ATTACHMENTS(
-        TutorialChapter.CHAT, R.string.settings_tutorial_attachments, R.string.settings_tutorial_attachments_body,
+        TutorialChapter.CHAT,
+        R.string.settings_tutorial_attachments,
+        R.string.settings_tutorial_attachments_body,
         MuseIcons.plus,
     ),
     MESSAGE(
-        TutorialChapter.CHAT, R.string.settings_tutorial_message, R.string.settings_tutorial_message_body,
+        TutorialChapter.CHAT,
+        R.string.settings_tutorial_message,
+        R.string.settings_tutorial_message_body,
         MuseIcons.edit,
     ),
     MESSAGE_HISTORY(
-        TutorialChapter.CHAT, R.string.settings_tutorial_message_history, R.string.settings_tutorial_message_history_body,
+        TutorialChapter.CHAT,
+        R.string.settings_tutorial_message_history,
+        R.string.settings_tutorial_message_history_body,
         MuseIcons.history,
     ),
     RETRY(
-        TutorialChapter.CHAT, R.string.settings_tutorial_retry, R.string.settings_tutorial_retry_body,
+        TutorialChapter.CHAT,
+        R.string.settings_tutorial_retry,
+        R.string.settings_tutorial_retry_body,
         MuseIcons.refresh,
     ),
     REACTIONS(
-        TutorialChapter.CHAT, R.string.settings_tutorial_reactions, R.string.settings_tutorial_reactions_body,
+        TutorialChapter.CHAT,
+        R.string.settings_tutorial_reactions,
+        R.string.settings_tutorial_reactions_body,
         MuseIcons.heart,
     ),
     KNOWLEDGE(
-        TutorialChapter.KNOWLEDGE_PRIVACY, R.string.settings_tutorial_knowledge, R.string.settings_tutorial_knowledge_body,
-        MuseIcons.book, TutorialDestination.KNOWLEDGE,
+        TutorialChapter.KNOWLEDGE_PRIVACY,
+        R.string.settings_tutorial_knowledge,
+        R.string.settings_tutorial_knowledge_body,
+        MuseIcons.book,
+        TutorialDestination.KNOWLEDGE,
     ),
     PRIVACY(
-        TutorialChapter.KNOWLEDGE_PRIVACY, R.string.settings_tutorial_privacy, R.string.settings_tutorial_privacy_body,
-        MuseIcons.shieldCheck, TutorialDestination.DEVICE_CONTEXT,
+        TutorialChapter.KNOWLEDGE_PRIVACY,
+        R.string.settings_tutorial_privacy,
+        R.string.settings_tutorial_privacy_body,
+        MuseIcons.shieldCheck,
+        TutorialDestination.DEVICE_CONTEXT,
     ),
     BRIEFING(
-        TutorialChapter.FOLLOW_UP, R.string.settings_tutorial_briefing, R.string.settings_tutorial_briefing_body,
-        MuseIcons.fileText, TutorialDestination.BRIEFING,
+        TutorialChapter.FOLLOW_UP,
+        R.string.settings_tutorial_briefing,
+        R.string.settings_tutorial_briefing_body,
+        MuseIcons.fileText,
+        TutorialDestination.BRIEFING,
     ),
     INBOX(
-        TutorialChapter.FOLLOW_UP, R.string.settings_tutorial_inbox, R.string.settings_tutorial_inbox_body,
-        MuseIcons.inbox, TutorialDestination.INBOX,
+        TutorialChapter.FOLLOW_UP,
+        R.string.settings_tutorial_inbox,
+        R.string.settings_tutorial_inbox_body,
+        MuseIcons.inbox,
+        TutorialDestination.INBOX,
     ),
     SCHEDULES(
-        TutorialChapter.FOLLOW_UP, R.string.settings_tutorial_schedules, R.string.settings_tutorial_schedules_body,
-        MuseIcons.calendarTime, TutorialDestination.SCHEDULES,
+        TutorialChapter.FOLLOW_UP,
+        R.string.settings_tutorial_schedules,
+        R.string.settings_tutorial_schedules_body,
+        MuseIcons.calendarTime,
+        TutorialDestination.SCHEDULES,
     ),
     MODELS_AND_TOOLS(
-        TutorialChapter.SETTINGS, R.string.settings_tutorial_model_tools, R.string.settings_tutorial_model_tools_body,
-        MuseIcons.sliders, TutorialDestination.ROUTING, TutorialDestination.SEARCH, TutorialDestination.SPEECH,
+        TutorialChapter.SETTINGS,
+        R.string.settings_tutorial_model_tools,
+        R.string.settings_tutorial_model_tools_body,
+        MuseIcons.sliders,
+        TutorialDestination.ROUTING,
+        TutorialDestination.SEARCH,
+        TutorialDestination.SPEECH,
         TutorialDestination.MEDIA,
     ),
     DATA(
-        TutorialChapter.SETTINGS, R.string.settings_tutorial_data, R.string.settings_tutorial_data_body,
-        MuseIcons.database, TutorialDestination.MEMORY, TutorialDestination.BACKUP, TutorialDestination.IMPORT,
+        TutorialChapter.SETTINGS,
+        R.string.settings_tutorial_data,
+        R.string.settings_tutorial_data_body,
+        MuseIcons.database,
+        TutorialDestination.MEMORY,
+        TutorialDestination.BACKUP,
+        TutorialDestination.IMPORT,
     ),
     CONNECTIONS(
-        TutorialChapter.SETTINGS, R.string.settings_tutorial_connections, R.string.settings_tutorial_connections_body,
-        MuseIcons.plug, TutorialDestination.CHANNELS, TutorialDestination.CONNECTORS, TutorialDestination.PLUGINS,
+        TutorialChapter.SETTINGS,
+        R.string.settings_tutorial_connections,
+        R.string.settings_tutorial_connections_body,
+        MuseIcons.plug,
+        TutorialDestination.CHANNELS,
+        TutorialDestination.CONNECTORS,
+        TutorialDestination.PLUGINS,
         TutorialDestination.BROWSER,
     ),
     ;
@@ -128,12 +179,11 @@ internal enum class TutorialDestination(@StringRes val titleRes: Int) {
 
 internal data class TutorialSearchEntry(val topic: TutorialTopic, val text: String)
 
-internal fun tutorialSearchIndex(resolve: (Int) -> String): List<TutorialSearchEntry> =
-    TutorialTopic.entries.map { topic ->
-        val resourceIds = listOf(topic.titleRes, topic.bodyRes, topic.chapter.titleRes) +
-            topic.destinations.map { it.titleRes }
-        TutorialSearchEntry(topic, resourceIds.joinToString("\n", transform = resolve))
-    }
+internal fun tutorialSearchIndex(resolve: (Int) -> String): List<TutorialSearchEntry> = TutorialTopic.entries.map { topic ->
+    val resourceIds = listOf(topic.titleRes, topic.bodyRes, topic.chapter.titleRes) +
+        topic.destinations.map { it.titleRes }
+    TutorialSearchEntry(topic, resourceIds.joinToString("\n", transform = resolve))
+}
 
 private val tutorialSearchWhitespace = Regex("\\s+")
 

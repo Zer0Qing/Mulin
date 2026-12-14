@@ -22,17 +22,17 @@ internal object ChannelReplyWindow {
 
     fun deadline(inbound: ChannelInbox.Inbound): Long {
         return when (inbound.platform) {
-        ChannelPlatform.QQ.name -> {
-            val anchor = inbound.anchor ?: return inbound.timestamp
-            val platformTime = anchor.platformTimeMillis?.takeIf {
-                it > 0 && it <= inbound.timestamp + MAX_FUTURE_SKEW
+            ChannelPlatform.QQ.name -> {
+                val anchor = inbound.anchor ?: return inbound.timestamp
+                val platformTime = anchor.platformTimeMillis?.takeIf {
+                    it > 0 && it <= inbound.timestamp + MAX_FUTURE_SKEW
+                }
+                val window = if (inbound.isGroup || inbound.from.startsWith("group:")) QQ_GROUP_CONSERVATIVE_TEXT else QQ_C2C_TEXT
+                platformTime?.coerceAtMost(inbound.timestamp)?.plus(window)
+                    ?: (inbound.timestamp + UNTIMED_REPLY_WINDOW)
             }
-            val window = if (inbound.isGroup || inbound.from.startsWith("group:")) QQ_GROUP_CONSERVATIVE_TEXT else QQ_C2C_TEXT
-            platformTime?.coerceAtMost(inbound.timestamp)?.plus(window)
-                ?: (inbound.timestamp + UNTIMED_REPLY_WINDOW)
-        }
-        ChannelPlatform.DINGTALK.name -> inbound.anchor?.expiresAtMillis ?: inbound.timestamp
-        else -> inbound.anchor?.expiresAtMillis ?: Long.MAX_VALUE
+            ChannelPlatform.DINGTALK.name -> inbound.anchor?.expiresAtMillis ?: inbound.timestamp
+            else -> inbound.anchor?.expiresAtMillis ?: Long.MAX_VALUE
         }
     }
 

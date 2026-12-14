@@ -5,6 +5,8 @@ import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ProviderError
+import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.ProviderType
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.core.withFirstEventWatchdog
@@ -18,6 +20,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OpenAIStreamUsageTest {
+    @Test
+    fun `both stream endpoints return Retry-After without rotating credentials`() = runBlocking {
+        for (type in listOf(ProviderType.OPENAI, ProviderType.OPENAI_RESPONSES)) {
+            MockWebServer().use { server ->
+                repeat(2) {
+                    server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "37"))
+                }
+                val provider = OpenAIProvider(
+                    ProviderConfig("rate-fixture-$type", "Rate fixture", type, server.url("/v1").toString(), "fixture-a,fixture-b"),
+                )
+                val request = ChatRequest(
+                    model = Model(id = "gpt-4.1-mini", providerId = "rate-fixture-$type"),
+                    messages = listOf(UIMessage(role = MessageRole.USER, content = "Local test")),
+                )
+                val event = withTimeout(5_000) {
+                    provider.streamChat(request)
+                        .withFirstEventWatchdog(fallback = { error("An HTTP error must terminate the stream") })
+                        .toList().filterIsInstance<ChatStreamEvent.Error>().single()
+                }
+                val error = (event.throwable as? ProviderException)?.providerError as? ProviderError.RateLimit
+                assertEquals(37, error?.retryAfterSec)
+                assertEquals(1, server.requestCount)
+            }
+        }
+    }
+
     @Test
     fun `receives trailing usage before completing the reply`() = runBlocking {
         val events = streamReply(
@@ -61,25 +89,24 @@ class OpenAIStreamUsageTest {
         assertEquals(ChatStreamEvent.Done("max_output_tokens"), events.last())
     }
 
-    private suspend fun streamFrames(type: ProviderType, frames: List<String>): List<ChatStreamEvent> =
-        MockWebServer().use { server ->
-            server.enqueue(
-                MockResponse().setHeader("Content-Type", "text/event-stream")
-                    .setBody(frames.joinToString("") { "data: $it\n\n" }),
-            )
-            val provider = OpenAIProvider(
-                ProviderConfig("eof-fixture", "EOF fixture", type, server.url("/v1").toString(), "fixture"),
-            )
-            val request = ChatRequest(
-                model = Model(id = "gpt-4.1-mini", providerId = "eof-fixture"),
-                messages = listOf(UIMessage(role = MessageRole.USER, content = "Say a sentence.")),
-            )
-            withTimeout(5_000) {
-                provider.streamChat(request)
-                    .withFirstEventWatchdog(fallback = { error("Visible output must survive EOF") })
-                    .toList()
-            }
+    private suspend fun streamFrames(type: ProviderType, frames: List<String>): List<ChatStreamEvent> = MockWebServer().use { server ->
+        server.enqueue(
+            MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody(frames.joinToString("") { "data: $it\n\n" }),
+        )
+        val provider = OpenAIProvider(
+            ProviderConfig("eof-fixture", "EOF fixture", type, server.url("/v1").toString(), "fixture"),
+        )
+        val request = ChatRequest(
+            model = Model(id = "gpt-4.1-mini", providerId = "eof-fixture"),
+            messages = listOf(UIMessage(role = MessageRole.USER, content = "Say a sentence.")),
+        )
+        withTimeout(5_000) {
+            provider.streamChat(request)
+                .withFirstEventWatchdog(fallback = { error("Visible output must survive EOF") })
+                .toList()
         }
+    }
 
     private suspend fun streamReply(vararg tail: String): List<ChatStreamEvent> = MockWebServer().use { server ->
         val answer = """{"choices":[{"delta":{"content":"A long enough fixture reply."}}]}"""

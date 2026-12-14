@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,6 +38,7 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
@@ -174,10 +176,20 @@ internal fun MemoryActiveFiltersRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         scopeLabel?.let { label ->
-            MuseChip(selected = true, onClick = onClearScope, label = "$label ×")
+            MuseChip(
+                chipRole = MuseChipRole.Button,
+                selected = true,
+                onClick = onClearScope,
+                label = "$label ×",
+            )
         }
         spaceLabel?.let { label ->
-            MuseChip(selected = true, onClick = onClearSpace, label = "$label ×")
+            MuseChip(
+                chipRole = MuseChipRole.Button,
+                selected = true,
+                onClick = onClearSpace,
+                label = "$label ×",
+            )
         }
         importance?.let { level ->
             val label = stringResource(
@@ -187,7 +199,12 @@ internal fun MemoryActiveFiltersRow(
                     else -> R.string.memory_importance_normal
                 },
             )
-            MuseChip(selected = true, onClick = onClearImportance, label = "$label ×")
+            MuseChip(
+                chipRole = MuseChipRole.Button,
+                selected = true,
+                onClick = onClearImportance,
+                label = "$label ×",
+            )
         }
         timeRange?.takeIf { it != MemoryTimeRange.ALL }?.let { range ->
             val label = stringResource(
@@ -198,9 +215,15 @@ internal fun MemoryActiveFiltersRow(
                     MemoryTimeRange.LAST_90 -> R.string.memory_center_filter_time_90
                 },
             )
-            MuseChip(selected = true, onClick = onClearTimeRange, label = "$label ×")
+            MuseChip(
+                chipRole = MuseChipRole.Button,
+                selected = true,
+                onClick = onClearTimeRange,
+                label = "$label ×",
+            )
         }
         MuseChip(
+            chipRole = MuseChipRole.Button,
             selected = false,
             onClick = onClearAll,
             label = stringResource(R.string.memory_hub_filter_clear_all),
@@ -245,10 +268,12 @@ internal fun MemoryMultiFilterSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
+                    modifier = Modifier.selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
                     MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
                         selected = draftImportance == null,
                         onClick = { draftImportance = null },
                         label = stringResource(R.string.common_all),
@@ -259,6 +284,7 @@ internal fun MemoryMultiFilterSheet(
                         2 to R.string.memory_importance_critical,
                     ).forEach { (level, labelRes) ->
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             selected = draftImportance == level,
                             onClick = { draftImportance = level },
                             label = stringResource(labelRes),
@@ -274,6 +300,7 @@ internal fun MemoryMultiFilterSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 FlowRow(
+                    modifier = Modifier.selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 ) {
@@ -284,6 +311,7 @@ internal fun MemoryMultiFilterSheet(
                         MemoryTimeRange.LAST_90 to R.string.memory_center_filter_time_90,
                     ).forEach { (range, labelRes) ->
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             selected = draftTime == range,
                             onClick = { draftTime = range },
                             label = stringResource(labelRes),
@@ -300,11 +328,13 @@ internal fun MemoryMultiFilterSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     FlowRow(
+                        modifier = Modifier.selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         scopes.forEach { option ->
                             MuseChip(
+                                chipRole = MuseChipRole.RadioButton,
                                 selected = option.id == draftScope,
                                 onClick = { draftScope = option.id },
                                 label = option.displayName,
@@ -322,12 +352,14 @@ internal fun MemoryMultiFilterSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     FlowRow(
+                        modifier = Modifier.selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         val defaultName = stringResource(R.string.memory_space_default_name)
                         spaces.forEach { space ->
                             MuseChip(
+                                chipRole = MuseChipRole.RadioButton,
                                 selected = space.id == draftSpace,
                                 onClick = { draftSpace = space.id },
                                 label = memorySpaceDisplayName(space.name, defaultName),
@@ -367,7 +399,7 @@ internal fun MemoryMultiFilterSheet(
     }
 }
 
-/** 记忆维护抽屉：收敛原首页杂乱的整理 / Dream / 归档恢复三张大卡。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MemoryMaintenanceSheet(
     organizing: Boolean,
@@ -384,17 +416,16 @@ internal fun MemoryMaintenanceSheet(
     onOpenArchiveConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    MuseBottomSheet(onDismissRequest = onDismiss) {
+    MuseBottomSheet(
+        onDismissRequest = onDismiss,
+        headerContent = { Ui106MemoryHeading(R.string.memory_hub_maintenance_title) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = MuseSpacing.xs),
             verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
         ) {
-            Text(
-                text = stringResource(R.string.memory_hub_maintenance_title),
-                style = MaterialTheme.typography.titleMedium,
-            )
             Text(
                 text = stringResource(R.string.memory_hub_maintenance_subtitle),
                 style = MaterialTheme.typography.bodySmall,
@@ -410,10 +441,6 @@ internal fun MemoryMaintenanceSheet(
                     modifier = Modifier.padding(MuseSpacing.md),
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                 ) {
-                    Text(
-                        text = stringResource(R.string.memory_organize_action),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
                     Text(
                         text = stringResource(R.string.memory_hub_organize_desc),
                         style = MaterialTheme.typography.bodySmall,
@@ -431,7 +458,7 @@ internal fun MemoryMaintenanceSheet(
                         loading = organizing,
                         variant = IosCapsuleButtonVariant.Primary,
                         leadingIcon = MuseIcons.refresh,
-                        modifier = Modifier.fillMaxWidth(),
+                        fillWidth = false,
                     )
                 }
             }
@@ -462,7 +489,10 @@ internal fun MemoryMaintenanceSheet(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                        ) {
                             if (dreamRunning) {
                                 MuseSpinner(size = MuseIconSizes.iconSmall)
                             } else {
@@ -522,7 +552,7 @@ internal fun MemoryMaintenanceSheet(
                             loading = archiveRunning,
                             variant = IosCapsuleButtonVariant.Secondary,
                             leadingIcon = MuseIcons.refresh,
-                            modifier = Modifier.fillMaxWidth(),
+                            fillWidth = false,
                         )
                     }
                 }

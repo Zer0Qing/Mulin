@@ -6,13 +6,22 @@ internal data class WorldBookImportPreview(val entries: List<WorldBookEntryEntit
 
 internal enum class WorldBookEntryIssue { MISSING_CONTENT, MISSING_KEYWORDS, INVALID_REGEX }
 
-internal fun parseWorldBookKeywordInput(input: String, regex: Boolean): List<String> =
-    input.lineSequence()
-        .flatMap { line -> if (regex) sequenceOf(line) else line.splitToSequence(',', '，') }
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-        .distinct()
-        .toList()
+internal fun parseWorldBookKeywordInput(input: String, regex: Boolean): List<String> = input.lineSequence()
+    .flatMap { line -> if (regex) sequenceOf(line) else line.splitToSequence(',', '，') }
+    .map(String::trim)
+    .filter(String::isNotEmpty)
+    .distinct()
+    .toList()
+
+internal fun WorldBookEntryEntity.withEditedTriggers(text: String, regex: Boolean, depth: Int, always: Boolean): WorldBookEntryEntity {
+    val previous = WorldBookRepository.parseKeywords(keywordsJson).joinToString("\n")
+    val encoded = if (text == previous && regex == isRegex) {
+        keywordsJson
+    } else {
+        WorldBookRepository.encodeKeywords(parseWorldBookKeywordInput(text, regex))
+    }
+    return copy(keywordsJson = encoded, isRegex = regex, scanDepth = depth, alwaysActive = always)
+}
 
 internal fun WorldBookEntryEntity.activationIssue(): WorldBookEntryIssue? {
     if (!enabled) return null

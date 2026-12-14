@@ -8,7 +8,6 @@ import io.zer0.muse.util.SafePaths
 import io.zer0.muse.util.copyZipEntryWithLimit
 import io.zer0.muse.util.isStrictlyInside
 import io.zer0.muse.util.readZipEntryWithLimit
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -23,6 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import java.io.File
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -174,6 +174,39 @@ class SkillPackageStore(context: Context) {
     }
 
     /** 删除技能包目录（卸载/更新时调用）。 */
+    internal suspend fun uninstall(skillId: String, packaged: Boolean, removeRow: suspend () -> Unit) {
+        val generation = ProcessWriteGate.generation
+        withContext(Dispatchers.IO) {
+            importLock.withLock {
+                ensureWritable(generation)
+                val dir = dirFor(skillId)
+                val saved = if (packaged && dir.exists()) {
+                    check(
+                        SafePaths.isSafeRelative(skillId) && dir.name == skillId && dir.canonicalFile == File(root.canonicalFile, skillId),
+                    )
+                    check(dir.isDirectory)
+                    File(root, ".removed-" + java.util.UUID.randomUUID()).also {
+                        check(dir.renameTo(it)) { "无法移除技能文件" }
+                    }
+                } else {
+                    null
+                }
+                withContext(NonCancellable) {
+                    try {
+                        ensureWritable(generation)
+                        removeRow()
+                    } catch (error: Exception) {
+                        if (saved != null && !saved.renameTo(dir)) {
+                            error.addSuppressed(IllegalStateException("无法恢复技能目录"))
+                        }
+                        throw error
+                    }
+                    if (saved != null && !saved.deleteRecursively()) Logger.w(TAG, "技能已移除，暂存目录清理失败")
+                }
+            }
+        }
+    }
+
     fun delete(skillId: String): Boolean {
         if (!SafePaths.isSafeRelative(skillId) || '/' in skillId || '\\' in skillId) return false
         return runCatching {
@@ -280,9 +313,12 @@ internal class SkillPackageZip {
                 require(hasRootSkill) { missingManifestReason }
                 listOf(rootPrefix)
             }
-            Scanned(source, prefixes.map { prefix ->
-                Part(readText(prefix + SKILL_FILE), prefix, names.filter { it.startsWith(prefix) })
-            })
+            Scanned(
+                source,
+                prefixes.map { prefix ->
+                    Part(readText(prefix + SKILL_FILE), prefix, names.filter { it.startsWith(prefix) })
+                },
+            )
         }
     }
 
@@ -338,12 +374,14 @@ internal class SkillPackageZip {
             prefix
         }
         require(prefixes.distinct().size == prefixes.size) { "技能包清单重复声明了同一个目录" }
-        require(names.all { file ->
-            if (file == CAPABILITY_MANIFEST || file.lowercase() in PACKAGE_DOCS) return@all true
-            val prefix = prefixes.firstOrNull(file::startsWith) ?: return@all false
-            file.removePrefix(prefix).split('/').none { it.equals("scripts", ignoreCase = true) } &&
-                file.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
-        }) { "此入口只导入技能说明和文本资料" }
+        require(
+            names.all { file ->
+                if (file == CAPABILITY_MANIFEST || file.lowercase() in PACKAGE_DOCS) return@all true
+                val prefix = prefixes.firstOrNull(file::startsWith) ?: return@all false
+                file.removePrefix(prefix).split('/').none { it.equals("scripts", ignoreCase = true) } &&
+                    file.substringAfterLast('.', "").lowercase() in TEXT_EXTENSIONS
+            },
+        ) { "此入口只导入技能说明和文本资料" }
         return prefixes
     }
 

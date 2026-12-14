@@ -2,14 +2,12 @@ package io.zer0.muse.ui.groupchat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,12 +15,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,19 +36,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.groupchat.groupDiscussionMinimumMembers
 import io.zer0.muse.data.groupchat.groupSpeakingMemberIds
-import io.zer0.muse.ui.chat.SmartImage
-import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseSlider
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.PendingImageOrderPreview
+import io.zer0.muse.ui.common.media.PendingImagesShelf
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.ui.theme.semiLarge
+import kotlin.math.roundToInt
 
 /**
  * v2.6.7: 待发送附件预览行。
@@ -100,31 +104,23 @@ fun PendingAttachmentsRow(attachments: List<FileAttachment>, onRemove: ((Int) ->
  * 待发送图片预览行 — 可点击右上角删除。
  */
 @Composable
-fun PendingImagesRow(images: List<String>, onRemove: ((String) -> Unit)?, modifier: Modifier = Modifier) {
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-    ) {
-        itemsIndexed(images, key = { idx, image -> "$idx:${image.hashCode()}" }) { _, image ->
-            Box(modifier = Modifier.size(64.dp)) {
-                SmartImage(
-                    model = image,
-                    contentDescription = stringResource(R.string.groupchat_pending_image),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(MuseShapes.semiLarge),
-                )
-                if (onRemove != null) {
-                    io.zer0.muse.ui.common.media.AttachmentRemoveButton(
-                        contentDescription = stringResource(R.string.common_delete),
-                        onClick = { onRemove(image) },
-                        modifier = Modifier.align(Alignment.TopEnd),
-                    )
-                }
-            }
-        }
+fun PendingImagesRow(
+    images: List<String>,
+    onRemove: ((String) -> Unit)?,
+    modifier: Modifier = Modifier,
+    onMove: ((List<String>, Int, Int) -> Boolean)? = null,
+) {
+    var previewIndex by remember(images.isEmpty()) { mutableStateOf<Int?>(null) }
+    previewIndex?.let { index ->
+        PendingImageOrderPreview(images, index, { previewIndex = null }, onMove, imagesAreDataUris = true)
     }
+    PendingImagesShelf(
+        images = images,
+        onPreview = { previewIndex = it },
+        onRemove = onRemove?.let { remove -> { index -> remove(images[index]) } },
+        modifier = modifier,
+        imagesAreDataUris = true,
+    )
 }
 
 /**
@@ -138,51 +134,30 @@ internal fun MembersDialog(
     hostId: String?,
     onDismiss: () -> Unit,
     onEdit: () -> Unit,
+    chatName: String? = null,
+    discussionMode: String? = null,
+    recentByMember: Map<String, GroupChatMessageEntity> = emptyMap(),
+    mentionableMembers: Set<String> = emptySet(),
+    onMention: ((AssistantEntity) -> Unit)? = null,
+    onOpenRecent: ((String) -> Unit)? = null,
+    participation: io.zer0.muse.data.groupchat.GroupParticipation = io.zer0.muse.data.groupchat.GroupParticipation(),
+    onSaveParticipation: (suspend (AssistantEntity, String?, Boolean?) -> Boolean)? = null,
 ) {
-    MuseDialog(
-        onDismissRequest = onDismiss,
-        title = stringResource(R.string.groupchat_members_title, memberIds.size),
-        content = {
-            if (memberIds.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.groupchat_no_members),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                ) {
-                    memberIds.forEach { id ->
-                        val assistant = assistantsById[id]
-                        Column {
-                            Text(
-                                text = assistant?.name ?: stringResource(R.string.groupchat_member_missing),
-                                style = MaterialTheme.typography.bodyMediumStrong,
-                            )
-                            if (assistant != null) {
-                                Text(
-                                    text = stringResource(
-                                        when {
-                                            !assistant.enabled || !assistant.allowGroupChat -> R.string.groupchat_member_unavailable
-                                            id in observerIds -> R.string.groupchat_member_observer
-                                            id == hostId -> R.string.groupchat_member_host
-                                            else -> R.string.groupchat_member_speaker
-                                        },
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmText = stringResource(R.string.groupchat_edit_members),
-        onConfirm = onEdit,
-        dismissText = stringResource(R.string.common_close),
+    Ui106GroupMembers(
+        memberIds = memberIds,
+        assistantsById = assistantsById,
+        observerIds = observerIds,
+        hostId = hostId,
+        chatName = chatName,
+        discussionMode = discussionMode,
+        recentByMember = recentByMember,
+        mentionableMembers = mentionableMembers,
+        onMention = onMention,
+        onOpenRecent = onOpenRecent,
+        participation = participation,
+        onSaveParticipation = onSaveParticipation,
+        onDismiss = onDismiss,
+        onEdit = onEdit,
     )
 }
 
@@ -212,6 +187,7 @@ internal fun EditGroupChatDialog(
     initialHostId: String? = null,
     initialReplyLengthMode: String = "standard",
     initialObserverIds: List<String> = emptyList(),
+    notedMembers: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onConfirm: suspend (
         newName: String,
@@ -289,8 +265,13 @@ internal fun EditGroupChatDialog(
                 showErrors = true
                 GroupChatFormResult.INVALID
             } else if (onConfirm(
-                    trimmedName, memberIds, discussionMode, autoMaxRounds,
-                    configuredHost, replyLengthMode, activeObservers,
+                    trimmedName,
+                    memberIds,
+                    discussionMode,
+                    autoMaxRounds,
+                    configuredHost,
+                    replyLengthMode,
+                    activeObservers,
                 )
             ) {
                 GroupChatFormResult.SAVED
@@ -317,16 +298,14 @@ internal fun EditGroupChatDialog(
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(MuseSpacing.lg))
 
             // 成员选择
-            Text(
-                text = stringResource(R.string.groupchat_select_members),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
+            Ui106GroupHeading(stringResource(R.string.groupchat_select_members))
+            Spacer(Modifier.height(MuseSpacing.sm))
+            if (notedMembers.any { (it in initialMemberIds) != (it in selectedMemberIds) }) {
+                Text(stringResource(R.string.groupchat_note_retained), style = MaterialTheme.typography.bodySmall)
+            }
             if (candidates.isEmpty() && missingIds.isEmpty()) {
                 Text(
                     text = stringResource(R.string.groupchat_no_assistants),
@@ -342,7 +321,7 @@ internal fun EditGroupChatDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    missingIds.forEach { id ->
+                    missingIds.forEachIndexed { index, id ->
                         val selected = id in selectedMemberIds
                         MuseChip(
                             enabled = !saving,
@@ -351,7 +330,11 @@ internal fun EditGroupChatDialog(
                                 showErrors = false
                                 selectedMemberIds = if (selected) selectedMemberIds - id else selectedMemberIds + id
                             },
-                            label = stringResource(R.string.groupchat_member_missing),
+                            label = if (missingIds.size == 1) {
+                                stringResource(R.string.groupchat_member_missing)
+                            } else {
+                                stringResource(R.string.groupchat_missing_member_id, id)
+                            },
                         )
                     }
                 }
@@ -387,14 +370,14 @@ internal fun EditGroupChatDialog(
             // v2.x: 观察者成员 — 从已选成员中指定,不参与默认轮转发言
             val selectedAssistants = assistants.filter { it.id in selectedMemberIds && it.id in eligibleIds }
             if (selectedAssistants.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MuseSpacing.md))
                 Text(
                     text = stringResource(R.string.groupchat_observers),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(MuseSpacing.sm))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
@@ -418,7 +401,7 @@ internal fun EditGroupChatDialog(
                 }
             }
             if (memberError || hasUnavailableAddition) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(MuseSpacing.xs))
                 Text(
                     text = stringResource(
                         when {
@@ -434,7 +417,7 @@ internal fun EditGroupChatDialog(
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MuseSpacing.sm))
             Text(
                 text = pluralStringResource(R.plurals.groupchat_selected_members, memberIds.size, memberIds.size),
                 style = MaterialTheme.typography.bodySmall,
@@ -443,21 +426,17 @@ internal fun EditGroupChatDialog(
             )
 
             // ── v2.x: 讨论模式选择 ──
-            Spacer(Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.groupchat_mode_title),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(MuseSpacing.xl))
+            Ui106GroupHeading(stringResource(R.string.groupchat_mode_title))
+            Spacer(Modifier.height(MuseSpacing.sm))
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.selectableGroup().fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
             ) {
                 modeOptions.forEach { (mode, labelRes) ->
                     MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
                         enabled = !saving,
                         selected = discussionMode == mode,
                         onClick = { discussionMode = mode },
@@ -466,7 +445,7 @@ internal fun EditGroupChatDialog(
                 }
             }
             // 当前模式描述
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(MuseSpacing.xs))
             Text(
                 text = stringResource(modeDescMap[discussionMode] ?: R.string.groupchat_mode_round_robin_desc),
                 style = MaterialTheme.typography.bodySmall,
@@ -484,12 +463,13 @@ internal fun EditGroupChatDialog(
                 )
                 Spacer(Modifier.height(MusePaddings.contentGap))
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.selectableGroup().fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                     verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 ) {
                     assistants.filter { it.id in speakerIds }.forEach { assistant ->
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             enabled = !saving,
                             selected = configuredHost == assistant.id,
                             onClick = { hostId = assistant.id },
@@ -508,35 +488,9 @@ internal fun EditGroupChatDialog(
             }
 
             // ── v2.x: 发言长度档位(简短/标准/详尽) ──
-            Spacer(Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.groupchat_length_title),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(8.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            ) {
-                listOf(
-                    "brief" to R.string.groupchat_length_brief,
-                    "standard" to R.string.groupchat_length_standard,
-                    "detailed" to R.string.groupchat_length_detailed,
-                ).forEach { (lengthMode, labelRes) ->
-                    MuseChip(
-                        enabled = !saving,
-                        selected = replyLengthMode == lengthMode,
-                        onClick = { replyLengthMode = lengthMode },
-                        label = stringResource(labelRes),
-                    )
-                }
-            }
-
             // Auto 模式:最大轮数滑块
             if (discussionMode == "auto") {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(MuseSpacing.md))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -560,14 +514,39 @@ internal fun EditGroupChatDialog(
                     )
                 }
                 MuseSlider(
+                    accessibilityLabel = stringResource(R.string.groupchat_mode_auto_rounds),
                     value = autoMaxRounds.toFloat(),
-                    onValueChange = { if (!saving) autoMaxRounds = it.toInt().coerceIn(1, 20) },
+                    enabled = !saving,
+                    valueFormatter = { it.roundToInt().toString() },
+                    onValueChange = { if (!saving) autoMaxRounds = it.roundToInt().coerceIn(1, 20) },
                     valueRange = 1f..20f,
                     steps = 18,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
 
+            Spacer(Modifier.height(MuseSpacing.xl))
+            Ui106GroupHeading(stringResource(R.string.groupchat_length_title))
+            Spacer(Modifier.height(MuseSpacing.sm))
+            FlowRow(
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            ) {
+                listOf(
+                    "brief" to R.string.groupchat_length_brief,
+                    "standard" to R.string.groupchat_length_standard,
+                    "detailed" to R.string.groupchat_length_detailed,
+                ).forEach { (lengthMode, labelRes) ->
+                    MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
+                        enabled = !saving,
+                        selected = replyLengthMode == lengthMode,
+                        onClick = { replyLengthMode = lengthMode },
+                        label = stringResource(labelRes),
+                    )
+                }
+            }
         },
     )
 }

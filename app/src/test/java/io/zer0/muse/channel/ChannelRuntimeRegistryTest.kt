@@ -12,6 +12,29 @@ class ChannelRuntimeRegistryTest {
     }
 
     @Test
+    fun streamRegistrationWaitsForOpenAndIgnoresLateCallbacks() {
+        val cfg = ChannelConfig("stream", ChannelPlatform.DINGTALK, assistantId = "bot")
+        var current = true
+        fun begin(): DingtalkStreamStatus {
+            ChannelRuntimeRegistry.markConnecting(cfg.id, cfg.platform)
+            return DingtalkStreamStatus(cfg) { publish -> if (current) publish() }
+        }
+        val first = begin()
+        assertEquals(0, ChannelRuntimeRegistry.onlineCount(listOf(cfg)))
+        first.ended("handshake")
+        first.opened()
+        assertEquals(ChannelConnectionState.RECONNECTING, ChannelRuntimeRegistry.statuses.value[cfg.id]?.state)
+        val second = begin()
+        second.opened()
+        assertEquals(1, ChannelRuntimeRegistry.onlineCount(listOf(cfg)))
+        current = false
+        ChannelRuntimeRegistry.markStopped(cfg.id, cfg.platform)
+        second.ended("cancel")
+        second.opened()
+        assertEquals(ChannelConnectionState.STOPPED, ChannelRuntimeRegistry.statuses.value[cfg.id]?.state)
+    }
+
+    @Test
     fun `state transitions track online and issue counts accurately`() {
         val feishu = ChannelConfig(id = "ch-feishu", platform = ChannelPlatform.FEISHU, assistantId = "fixture-bot")
         val tg = ChannelConfig(id = "ch-tg", platform = ChannelPlatform.TELEGRAM, assistantId = "fixture-bot")

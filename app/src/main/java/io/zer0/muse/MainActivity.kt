@@ -2,9 +2,6 @@
 
 package io.zer0.muse
 
-import androidx.compose.foundation.background
-import androidx.compose.ui.window.DialogProperties
-import io.zer0.muse.ui.common.feedback.MuseDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -14,6 +11,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -36,15 +36,14 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import io.zer0.muse.diagnostics.WorkflowCode
-import io.zer0.muse.diagnostics.WorkflowLaunchMetric
 import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
 import io.zer0.common.Logger
 import io.zer0.muse.crash.MuseCrashHandler
@@ -53,6 +52,9 @@ import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantCardImportBridge
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.diagnostics.WorkflowCode
+import io.zer0.muse.diagnostics.WorkflowLaunchMetric
+import io.zer0.muse.intent.LaunchRequests
 import io.zer0.muse.intent.ShareIntentHandler
 import io.zer0.muse.live.LiveCallService
 import io.zer0.muse.live.LiveCalls
@@ -62,30 +64,34 @@ import io.zer0.muse.ui.assist.AssistScreenPreview
 import io.zer0.muse.ui.assist.AssistTaskInsertResult
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.common.animation.MuseFluidSharedHost
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToastHost
 import io.zer0.muse.ui.common.media.DesktopShortcuts
 import io.zer0.muse.ui.common.media.rememberDesktopShortcutsEnabled
+import io.zer0.muse.ui.markdown.card.clearCardFocusOutside
 import io.zer0.muse.ui.navigation.AssistantsRoute
 import io.zer0.muse.ui.navigation.ChatDetailRoute
 import io.zer0.muse.ui.navigation.DailyBriefingRoute
 import io.zer0.muse.ui.navigation.HomeRoute
 import io.zer0.muse.ui.navigation.KnowledgeBaseManageRoute
 import io.zer0.muse.ui.navigation.KnowledgeRoute
-import io.zer0.muse.ui.navigation.MuseTransitions
+import io.zer0.muse.ui.navigation.MuseNavHost
 import io.zer0.muse.ui.navigation.NativeChatNavigationHost
 import io.zer0.muse.ui.navigation.QuickNoteRoute
 import io.zer0.muse.ui.navigation.QuickNotesRoute
 import io.zer0.muse.ui.navigation.ScheduledTaskRoute
 import io.zer0.muse.ui.navigation.ScheduledTasksRoute
+import io.zer0.muse.ui.navigation.SearchRoute
 import io.zer0.muse.ui.navigation.SettingsAboutRoute
 import io.zer0.muse.ui.navigation.SettingsAgentRoute
 import io.zer0.muse.ui.navigation.SettingsAutomationRoute
 import io.zer0.muse.ui.navigation.SettingsCloudBackupRoute
 import io.zer0.muse.ui.navigation.SettingsDataRoute
-import io.zer0.muse.ui.navigation.SettingsWebAccessRoute
+import io.zer0.muse.ui.navigation.SettingsMcpRoute
 import io.zer0.muse.ui.navigation.SettingsMemoryRoute
 import io.zer0.muse.ui.navigation.SettingsModelRoute
 import io.zer0.muse.ui.navigation.SettingsRoute
+import io.zer0.muse.ui.navigation.SettingsWebAccessRoute
 import io.zer0.muse.ui.navigation.SettingsWebSearchRoute
 import io.zer0.muse.ui.navigation.TranslateRoute
 import io.zer0.muse.ui.navigation.UserInboxRoute
@@ -96,15 +102,15 @@ import io.zer0.muse.ui.navigation.settingsNavGraph
 import io.zer0.muse.ui.navigation.toolsNavGraph
 import io.zer0.muse.ui.onboarding.OnboardingScreen
 import io.zer0.muse.ui.onboarding.OnboardingTransition
-import io.zer0.muse.ui.runtime.RuntimeStartupUpdate
-import io.zer0.muse.ui.settings.CloudBackupPage
-import io.zer0.muse.ui.settings.SettingsDataPage
 import io.zer0.muse.ui.quicknotes.QuickCaptureEdgeOverlay
 import io.zer0.muse.ui.quicknotes.QuickCaptureOverlayService
 import io.zer0.muse.ui.quicknotes.QuickNotesViewModel
+import io.zer0.muse.ui.runtime.RuntimeStartupUpdate
 import io.zer0.muse.ui.screen.MuseRoutes
-import io.zer0.muse.ui.screen.toSkillImportMessage
+import io.zer0.muse.ui.screen.SkillLinkReview
+import io.zer0.muse.ui.settings.CloudBackupPage
 import io.zer0.muse.ui.settings.SafeModeScreen
+import io.zer0.muse.ui.settings.SettingsDataPage
 import io.zer0.muse.ui.speech.rememberShortcutVoiceInput
 import io.zer0.muse.ui.startup.MigrationProgressOverlay
 import io.zer0.muse.ui.startup.migrationFailureHint
@@ -112,8 +118,8 @@ import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.ui.theme.rememberAppFontFamily
 import io.zer0.muse.util.AppLocales
 import io.zer0.muse.util.RuntimeLocaleProvider
-import io.zer0.muse.util.withAppLanguage
 import io.zer0.muse.util.launchSafely
+import io.zer0.muse.util.withAppLanguage
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -147,10 +153,22 @@ class MainActivity : ComponentActivity() {
         ShareIntentHandler(applicationContext)
     }
 
-    /** Phase 8.10: 当前待消费的 Intent 处理结果(由 NavGraph 观察)。 */
-    private var pendingShareResult by mutableStateOf<ShareIntentHandler.ShareResult>(
-        ShareIntentHandler.ShareResult.None,
-    )
+    private val requests by viewModels<LaunchRequests>()
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("pending_external_request", requests.head != null)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun enqueueIntent(intent: Intent) {
+        val immediate = shortcutActionResult(intent) ?: widgetActionResult(intent)
+        if (immediate != null || intent.data != null || (intent.action != null && intent.action != Intent.ACTION_MAIN)) {
+            requests.onExternalLaunch()
+        }
+        if (handleLiveCallIntent(intent)) return
+        val handler = shareIntentHandler
+        requests.enqueue { immediate ?: handler.handle(intent) }
+    }
 
     /** 通知权限申请 launcher(Android 13+ 必需 POST_NOTIFICATIONS 运行时权限)。 */
     private val notificationPermissionLauncher =
@@ -227,13 +245,11 @@ class MainActivity : ComponentActivity() {
             }
         }
         // 插件跳转（app.navigate）：在 Activity 作用域订阅，复用同一条深链处理链。
-        // 放在这里而不是某个 composable 里，是因为 pendingShareResult / shareIntentHandler
-        // 都是 Activity 自己的字段；在 composable 里拿到的可能是参数副本，赋值不会生效。
         lifecycleScope.launch {
             io.zer0.muse.data.plugin.AppNavigationBus.requests.collect { uri ->
                 val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri))
                     .setPackage(packageName)
-                pendingShareResult = shareIntentHandler.handle(intent)
+                enqueueIntent(intent)
             }
         }
 
@@ -248,19 +264,10 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        // Phase 8.10: 处理启动 Intent(分享/Deep Link/桌面小部件)
-        // Phase 12: 桌面小部件快捷启动优先于分享/Deep Link 解析
-        // M4: shareIntentHandler.handle() 已改为 suspend,在协程中异步处理,避免阻塞主线程
-        // Launcher 快捷方式优先级最高:与 widget/share 不冲突(基于 action,而非 extra/data)
-        val shortcutResult = shortcutActionResult(intent)
-        val widgetResult = widgetActionResult(intent)
-        when {
-            handleLiveCallIntent(intent) -> Unit
-            shortcutResult != null -> pendingShareResult = shortcutResult
-            widgetResult != null -> pendingShareResult = widgetResult
-            else -> lifecycleScope.launch {
-                pendingShareResult = shareIntentHandler.handle(intent)
-            }
+        if (savedInstanceState == null) {
+            intent?.let(::enqueueIntent)
+        } else if (savedInstanceState.getBoolean("pending_external_request") && requests.head == null) {
+            io.zer0.muse.ui.common.feedback.MuseToast.show(getString(R.string.files_share_interrupted))
         }
         // v1.91-hotfix: 防御性检查 — Koin 可能因进程未重启(例如 SafeModeScreen 清除 flag
         // 后仅 finishAffinity 未杀进程,或 startKoin 本身失败)而未初始化。
@@ -334,7 +341,7 @@ class MainActivity : ComponentActivity() {
                         ) {
                             // v1.56: Compose 渲染异常由 MuseCrashHandler(Thread.UncaughtExceptionHandler)兜底,
                             // logComposeException 方法已就绪,待未来 Compose 版本提供 RuntimeExceptionHandler API 后接入。
-                            Box(modifier = Modifier.fillMaxSize()) {
+                            Box(modifier = Modifier.fillMaxSize().clearCardFocusOutside()) {
                                 // v2.6: 玻璃背景层已下放到各页面内部(如 ChatScreen 只包背景图/渐变),
                                 // 全局层不再注册 backdrop。
                                 // 原因:若全局层包住整个 NavGraph,会与内部玻璃组件形成渲染递归 → 栈溢出。
@@ -361,12 +368,9 @@ class MainActivity : ComponentActivity() {
                                         android.os.Process.killProcess(android.os.Process.myPid())
                                     })
                                 } else if (databaseReady) {
-                                    MuseNavGraph(
-                                        pendingShareResult = pendingShareResult,
-                                        onPendingIntentConsumed = {
-                                            pendingShareResult = ShareIntentHandler.ShareResult.None
-                                        },
-                                    )
+                                    MuseNavGraph(requests)
+                                    io.zer0.muse.ui.plugin.ToolPkgSettingsApproval.Host(this@MainActivity)
+                                    io.zer0.muse.ui.plugin.ToolPkgApplicationLayer(koinInject(), this@MainActivity)
                                 } else {
                                     MigrationProgressOverlay(
                                         failureHint = databaseFailureHint,
@@ -400,6 +404,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         if (isFinishing) LiveCalls.call.value?.hangUp()
         super.onDestroy()
+        if (!isChangingConfigurations) io.zer0.muse.ui.plugin.ToolPkgPanels.launch = null
     }
 
     private fun handleLiveCallIntent(intent: Intent?): Boolean {
@@ -414,25 +419,14 @@ class MainActivity : ComponentActivity() {
         // P2-10（审计报告）: 旧实现未调 setIntent()，导致 getIntent() 永远返回启动时的旧 intent。
         // 深链进入页面后「点添加 Provider 无响应」就是这个原因 —— 后续读 intent 拿到的是旧数据。
         setIntent(intent)
-        // M5: shareIntentHandler.handle() 已改为 suspend,在协程中异步处理,避免阻塞主线程
-        // Launcher 快捷方式优先级最高:与 widget/share 不冲突
-        val shortcutResult = shortcutActionResult(intent)
-        val widgetResult = widgetActionResult(intent)
-        when {
-            handleLiveCallIntent(intent) -> Unit
-            shortcutResult != null -> pendingShareResult = shortcutResult
-            widgetResult != null -> pendingShareResult = widgetResult
-            else -> lifecycleScope.launch {
-                pendingShareResult = shareIntentHandler.handle(intent)
-            }
-        }
+        enqueueIntent(intent)
     }
 
     /**
      * Launcher 长按快捷方式:根据 Intent.action 判断是否来自 shortcuts.xml。
      *
      * shortcuts.xml 中的静态快捷方式点击后,系统会用 intent 中声明的 action 启动 MainActivity。
-     * 这里把 action 映射到 [ShareIntentHandler.ShareResult],复用既有 pendingShareResult 流水线,
+     * 这里把 action 映射到 [ShareIntentHandler.ShareResult],复用启动请求队列,
      * 由 MuseNavGraph 中的 LaunchedEffect 消费并导航到对应页面。
      */
     private fun shortcutActionResult(intent: Intent?): ShareIntentHandler.ShareResult? {
@@ -445,6 +439,7 @@ class MainActivity : ComponentActivity() {
             io.zer0.muse.desktoppet.ACTION_PET_DEFAULT_CHAT -> ShareIntentHandler.ShareResult.NewSession(desktopPet = true)
             io.zer0.muse.desktoppet.ACTION_PET_INBOX -> ShareIntentHandler.ShareResult.OpenUserInbox
             io.zer0.muse.desktoppet.ACTION_PET_BRIEFING -> ShareIntentHandler.ShareResult.OpenDailyBriefing
+            io.zer0.muse.desktoppet.ACTION_PET_SEARCH -> ShareIntentHandler.ShareResult.OpenGlobalSearch
             io.zer0.muse.desktoppet.ACTION_PET_WORKSPACE -> ShareIntentHandler.ShareResult.OpenWorkspace
             io.zer0.muse.desktoppet.ACTION_PET_SCHEDULED_TASKS -> ShareIntentHandler.ShareResult.OpenScheduledTasks
             ShareIntentHandler.ACTION_NEW_CHAT -> ShareIntentHandler.ShareResult.NewSession()
@@ -458,7 +453,9 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Phase 12: 桌面小部件快捷启动 — 检查 widget_action extra。 */
-    private fun widgetActionResult(intent: Intent?): ShareIntentHandler.ShareResult? = ShareIntentHandler.parseWidgetAction(intent)
+    private fun widgetActionResult(intent: Intent?): ShareIntentHandler.ShareResult? =
+        io.zer0.muse.widget.WidgetChatRequest.parse(intent)?.let { ShareIntentHandler.ShareResult.OpenWidgetChat(it) }
+            ?: ShareIntentHandler.parseWidgetAction(intent)
 }
 
 @Composable
@@ -499,10 +496,8 @@ private fun RestoreIsolationDialog(onExit: () -> Unit) {
  *  - FAVORITES / LOREBOOKS / QUICK_MESSAGES / PROMPT_INJECTIONS / SKILLS: 子页面
  */
 @Composable
-private fun MuseNavGraph(
-    pendingShareResult: ShareIntentHandler.ShareResult = ShareIntentHandler.ShareResult.None,
-    onPendingIntentConsumed: () -> Unit = {},
-) {
+private fun MuseNavGraph(requests: LaunchRequests) {
+    val pendingRequest = requests.head
     val context = LocalContext.current
     val navController = rememberNavController()
     val sharedViewModel: ChatViewModel = koinInject()
@@ -536,6 +531,14 @@ private fun MuseNavGraph(
     var onboardingCloudBackup by rememberSaveable { mutableStateOf<Boolean?>(null) }
     // Wait for the saved flag before mounting Home or consuming any pending launch intent.
     val showOnboarding = settingsReady && onboardingShown == false && !onboardingCompleted
+    LaunchedEffect(navController, settingsReady, showOnboarding) {
+        if (!settingsReady || showOnboarding) return@LaunchedEffect
+        io.zer0.muse.ui.plugin.ToolPkgSettingsApproval.mcpSettingsRequests.collect { activity ->
+            if (io.zer0.muse.ui.common.CurrentActivityTracker.current() === activity) {
+                navController.navigate(SettingsMcpRoute) { launchSingleTop = true }
+            }
+        }
+    }
 
     // M5b：老用户升级一次强提示 —— 只对「升级安装」（lastUpdateTime > firstInstallTime）
     // 且运行环境未安装的设备显示，避免新装用户刚走完引导又被弹一次。
@@ -543,7 +546,12 @@ private fun MuseNavGraph(
         context.getSharedPreferences("muse_runtime_migration", android.content.Context.MODE_PRIVATE)
     }
     var showRuntimeUpgradeNotice by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(settingsReady, showOnboarding) {
+    val deferStartupPrompts = requests.deferStartupPrompts
+    LaunchedEffect(settingsReady, showOnboarding, deferStartupPrompts) {
+        if (deferStartupPrompts) {
+            showRuntimeUpgradeNotice = false
+            return@LaunchedEffect
+        }
         if (showOnboarding) {
             enteredOnboarding = true
             return@LaunchedEffect
@@ -574,18 +582,25 @@ private fun MuseNavGraph(
             modifier = Modifier
                 .fillMaxSize()
                 .onKeyEvent { event ->
-                    if (!desktopShortcutsEnabled) return@onKeyEvent false
+                    if (!DesktopShortcuts.canNavigate(
+                            desktopShortcutsEnabled,
+                            settingsReady,
+                            showOnboarding,
+                            navController.currentBackStackEntry?.lifecycle?.currentState,
+                        )
+                    ) {
+                        return@onKeyEvent false
+                    }
                     if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                     when {
-                        // Ctrl+,: 打开设置(对齐 VS Code / Slack 等桌面应用习惯)
+                        // Ctrl + 逗号打开设置。
                         event.key == DesktopShortcuts.OPEN_SETTINGS && event.isCtrlPressed -> {
-                            navController.navigate(SettingsRoute)
+                            navController.navigate(SettingsRoute) { launchSingleTop = true }
                             true
                         }
                         // Esc: 退出当前页(等价于系统返回键)
                         event.key == DesktopShortcuts.CLOSE -> {
-                            navController.popBackStack()
-                            true
+                            navController.previousBackStackEntry != null && navController.popBackStack()
                         }
                         else -> false
                     }
@@ -611,348 +626,445 @@ private fun MuseNavGraph(
 
             // v1.27: 不再依赖登录态重建 NavHost,直接使用固定导航图
             // H2: settings 加载完成后再组合 NavHost,确保 startDestination 用真实 providers/onboardingShown
-            if (settingsReady) OnboardingTransition(showOnboarding, label = "onboarding-completion") { setupVisible, _ ->
-                // 开机引导页:首次启动且未完成引导时,全屏覆盖显示引导
-                if (setupVisible) {
-                    val cloudSecrets = onboardingCloudBackup
-                    when {
-                        cloudSecrets != null -> {
-                            BackHandler { onboardingCloudBackup = null }
-                            CloudBackupPage(includeSecrets = cloudSecrets, onBack = { onboardingCloudBackup = null })
-                        }
-                        onboardingRestoreOpen -> {
-                            BackHandler { onboardingRestoreOpen = false }
-                            SettingsDataPage(
-                                onBack = { onboardingRestoreOpen = false },
-                                onOpenCloudBackup = { onboardingCloudBackup = it },
+            if (settingsReady) {
+                OnboardingTransition(showOnboarding, label = "onboarding-completion") { setupVisible, _ ->
+                    // 开机引导页:首次启动且未完成引导时,全屏覆盖显示引导
+                    if (setupVisible) {
+                        val cloudSecrets = onboardingCloudBackup
+                        when {
+                            cloudSecrets != null -> {
+                                BackHandler { onboardingCloudBackup = null }
+                                CloudBackupPage(includeSecrets = cloudSecrets, onBack = { onboardingCloudBackup = null })
+                            }
+                            onboardingRestoreOpen -> {
+                                BackHandler { onboardingRestoreOpen = false }
+                                SettingsDataPage(
+                                    onBack = { onboardingRestoreOpen = false },
+                                    onOpenCloudBackup = { onboardingCloudBackup = it },
+                                )
+                            }
+                            else -> OnboardingScreen(
+                                onComplete = { onboardingCompleted = true },
+                                onRestoreBackup = { onboardingRestoreOpen = true },
                             )
                         }
-                        else -> OnboardingScreen(
-                            onComplete = { onboardingCompleted = true },
-                            onRestoreBackup = { onboardingRestoreOpen = true },
+                    } else {
+                        fun taskDestinationAvailable(): Boolean = navController.currentDestination?.let {
+                            it.hasRoute<HomeRoute>() || it.hasRoute<ChatDetailRoute>()
+                        } == true
+                        AssistScreenPreview(
+                            currentTask = { if (taskDestinationAvailable()) sharedViewModel.currentAssistTask() else null },
+                            onInsertInTask = { draft, input ->
+                                val result = if (taskDestinationAvailable()) {
+                                    sharedViewModel.insertScreenContentInTask(draft, input)
+                                } else {
+                                    AssistTaskInsertResult.TASK_UNAVAILABLE
+                                }
+                                if (result == AssistTaskInsertResult.INSERTED && navController.currentDestination?.hasRoute<ChatDetailRoute>() != true) {
+                                    navController.navigate(ChatDetailRoute) { launchSingleTop = true }
+                                }
+                                result
+                            },
+                            onInsertInNewChat = { input ->
+                                sharedViewModel.createAssistChatDraft(input) {
+                                    navController.navigate(ChatDetailRoute) {
+                                        popUpTo(HomeRoute) { inclusive = false }
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
                         )
-                    }
-                } else {
-                    fun taskDestinationAvailable(): Boolean = navController.currentDestination?.let {
-                        it.hasRoute<HomeRoute>() || it.hasRoute<ChatDetailRoute>()
-                    } == true
-                    AssistScreenPreview(
-                        currentTask = { if (taskDestinationAvailable()) sharedViewModel.currentAssistTask() else null },
-                        onInsertInTask = { draft, input ->
-                            val result = if (taskDestinationAvailable()) {
-                                sharedViewModel.insertScreenContentInTask(draft, input)
-                            } else {
-                                AssistTaskInsertResult.TASK_UNAVAILABLE
-                            }
-                            if (result == AssistTaskInsertResult.INSERTED && navController.currentDestination?.hasRoute<ChatDetailRoute>() != true) {
-                                navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-                            }
-                            result
-                        },
-                        onInsertInNewChat = { input ->
-                            sharedViewModel.createAssistChatDraft(input) {
-                                navController.navigate(ChatDetailRoute) {
-                                    popUpTo(HomeRoute) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            }
-                        },
-                    )
-                    LaunchedEffect(pendingShareResult) {
-                        val result = pendingShareResult
-                        if (result != ShareIntentHandler.ShareResult.None) {
-                            if (navController.currentBackStackEntry == null) {
-                                navController.currentBackStackEntryFlow.first()
-                            }
-                            workflowResultSessionId = null
-                            workflowResultRunId = null
+                        var pendingSkillUrl by remember(pendingRequest) { mutableStateOf<String?>(null) }
+                        pendingSkillUrl?.let { url ->
+                            SkillLinkReview(url, onClose = {
+                                pendingSkillUrl = null
+                                pendingRequest?.let { requests.consume(it) }
+                            })
                         }
-
-                        when (result) {
-                            is ShareIntentHandler.ShareResult.InstallPlugin -> {
-                                // P5: 深链安装 —— 复用 GitHub 安装链路，结果用 Toast 反馈
-                                val importer = io.zer0.muse.data.skill.SkillPackageImporter(
-                                    context,
-                                    org.koin.java.KoinJavaComponent.get(
-                                        io.zer0.muse.data.skill.SkillRepository::class.java,
-                                    ),
-                                )
-                                val message = importer.importUrl(result.url).toSkillImportMessage(context)
-                                io.zer0.muse.ui.common.feedback.MuseToast.show(message)
-                            }
-                            is ShareIntentHandler.ShareResult.PrefillText -> {
-                                sharedViewModel.updateInput(result.text)
-                                navController.navigate(HomeRoute) {
+                        var widgetChatAssistant by rememberSaveable { mutableStateOf<String?>(null) }
+                        suspend fun openWidgetConversation(assistantId: String, sessionId: String, messageId: String?): Boolean {
+                            val destination = sharedViewModel.openWidgetConversation(assistantId, sessionId, messageId)
+                            when (destination) {
+                                ChatViewModel.NotificationDestination.AGENT -> navController.navigate(HomeRoute) {
                                     popUpTo(HomeRoute) { inclusive = false }
                                     launchSingleTop = true
                                 }
+                                ChatViewModel.NotificationDestination.CHAT -> navController.navigate(ChatDetailRoute) {
+                                    popUpTo(HomeRoute) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                                ChatViewModel.NotificationDestination.MISSING,
+                                ChatViewModel.NotificationDestination.EXPIRED_APPROVAL,
+                                -> return false
                             }
-                            is ShareIntentHandler.ShareResult.PrefillFiles -> {
-                                val draft = sharedViewModel.importSharedChatDraft(result.text, result.uris)
-                                if (draft.failedFiles > 0) {
-                                    io.zer0.muse.ui.common.feedback.MuseToast.show(
-                                        context.resources.getQuantityString(
-                                            R.plurals.chat_shared_attachments_failed, draft.failedFiles, draft.failedFiles,
-                                        ),
-                                    )
-                                }
-                                if (draft.input.hasContent) {
-                                    sharedViewModel.createChatDraft(draft.input) {
-                                        navController.navigate(ChatDetailRoute) { launchSingleTop = true }
-                                    }
-                                }
+                            return true
+                        }
+                        widgetChatAssistant?.let { assistantId ->
+                            io.zer0.muse.widget.WidgetChatConversationList(
+                                assistantId = assistantId,
+                                onDismiss = { widgetChatAssistant = null },
+                                onOpen = { sessionId -> openWidgetConversation(assistantId, sessionId, null) },
+                            )
+                        }
+                        val localizedResources by rememberUpdatedState(LocalResources.current)
+                        LaunchedEffect(pendingRequest) {
+                            val request = pendingRequest ?: return@LaunchedEffect
+                            val result = try {
+                                request.parsed.await()
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                Logger.w("MainActivity", "Cannot read incoming request", failure)
+                                io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                    localizedResources.getString(R.string.files_share_interrupted),
+                                )
+                                requests.consume(request)
+                                return@LaunchedEffect
                             }
-                            is ShareIntentHandler.ShareResult.OpenSession -> {
-                                val runId = result.routineWorkflowRunId
-                                val isAgent = if (runId != null) sharedViewModel.localWorkflowNotificationSession(result.sessionId)?.isAgentSession
-                                else sharedViewModel.isAgentSession(result.sessionId)
-                                if (isAgent == true) {
-                                    navController.navigate(HomeRoute) {
-                                        popUpTo(HomeRoute) { inclusive = false }
-                                        launchSingleTop = true
-                                    }
-                                } else if (isAgent == false) {
-                                    navController.navigate(ChatDetailRoute) {
-                                        popUpTo(HomeRoute) { inclusive = false }
-                                        launchSingleTop = true
-                                    }
+                            try {
+                                if (result != ShareIntentHandler.ShareResult.None && navController.currentBackStackEntry == null) {
+                                    navController.currentBackStackEntryFlow.first()
                                 }
-                                if (isAgent != null) {
-                                    sharedViewModel.openSessionFromNotification(
-                                        result.sessionId,
-                                        result.proactiveOutcomeId.takeIf { runId == null },
-                                        result.agentDecisionTaskId.takeIf { runId == null },
-                                        result.agentTaskId.takeIf { runId == null },
-                                        result.agentTaskRunId.takeIf { runId == null },
-                                    )
+                                if (result != ShareIntentHandler.ShareResult.None) {
+                                    workflowResultSessionId = null
+                                    workflowResultRunId = null
                                 }
-                                if (runId != null) {
-                                    workflowResultSessionId = result.sessionId
-                                    workflowResultRunId = runId
-                                }
-                            }
-                            is ShareIntentHandler.ShareResult.NewSession -> {
-                                var recipient: String? = null
-                                unavailablePetAssistant = null
-                                val onUnavailable: ((String?) -> Unit)? = if (result.desktopPet) {
-                                    { name ->
-                                        val fallback = if (result.assistantId == null) R.string.assistant_default_title
-                                        else R.string.desktop_pet_built_in_assistant
-                                        unavailablePetAssistant = name ?: context.getString(fallback)
+                                when (result) {
+                                    is ShareIntentHandler.ShareResult.InstallPlugin -> {
+                                        pendingSkillUrl = result.url
+                                        return@LaunchedEffect
                                     }
-                                } else null
-                                sharedViewModel.createShortcutChat(result.assistantId, onUnavailable) {
-                                    recipient = sharedViewModel.composerRecipient()
-                                }.join()
-                                val readyRecipient = recipient
-                                if (readyRecipient != null && readyRecipient == sharedViewModel.composerRecipient()) {
-                                    navController.navigate(ChatDetailRoute) {
-                                        popUpTo(HomeRoute) { inclusive = false }
-                                        launchSingleTop = true
+                                    ShareIntentHandler.ShareResult.InvalidSkillLink -> {
+                                        io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                            localizedResources.getString(R.string.skill_link_invalid),
+                                        )
                                     }
-                                    if (result.startVoice) {
-                                        val chat = navController.currentBackStackEntry
-                                        if (chat != null) {
-                                            val readyToRecord = combine(
-                                                chat.lifecycle.currentStateFlow,
-                                                navController.currentBackStackEntryFlow,
-                                            ) { state, entry ->
-                                                when {
-                                                    entry !== chat || state == Lifecycle.State.DESTROYED -> false
-                                                    state == Lifecycle.State.RESUMED -> true
-                                                    else -> null // Wait while this chat is still opening.
+                                    is ShareIntentHandler.ShareResult.PrefillText,
+                                    is ShareIntentHandler.ShareResult.PrefillFiles,
+                                    -> {
+                                        val files = result as? ShareIntentHandler.ShareResult.PrefillFiles
+                                        val text = files?.text ?: (result as? ShareIntentHandler.ShareResult.PrefillText)?.text.orEmpty()
+                                        val delivery = try {
+                                            request.deliver { sharedViewModel.receiveExternalDraft(text, files?.uris.orEmpty()) }
+                                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                            throw cancelled
+                                        } catch (failure: Exception) {
+                                            Logger.w("MainActivity", "Cannot create shared draft", failure)
+                                            io.zer0.muse.intent.DraftDelivery(null, 0)
+                                        }
+                                        if (delivery.failures > 0) {
+                                            io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                                localizedResources.getQuantityString(
+                                                    R.plurals.chat_shared_attachments_failed,
+                                                    delivery.failures,
+                                                    delivery.failures,
+                                                ),
+                                            )
+                                        }
+                                        if (delivery.recipient != null && delivery.recipient == sharedViewModel.composerRecipient()) {
+                                            navController.navigate(ChatDetailRoute) { launchSingleTop = true }
+                                        } else if (delivery.failures == 0) {
+                                            io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                                localizedResources.getString(R.string.files_share_interrupted),
+                                            )
+                                        }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenWidgetChat -> {
+                                        widgetChatAssistant = null
+                                        val target = io.zer0.muse.widget.resolveWidgetChatClick(context, result.request)
+                                        if (target == null) {
+                                            io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                                localizedResources.getString(R.string.ux89_widget_unavailable),
+                                            )
+                                        } else if (target.reply == null || !openWidgetConversation(
+                                                target.assistantId, target.reply.sessionId, target.reply.messageId,
+                                            )
+                                        ) {
+                                            widgetChatAssistant = target.assistantId
+                                        }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenSession -> {
+                                        val runId = result.routineWorkflowRunId
+                                        val destination = sharedViewModel.openSessionFromNotification(
+                                            result.sessionId,
+                                            result.proactiveOutcomeId.takeIf { runId == null },
+                                            result.agentDecisionTaskId.takeIf { runId == null },
+                                            result.agentTaskId.takeIf { runId == null },
+                                            result.agentTaskRunId.takeIf { runId == null },
+                                            result.approvalCallId,
+                                            result.liveProgressEventId,
+                                        )
+                                        when (destination) {
+                                            ChatViewModel.NotificationDestination.AGENT -> navController.navigate(HomeRoute) {
+                                                popUpTo(HomeRoute) { inclusive = false }
+                                                launchSingleTop = true
+                                            }
+                                            ChatViewModel.NotificationDestination.CHAT -> navController.navigate(ChatDetailRoute) {
+                                                popUpTo(HomeRoute) { inclusive = false }
+                                                launchSingleTop = true
+                                            }
+                                            ChatViewModel.NotificationDestination.MISSING -> if (runId == null) {
+                                                io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                                    localizedResources.getString(R.string.chat_open_session_failed),
+                                                )
+                                            }
+                                            ChatViewModel.NotificationDestination.EXPIRED_APPROVAL ->
+                                                io.zer0.muse.ui.common.feedback.MuseToast.show(
+                                                    localizedResources.getString(R.string.home_approval_expired),
+                                                )
+                                        }
+                                        if (runId != null) {
+                                            workflowResultSessionId = result.sessionId
+                                            workflowResultRunId = runId
+                                        }
+                                    }
+                                    is ShareIntentHandler.ShareResult.NewSession -> {
+                                        val delivery = request.deliver {
+                                            var recipient: String? = null
+                                            var unavailable: String? = null
+                                            val onUnavailable: ((String?) -> Unit)? = if (result.desktopPet) {
+                                                { name -> unavailable = name.orEmpty() }
+                                            } else {
+                                                null
+                                            }
+                                            sharedViewModel.createShortcutChat(result.assistantId, onUnavailable) {
+                                                recipient = sharedViewModel.composerRecipient()
+                                            }.join()
+                                            io.zer0.muse.intent.DraftDelivery(recipient, 0, unavailable)
+                                        }
+                                        unavailablePetAssistant = delivery.unavailableAssistant?.ifBlank {
+                                            val fallback = if (result.assistantId == null) {
+                                                R.string.assistant_default_title
+                                            } else {
+                                                R.string.desktop_pet_built_in_assistant
+                                            }
+                                            localizedResources.getString(fallback)
+                                        }
+                                        val readyRecipient = delivery.recipient
+                                        if (readyRecipient != null && readyRecipient == sharedViewModel.composerRecipient()) {
+                                            navController.navigate(ChatDetailRoute) {
+                                                popUpTo(HomeRoute) { inclusive = false }
+                                                launchSingleTop = true
+                                            }
+                                            if (result.startVoice) {
+                                                val chat = navController.currentBackStackEntry
+                                                if (chat != null) {
+                                                    val readyToRecord = combine(
+                                                        chat.lifecycle.currentStateFlow,
+                                                        navController.currentBackStackEntryFlow,
+                                                    ) { state, entry ->
+                                                        when {
+                                                            entry !== chat || state == Lifecycle.State.DESTROYED -> false
+                                                            state == Lifecycle.State.RESUMED -> true
+                                                            else -> null // Wait while this chat is still opening.
+                                                        }
+                                                    }.filterNotNull().first()
+                                                    if (readyToRecord) {
+                                                        withFrameNanos { }
+                                                        if (navController.currentBackStackEntry === chat) {
+                                                            launchShortcutVoiceInput(
+                                                                readyRecipient,
+                                                            )
+                                                        }
+                                                    }
                                                 }
-                                            }.filterNotNull().first()
-                                            if (readyToRecord) {
-                                                withFrameNanos { }
-                                                if (navController.currentBackStackEntry === chat) launchShortcutVoiceInput(readyRecipient)
                                             }
                                         }
                                     }
-                                }
-                            }
-                            is ShareIntentHandler.ShareResult.OpenAssistants -> {
-                                navController.navigate(AssistantsRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.ImportAssistantCard -> {
-                                // v2.x: 角色包导入 — URI 交给助手页的导入预览对话框消费
-                                AssistantCardImportBridge.offer(result.uri)
-                                navController.navigate(AssistantsRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenSettings -> {
-                                navController.navigate(SettingsRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenChats -> {
-                                navController.navigate(HomeRoute) {
-                                    popUpTo(HomeRoute) {
-                                        inclusive = true
+                                    is ShareIntentHandler.ShareResult.OpenAssistants -> {
+                                        navController.navigate(AssistantsRoute) { launchSingleTop = true }
                                     }
-                                    launchSingleTop = true
+                                    is ShareIntentHandler.ShareResult.ImportAssistantCard -> {
+                                        // v2.x: 角色包导入 — URI 交给助手页的导入预览对话框消费
+                                        AssistantCardImportBridge.offer(result.uri)
+                                        navController.navigate(AssistantsRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenSettings -> {
+                                        navController.navigate(SettingsRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenChats -> {
+                                        sharedViewModel.openRecentConversations()
+                                        navController.navigate(HomeRoute) {
+                                            popUpTo(HomeRoute) {
+                                                inclusive = true
+                                            }
+                                            launchSingleTop = true
+                                        }
+                                        navController.currentBackStackEntry?.savedStateHandle?.set(
+                                            io.zer0.muse.ui.navigation.OPEN_RECENT_SESSIONS,
+                                            true,
+                                        )
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenScheduledTasks -> {
+                                        navController.navigate(ScheduledTasksRoute) { launchSingleTop = true }
+                                    }
+                                    ShareIntentHandler.ShareResult.OpenUserInbox -> {
+                                        navController.navigate(UserInboxRoute) { launchSingleTop = true }
+                                    }
+                                    ShareIntentHandler.ShareResult.OpenDailyBriefing -> {
+                                        navController.navigate(DailyBriefingRoute) { launchSingleTop = true }
+                                    }
+                                    ShareIntentHandler.ShareResult.OpenGlobalSearch -> {
+                                        if (navController.currentBackStackEntry?.destination?.hasRoute<SearchRoute>() != true) {
+                                            sharedViewModel.clearSearch()
+                                            sharedViewModel.switchSearchTab(0)
+                                            navController.navigate(SearchRoute) { launchSingleTop = true }
+                                        }
+                                    }
+                                    ShareIntentHandler.ShareResult.OpenWorkspace -> {
+                                        navController.navigate(WorkspaceRoute()) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenScheduledTask -> {
+                                        navController.navigate(
+                                            ScheduledTaskRoute(result.taskId, result.executionId),
+                                        ) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenQuickNote -> {
+                                        navController.navigate(QuickNoteRoute(result.noteId)) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenQuickTask -> {
+                                        io.zer0.muse.quicktask.QuickTaskActivity.open(context, result.receiptId)
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenChat -> {
+                                        navController.navigate(ChatDetailRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenHome -> {
+                                        navController.navigate(HomeRoute) {
+                                            popUpTo(HomeRoute) { inclusive = false }
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenSettingsData -> {
+                                        navController.navigate(SettingsDataRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenConnectionService -> {
+                                        navController.navigate(SettingsWebAccessRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenCloudBackup -> {
+                                        navController.navigate(SettingsCloudBackupRoute()) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenSettingsAbout -> {
+                                        navController.navigate(SettingsAboutRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenSettingsAgent -> {
+                                        navController.navigate(SettingsAgentRoute) { launchSingleTop = true }
+                                    }
+                                    ShareIntentHandler.ShareResult.OpenSettingsAutomation -> {
+                                        navController.navigate(SettingsAutomationRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenSettingsModel -> {
+                                        navController.navigate(SettingsModelRoute) { launchSingleTop = true }
+                                    }
+                                    ShareIntentHandler.ShareResult.OpenSettingsWebSearch -> {
+                                        navController.navigate(SettingsWebSearchRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenMemory -> {
+                                        navController.navigate(SettingsMemoryRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenKnowledge -> {
+                                        navController.navigate(KnowledgeRoute) { launchSingleTop = true }
+                                    }
+                                    is ShareIntentHandler.ShareResult.OpenKnowledgeBases -> {
+                                        navController.navigate(KnowledgeBaseManageRoute) { launchSingleTop = true }
+                                    }
+                                    // Launcher 快捷方式:打开翻译页
+                                    is ShareIntentHandler.ShareResult.OpenTranslate -> {
+                                        navController.navigate(TranslateRoute) { launchSingleTop = true }
+                                    }
+                                    // v1.0.18: Launcher 快捷方式:打开快速记录页
+                                    is ShareIntentHandler.ShareResult.OpenQuickNotes -> {
+                                        navController.navigate(QuickNotesRoute) { launchSingleTop = true }
+                                    }
+                                    ShareIntentHandler.ShareResult.None -> Unit
+                                }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                Logger.w("MainActivity", "Could not open incoming request", failure)
+                                io.zer0.muse.ui.common.feedback.MuseToast.show(localizedResources.getString(R.string.common_load_failed))
+                            }
+                            requests.consume(request)
+                        }
+
+                        // v1.131: 首次启动引导已移除,直接进入主页
+                        val startDestination = HomeRoute
+
+                        // 返回交给 NavHost 自带的 Navigation Compose 回调：
+                        // 子页面由导航栈回退，根页面没有可回退栈时交给 Activity 默认行为退出。
+                        // 页面级 BackHandler、Dialog 和 Popup 仍按 Compose 的内层优先级先消费。
+                        // 不在 NavHost 上挂载基于 visibleEntries 的全屏 Initial-pass 触摸吞噬门控：
+                        // 快速导航/共享元素或重组中断过渡时 visibleEntries 可能滞留在 >1，
+                        // 导致新页面所有触摸被永久锁死，只能靠系统返回键解除。
+                        MuseFluidSharedHost {
+                            NativeChatNavigationHost(navController, sharedViewModel) {
+                                MuseNavHost(
+                                    navController = navController,
+                                    startDestination = startDestination,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.background),
+                                ) {
+                                    // P0-3: NavGraph 子图抽取 — 66 个 composable 拆分到 4 个域文件
+                                    chatNavGraph(
+                                        navController = navController,
+                                        sharedViewModel = sharedViewModel,
+                                    )
+                                    assistantNavGraph(
+                                        navController = navController,
+                                        sharedViewModel = sharedViewModel,
+                                    )
+                                    settingsNavGraph(
+                                        navController = navController,
+                                        sharedViewModel = sharedViewModel,
+                                    )
+                                    toolsNavGraph(
+                                        navController = navController,
+                                        sharedViewModel = sharedViewModel,
+                                    )
                                 }
                             }
-                            is ShareIntentHandler.ShareResult.OpenScheduledTasks -> {
-                                navController.navigate(ScheduledTasksRoute) { launchSingleTop = true }
-                            }
-                            ShareIntentHandler.ShareResult.OpenUserInbox -> {
-                                navController.navigate(UserInboxRoute) { launchSingleTop = true }
-                            }
-                            ShareIntentHandler.ShareResult.OpenDailyBriefing -> {
-                                navController.navigate(DailyBriefingRoute) { launchSingleTop = true }
-                            }
-                            ShareIntentHandler.ShareResult.OpenWorkspace -> {
-                                navController.navigate(WorkspaceRoute()) { launchSingleTop = true }
-                            }
-                            is ShareIntentHandler.ShareResult.OpenScheduledTask -> {
-                                navController.navigate(ScheduledTaskRoute(result.taskId, result.executionId))
-                            }
-                            is ShareIntentHandler.ShareResult.OpenQuickNote -> {
-                                navController.navigate(QuickNoteRoute(result.noteId))
-                            }
-                            is ShareIntentHandler.ShareResult.OpenQuickTask -> {
-                                io.zer0.muse.quicktask.QuickTaskActivity.open(context, result.receiptId)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenChat -> {
-                                navController.navigate(ChatDetailRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenHome -> {
-                                navController.navigate(HomeRoute) {
-                                    popUpTo(HomeRoute) { inclusive = false }
-                                    launchSingleTop = true
-                                }
-                            }
-                            is ShareIntentHandler.ShareResult.OpenSettingsData -> {
-                                navController.navigate(SettingsDataRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenConnectionService -> {
-                                navController.navigate(SettingsWebAccessRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenCloudBackup -> {
-                                navController.navigate(SettingsCloudBackupRoute())
-                            }
-                            is ShareIntentHandler.ShareResult.OpenSettingsAbout -> {
-                                navController.navigate(SettingsAboutRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenSettingsAgent -> {
-                                navController.navigate(SettingsAgentRoute)
-                            }
-                            ShareIntentHandler.ShareResult.OpenSettingsAutomation -> {
-                                navController.navigate(SettingsAutomationRoute) { launchSingleTop = true }
-                            }
-                            is ShareIntentHandler.ShareResult.OpenSettingsModel -> {
-                                navController.navigate(SettingsModelRoute)
-                            }
-                            ShareIntentHandler.ShareResult.OpenSettingsWebSearch -> {
-                                navController.navigate(SettingsWebSearchRoute) { launchSingleTop = true }
-                            }
-                            is ShareIntentHandler.ShareResult.OpenMemory -> {
-                                navController.navigate(SettingsMemoryRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenKnowledge -> {
-                                navController.navigate(KnowledgeRoute)
-                            }
-                            is ShareIntentHandler.ShareResult.OpenKnowledgeBases -> {
-                                navController.navigate(KnowledgeBaseManageRoute)
-                            }
-                            // Launcher 快捷方式:打开翻译页
-                            is ShareIntentHandler.ShareResult.OpenTranslate -> {
-                                navController.navigate(TranslateRoute)
-                            }
-                            // v1.0.18: Launcher 快捷方式:打开快速记录页
-                            is ShareIntentHandler.ShareResult.OpenQuickNotes -> {
-                                navController.navigate(QuickNotesRoute)
-                            }
-                            ShareIntentHandler.ShareResult.None -> Unit
-                        }
-                        // 一次性消费通知/Deep Link 事件，确保连续点击同类通知也能重新导航。
-                        if (result != ShareIntentHandler.ShareResult.None) {
-                            onPendingIntentConsumed()
-                        }
-                    }
-
-                    // v1.131: 首次启动引导已移除,直接进入主页
-                    val startDestination = HomeRoute
-
-                    // 返回交给 NavHost 自带的 Navigation Compose 回调：
-                    // 子页面由导航栈回退，根页面没有可回退栈时交给 Activity 默认行为退出。
-                    // 页面级 BackHandler、Dialog 和 Popup 仍按 Compose 的内层优先级先消费。
-                    // 不在 NavHost 上挂载基于 visibleEntries 的全屏 Initial-pass 触摸吞噬门控：
-                    // 快速导航/共享元素或重组中断过渡时 visibleEntries 可能滞留在 >1，
-                    // 导致新页面所有触摸被永久锁死，只能靠系统返回键解除。
-                    MuseFluidSharedHost {
-                        NativeChatNavigationHost(navController, sharedViewModel) {
-                            NavHost(
-                                navController = navController,
-                                startDestination = startDestination,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(MaterialTheme.colorScheme.background),
-                                // 默认过渡与各子 NavGraph 复用同一套 helper，避免根图和二级图的
-                                // 时长/位移/淡入淡出语义漂移。
-                                enterTransition = { MuseTransitions.horizontalPushEnter() },
-                                exitTransition = { MuseTransitions.horizontalPushExit() },
-                                popEnterTransition = { MuseTransitions.horizontalPopEnter() },
-                                popExitTransition = { MuseTransitions.horizontalPushPopExit() },
-                            ) {
-                                // P0-3: NavGraph 子图抽取 — 66 个 composable 拆分到 4 个域文件
-                                chatNavGraph(
-                                    navController = navController,
-                                    sharedViewModel = sharedViewModel,
-                                )
-                                assistantNavGraph(
-                                    navController = navController,
-                                    sharedViewModel = sharedViewModel,
-                                )
-                                settingsNavGraph(
-                                    navController = navController,
-                                    sharedViewModel = sharedViewModel,
-                                )
-                                toolsNavGraph(
-                                    navController = navController,
-                                    sharedViewModel = sharedViewModel,
+                        } // 关闭共享元素宿主（全应用唯一 SharedTransitionLayout）
+                        val liveCall by LiveCalls.call.collectAsStateWithLifecycle()
+                        liveCall?.let { call ->
+                            val expanded by call.expanded.collectAsStateWithLifecycle()
+                            if (expanded) {
+                                LiveConversationPage(
+                                    viewModel = call.viewModel,
+                                    origin = call.origin,
+                                    host = call,
+                                    onClose = call::collapse,
+                                    onOpenProviderSettings = {
+                                        call.collapse()
+                                        navController.navigate(SettingsModelRoute) { launchSingleTop = true }
+                                    },
                                 )
                             }
                         }
-                    } // 关闭共享元素宿主（全应用唯一 SharedTransitionLayout）
-                    val liveCall by LiveCalls.call.collectAsStateWithLifecycle()
-                    liveCall?.let { call ->
-                        val expanded by call.expanded.collectAsStateWithLifecycle()
-                        if (expanded) {
-                            LiveConversationPage(
-                                viewModel = call.viewModel,
-                                origin = call.origin,
-                                host = call,
-                                onClose = call::collapse,
-                                onOpenProviderSettings = {
-                                    call.collapse()
-                                    navController.navigate(SettingsModelRoute) { launchSingleTop = true }
+                        unavailablePetAssistant?.let { name ->
+                            MuseDialog(
+                                onDismissRequest = { unavailablePetAssistant = null },
+                                title = stringResource(R.string.desktop_pet_assistant_unavailable, name),
+                                content = { Text(stringResource(R.string.desktop_pet_assistant_recovery)) },
+                                confirmText = stringResource(R.string.settings_assistant_manage),
+                                onConfirm = {
+                                    unavailablePetAssistant = null
+                                    navController.navigate(AssistantsRoute) { launchSingleTop = true }
                                 },
                             )
                         }
-                    }
-                    unavailablePetAssistant?.let { name ->
-                        MuseDialog(
-                            onDismissRequest = { unavailablePetAssistant = null },
-                            title = stringResource(R.string.desktop_pet_assistant_unavailable, name),
-                            content = { Text(stringResource(R.string.desktop_pet_assistant_recovery)) },
-                            confirmText = stringResource(R.string.settings_assistant_manage),
-                            onConfirm = {
-                                unavailablePetAssistant = null
-                                navController.navigate(AssistantsRoute) { launchSingleTop = true }
-                            },
-                        )
-                    }
-                    val resultSessionId = workflowResultSessionId
-                    val resultRunId = workflowResultRunId
-                    if (resultSessionId != null && resultRunId != null) {
-                        RoutineWorkflowNotificationDialog(resultSessionId, resultRunId, onDismiss = {
-                            workflowResultSessionId = null
-                            workflowResultRunId = null
-                        })
+                        val resultSessionId = workflowResultSessionId
+                        val resultRunId = workflowResultRunId
+                        if (resultSessionId != null && resultRunId != null) {
+                            RoutineWorkflowNotificationDialog(resultSessionId, resultRunId, onDismiss = {
+                                workflowResultSessionId = null
+                                workflowResultRunId = null
+                            })
+                        }
                     }
                 }
             }
 
-            if (showRuntimeUpgradeNotice) {
+            if (showRuntimeUpgradeNotice && !deferStartupPrompts) {
                 io.zer0.muse.ui.common.feedback.MuseDialog(
                     onDismissRequest = {
                         runtimeNoticePrefs.edit().putBoolean(RUNTIME_NOTICE_KEY, true).apply()
@@ -961,7 +1073,7 @@ private fun MuseNavGraph(
                     title = stringResource(R.string.runtime_upgrade_title),
                     content = {
                         Text(
-                            text = stringResource(R.string.runtime_upgrade_desc),
+                            text = stringResource(R.string.runtime_default_support),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -983,7 +1095,7 @@ private fun MuseNavGraph(
             RuntimeStartupUpdate(
                 enabled = settingsReady && !showOnboarding && !enteredOnboarding && !showRuntimeUpgradeNotice,
                 navController = navController,
-                allowPrompt = pendingShareResult == ShareIntentHandler.ShareResult.None &&
+                allowPrompt = !deferStartupPrompts && pendingRequest == null &&
                     workflowResultSessionId == null && unavailablePetAssistant == null,
             )
             // 高频入口:在 Muse 内任何页面从右侧边缘左滑,唤起快速记录侧滑面板。

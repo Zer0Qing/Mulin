@@ -38,8 +38,11 @@ internal fun ComposerPasteDialog(
                 MuseSpinner()
             } else {
                 Text(
-                    text = if (failed) stringResource(R.string.chat_paste_as_file_failed)
-                    else stringResource(R.string.chat_paste_as_file_msg, paste.insertedLength),
+                    text = if (failed) {
+                        stringResource(R.string.chat_paste_as_file_failed)
+                    } else {
+                        stringResource(R.string.chat_paste_as_file_msg, paste.insertedLength)
+                    },
                     color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.bodyMedium,
                 )

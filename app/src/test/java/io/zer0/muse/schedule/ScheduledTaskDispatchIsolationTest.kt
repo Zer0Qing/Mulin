@@ -111,7 +111,8 @@ class ScheduledTaskDispatchIsolationTest {
     @Test
     fun explicitDeletionMissingCredentialsAndDisabledModelFailWithoutFallback() = runBlocking {
         providers = listOf(providers[0].copy(apiKey = ""), providers[1])
-        val cases = listOf(task("missing", "deleted"), task("credentials", "a"), task("explicit-default", explicitScheduledAssistantId("default")))
+        val cases =
+            listOf(task("missing", "deleted"), task("credentials", "a"), task("explicit-default", explicitScheduledAssistantId("default")))
         for (scheduled in cases) {
             db.scheduledTaskDao().upsert(scheduled)
             assertEquals("failed", runner(this).executeTask(scheduled)?.status)
@@ -140,7 +141,11 @@ class ScheduledTaskDispatchIsolationTest {
                 task("note-$index", "a").copy(actionType = Action.CREATE_QUICK_NOTE, nextRunAt = slow.nextRunAt + 1),
             )
         }
-        val runner = runner(this) { preparing.complete(Unit); release.await(); it }
+        val runner = runner(this) {
+            preparing.complete(Unit)
+            release.await()
+            it
+        }
         val worker = async { runner.tickOnceForWorker() }
         try {
             withTimeout(10_000) {
@@ -209,17 +214,21 @@ class ScheduledTaskDispatchIsolationTest {
     )
 
     private fun task(id: String, assistantId: String) = ScheduledTaskEntity(
-        id, "Task $id", prompt = "Synthetic input", assistantId = assistantId, interval = "once",
-        nextRunAt = clock - 10, maxRetries = 0,
+        id,
+        "Task $id",
+        prompt = "Synthetic input",
+        assistantId = assistantId,
+        interval = "once",
+        nextRunAt = clock - 10,
+        maxRetries = 0,
     )
 
     private fun completion(content: String) = MockResponse().setHeader("Content-Type", "application/json")
-        .setBody("""{"id":"fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"$content"},"finish_reason":"stop"}]}""")
+        .setBody(
+            """{"id":"fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"$content"},"finish_reason":"stop"}]}""",
+        )
 
-    private fun runner(
-        scope: CoroutineScope,
-        prepare: suspend (ProviderConfig) -> ProviderConfig = { it },
-    ): ScheduledTaskRunner {
+    private fun runner(scope: CoroutineScope, prepare: suspend (ProviderConfig) -> ProviderConfig = { it }): ScheduledTaskRunner {
         val store = object : ProviderConfigStore {
             override suspend fun get() = providers.last()
             override suspend fun getAllProviders() = providers

@@ -61,6 +61,7 @@ dependencies {
 
     // 日志门面(Logger):后台定时生成必须能从 logcat 看出「为什么没发」
     implementation(project(":common"))
+    implementation(project(":material3"))
 
     // Compose(桌面外壳与页面)
     implementation(platform(libs.androidx.compose.bom))

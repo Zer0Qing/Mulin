@@ -24,13 +24,15 @@ internal fun DelegationGoalDialog(
     onDismiss: () -> Unit,
     initialGoal: String = "",
     quotedText: String? = null,
+    submitting: Boolean = false,
 ) {
     var goal by rememberSaveable { mutableStateOf(initialGoal) }
     MuseDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!submitting) onDismiss() },
         title = targetName,
+        onDismiss = { if (!submitting) onDismiss() },
         confirmText = stringResource(R.string.delegation_send_goal),
-        confirmEnabled = goal.isNotBlank(),
+        confirmEnabled = !submitting && goal.isNotBlank(),
         onConfirm = { onSubmit(goal.trim()) },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
@@ -43,6 +45,7 @@ internal fun DelegationGoalDialog(
                 }
                 MuseTextField(
                     value = goal,
+                    enabled = !submitting,
                     onValueChange = { goal = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.delegation_goal)) },

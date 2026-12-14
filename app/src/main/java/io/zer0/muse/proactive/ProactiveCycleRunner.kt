@@ -10,7 +10,6 @@ import io.zer0.muse.data.proactive.PendingThoughtEntity
 import io.zer0.muse.data.proactive.ProactiveBacklogRepository
 import io.zer0.muse.data.proactive.ProactiveRelationEntity
 import io.zer0.muse.data.proactive.ProactiveTimingEngine
-import io.zer0.muse.notification.MuseNotificationTarget
 import io.zer0.muse.schedule.GenerationGate
 import io.zer0.muse.schedule.readScheduleWorkEnabledOrFalse
 import kotlinx.coroutines.CancellationException
@@ -96,6 +95,7 @@ class ProactiveCycleRunner(
         val scheduledThoughtId: String? = null,
         var candidateThoughts: List<PendingThoughtEntity> = emptyList(),
         var selectedThought: PendingThoughtEntity? = null,
+        var delivery: ProactiveDeliveryPlan? = null,
     )
 
     /**
@@ -183,7 +183,11 @@ class ProactiveCycleRunner(
                 return Outcome(decision.verdict, false, hasOpenThoughts(ready), detail)
             }
         }
-        return publishResult(trigger, decision, ready)
+        return try {
+            publishResult(trigger, decision, ready, force)
+        } catch (blocked: ProactiveSessionPublicationBlocked) {
+            Outcome(decision.verdict, false, hasOpenThoughts(ready), blocked.access.detail)
+        }
     }
 
     /**
@@ -237,7 +241,7 @@ class ProactiveCycleRunner(
     /** 账本里还有没有没说的。只影响下次复查的间隔，不再是能不能说的前提。 */
     private suspend fun hasOpenThoughts(ready: Prepared): Boolean = stores.thoughts.getOpen(ready.assistant.id).isNotEmpty()
 
-    private suspend fun publishResult(trigger: String, decision: ProactiveTimingEngine.Decision, ready: Prepared): Outcome =
+    private suspend fun publishResult(trigger: String, decision: ProactiveTimingEngine.Decision, ready: Prepared, force: Boolean): Outcome =
         when (val produced = produce(ready)) {
             is ProactiveReplyParser.Result.Failed -> {
                 Logger.w(TAG, "生成失败: ${produced.reason}")
@@ -260,7 +264,7 @@ class ProactiveCycleRunner(
                     TAG,
                     "主动消息候选生成 | assistantId=${ready.assistant.id} | len=${produced.content.length} | trigger=$trigger",
                 )
-                val ok = publish(trigger, ready, produced)
+                val ok = publish(trigger, ready, produced, force)
                 if (ok) guard.recordSent()
                 Outcome(
                     decision.verdict,
@@ -416,6 +420,14 @@ class ProactiveCycleRunner(
         }
         ready.candidateThoughts = candidates.take(ProactiveComposer.MAX_CANDIDATES)
         ready.selectedThought = candidates.firstOrNull()
+        val delivery = io.zer0.common.resultOf {
+            composer.withDelivery(ready.assistant.id) { defaults, rules ->
+                ProactiveDeliveryPlan.resolve(defaults, rules, ready.candidateThoughts)
+            }
+        }.onError { _, cause ->
+            Logger.w(TAG, "Could not read proactive delivery settings", cause)
+        }.getOrNull() ?: return ProactiveReplyParser.Result.Failed("无法读取送达设置")
+        ready.delivery = delivery
         if (banned.isNotEmpty()) {
             Logger.i(TAG, "候选过滤 | 已不感兴趣的类型=${banned.joinToString { it.name }} | 剩=${candidates.size}")
         }
@@ -428,9 +440,6 @@ class ProactiveCycleRunner(
         }
 
         val route = ProactiveModelPicker.pick(runtime.settings, ready.assistant)
-        // 先登记再调模型：结果账要等消息落库才写，而这次调用最长要几十秒。
-        // 不登记的话，这段时间里巡检在数据层看起来「什么都没发生过」。
-        guard.markAttempt(System.currentTimeMillis())
         // v2.6.23(P3): 时间跨度事实。读不到一律传 null,提示词回到改动前的措辞。
         val nowForFacts = System.currentTimeMillis()
         val minutesSinceChat = ready.context.recentMessages.maxOfOrNull { it.createdAt }
@@ -441,10 +450,14 @@ class ProactiveCycleRunner(
         val localeTag = java.util.Locale.getDefault().toLanguageTag().ifBlank { "zh-CN" }
         return withTimeoutOrNull(COMPOSE_TIMEOUT_MS) {
             GenerationGate.withPermit {
+                runtime.requireProactiveSession(ready.sessionId)
+                // 请求期间尚无结果账，用尝试时间防止巡检提前再触发。
+                guard.markAttempt(System.currentTimeMillis())
                 composer.compose(
                     input = ProactiveComposer.Input(
                         assistant = ready.assistant,
-                        candidates = ready.candidateThoughts,
+                        candidates = ready.candidateThoughts.filter { delivery.thoughtId == null || it.id == delivery.thoughtId },
+                        deliveryRule = delivery.rule,
                         sessionId = ready.sessionId,
                         memorySpaceId = ready.memory.spaceId,
                         memoryAuthorized = { loader.isMemoryCurrent(ready.memory) },
@@ -473,17 +486,23 @@ class ProactiveCycleRunner(
      *
      * 跨表事务避免 thought 同时被 backlog lane 发布，也避免消息已写而结果账或额度缺失。
      */
-    private suspend fun publish(trigger: String, ready: Prepared, message: ProactiveReplyParser.Result.Message): Boolean {
+    private suspend fun publish(trigger: String, ready: Prepared, message: ProactiveReplyParser.Result.Message, force: Boolean): Boolean {
+        if (!runtime.canPublish(force = force)) return false
+        runtime.requireProactiveSession(ready.sessionId)
         if (ready.memory.ticket != null && !loader.isMemoryCurrent(ready.memory)) return false
         if (ready.candidateThoughts.any { !loader.canUseThought(it, ready.memory) }) return false
         val now = System.currentTimeMillis()
         val modelThoughtId = message.thoughtId?.trim()?.takeIf { it.isNotBlank() }
+        val delivery = ready.delivery ?: return false
+        if (!delivery.accepts(modelThoughtId)) return false
         val matchedThought = modelThoughtId?.let { id ->
             ready.candidateThoughts.firstOrNull { it.id == id }
         }
         if (matchedThought?.sourceRef?.startsWith("followup:") != true &&
             io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(message.content)
-        ) return false
+        ) {
+            return false
+        }
         val selectedThoughtId = matchedThought?.id
         var actual: PendingThoughtEntity? = null
         var outcomeId: String? = null
@@ -493,49 +512,62 @@ class ProactiveCycleRunner(
             createdAt = now,
         )
         val written = try {
-            runtime.sessions.appendProactiveUserDelivery(
-                sessionId = ready.sessionId,
-                message = proactiveMessage,
-                assistantId = ready.assistant.id,
-                assistantName = ready.assistant.name,
-            ) { messageId ->
-                if (ready.memory.ticket != null && !loader.isMemoryCurrent(ready.memory)) throw ThoughtAlreadyHandled()
-                val selected = selectedThoughtId?.let { id ->
-                    stores.thoughts.getOpen(ready.assistant.id).firstOrNull { it.id == id }
-                }
-                val selectedIsEligible = selected != null && selected == matchedThought &&
-                    (selectedThoughtId == null ||
-                        stores.thoughts.markSurfacedIfEligible(
-                            id = selected.id,
-                            at = now,
-                            reSurfaceBefore = now - ProactiveCandidateFilter.DEFAULT_RESURFACE_COOLDOWN_MS,
-                        ) == 1)
-                if (selectedThoughtId != null && !selectedIsEligible) {
+            composer.withDelivery(ready.assistant.id) { defaults, rules ->
+                if (ProactiveDeliveryPlan.resolve(defaults, rules, ready.candidateThoughts) != delivery ||
+                    runtime.assistants.getById(ready.assistant.id)?.enabled != true
+                ) {
                     throw ThoughtAlreadyHandled()
                 }
-                if (selected != null && (
-                        selected.kindEnum() == io.zer0.muse.data.proactive.ThoughtKind.REMINDER ||
-                            selected.urgencyEnum() == io.zer0.muse.data.proactive.ThoughtUrgency.IMMEDIATE
-                        )
-                ) {
-                    stores.thoughts.complete(selected.id)
-                }
-                actual = selected
-                val stableOutcomeId = java.util.UUID.nameUUIDFromBytes(
-                    "muse-proactive:normal:$messageId".toByteArray(Charsets.UTF_8),
-                ).toString()
-                val outcome = stores.outcomes.recordSentDetailed(
-                    thought = selected,
+                runtime.sessions.appendProactiveUserDelivery(
                     sessionId = ready.sessionId,
-                    now = now,
+                    message = proactiveMessage,
                     assistantId = ready.assistant.id,
-                    messageId = messageId,
-                    outcomeId = stableOutcomeId,
-                    notificationTitle = ready.assistant.name,
-                    notificationPreview = message.content,
-                )
-                if (outcome.inserted) stores.relations.consume(ready.assistant.id)
-                outcomeId = outcome.outcomeId
+                    assistantName = ready.assistant.name,
+                    channel = delivery.channel,
+                ) { messageId ->
+                    if (!runtime.canPublish(force = force)) throw ThoughtAlreadyHandled()
+                    runtime.requireProactiveSession(ready.sessionId)
+                    if (ready.memory.ticket != null && !loader.isMemoryCurrent(ready.memory)) throw ThoughtAlreadyHandled()
+                    val selected = selectedThoughtId?.let { id ->
+                        stores.thoughts.getOpen(ready.assistant.id).firstOrNull { it.id == id }
+                    }
+                    val selectedIsEligible = selected != null && selected == matchedThought &&
+                        (
+                            selectedThoughtId == null ||
+                                stores.thoughts.markSurfacedIfEligible(
+                                    id = selected.id,
+                                    at = now,
+                                    reSurfaceBefore = now - ProactiveCandidateFilter.DEFAULT_RESURFACE_COOLDOWN_MS,
+                                ) == 1
+                            )
+                    if (selectedThoughtId != null && !selectedIsEligible) {
+                        throw ThoughtAlreadyHandled()
+                    }
+                    if (selected != null && (
+                            selected.kindEnum() == io.zer0.muse.data.proactive.ThoughtKind.REMINDER ||
+                                selected.urgencyEnum() == io.zer0.muse.data.proactive.ThoughtUrgency.IMMEDIATE
+                            )
+                    ) {
+                        stores.thoughts.complete(selected.id)
+                    }
+                    actual = selected
+                    val stableOutcomeId = java.util.UUID.nameUUIDFromBytes(
+                        "muse-proactive:normal:$messageId".toByteArray(Charsets.UTF_8),
+                    ).toString()
+                    val outcome = stores.outcomes.recordSentDetailed(
+                        thought = selected,
+                        sessionId = ready.sessionId,
+                        now = now,
+                        assistantId = ready.assistant.id,
+                        messageId = messageId,
+                        outcomeId = stableOutcomeId,
+                        notificationTitle = ready.assistant.name,
+                        notificationPreview = message.content,
+                        notifications = delivery.defaults.notifications,
+                    )
+                    if (outcome.inserted) stores.relations.consume(ready.assistant.id)
+                    outcomeId = outcome.outcomeId
+                }
             }
         } catch (e: ThoughtAlreadyHandled) {
             Logger.i(
@@ -545,6 +577,8 @@ class ProactiveCycleRunner(
             return false
         } catch (e: CancellationException) {
             throw e
+        } catch (blocked: ProactiveSessionPublicationBlocked) {
+            throw blocked
         } catch (e: RuntimeException) {
             Logger.e(TAG, "落库失败，本次放弃: ${e.message}", e)
             null
@@ -566,7 +600,9 @@ class ProactiveCycleRunner(
         )
 
         val persistedOutcomeId = outcomeId ?: return false
-        notifyProactive(trigger, ready, message, currentSessionId, persistedOutcomeId)
+        if (delivery.defaults.notifications && runtime.canPublish(force = force)) {
+            notifyProactive(trigger, ready, message, currentSessionId, persistedOutcomeId, written)
+        }
         Logger.i(TAG, "已发送: thought=${actual?.id ?: "无(接话)"} tone=${message.tone}")
         return true
     }
@@ -586,6 +622,7 @@ class ProactiveCycleRunner(
         message: ProactiveReplyParser.Result.Message,
         currentSessionId: String?,
         outcomeId: String,
+        messageId: String,
     ) {
         val blocker = try {
             runtime.notifier.proactiveNotificationBlocker()
@@ -594,14 +631,23 @@ class ProactiveCycleRunner(
         } catch (e: RuntimeException) {
             e.message ?: e::class.java.simpleName
         }
+        if (!runtime.canNotifyProactiveSession(stores.outcomes.outcomeDao, ready.sessionId, outcomeId, System.currentTimeMillis())) {
+            return
+        }
         val notified = try {
-            runtime.notifier.notifyProactiveMessage(
-                assistant = ready.assistant,
-                preview = message.content,
-                target = MuseNotificationTarget.ProactiveOutcome(ready.sessionId, outcomeId),
-                outcomeId = outcomeId,
-                notificationId = io.zer0.muse.notification.MuseNotificationIdPolicy.notificationIdForOutcome(outcomeId),
-            )
+            composer.withDelivery(ready.assistant.id) { defaults, _ ->
+                if (!defaults.notifications) {
+                    stores.outcomes.outcomeDao.retirePendingNotification(outcomeId, ready.sessionId)
+                    return@withDelivery null
+                }
+                runtime.notifier.notifyProactiveMessage(
+                    assistant = ready.assistant,
+                    preview = message.content,
+                    target = proactiveDeliveryTarget(ready.sessionId, outcomeId, messageId),
+                    outcomeId = outcomeId,
+                    notificationId = io.zer0.muse.notification.MuseNotificationIdPolicy.notificationIdForOutcome(outcomeId),
+                )
+            } ?: return
         } catch (e: CancellationException) {
             throw e
         } catch (e: RuntimeException) {

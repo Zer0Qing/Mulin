@@ -173,7 +173,7 @@ class MemorySpaceRepository(
                 return@withLock false
             }
             // 重试时上一次已经跑过的步骤会匹配 0 行，所以不需要区分“第一次/重试”。
-            val merged = resultOf<SpaceMergeReport?> {
+            val merged = resultOf {
                 val databases = mergeDeps.factDbs()
                 if (databases.isEmpty()) {
                     // 未装配跨库合并（最小构造）：保住历史行为 —— 本库的事实与图谱边仍要迁回 default。
@@ -185,10 +185,10 @@ class MemorySpaceRepository(
                     if (links > 0) {
                         Logger.i("MemorySpaceRepository", "Migrated $links links from $id → default")
                     }
-                    null
                 } else {
                     merger.mergeIntoDefault(id, databases)
                 }
+                mergeDeps.groupSummaries?.move(id, MemorySpaceEntity.DEFAULT_SPACE_ID)
             }
             merged.onError { msg, t ->
                 // 源记录还没删，所以这次失败可以整体重试；每一步都是幂等的。
@@ -196,7 +196,7 @@ class MemorySpaceRepository(
             }
             if (merged.isError) return@withLock false
 
-            spaceDao.deleteById(id)
+            if (spaceDao.deleteById(id) != 1) return@withLock false
             Logger.i("MemorySpaceRepository", "Deleted space: id=$id name=${existing.name}")
             true
         }

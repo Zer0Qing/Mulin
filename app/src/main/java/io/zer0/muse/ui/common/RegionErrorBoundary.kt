@@ -13,9 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,31 +44,25 @@ internal fun <T> RegionErrorBoundary(
     data: () -> T,
     render: @Composable (T) -> Unit,
 ) {
-    var failed by remember(regionName) { mutableStateOf(false) }
-    var generation by remember(regionName) { mutableIntStateOf(0) }
-    var autoRetried by remember(regionName) { mutableStateOf(false) }
-    val retry: () -> Unit = {
-        autoRetried = true
-        failed = false
-        generation++
-    }
-    if (failed) {
-        RegionFallback(modifier = modifier, onRetry = retry)
-        if (!autoRetried) {
-            LaunchedEffect(regionName, generation) {
-                delay(autoRetryDelayMs)
-                retry()
-            }
+    var generation by remember(regionName, data) { mutableIntStateOf(0) }
+    val prepared = remember(regionName, data, generation) {
+        try {
+            Result.success(data())
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            io.zer0.common.Logger.w("ChatRegion", "Could not prepare $regionName", error)
+            Result.failure(error)
         }
+    }
+    if (prepared.isSuccess) {
+        render(prepared.getOrThrow())
     } else {
-        val dataResult = runCatching { data() }
-        if (dataResult.isFailure) {
-            // I3: 渲染数据构建失败(如解析/格式化异常)→ 该区域降级而非崩溃,业务原因见类 KDoc
-            failed = true
-        } else {
-            val value = dataResult.getOrThrow()
-            key(generation) {
-                render(value)
+        RegionFallback(modifier = modifier, onRetry = { generation++ })
+        if (generation == 0) {
+            LaunchedEffect(regionName, data, generation) {
+                delay(autoRetryDelayMs)
+                generation++
             }
         }
     }
@@ -100,7 +92,7 @@ private fun RegionFallback(modifier: Modifier = Modifier, onRetry: () -> Unit) {
         MuseTactileButton(
             icon = MuseIcons.refresh,
             onClick = onRetry,
-            contentDescription = null,
+            contentDescription = stringResource(R.string.common_retry),
         )
     }
 }

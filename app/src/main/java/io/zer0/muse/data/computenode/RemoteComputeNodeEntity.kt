@@ -5,7 +5,9 @@ import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Upsert
+import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
@@ -43,6 +45,14 @@ data class RemoteComputeNodeEntity(
     @ColumnInfo(defaultValue = "0") val createdAt: Long = 0L,
     @ColumnInfo(defaultValue = "0") val updatedAt: Long = 0L,
 )
+
+internal fun RemoteComputeNodeEntity.matchesHeartbeatTarget(other: RemoteComputeNodeEntity): Boolean =
+    nodeId == other.nodeId && createdAt == other.createdAt && connectionMode == other.connectionMode &&
+        host == other.host && sshPort == other.sshPort && daemonPort == other.daemonPort &&
+        username == other.username && authType == other.authType && encryptedCredential == other.encryptedCredential &&
+        encryptedNodeToken == other.encryptedNodeToken && tlsFingerprint == other.tlsFingerprint
+
+internal class HeartbeatRestoreInterrupted : IllegalStateException()
 
 /**
  * 连接模式。
@@ -103,6 +113,15 @@ interface RemoteComputeNodeDao {
     @Upsert
     suspend fun upsert(node: RemoteComputeNodeEntity)
 
+    @Query(
+        "UPDATE remote_compute_nodes SET daemonPort = :port, encryptedNodeToken = :token, " +
+            "osInfoJson = :osInfo, installedPacksJson = :packs, updatedAt = :now WHERE nodeId = :nodeId",
+    )
+    suspend fun updateBootstrapFields(nodeId: String, port: Int, token: String, osInfo: String, packs: String, now: Long): Int
+
+    @Query("UPDATE remote_compute_nodes SET tlsFingerprint = :fingerprint, updatedAt = :now WHERE nodeId = :nodeId")
+    suspend fun updateHostFingerprint(nodeId: String, fingerprint: String, now: Long): Int
+
     @Upsert
     suspend fun upsertAll(nodes: List<RemoteComputeNodeEntity>)
 
@@ -111,6 +130,26 @@ interface RemoteComputeNodeDao {
             "WHERE nodeId = :nodeId",
     )
     suspend fun updateStatus(nodeId: String, status: String, lastSeenAt: Long, updatedAt: Long): Int
+
+    @Transaction
+    suspend fun updateHeartbeatIfCurrent(
+        expected: RemoteComputeNodeEntity,
+        status: ComputeNodeStatus,
+        now: Long,
+        generation: Long,
+    ): RemoteComputeNodeEntity? {
+        val current = getById(expected.nodeId) ?: return null
+        if (!current.matchesHeartbeatTarget(expected) || ProcessWriteGate.restoring ||
+            ProcessWriteGate.generation != generation
+        ) {
+            return null
+        }
+        val lastSeen = if (status == ComputeNodeStatus.ONLINE) maxOf(now, current.lastSeenAt) else current.lastSeenAt
+        val updated = updateStatus(current.nodeId, status.wireValue, lastSeen, maxOf(now, current.updatedAt))
+        // 恢复跨过写入时回滚本事务，避免把旧探测写进恢复窗口。
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) throw HeartbeatRestoreInterrupted()
+        return current.takeIf { updated == 1 }
+    }
 
     @Query("UPDATE remote_compute_nodes SET isDefault = 0 WHERE isDefault = 1")
     suspend fun clearDefault()

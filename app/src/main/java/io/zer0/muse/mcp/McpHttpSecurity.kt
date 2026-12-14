@@ -49,12 +49,11 @@ internal object McpHttpSecurity {
         return addresses
     }
 
-    private fun lookupAddresses(host: String): List<InetAddress> =
-        try {
-            Dns.SYSTEM.lookup(host)
-        } catch (_: UnknownHostException) {
-            throw UnknownHostException("MCP host could not be resolved")
-        }
+    private fun lookupAddresses(host: String): List<InetAddress> = try {
+        Dns.SYSTEM.lookup(host)
+    } catch (_: UnknownHostException) {
+        throw UnknownHostException("MCP host could not be resolved")
+    }
 
     private fun validateResolvedAddresses(host: String, addresses: List<InetAddress>, localOrigin: HttpUrl?) {
         if (addresses.isEmpty()) throw UnknownHostException("MCP host has no resolved addresses")

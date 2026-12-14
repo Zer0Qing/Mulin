@@ -9,29 +9,34 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal class TerminalInputQueue(capacity: Int = 32) {
     private val accepting = AtomicBoolean(true)
-    private val entries = Channel<Input>(capacity, onUndeliveredElement = { it.written.complete(false) })
+    private val entries = Channel<Input>(capacity, onUndeliveredElement = {
+        it.receipt.complete(TerminalWriteResult.NOT_WRITTEN)
+    })
 
     val isAccepting: Boolean get() = accepting.get()
 
-    fun offer(text: String): Deferred<Boolean>? {
+    fun offer(text: String): Deferred<TerminalWriteResult>? {
         if (!isAccepting || text.length > MAX_INPUT_BYTES) return null
         val bytes = text.toByteArray()
         if (bytes.size > MAX_INPUT_BYTES) return null
         val input = Input(bytes)
-        return input.written.takeIf { entries.trySend(input).isSuccess }
+        return input.receipt.takeIf { entries.trySend(input).isSuccess }
     }
 
-    suspend fun consume(write: (ByteArray) -> Boolean) {
+    suspend fun consume(write: (ByteArray) -> TerminalWriteResult) {
         for (entry in entries) {
-            var delivered = false
+            var result = TerminalWriteResult.NOT_WRITTEN
             try {
-                delivered = isAccepting && write(entry.bytes)
+                if (isAccepting) {
+                    result = TerminalWriteResult.UNCONFIRMED
+                    result = write(entry.bytes)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 Logger.w("TerminalSession", "终端输入写入失败", error)
             } finally {
-                entry.written.complete(delivered)
+                entry.receipt.complete(result)
             }
         }
     }
@@ -41,7 +46,10 @@ internal class TerminalInputQueue(capacity: Int = 32) {
         entries.cancel()
     }
 
-    private data class Input(val bytes: ByteArray, val written: CompletableDeferred<Boolean> = CompletableDeferred())
+    private data class Input(
+        val bytes: ByteArray,
+        val receipt: CompletableDeferred<TerminalWriteResult> = CompletableDeferred(),
+    )
 
     private companion object {
         const val MAX_INPUT_BYTES = 64 * 1024

@@ -263,4 +263,126 @@ class StickerLibraryManagementTest {
         assertEquals("原包重排后仍是连续序号", listOf(0), repository.listStickers("甲包").map { it.order })
         assertEquals("新包从 0 起排", listOf(0), repository.listStickers("乙包").map { it.order })
     }
+
+    @Test
+    fun previewAndDeletionLabelsFormatInEveryTranslatedStickerLocale() {
+        val packLabels = mapOf(
+            "zh" to "个表情包",
+            "en" to "packs",
+            "ja" to "スタンプパック",
+            "es" to "paquetes",
+            "ko" to "스티커 팩",
+            "pt-BR" to "pacotes",
+            "ru" to "наборов",
+        )
+        for ((tag, pack) in packLabels) {
+            val config = android.content.res.Configuration(context.resources.configuration)
+            config.setLocale(java.util.Locale.forLanguageTag(tag))
+            val localized = context.createConfigurationContext(config)
+            val preview = localized.getString(io.zer0.muse.R.string.settings_sticker_review_hint, "sample")
+            assertTrue(tag, preview.contains("sample"))
+            listOf(
+                io.zer0.muse.R.string.settings_sticker_batch_confirm_content,
+                io.zer0.muse.R.string.settings_sticker_cleared_toast,
+                io.zer0.muse.R.string.settings_sticker_deleted_toast,
+            ).forEach { id ->
+                val text = localized.getString(id, 2)
+                assertTrue(tag, text.contains("2"))
+                assertFalse(tag, text.contains(pack))
+            }
+        }
+    }
+
+    @Test
+    fun unreadableManifestRejectsBothImportPathsWithoutChangingTheLibrary() = runTest {
+        seedPack("old")
+        val originals = repository.listStickers().map(repository::fileOf)
+        val manifest = File(stickersRoot, "manifest.json")
+        val valid = manifest.readBytes()
+        val broken = "[{"
+        try {
+            manifest.writeText(broken)
+            val uri = Uri.fromFile(imageFile("next.png", 4))
+            assertTrue(repository.importImage(uri, "next.png").isError)
+            assertTrue(repository.importImages(listOf(uri), "old").isError)
+            assertEquals(0, repository.clearAll())
+            assertEquals(broken, manifest.readText())
+            assertEquals(originals.toSet(), stickersRoot.walk().filter { it.extension == "png" }.toSet())
+        } finally {
+            manifest.writeBytes(valid)
+        }
+    }
+
+    @Test
+    fun failedSecondCopyKeepsTheFirstImageAndOriginalManifest() = runTest {
+        seedPack("source")
+        val items = repository.listStickers()
+        val manifest = File(stickersRoot, "manifest.json")
+        val original = manifest.readText()
+        assertTrue(repository.fileOf(items.last()).delete())
+        assertTrue(repository.renameCategory("source", "other").isError)
+        assertTrue(repository.fileOf(items.first()).isFile)
+        assertEquals(original, manifest.readText())
+        assertFalse(File(stickersRoot, "other").exists())
+        assertFalse(repository.editSticker(items.last().id, "changed", "other"))
+        assertEquals(original, manifest.readText())
+    }
+
+    @Test
+    fun normalizedNamesMatchTheStoredCategoryAndEditsAreAtomic() = runTest {
+        seedPack("old")
+        val sticker = repository.listStickers().first()
+        assertTrue(repository.renameCategory("old", "   ").isError)
+        assertFalse(repository.editSticker(sticker.id, "changed", "old."))
+        assertNull(repository.listStickers().first().caption)
+        val longName = "a".repeat(39) + "🌲"
+        assertEquals("a".repeat(39), repository.safeCategoryName(longName))
+        assertTrue(repository.renameCategory("old", longName).isSuccess)
+        assertEquals(listOf(repository.safeCategoryName(longName)), repository.listCategories())
+        assertTrue(repository.editSticker(sticker.id, "changed", "new"))
+        assertEquals("changed", repository.listStickers("new").single().caption)
+    }
+
+    @Test
+    fun failedDeletesRemainVisibleAndRetryableAcrossSingleBatchAndClear() = runTest {
+        seedPack("keep")
+        val items = repository.listStickers()
+        val blocked = repository.fileOf(items.first())
+        val bytes = blocked.readBytes()
+        assertTrue(blocked.delete())
+        assertTrue(blocked.mkdir())
+        val marker = File(blocked, "marker").apply { writeText("keep") }
+        try {
+            assertFalse(repository.deleteSticker(items.first().id))
+            assertEquals(1, repository.deleteStickers(items.map { it.id }.toSet()))
+            assertEquals(0, repository.deleteCategory("keep"))
+            assertEquals(StickerLibraryRepository.Deletion(0, 1), repository.clearWithResult())
+            assertEquals(items.first(), repository.listStickers().single())
+            assertTrue(marker.isFile)
+        } finally {
+            marker.delete()
+            blocked.delete()
+            blocked.writeBytes(bytes)
+        }
+        assertTrue(repository.deleteSticker(items.first().id))
+        assertTrue(repository.listStickers().isEmpty())
+    }
+
+    @Test
+    fun singleAndGalleryImportsRejectEmptyAndDisguisedFilesAndKeepValidItems() = runTest {
+        val empty = Uri.fromFile(File(workDir, "empty.png").apply { createNewFile() })
+        val invalid = Uri.fromFile(File(workDir, "fake.png").apply { writeText("invalid") })
+        val good = Uri.fromFile(imageFile("good.png", 1))
+        assertTrue(repository.importImage(empty, "empty.png").isError)
+        assertTrue(repository.importImage(invalid, "fake.png").isError)
+        assertTrue(repository.importImages(listOf(empty, invalid)).isError)
+        assertTrue(repository.listStickers().isEmpty())
+        assertEquals(1, repository.importImage(good, "good.png").getOrThrow())
+        repeat(3) {
+            assertEquals(1, repository.importImages(listOf(empty, good, invalid)).getOrThrow())
+        }
+        assertEquals(4, repository.listStickers().size)
+        assertTrue(repository.listStickers().all { repository.fileOf(it).length() > 0 })
+        assertTrue(stickersRoot.listFiles().orEmpty().none { it.name.startsWith(".staging_") })
+    }
 }

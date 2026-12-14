@@ -1,7 +1,5 @@
 package io.zer0.muse.quicktask
 
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
 import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -20,12 +18,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -36,8 +36,8 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.notification.ReminderNotificationAccess
 import io.zer0.muse.tools.reminder.ReminderEntry
-import io.zer0.muse.ui.common.findActivity
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.findActivity
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseCheckbox
@@ -47,12 +47,12 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
+import kotlinx.coroutines.launch
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun QuickTaskReceiptContent(
@@ -117,7 +117,12 @@ internal fun QuickTaskReceiptContent(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 val lines = when (receipt.action) {
-                    QuickTaskAction.CALENDAR -> listOf(receipt.draft.title, receipt.draft.whenText, receipt.draft.endText, receipt.draft.location)
+                    QuickTaskAction.CALENDAR -> listOf(
+                        receipt.draft.title,
+                        receipt.draft.whenText,
+                        receipt.draft.endText,
+                        receipt.draft.location,
+                    )
                     QuickTaskAction.TODO, QuickTaskAction.CHECKLIST -> receipt.draft.items
                 }
                 lines.filter(String::isNotBlank).forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
@@ -163,7 +168,9 @@ internal fun QuickTaskReceiptContent(
                 horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
             ) {
-                TaskTextButton(if (showSource) R.string.quick_task_hide_source else R.string.quick_task_view_source) { showSource = !showSource }
+                TaskTextButton(
+                    if (showSource) R.string.quick_task_hide_source else R.string.quick_task_view_source,
+                ) { showSource = !showSource }
                 TaskTextButton(R.string.quick_task_save_template, !busy) { naming = true }
                 TaskTextButton(R.string.quick_task_share_result, !busy && result.isNotBlank()) {
                     onShareResult(confirmName, result, snippetNotice)
@@ -251,8 +258,13 @@ private fun CalendarReceipt(
     )
 
     MuseTextField(
-        title, { title = it.take(160) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text(stringResource(R.string.quick_task_event_name)) }, readOnly = !editable, enabled = !busy,
+        title,
+        { title = it.take(160) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text(stringResource(R.string.quick_task_event_name)) },
+        readOnly = !editable,
+        enabled = !busy,
     )
     MuseTextField(
         whenText, { whenText = it.take(32) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -278,8 +290,13 @@ private fun CalendarReceipt(
         isError = endError != null, readOnly = !editable, enabled = !busy,
     )
     MuseTextField(
-        location, { location = it.take(240) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text(stringResource(R.string.quick_task_event_location)) }, readOnly = !editable, enabled = !busy,
+        location,
+        { location = it.take(240) },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text(stringResource(R.string.quick_task_event_location)) },
+        readOnly = !editable,
+        enabled = !busy,
     )
     if (location.isNotBlank()) {
         TaskTextButton(R.string.quick_task_inbox_map, !busy) { onOpenLocation(location.trim()) }
@@ -305,7 +322,9 @@ private fun CalendarReceipt(
     if (!notificationsAllowed && reminder !is QuickTaskReminderState.Delivered) {
         val blockedMessage = if (reminderAccess == ReminderNotificationAccess.CHANNEL_BLOCKED) {
             R.string.quick_task_reminder_channel_off
-        } else R.string.quick_task_notifications_off
+        } else {
+            R.string.quick_task_notifications_off
+        }
         Text(stringResource(blockedMessage))
         TaskTextButton(R.string.quick_task_open_notification_settings, !busy, onOpenReminderSettings)
     }
@@ -344,7 +363,8 @@ private fun CalendarReceipt(
     }
     when (reminder) {
         is QuickTaskReminderState.Scheduled, is QuickTaskReminderState.DeliveryFailed,
-        QuickTaskReminderState.ScheduleFailed, QuickTaskReminderState.Review ->
+        QuickTaskReminderState.ScheduleFailed, QuickTaskReminderState.Review,
+        ->
             TaskTextButton(R.string.quick_task_cancel_reminder, !busy, onCancelReminder)
         is QuickTaskReminderState.Delivered, QuickTaskReminderState.Cancelled, QuickTaskReminderState.Unset -> Unit
     }
@@ -376,7 +396,9 @@ private fun CalendarReceipt(
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             val label = if (reminder == QuickTaskReminderState.ScheduleFailed) {
                 R.string.quick_task_retry_reminder_schedule
-            } else R.string.quick_task_set_reminder
+            } else {
+                R.string.quick_task_set_reminder
+            }
             TaskTextButton(label, valid && future && !receipt.sample && !busy && (notificationsAllowed || canRequestPermission)) {
                 onRemind(current, at, applyNext)
             }
@@ -414,15 +436,19 @@ private fun ChecklistReceipt(
     }
     if (reviewing || editing) {
         val scope = rememberCoroutineScope()
-        val originalItems = rememberSaveable { ArrayList(receipt.draft.items) }
-        var text by rememberSaveable { mutableStateOf(originalItems.joinToString("\n")) }
+        val originalItems = rememberSaveable(receipt.id) { ArrayList(receipt.draft.items) }
+        var text by rememberSaveable(receipt.id) {
+            mutableStateOf(QuickTaskDrafts.editableItems(receipt).joinToString("\n"))
+        }
         var saving by remember { mutableStateOf(false) }
         var failed by rememberSaveable(receipt.id) { mutableStateOf(false) }
         val items = remember(text) {
             text.lineSequence().map(String::trim).filter(String::isNotEmpty)
-                .map { it.take(QuickTaskDrafts.ITEM_LIMIT) }.distinct().take(QuickTaskDrafts.MAX_ITEMS).toList()
+                .toList()
         }
-        val canSave = !saving && !busy && items.isNotEmpty() && (reviewing || items != originalItems)
+        var tooLong by rememberSaveable(receipt.id) { mutableStateOf(false) }
+        val valid = !tooLong && QuickTaskDrafts.validEditedItems(items)
+        val canSave = !saving && !busy && valid && (reviewing || items != originalItems)
         val save = {
             if (canSave && !saving) {
                 saving = true
@@ -443,7 +469,8 @@ private fun ChecklistReceipt(
             MuseTextField(
                 text,
                 onValueChange = { candidate ->
-                    text = candidate.take(QuickTaskDrafts.SOURCE_LIMIT)
+                    tooLong = candidate.length > QuickTaskDrafts.SOURCE_LIMIT
+                    if (!tooLong) text = candidate
                     failed = false
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -452,12 +479,18 @@ private fun ChecklistReceipt(
                 minLines = 3,
                 maxLines = 8,
             )
+            if (!valid && (tooLong || items.isNotEmpty())) {
+                Text(
+                    stringResource(R.string.files_checklist_limits, QuickTaskDrafts.MAX_ITEMS, QuickTaskDrafts.ITEM_LIMIT),
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             if (failed) {
                 Text(stringResource(R.string.quick_task_operation_failed), color = MaterialTheme.colorScheme.error)
             }
         }
         if (reviewing) {
-            LaunchedEffect(items) { onPreview(receipt.draft.copy(items = items)) }
+            LaunchedEffect(items, valid) { onPreview(receipt.draft.copy(items = if (valid) items else emptyList())) }
             fields()
             MuseCapsuleButton(stringResource(R.string.quick_task_save_list), onClick = save, enabled = canSave)
         } else {
@@ -495,7 +528,8 @@ internal fun QuickTaskRuleDialog(initial: Int, onDismiss: () -> Unit, onSave: (I
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
                 QuickTaskDrafts.reminderOptions.forEach { minutes ->
                     MuseCapsuleButton(
-                        reminderLabel(minutes), onClick = { selected = minutes },
+                        reminderLabel(minutes),
+                        onClick = { selected = minutes },
                         variant = if (selected == minutes) IosCapsuleButtonVariant.Primary else IosCapsuleButtonVariant.Secondary,
                     )
                 }

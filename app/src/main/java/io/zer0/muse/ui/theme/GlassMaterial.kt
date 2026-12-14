@@ -116,7 +116,13 @@ internal fun resolveGlass(
     val tintColor = additionalForeground?.let { readableToward(baseTint, it, neutral) } ?: baseTint
     val roleHighlightScale = if (role == GlassRole.SURFACE) 0.62f else 1f
     val modeHighlightScale = if (frosted) 0.72f else 1.15f
-    val highlight = if (config.highlightsEnabled) (clarity * (2f - clarity) * roleHighlightScale * modeHighlightScale).coerceAtMost(1f) else 0f
+    val highlight = if (config.highlightsEnabled) {
+        (clarity * (2f - clarity) * roleHighlightScale * modeHighlightScale).coerceAtMost(
+            1f,
+        )
+    } else {
+        0f
+    }
     val reflection = highlight * if (lightGlass) 0.18f else 0.09f
     val minimum = if (frosted) profile.frostedTint else profile.clearTint
     val coverage = minimum + (1f - minimum) * opacity
@@ -152,19 +158,22 @@ private fun readableGlassTint(tint: Color, foreground: Color): Color {
     return readableToward(tint, foreground, neutral)
 }
 
-internal fun readableTextColor(foreground: Color, surface: Color): Color =
-    readableGlassTint(foreground, surface)
+internal fun readableTextColor(foreground: Color, surface: Color): Color = readableGlassTint(foreground, surface)
 
 private fun readableToward(color: Color, pairedColor: Color, neutral: Color): Color {
     val luminance = pairedColor.luminance()
     val lighter = neutral.luminance() > luminance
-    return lerp(color, neutral, firstMatchingFraction(0f) { fraction ->
-        val adjusted = lerp(color, neutral, fraction).luminance()
-        (adjusted > luminance) == lighter && contrast(adjusted, luminance) >= TextContrast
-    })
+    return lerp(
+        color,
+        neutral,
+        firstMatchingFraction(0f) { fraction ->
+            val adjusted = lerp(color, neutral, fraction).luminance()
+            (adjusted > luminance) == lighter && contrast(adjusted, luminance) >= TextContrast
+        },
+    )
 }
 
-private fun minimumReadableCoverage(tint: Color, foreground: Color, coverage: Float, reflection: Float): Float {
+internal fun minimumReadableCoverage(tint: Color, foreground: Color, coverage: Float, reflection: Float): Float {
     val foregroundLuminance = foreground.luminance()
     val lightGlass = tint.luminance() > foregroundLuminance
     val backdrop = if (lightGlass) Color.Black else Color.White

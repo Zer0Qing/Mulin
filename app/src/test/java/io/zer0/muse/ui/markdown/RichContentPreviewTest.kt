@@ -23,7 +23,6 @@ class RichContentPreviewTest {
         assertEquals(original, AppJson.decodeFromString(String.serializer(), encoded))
     }
 
-
     @Test
     fun `html 与 svg 支持全屏预览`() {
         assertTrue(richContentSupportsPreview("html"))

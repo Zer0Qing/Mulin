@@ -52,6 +52,9 @@ internal data class TeamReplyComparison(val findings: List<Finding>) {
             }
         }
 
+        fun containsQuote(quote: String, presentedText: String, originalText: String = presentedText): Boolean =
+            quote.length in 3..400 && quote.isNotBlank() && quote in presentedText && quote in originalText
+
         fun decode(raw: String, replies: List<TeamReplyExcerpt>): TeamReplyComparison? {
             if (raw.length > 20_000) return null
             val content = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
@@ -66,7 +69,7 @@ internal data class TeamReplyComparison(val findings: List<Finding>) {
                     val text = source.text.trim()
                     val reply = replies.getOrNull(source.reply - 1)
                     source.copy(text = text).takeIf {
-                        reply != null && text.length in 3..400 && text in reply.text && text in reply.originalText
+                        reply != null && containsQuote(text, reply.text, reply.originalText)
                     }
                 }.distinctBy { it.reply }
                 val distinctSpeakers = quotes.map { replies[it.reply - 1].assistantId }.distinct().size

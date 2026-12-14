@@ -3,7 +3,9 @@ package io.zer0.muse.ui.artifact
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -33,23 +35,31 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.zer0.common.Hashing
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.artifact.ArtifactEntity
 import io.zer0.muse.data.artifact.ArtifactRepository
+import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.WorkspaceFileArtifact
 import io.zer0.muse.data.session.SessionDao
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
+import io.zer0.muse.ui.workspace.createExportDocument
+import io.zer0.muse.workspace.WorkspaceManager
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class ArtifactCenterActionsDeviceTest {
@@ -122,6 +132,119 @@ class ArtifactCenterActionsDeviceTest {
             compose.waitUntil(10_000) { destination.readText() == "Initial version" }
         } finally {
             destination.delete()
+        }
+    }
+
+    @Test
+    fun workspacePdfExportsVerifiedBytesAfterTheSourceChanges() = assertWorkspacePdfExport(PdfChange.REPLACE_FILE)
+
+    @Test
+    fun workspacePdfDoesNotExportAfterTheArtifactIsDeleted() = assertWorkspacePdfExport(PdfChange.DELETE_CARD)
+
+    @Test
+    fun workspacePdfDoesNotExportAfterTheSessionScopeIsRevoked() = assertWorkspacePdfExport(PdfChange.REVOKE_SCOPE)
+
+    private enum class PdfChange { REPLACE_FILE, DELETE_CARD, REVOKE_SCOPE }
+
+    private fun assertWorkspacePdfExport(change: PdfChange) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val koin = GlobalContext.get()
+        val workspace = koin.get<WorkspaceManager>()
+        val repository = koin.get<ArtifactRepository>()
+        val sessions = koin.get<SessionDao>()
+        val id = UUID.randomUUID().toString()
+        val sessionId = UUID.randomUUID().toString()
+        val name = "verified-$id.pdf"
+        val source = File(workspace.rootDir, name)
+        val bytes = fixturePdf("Previewed")
+        val reference = WorkspaceFileArtifact(
+            name,
+            name,
+            "application/pdf",
+            bytes.size.toLong(),
+            contentSha256 = Hashing.sha256Hex(bytes),
+        )
+        val card = ArtifactEntity(id, sessionId, "", name, WORKSPACE_FILE_ARTIFACT_TYPE, reference.encode())
+        val picker = SavePicker()
+        val export = context.getString(R.string.workspace_export)
+        var destination: Uri? = null
+        try {
+            runBlocking {
+                val now = System.currentTimeMillis()
+                sessions.insert(SessionEntity(sessionId, "PDF snapshot fixture", now, now))
+                source.writeBytes(bytes)
+                repository.upsert(card)
+            }
+            compose.setContent {
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
+                    MuseTheme { WorkspaceArtifactOpenHost(card, onDismiss = {}) }
+                }
+            }
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasContentDescription(export)).fetchSemanticsNodes().size == 1
+            }
+            compose.onNodeWithContentDescription(export).performClick()
+            compose.waitUntil(10_000) { picker.request.get() != null }
+            val selected = compose.createExportDocument()
+            destination = selected
+            val originalSize = requireNotNull(context.contentResolver.openInputStream(selected)).use { it.readBytes().size }
+            assertEquals(0, originalSize)
+            compose.runOnIdle { MuseToast.clear() }
+            runBlocking {
+                when (change) {
+                    PdfChange.REPLACE_FILE -> source.writeBytes(fixturePdf("Other bytes"))
+                    PdfChange.DELETE_CARD -> check(repository.delete(card.id))
+                    PdfChange.REVOKE_SCOPE -> check(workspace.replaceSessionMountScope(sessionId, emptySet()))
+                }
+            }
+            compose.runOnIdle { picker.deliver(selected) }
+            val result = if (change == PdfChange.REPLACE_FILE) R.string.workspace_export_saved else R.string.workspace_export_failed
+            compose.waitUntil(20_000) { MuseToast.message.value?.text == context.getString(result) }
+            if (change == PdfChange.REPLACE_FILE) {
+                val saved = checkNotNull(context.contentResolver.openInputStream(selected)).use { it.readBytes() }
+                org.junit.Assert.assertArrayEquals(bytes, saved)
+            } else {
+                val saved = try {
+                    context.contentResolver.openInputStream(selected)?.use { it.readBytes() }
+                } catch (missing: java.io.FileNotFoundException) {
+                    Logger.i("ArtifactCenterActionsTest", "失败的目标由导出流程清理")
+                    null
+                } catch (revoked: SecurityException) {
+                    // Deleting a document also revokes the picker grant on some providers.
+                    val access = context.checkUriPermission(
+                        selected,
+                        android.os.Process.myPid(),
+                        android.os.Process.myUid(),
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                    assertEquals(android.content.pm.PackageManager.PERMISSION_DENIED, access)
+                    Logger.i("ArtifactCenterActionsTest", "删除后无法再读取所选目标: ${revoked.javaClass.simpleName}")
+                    null
+                }
+                assertTrue(saved == null || saved.isEmpty())
+            }
+        } finally {
+            destination?.let { uri ->
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    .onFailure { error -> Logger.i("ArtifactCenterActionsTest", "目标已不可清理: ${error.javaClass.simpleName}") }
+            }
+            source.delete()
+            runBlocking { sessions.deleteById(sessionId) }
+        }
+    }
+
+    private fun fixturePdf(text: String): ByteArray {
+        val pdf = PdfDocument()
+        try {
+            val page = pdf.startPage(PdfDocument.PageInfo.Builder(144, 144, 1).create())
+            page.canvas.drawText(text, 20f, 40f, android.graphics.Paint())
+            pdf.finishPage(page)
+            return ByteArrayOutputStream().use { out ->
+                pdf.writeTo(out)
+                out.toByteArray()
+            }
+        } finally {
+            pdf.close()
         }
     }
 

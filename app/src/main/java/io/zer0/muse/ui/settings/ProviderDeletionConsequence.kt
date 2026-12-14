@@ -31,6 +31,7 @@ internal fun providerDeletionConsequence(providerId: String): String {
                 settings.utilityModelBindingFlow.first()?.providerId,
                 settings.utilityLargeModelBindingFlow.first()?.providerId,
                 settings.visionProviderIdFlow.first(),
+                settings.reviewProviderIdFlow.first(),
                 settings.getRagConfig().cloudProviderId,
                 settings.imageGenConfigFlow.first().providerId,
                 settings.videoGenConfigFlow.first().providerId,
@@ -48,6 +49,9 @@ internal fun providerDeletionConsequence(providerId: String): String {
         }
     }
     val consequence = stringResource(R.string.settings_provider_delete_consequence)
-    return if (references == 0) consequence
-    else stringResource(R.string.provider_edit_references_count, references) + " " + consequence
+    return if (references == 0) {
+        consequence
+    } else {
+        stringResource(R.string.provider_edit_references_count, references) + " " + consequence
+    }
 }

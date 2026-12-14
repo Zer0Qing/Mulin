@@ -1,9 +1,6 @@
 package io.zer0.muse.automation.home
 
 import io.zer0.muse.data.SecureKeyCipher
-import java.io.File
-import java.util.Base64
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -16,6 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.Base64
+import java.util.concurrent.TimeUnit
 
 class HomeAssistantScenesTest {
     @get:Rule
@@ -24,10 +24,8 @@ class HomeAssistantScenesTest {
     private val token = "temporary-scene-fixture"
     private val scene = HomeScene("scene.reading_room", "Reading room", true)
     private val cipher = object : SecureKeyCipher {
-        override suspend fun encrypt(plain: String): String =
-            "enc_v1:" + Base64.getEncoder().encodeToString(plain.encodeToByteArray())
-        override suspend fun decrypt(stored: String): String =
-            Base64.getDecoder().decode(stored.removePrefix("enc_v1:")).decodeToString()
+        override suspend fun encrypt(plain: String): String = "enc_v1:" + Base64.getEncoder().encodeToString(plain.encodeToByteArray())
+        override suspend fun decrypt(stored: String): String = Base64.getDecoder().decode(stored.removePrefix("enc_v1:")).decodeToString()
     }
 
     @Test

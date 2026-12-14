@@ -44,6 +44,9 @@ class QuoteUtilsTest {
         val user = UIMessage(role = MessageRole.USER, content = "> Earlier reply\n\nMy response")
         assertEquals("Visible reply", replyBody(assistant))
         assertEquals("My response", replyBody(user))
-        assertEquals("> Visible reply\n\nNow follow up", composeReplyText(assistant.copy(content = replyBody(assistant)), null, "Now follow up"))
+        assertEquals(
+            "> Visible reply\n\nNow follow up",
+            composeReplyText(assistant.copy(content = replyBody(assistant)), null, "Now follow up"),
+        )
     }
 }

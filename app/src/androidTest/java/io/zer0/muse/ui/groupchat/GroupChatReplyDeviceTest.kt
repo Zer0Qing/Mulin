@@ -5,14 +5,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
@@ -23,7 +24,6 @@ import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -32,6 +32,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatReplyDeviceTest {
@@ -143,7 +144,13 @@ class GroupChatReplyDeviceTest {
             withGroup(chatId, listOf(source, whisper)) {
                 runBlocking {
                     suspend fun send(sourceId: String, replyId: String) = repository.sendMessage(
-                        chatId, "user", "local_user", "User", "Group reply", replyToId = sourceId, messageId = replyId,
+                        chatId,
+                        "user",
+                        "local_user",
+                        "User",
+                        "Group reply",
+                        replyToId = sourceId,
+                        messageId = replyId,
                     )
                     assertNull(send(whisper.id, newId()))
                     assertNull(send(other.id, newId()))
@@ -152,15 +159,18 @@ class GroupChatReplyDeviceTest {
                     assertEquals(replyId, send(source.id, replyId))
                     assertNotNull(database.groupChatMessageDao().getById(replyId))
                     assertEquals(3, database.groupChatMessageDao().getRecentMessages(chatId, 10).size)
-                    assertEquals(listOf(source.id), repository.getReplySources(chatId, listOf(source.id, whisper.id, other.id)).map { it.id })
+                    assertEquals(
+                        listOf(source.id),
+                        repository.getReplySources(chatId, listOf(source.id, whisper.id, other.id)).map { it.id },
+                    )
                 }
             }
         }
     }
 
     private fun openQuote(source: String, text: String) {
-        compose.onNodeWithText(source, useUnmergedTree = true).performTouchInput { longClick() }
-        compose.onNodeWithText(label(R.string.groupchat_reply)).performClick()
+        compose.onNodeWithText(source, useUnmergedTree = true).performScrollTo().performTouchInput { doubleClick() }
+        compose.onNodeWithText(label(R.string.groupchat_reply)).performScrollTo().performClick()
         compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput(text)
     }
 

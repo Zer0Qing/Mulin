@@ -1,28 +1,26 @@
 package io.zer0.muse.ui.worldbook
 
-import io.zer0.muse.ui.theme.bodyLargeStrong
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,24 +29,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -56,6 +58,7 @@ import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseFloatingButton
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -68,8 +71,13 @@ import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
+import io.zer0.muse.ui.screen.Ui106RolebookHeading
+import io.zer0.muse.ui.screen.Ui106RolebookResourceRow
+import io.zer0.muse.ui.screen.Ui106RolebookSummary
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -81,10 +89,13 @@ import io.zer0.muse.worldbook.WorldBookInjectPosition
 import io.zer0.muse.worldbook.WorldBookInjectTarget
 import io.zer0.muse.worldbook.WorldBookRepository
 import io.zer0.muse.worldbook.activationIssue
-import io.zer0.muse.worldbook.parseWorldBookKeywordInput
+import io.zer0.muse.worldbook.withEditedTriggers
+import java.util.UUID
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
-import java.util.UUID
+import org.koin.compose.koinInject
 
 private val worldBookEntrySaver = Saver<WorldBookEntryEntity?, String>(
     save = { entry -> entry?.let { AppJson.encodeToString(WorldBookEntryEntity.serializer(), it) } },
@@ -103,6 +114,7 @@ private val worldBookEntrySaver = Saver<WorldBookEntryEntity?, String>(
  *  - 支持 assistantId 绑定特定助手
  *  - 支持 SillyTavern World Info JSON 导入导出
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorldBookScreen(onBack: () -> Unit, viewModel: WorldBookViewModel = koinViewModel()) {
     val state by viewModel.entries.collectAsStateWithLifecycle()
@@ -114,6 +126,18 @@ fun WorldBookScreen(onBack: () -> Unit, viewModel: WorldBookViewModel = koinView
     var writing by remember { mutableStateOf(false) }
     var writeError by rememberSaveable { mutableStateOf<Int?>(null) }
     var confirmScopedExport by rememberSaveable { mutableStateOf(false) }
+    var previewOpen by remember { mutableStateOf(false) }
+    // Keep the comparison available across edits without saving the sample to a Bundle.
+    var rulePreview by remember { mutableStateOf(WorldBookPreviewInput()) }
+    val listState = rememberLazyListState()
+    var filter by rememberSaveable { mutableStateOf(0) }
+    val assistantRepository: AssistantRepository = koinInject()
+    val scopeNamesFlow = remember(assistantRepository) {
+        assistantRepository.observeAll
+            .map { assistants -> assistants.associate { it.id to it.name } }
+            .catch { cause -> Logger.w("WorldBookScreen", "Could not load assistant names for rules", cause) }
+    }
+    val scopeNames by scopeNamesFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val importFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -191,32 +215,24 @@ fun WorldBookScreen(onBack: () -> Unit, viewModel: WorldBookViewModel = koinView
 
     val loaded = (state as? WorldBookListState.Loaded)?.entries
     val canEdit = !writing && !files.busy
+    if (previewOpen) {
+        WorldBookRulePreviewPage(
+            entryState = state,
+            input = rulePreview,
+            onInputChange = { rulePreview = it },
+            viewModel = viewModel,
+            onBack = { previewOpen = false },
+        )
+        return
+    }
     BackHandler(enabled = !canEdit && deleteTarget == null && files.preview == null) {}
 
     io.zer0.muse.ui.common.surface.MusePageScaffold(
         topBar = {
             MuseTopBar(
                 title = stringResource(R.string.worldbook_screen_title),
-                onBack = { if (canEdit) onBack() },
-                actions = {
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.worldbook_import),
-                        enabled = canEdit,
-                        onClick = { importFile.launchSafely(arrayOf("application/json", "text/plain", "application/octet-stream"), context) },
-                        variant = IosCapsuleButtonVariant.Text,
-                        fillWidth = false,
-                    )
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.worldbook_export),
-                        enabled = canEdit && !loaded.isNullOrEmpty(),
-                        onClick = {
-                            if (loaded.orEmpty().any { it.assistantId != null }) confirmScopedExport = true
-                            else exportFile.launchSafely("worldbook.json", context)
-                        },
-                        variant = IosCapsuleButtonVariant.Text,
-                        fillWidth = false,
-                    )
-                },
+                onBack = onBack,
+                backEnabled = canEdit,
             )
         },
         floatingActionButton = {
@@ -230,14 +246,17 @@ fun WorldBookScreen(onBack: () -> Unit, viewModel: WorldBookViewModel = koinView
         },
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .museBottomBarInsets()
                 .padding(horizontal = MusePaddings.pageMargin),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
             contentPadding = PaddingValues(bottom = MuseIconSizes.touchTarget + MuseSpacing.md),
         ) {
-            if (files.busy && files.preview == null) item(key = "worldbook_busy") { MuseSpinner() }
+            if ((files.busy || writing) && files.preview == null && deleteTarget == null) {
+                item(key = "worldbook_busy") { MuseSpinner() }
+            }
             writeError?.takeIf { deleteTarget == null }?.let { error ->
                 item(key = "worldbook_error") { WorldBookError(error) }
             }
@@ -248,10 +267,92 @@ fun WorldBookScreen(onBack: () -> Unit, viewModel: WorldBookViewModel = koinView
                 }
                 is WorldBookListState.Loaded -> Unit
             }
-            items(loaded.orEmpty(), key = { it.id }) { entry ->
+            item(key = "worldbook_rule_preview") {
+                Ui106RolebookSummary(
+                    title = if (loaded == null) {
+                        stringResource(R.string.ux89_world_preview_title)
+                    } else {
+                        stringResource(R.string.ui106_rolebook_enabled_count, loaded.count { it.enabled })
+                    },
+                    action = {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                            if (loaded != null) {
+                                MuseCapsuleButton(
+                                    text = stringResource(R.string.ux89_world_preview_title),
+                                    onClick = { previewOpen = true },
+                                    enabled = canEdit,
+                                    variant = IosCapsuleButtonVariant.Text,
+                                    fillWidth = false,
+                                    labelMaxLines = 2,
+                                )
+                            }
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.worldbook_import),
+                                enabled = canEdit,
+                                onClick = {
+                                    importFile.launchSafely(
+                                        arrayOf("application/json", "text/plain", "application/octet-stream"),
+                                        context,
+                                    )
+                                },
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
+                                labelMaxLines = 2,
+                            )
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.worldbook_export),
+                                enabled = canEdit && !loaded.isNullOrEmpty(),
+                                onClick = {
+                                    if (loaded.orEmpty().any { it.assistantId != null }) {
+                                        confirmScopedExport = true
+                                    } else {
+                                        exportFile.launchSafely("worldbook.json", context)
+                                    }
+                                },
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
+                                labelMaxLines = 2,
+                            )
+                        }
+                    },
+                )
+            }
+            if (!loaded.isNullOrEmpty()) {
+                item(key = "worldbook_filter") {
+                    Column(Modifier.padding(bottom = MuseSpacing.md)) {
+                        val filterLabel = stringResource(R.string.ui106_rolebook_filter_state)
+                        MusePropertyOptions(
+                            title = filterLabel,
+                            options = listOf(
+                                stringResource(R.string.common_all),
+                                stringResource(R.string.common_state_enabled),
+                                stringResource(R.string.common_state_disabled),
+                            ),
+                            selectedIndex = filter,
+                            onSelect = { filter = it },
+                        )
+                    }
+                }
+            }
+            val visible = when (filter) {
+                1 -> loaded.orEmpty().filter { it.enabled }
+                2 -> loaded.orEmpty().filterNot { it.enabled }
+                else -> loaded.orEmpty()
+            }
+            if (!loaded.isNullOrEmpty() && visible.isEmpty()) {
+                item(key = "worldbook_filter_empty") {
+                    Text(
+                        stringResource(R.string.ui106_rolebook_filter_empty),
+                        modifier = Modifier.padding(MuseSpacing.md),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            items(visible, key = { "worldbook_entry_${it.id}" }) { entry ->
                 WorldBookCard(
                     entry = entry,
                     controlsEnabled = canEdit,
+                    scopeName = entry.assistantId?.let(scopeNames::get),
                     onEdit = {
                         writeError = null
                         editing = entry
@@ -335,6 +436,213 @@ fun WorldBookScreen(onBack: () -> Unit, viewModel: WorldBookViewModel = koinView
 }
 
 @Composable
+private fun WorldBookRulePreviewPage(
+    entryState: WorldBookListState,
+    input: WorldBookPreviewInput,
+    onInputChange: (WorldBookPreviewInput) -> Unit,
+    viewModel: WorldBookViewModel,
+    onBack: () -> Unit,
+) {
+    val assistantRepository: AssistantRepository = koinInject()
+    var assistantLoadAttempt by remember { mutableStateOf(0) }
+    val assistantFlow = remember(assistantRepository, assistantLoadAttempt) {
+        assistantRepository.observeAll.map { Result.success(it) }.catch { cause ->
+            Logger.w("WorldBookScreen", "Could not read assistant scopes", cause)
+            emit(Result.failure(cause))
+        }
+    }
+    val assistants by assistantFlow.collectAsStateWithLifecycle(initialValue = null)
+    val assistantOptions = assistants?.getOrNull().orEmpty()
+    val assistantAvailable = input.assistantId == null || assistantOptions.any { it.id == input.assistantId }
+    val entries = (entryState as? WorldBookListState.Loaded)?.entries
+    val canRun = entries != null && assistantAvailable && input.question.isNotBlank()
+    val resultState = remember(entries, assistantAvailable, input.assistantId, input.question, input.submitted) {
+        mutableStateOf<List<WorldBookPreviewRow>?>(null)
+    }
+    LaunchedEffect(resultState) {
+        if (entries != null && canRun && input.submitted) {
+            resultState.value = viewModel.previewRules(entries, input.assistantId, input.question)
+        }
+    }
+    val rows = resultState.value
+    val statuses = remember(rows) { rows?.associate { it.id to it.status } }
+    val (matches, otherRules) = remember(rows) { rows.orEmpty().partition { it.status.isMatch } }
+    val unnamed = stringResource(R.string.worldbook_unnamed)
+    val rowNames = worldBookPreviewNames(rows.orEmpty().map { it.id to it.name.ifBlank { unnamed } })
+
+    BackHandler(onBack = onBack)
+    MusePageScaffold(
+        topBar = { MuseTopBar(title = stringResource(R.string.ux89_world_preview_title), onBack = onBack) },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(innerPadding).museBottomBarInsets().imePadding(),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+            contentPadding = PaddingValues(horizontal = MusePaddings.pageMargin, vertical = MuseSpacing.md),
+        ) {
+            item(key = "preview_inputs") {
+                WorldBookPreviewControls(
+                    input = input,
+                    assistants = assistants,
+                    assistantAvailable = assistantAvailable,
+                    canRun = canRun,
+                    onInputChange = onInputChange,
+                    onRetry = { assistantLoadAttempt++ },
+                )
+            }
+            when {
+                entryState == WorldBookListState.Failed -> item(key = "preview_load_failed") {
+                    MuseErrorStateBox(message = stringResource(R.string.worldbook_load_failed), onRetry = viewModel::retryLoad)
+                }
+                entryState == WorldBookListState.Loading || (canRun && input.submitted && rows == null) -> {
+                    item(key = "preview_loading") { MuseSpinner() }
+                }
+                rows?.isEmpty() == true -> item(key = "preview_empty") {
+                    Text(stringResource(R.string.ux89_world_no_rules), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
+            }
+            if (statuses != null && input.previousRulesOutsideScope(statuses)) {
+                item(key = "preview_comparison_missing") {
+                    Text(
+                        stringResource(R.string.ux89_world_comparison_scope_changed),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+            if (!rows.isNullOrEmpty() && statuses != null) {
+                val baseline = input.baseline
+                item(key = "preview_matches") {
+                    Ui106RolebookSummary(
+                        title = stringResource(R.string.ui106_rolebook_match_count, matches.size),
+                        action = {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.ux89_world_keep_comparison),
+                                onClick = { onInputChange(input.copy(baseline = statuses)) },
+                                enabled = baseline != statuses,
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
+                                labelMaxLines = 2,
+                            )
+                        },
+                    )
+                }
+                listOf(matches, otherRules).forEachIndexed { index, group ->
+                    if (index > 0 && group.isNotEmpty()) {
+                        item(key = "preview_other_rules") {
+                            Ui106RolebookHeading(stringResource(R.string.ui106_rolebook_other_rules))
+                        }
+                    }
+                    items(group, key = { "preview_entry_" + it.id }) { row ->
+                        val previous = baseline?.let { it[row.id]?.labelRes ?: R.string.ux89_world_not_previously_in_scope }
+                        WorldBookPreviewCard(row, rowNames.getValue(row.id), previous)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorldBookPreviewControls(
+    input: WorldBookPreviewInput,
+    assistants: Result<List<AssistantEntity>>?,
+    assistantAvailable: Boolean,
+    canRun: Boolean,
+    onInputChange: (WorldBookPreviewInput) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val unnamed = stringResource(R.string.worldbook_unnamed)
+    val assistantOptions = assistants?.getOrNull().orEmpty()
+    val scopeLabels = worldBookPreviewNames(assistantOptions.map { it.id to it.name.ifBlank { unnamed } })
+    val global = stringResource(R.string.ux89_world_global)
+    val scopeTitle = stringResource(R.string.ux89_world_scope)
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        Text(stringResource(R.string.ux89_world_preview_info), style = MaterialTheme.typography.bodySmall)
+        MuseDropdown(
+            value = if (assistantAvailable) input.assistantId.orEmpty() else scopeTitle,
+            onValueChange = { onInputChange(input.selectAssistant(it.ifEmpty { null })) },
+            label = scopeTitle,
+            options = listOf("" to global) + assistantOptions.map { it.id to scopeLabels.getValue(it.id) },
+        )
+        when {
+            assistants?.isFailure == true -> MuseErrorStateBox(
+                message = stringResource(R.string.ux89_world_scope_load_failed),
+                onRetry = onRetry,
+            )
+            assistants == null -> MuseSpinner()
+            !assistantAvailable -> WorldBookError(R.string.ux89_world_assistant_unavailable)
+        }
+        MuseTextField(
+            value = input.question,
+            onValueChange = { onInputChange(input.editQuestion(it)) },
+            label = { Text(stringResource(R.string.ux89_world_question)) },
+            maxLines = 4,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        MuseCapsuleButton(
+            text = stringResource(R.string.ux89_world_check),
+            onClick = {
+                focusManager.clearFocus()
+                onInputChange(input.copy(submitted = true))
+            },
+            enabled = canRun && !input.submitted,
+            labelMaxLines = 2,
+        )
+    }
+}
+
+@Composable
+private fun WorldBookPreviewCard(row: WorldBookPreviewRow, name: String, @StringRes previous: Int?) {
+    MuseSurface(modifier = Modifier.fillMaxWidth(), shape = RectangleShape) {
+        Column(
+            modifier = Modifier.padding(MuseSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+        ) {
+            Text(name, style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(if (row.assistantSpecific) R.string.ux89_world_selected_only else R.string.ux89_world_global),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(stringResource(row.status.labelRes), style = MaterialTheme.typography.bodyMedium)
+            if (previous != null) {
+                Text(
+                    stringResource(R.string.ux89_world_comparison_value, stringResource(previous)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun worldBookPreviewNames(entries: List<Pair<String, String>>): Map<String, String> {
+    val duplicateIndices = remember(entries) {
+        entries.groupBy { it.second }.values.filter { it.size > 1 }
+            .flatMap { group -> group.sortedBy { it.first }.mapIndexed { index, (id, _) -> id to index + 1 } }
+            .toMap()
+    }
+    return entries.associate { (id, name) ->
+        val index = duplicateIndices[id]
+        id to if (index == null) name else stringResource(R.string.ux89_world_same_name, name, index)
+    }
+}
+
+private val WorldBookPreviewStatus.labelRes: Int
+    @StringRes get() = when (this) {
+        WorldBookPreviewStatus.MATCHED -> R.string.ux89_world_matched
+        WorldBookPreviewStatus.ALWAYS_ACTIVE -> R.string.ux89_world_always
+        WorldBookPreviewStatus.DISABLED -> R.string.ux89_world_disabled
+        WorldBookPreviewStatus.NO_CONTENT -> R.string.ux89_world_no_content
+        WorldBookPreviewStatus.NO_KEYWORDS -> R.string.ux89_world_no_keywords
+        WorldBookPreviewStatus.NO_MATCH -> R.string.ux89_world_no_match
+        WorldBookPreviewStatus.NEEDS_HISTORY -> R.string.ux89_world_needs_history
+        WorldBookPreviewStatus.INVALID_REGEX -> R.string.ux89_world_invalid_regex
+    }
+
+@Composable
 private fun WorldBookError(@StringRes error: Int) {
     Text(
         stringResource(error),
@@ -352,9 +660,9 @@ private fun WorldBookCard(
     onDelete: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     recentHit: io.zer0.muse.worldbook.WorldBookTriggerReason?,
+    scopeName: String?,
 ) {
     val unnamedText = stringResource(R.string.worldbook_unnamed)
-    val disabledText = stringResource(R.string.common_state_disabled)
     val enabledStateText = stringResource(R.string.common_state_enabled)
     val disabledStateText = stringResource(R.string.common_state_disabled)
     val editCd = stringResource(R.string.common_edit)
@@ -367,92 +675,39 @@ private fun WorldBookCard(
     val switchCd = stringResource(R.string.worldbook_entry_enabled_label, displayName)
     var menuExpanded by remember { mutableStateOf(false) }
 
-    MuseSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MuseShapes.medium,
-        color = if (entry.enabled) {
-            MaterialTheme.colorScheme.surfaceVariant
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-    ) {
-        Row(
-            modifier = Modifier.clickable(enabled = controlsEnabled, onClick = onEdit)
-                .padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = MuseIcons.bookOpen,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconLarge),
-            )
-            Spacer(Modifier.size(MuseSpacing.sm))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = displayName,
-                        style = MaterialTheme.typography.bodyLargeStrong,
-                        color = if (entry.enabled) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.outline
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (entry.alwaysActive) {
-                        Spacer(Modifier.size(MuseSpacing.xs))
-                        Text(
-                            text = alwaysActiveText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    if (!entry.enabled) {
-                        Spacer(Modifier.size(MuseSpacing.xs))
-                        Text(
-                            text = disabledText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                val kw = WorldBookRepository.parseKeywords(entry.keywordsJson).joinToString(", ")
-                if (recentHit != null && entry.enabled) {
-                    val reasonLabel = if (recentHit.regex) {
-                        R.string.worldbook_recent_regex_reason
-                    } else {
-                        R.string.worldbook_recent_keyword_reason
-                    }
-                    Text(
-                        stringResource(reasonLabel, recentHit.messageOffset, recentHit.keyword),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (kw.isNotBlank() && !entry.alwaysActive) {
-                    Text(
-                        text = stringResource(R.string.worldbook_keywords_label, kw),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = MuseSpacing.xxs),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (entry.content.isNotEmpty()) {
-                    Text(
-                        text = entry.content.take(40).replace("\n", " "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+    val scopeLabel = when {
+        entry.assistantId == null -> stringResource(R.string.ux89_world_global)
+        scopeName.isNullOrBlank() -> stringResource(R.string.ui106_rolebook_assistant_rule)
+        else -> stringResource(R.string.ui106_rolebook_bound_to, scopeName)
+    }
+    val keywords = WorldBookRepository.parseKeywords(entry.keywordsJson).joinToString(", ")
+    Ui106RolebookResourceRow(
+        title = displayName,
+        onOpen = onEdit,
+        openLabel = editCd,
+        enabled = controlsEnabled,
+        detail = {
+            Text(scopeLabel, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (recentHit != null && entry.enabled) {
+                val reason = if (recentHit.regex) R.string.worldbook_recent_regex_reason else R.string.worldbook_recent_keyword_reason
+                Text(
+                    stringResource(reason, recentHit.messageOffset, recentHit.keyword),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+            if (entry.alwaysActive || keywords.isNotBlank()) {
+                Text(
+                    if (entry.alwaysActive) alwaysActiveText else stringResource(R.string.worldbook_keywords_label, keywords),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        controls = {
             MuseSwitch(
                 checked = entry.enabled,
                 onCheckedChange = onToggleEnabled.takeIf { controlsEnabled },
@@ -469,8 +724,8 @@ private fun WorldBookCard(
                 size = MuseIconSizes.touchTarget,
                 iconSize = MuseIconSizes.iconMedium,
             )
-        }
-    }
+        },
+    )
 
     if (menuExpanded) {
         MuseDialog(
@@ -581,6 +836,7 @@ private fun WorldBookEditPage(
         topBar = {
             MuseTopBar(
                 title = if (isNew) newTitleText else editTitleText,
+                backEnabled = !writing,
                 onBack = {
                     if (!writing) {
                         if (hasUnsavedChanges) showDiscardConfirm = true else onBack()
@@ -591,24 +847,20 @@ private fun WorldBookEditPage(
                         text = if (saveAsNew) stringResource(R.string.worldbook_entry_save_as_new) else saveText,
                         loading = writing,
                         onClick = {
-                            val keywordsJson = if (alwaysActive || keywordsText == initialKeywordsText) {
-                                initial.keywordsJson
-                            } else {
-                                WorldBookRepository.encodeKeywords(parseWorldBookKeywordInput(keywordsText, isRegex))
-                            }
                             val parsedPriority = priority.trim().toIntOrNull()
                             val parsedScanDepth = scanDepth.trim().toIntOrNull()
                             val parsedInsertionDepth = insertionDepth.trim().toIntOrNull()
-                            val saved = initial.copy(
+                            val saved = initial.withEditedTriggers(
+                                keywordsText,
+                                isRegex,
+                                parsedScanDepth ?: initial.scanDepth,
+                                alwaysActive,
+                            ).copy(
                                 name = name.trim().ifBlank { unnamedText },
-                                keywordsJson = keywordsJson,
                                 content = content,
                                 priority = parsedPriority ?: initial.priority,
                                 caseSensitive = caseSensitive,
                                 wholeWord = wholeWord,
-                                isRegex = isRegex,
-                                alwaysActive = alwaysActive,
-                                scanDepth = if (alwaysActive) initial.scanDepth else parsedScanDepth ?: initial.scanDepth,
                                 injectTarget = injectTarget,
                                 injectPosition = injectPosition,
                                 insertionDepth = parsedInsertionDepth ?: initial.insertionDepth,
@@ -616,7 +868,7 @@ private fun WorldBookEditPage(
                             )
                             validationError = when {
                                 parsedPriority == null -> R.string.worldbook_priority_invalid
-                                !alwaysActive && (parsedScanDepth == null || parsedScanDepth < 1) -> R.string.worldbook_scan_depth_invalid
+                                (!alwaysActive || scanDepth != initial.scanDepth.toString()) && (parsedScanDepth == null || parsedScanDepth < 1) -> R.string.worldbook_scan_depth_invalid
                                 !alwaysActive && injectPosition == WorldBookInjectPosition.AT_DEPTH.storage &&
                                     (parsedInsertionDepth == null || parsedInsertionDepth < 0) -> R.string.worldbook_insertion_depth_invalid
                                 else -> saved.activationIssue()?.let { issue ->
@@ -640,7 +892,7 @@ private fun WorldBookEditPage(
             modifier = Modifier
                 .fillMaxSize()
                 .museBottomBarInsets()
-                .padding(innerPadding)
+                .padding(innerPadding).imePadding()
                 .padding(horizontal = MusePaddings.pageMargin),
         ) {
             val error = validationError ?: writeError

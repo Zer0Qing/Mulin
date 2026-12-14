@@ -38,7 +38,8 @@ class ContextCompressBudgetTest {
         )
         val messages = List(4) { index -> UIMessage(role = MessageRole.USER, content = "message-$index") }
 
-        val result = transformer.transform(
+        var coverage: CompressionSummaryStore.Entry? = null
+        val result = transformer.transformWithCoverage(
             messages,
             TransformContext(
                 sessionId = "session-1",
@@ -49,8 +50,9 @@ class ContextCompressBudgetTest {
                     "compress_force_fallback" to true,
                 ),
             ),
-        )
+        ) { coverage = it }
 
+        assertTrue(coverage == null)
         assertTrue(result.size < messages.size)
         assertTrue(result.any { it.content.contains("历史暂不可用") })
     }

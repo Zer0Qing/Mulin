@@ -104,10 +104,11 @@ object ModelCatalogLoader {
         if (raw.isNullOrBlank()) return ModelCatalog()
         return runCatching { json.decodeFromString(ModelCatalog.serializer(), raw) }
             .getOrElse { ModelCatalog() }
-            .takeIf { it.schemaVersion == 1 && it.providers.values.any { models -> models.isNotEmpty() } &&
-                it.providers.values.flatMap { models -> models.values }.all { entry ->
-                    listOfNotNull(entry.context, entry.maxInput, entry.maxOutput).all { limit -> limit in 1L..Int.MAX_VALUE.toLong() }
-                }
+            .takeIf {
+                it.schemaVersion == 1 && it.providers.values.any { models -> models.isNotEmpty() } &&
+                    it.providers.values.flatMap { models -> models.values }.all { entry ->
+                        listOfNotNull(entry.context, entry.maxInput, entry.maxOutput).all { limit -> limit in 1L..Int.MAX_VALUE.toLong() }
+                    }
             } ?: ModelCatalog()
     }
 }

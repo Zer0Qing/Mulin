@@ -29,21 +29,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import io.zer0.muse.ui.settings.ProviderEditorSelectionState
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.ui.settings.PresetProviderPickerDialog
-import io.zer0.muse.ui.settings.ProviderEditPage
-import io.zer0.muse.ui.settings.instantiateProviderPreset
-import io.zer0.muse.ui.settings.createCustomProviderDraft
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.OnboardingProgress
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.settings.ProviderEditorSelectionState
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,6 +55,10 @@ private sealed interface OnboardingDestination {
 
     data object ProviderPicker : OnboardingDestination {
         override val position = OnboardingProgress.PROVIDER + 1
+    }
+
+    data class Trial(val mode: Ui106OnboardTrialMode) : OnboardingDestination {
+        override val position = OnboardingProgress.LOCAL_DOWNLOADS + 1
     }
 
     data class ProviderEditor(val config: ProviderConfig) : OnboardingDestination {
@@ -127,12 +128,32 @@ private fun OnboardingFlow(
 ) {
     val scope = rememberCoroutineScope()
     val language by settings.languageFlow.collectAsStateWithLifecycle(initialValue = settings.getLanguageSync())
-    val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val modelSetupFlow = remember(settings) {
+        combine(
+            settings.providerManagementFlow,
+            settings.defaultChatBindingFlow,
+            settings.activeProviderIdFlow,
+            settings.selectedModelIdFlow,
+        ) { (providers, unreadable), binding, activeProviderId, selectedModelId ->
+            resolveOnboardingFirstChatModelSetup(
+                providers = providers,
+                unreadable = unreadable,
+                providerId = binding?.providerId ?: activeProviderId,
+                modelId = binding?.modelId ?: selectedModelId,
+            )
+        }
+    }
+    val modelSetup by modelSetupFlow.collectAsStateWithLifecycle(initialValue = null)
     var page by remember { mutableStateOf(initial.page) }
     var homeLayout by remember { mutableStateOf(initial.homeLayout) }
     var showPresets by rememberSaveable { mutableStateOf(false) }
+    val purposeState: Ui106OnboardPurposeState = viewModel(key = "ui106-onboard-purpose")
+    var purpose by purposeState::purpose
+    var preferLocal by rememberSaveable { mutableStateOf(false) }
+    var trialMode by rememberSaveable { mutableStateOf<Ui106OnboardTrialMode?>(null) }
     val providerSelection: ProviderEditorSelectionState = viewModel(key = "onboarding-provider-selection")
     var presetDraft by providerSelection::config
+    var beginDefaultSelection by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
     var welcomeTap by remember { mutableStateOf<WelcomeTap?>(null) }
@@ -141,6 +162,13 @@ private fun OnboardingFlow(
         if (busy) return
         error = null
         action()
+    }
+
+    fun openProvider(config: ProviderConfig, isNew: Boolean, chooseDefault: Boolean = false) {
+        providerSelection.isNew = isNew
+        beginDefaultSelection = chooseDefault
+        presetDraft = config
+        showPresets = false
     }
 
     fun runAction(action: suspend () -> Unit) {
@@ -180,35 +208,47 @@ private fun OnboardingFlow(
         }
     }
 
+    val trial = trialMode
     val destination = presetDraft?.let { OnboardingDestination.ProviderEditor(it) }
-        ?: if (showPresets) OnboardingDestination.ProviderPicker else OnboardingDestination.Step(page)
+        ?: when {
+            showPresets -> OnboardingDestination.ProviderPicker
+            page == OnboardingProgress.LOCAL_DOWNLOADS && trial != null -> OnboardingDestination.Trial(trial)
+            else -> OnboardingDestination.Step(page)
+        }
     val stepState = rememberSaveableStateHolder()
     OnboardingTransition(destination, label = "onboarding-step", order = OnboardingDestination::position) { displayed, active ->
         when (displayed) {
             is OnboardingDestination.ProviderEditor -> {
                 val selected = displayed.config
                 key(selected.id) {
-                    ProviderEditPage(
+                    FirstChatProviderEditor(
                         config = selected,
-                        isNew = true,
-                        isFromPreset = selected.specId != null,
                         settings = settings,
-                        returnAfterDefaultChoice = true,
-                        onDismiss = { presetDraft = null },
+                        isNew = providerSelection.isNew,
+                        chooseDefault = beginDefaultSelection,
+                        onBack = { presetDraft = null },
                     )
                 }
             }
-            OnboardingDestination.ProviderPicker -> PresetProviderPickerDialog(
+            OnboardingDestination.ProviderPicker -> FirstChatProviderPicker(
                 onDismiss = { showPresets = false },
-                onPickPreset = {
-                    presetDraft = instantiateProviderPreset(it)
-                    showPresets = false
-                },
-                onPickCustom = {
-                    presetDraft = createCustomProviderDraft()
-                    showPresets = false
-                },
+                onAdd = { openProvider(it, isNew = true) },
             )
+            is OnboardingDestination.Trial -> {
+                val closeTrial = { edit { trialMode = null } }
+                BackHandler(enabled = active) { closeTrial() }
+                Ui106OnboardTrial(
+                    mode = displayed.mode,
+                    purpose = purpose,
+                    selectedModel = modelSetup?.selectedModel,
+                    settings = settings,
+                    active = active,
+                    saving = busy,
+                    saveError = error,
+                    onBack = closeTrial,
+                    onComplete = ::finish,
+                )
+            }
             is OnboardingDestination.Step -> stepState.SaveableStateProvider(displayed.page) {
                 BackHandler(enabled = active && displayed.page != OnboardingProgress.WELCOME) { goBack() }
                 when (displayed.page) {
@@ -233,6 +273,7 @@ private fun OnboardingFlow(
                         },
                         secondaryLabel = R.string.onboarding_skip_setup,
                         onSecondary = ::finish,
+                        secondaryHint = R.string.ux89_first_resume_in_settings,
                     ) {
                         PaperPreferences(
                             language = language,
@@ -251,28 +292,26 @@ private fun OnboardingFlow(
                                 }
                             },
                             enabled = !busy,
+                            purpose = purpose,
+                            onPurpose = { choice -> edit { purpose = choice } },
                         )
                     }
-                    OnboardingProgress.PROVIDER -> {
-                        val configured = providers.any { !it.hiddenFromSettings }
-                        val advance = { runAction { openStep(OnboardingProgress.LOCAL_DOWNLOADS) } }
-                        val addProvider = { edit { showPresets = true } }
-                        OnboardingPaperPage(
-                            page = 3,
-                            enabled = !busy,
-                            error = error,
-                            onBack = ::goBack,
-                            primaryLabel = if (configured) R.string.onboarding_first_run_continue else R.string.settings_provider_add,
-                            onPrimary = if (configured) advance else addProvider,
-                            secondaryLabel = if (configured) R.string.settings_provider_add else R.string.onboarding_paper_defer,
-                            onSecondary = if (configured) addProvider else advance,
-                        ) {
-                            PaperTitle(R.string.onboarding_model_provider_title)
-                            PaperDescription(
-                                if (configured) R.string.onboarding_provider_added else R.string.onboarding_provider_description,
-                            )
-                        }
-                    }
+                    OnboardingProgress.PROVIDER -> Ui106OnboardModelPage(
+                        setup = modelSetup,
+                        enabled = !busy,
+                        error = error,
+                        onBack = ::goBack,
+                        onAdvance = { local ->
+                            runAction {
+                                openStep(OnboardingProgress.LOCAL_DOWNLOADS)
+                                preferLocal = local
+                            }
+                        },
+                        onOpenProvider = { provider, chooseDefault ->
+                            edit { openProvider(provider, isNew = false, chooseDefault = chooseDefault) }
+                        },
+                        onAdd = { edit { showPresets = true } },
+                    )
                     OnboardingProgress.LOCAL_DOWNLOADS -> OnboardingPaperPage(
                         page = 4,
                         enabled = !busy,
@@ -281,7 +320,12 @@ private fun OnboardingFlow(
                         primaryLabel = R.string.onboarding_button_open_home,
                         onPrimary = ::finish,
                     ) {
-                        OnboardingLocalDownloads()
+                        OnboardingLocalDownloads(
+                            preferLocal = preferLocal,
+                            onlineModel = modelSetup?.selectedModel,
+                            enabled = !busy,
+                            onTry = { mode -> edit { trialMode = mode } },
+                        )
                     }
                 }
             }

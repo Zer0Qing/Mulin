@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,9 +24,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -37,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
@@ -74,7 +76,7 @@ import io.zer0.muse.ui.theme.accentColors
  * @param steps 离散步数(0 = 连续,>0 = 离散 N 步,与 Material Slider 一致)
  * @param showValueLabel 是否在右侧显示当前值文本(默认 true)
  * @param valueFormatter 值格式化函数(默认保留 2 位小数)
- * @param onValueChangeFinished 拖动结束回调(松手或取消时触发,默认空,向后兼容)。
+ * @param onValueChangeFinished 仅在提交时回调。拖动取消恢复手势开始前的值。
  *   P0-2: 用于支持 RagSettingsPage 等"松手时写 DataStore"的持久化优化场景。
  */
 @Composable
@@ -89,7 +91,8 @@ fun MuseSlider(
     onValueChangeFinished: () -> Unit = {},
     accessibilityLabel: String? = null,
     accessibilityValue: String? = null,
-    keyboardAdjustable: Boolean = false,
+    keyboardAdjustable: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val start = valueRange.start
@@ -101,6 +104,7 @@ fun MuseSlider(
     val fraction = snapFraction(rawFraction, steps)
     val thumbSizePx = with(LocalDensity.current) { SliderThumbSize.toPx() }
     val trackHeightPx = with(LocalDensity.current) { SliderTrackHeight.toPx() }
+    val latestValue by rememberUpdatedState(value)
     val changeValue by rememberUpdatedState(onValueChange)
     val finishChange by rememberUpdatedState(onValueChangeFinished)
 
@@ -126,7 +130,15 @@ fun MuseSlider(
     val focusColor = MaterialTheme.colorScheme.primary
     // stringResource 需在 @Composable 直接调用位置提取,不能在 semantics{} 内使用。
     val sliderCd = accessibilityLabel ?: stringResource(R.string.common_slider_cd, valueFormatter(value))
-    val keyboardModifier = if (keyboardAdjustable) {
+    fun adjust(requested: Float): Boolean {
+        if (!enabled) return false
+        val next = sliderAdjustment(value, requested, valueRange, steps) ?: return false
+        changeValue(next)
+        finishChange()
+        return true
+    }
+
+    val keyboardModifier = if (enabled && keyboardAdjustable) {
         Modifier.onFocusChanged { isFocused = it.isFocused }
             .onKeyEvent { event ->
                 val step = range / if (steps > 0) steps + 1 else 20
@@ -140,8 +152,7 @@ fun MuseSlider(
                     else -> return@onKeyEvent false
                 }
                 if (event.type == KeyEventType.KeyDown) {
-                    changeValue(next.coerceIn(start, end))
-                    finishChange()
+                    adjust(next)
                 }
                 true
             }
@@ -158,27 +169,42 @@ fun MuseSlider(
             modifier = Modifier
                 .weight(1f)
                 .height(MusePaddings.touchTarget)
-                .pointerInput(valueRange, steps, thumbSizePx, rtl) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { offset ->
-                            isDragging = true
-                            changeValue(valueAt(offset.x, size.width))
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            finishChange()
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            finishChange()
-                        },
-                        onHorizontalDrag = { change, _ ->
-                            change.consume()
-                            changeValue(valueAt(change.position.x, size.width))
-                        },
-                    )
+                .pointerInput(valueRange, steps, thumbSizePx, rtl, enabled) {
+                    if (!enabled) return@pointerInput
+                    var rollback: (() -> Unit)? = null
+                    fun cancelDrag() {
+                        val restore = rollback
+                        rollback = null
+                        isDragging = false
+                        restore?.invoke()
+                    }
+                    try {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val initial = latestValue
+                                val preview = changeValue
+                                rollback = { preview(initial) }
+                                isDragging = true
+                                changeValue(valueAt(offset.x, size.width))
+                            },
+                            onDragEnd = {
+                                rollback = null
+                                isDragging = false
+                                finishChange()
+                            },
+                            onDragCancel = { cancelDrag() },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                changeValue(valueAt(change.position.x, size.width))
+                            },
+                        )
+                    } finally {
+                        // 离开页面或重建指针处理器也会终止拖动。
+                        cancelDrag()
+                    }
                 }
-                .pointerInput(valueRange, steps, thumbSizePx, rtl) {
+                .pointerInput(valueRange, steps, thumbSizePx, rtl, enabled) {
+                    if (!enabled) return@pointerInput
                     detectTapGestures { offset ->
                         changeValue(valueAt(offset.x, size.width))
                         finishChange()
@@ -195,15 +221,10 @@ fun MuseSlider(
                     .progressSemantics(value, valueRange, steps)
                     .semantics {
                         contentDescription = sliderCd
-                        if (accessibilityValue != null) stateDescription = accessibilityValue
-                        setProgress { requested ->
-                            if (!requested.isFinite() || range <= 0f) return@setProgress false
-                            val next = (start + snapFraction((requested - start) / range, steps) * range).coerceIn(start, end)
-                            if (next == value) return@setProgress false
-                            changeValue(next)
-                            finishChange()
-                            true
-                        }
+                        if (accessibilityValue != null) {
+                            stateDescription = accessibilityValue
+                        } else if (accessibilityLabel != null && showValueLabel) stateDescription = valueFormatter(value)
+                        if (enabled) setProgress { adjust(it) } else disabled()
                     }
                     .then(keyboardModifier),
             ) {
@@ -253,7 +274,7 @@ fun MuseSlider(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.width(48.dp),
+                modifier = Modifier.widthIn(min = MusePaddings.touchTarget, max = MusePaddings.maxInlineWidth),
             )
         }
     }
@@ -276,6 +297,19 @@ private fun snapFraction(fraction: Float, steps: Int): Float {
     if (steps <= 0) return bounded
     val divisor = steps + 1
     return kotlin.math.round(bounded * divisor) / divisor
+}
+
+internal fun sliderAdjustment(current: Float, requested: Float, bounds: ClosedFloatingPointRange<Float>, steps: Int): Float? {
+    val range = bounds.endInclusive - bounds.start
+    if (!requested.isFinite() || range <= 0f) return null
+    val next = if (steps > 0) {
+        val interval = range / (steps + 1)
+        val tick = kotlin.math.round((requested.coerceIn(bounds) - bounds.start) / interval)
+        (bounds.start + tick * interval).coerceIn(bounds)
+    } else {
+        requested.coerceIn(bounds)
+    }
+    return next.takeUnless { it == current || (steps > 0 && kotlin.math.abs(it - current) < range / (steps + 1) * 0.0001f) }
 }
 
 @Composable

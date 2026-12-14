@@ -50,9 +50,14 @@ class MemoryLlmClientImplTest {
         assertEquals(response, actual)
         coVerify(exactly = 1) {
             chat.completeText(
-                messages = any(), model = model, temperature = 0.2f, maxTokens = 64,
-                reasoningLevel = ReasoningLevel.OFF, mode = ChatRequestMode.UTILITY,
-                utilityPurpose = UtilityPurpose.MEMORY, utilityTrigger = UtilityTrigger.TRANSPORT_RETRY,
+                messages = any(),
+                model = model,
+                temperature = 0.2f,
+                maxTokens = 64,
+                reasoningLevel = ReasoningLevel.OFF,
+                mode = ChatRequestMode.UTILITY,
+                utilityPurpose = UtilityPurpose.MEMORY,
+                utilityTrigger = UtilityTrigger.TRANSPORT_RETRY,
             )
         }
     }

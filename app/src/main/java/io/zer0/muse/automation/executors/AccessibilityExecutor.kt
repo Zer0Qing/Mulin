@@ -73,8 +73,7 @@ class AccessibilityExecutor(
         }
     }
 
-    internal fun matchesObservationVersion(version: String): Boolean =
-        service?.observationVersion == version.substringBeforeLast(':')
+    internal fun matchesObservationVersion(version: String): Boolean = service?.observationVersion == version.substringBeforeLast(':')
 
     override suspend fun readScreen(): ScreenInfo {
         val svc = service ?: return ScreenInfo(source = "accessibility(unavailable)", incompleteReason = "无障碍服务未连接")

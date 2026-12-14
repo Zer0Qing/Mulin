@@ -2,12 +2,12 @@ package io.zer0.muse.runtime
 
 import android.content.Context
 import io.zer0.common.Logger
+import io.zer0.muse.tools.TOOL_OUTPUTS_DIR
 import io.zer0.muse.workspace.WorkspaceScriptScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
  * 通过 proot 在 Ubuntu rootfs 里执行命令。
@@ -65,28 +65,18 @@ class ProotRuntime(
         )
 
         runCatching {
-            WorkspaceScriptScope.useProcess(builder::start) { process, _ ->
-                collectOutput(process, timeoutMs)
+            WorkspaceScriptScope.useProcess(builder::start) { process, script ->
+                val output = MuseRuntime.collectNodeOutput(File(context.filesDir, TOOL_OUTPUTS_DIR), process, timeoutMs, script)
+                ExecResult(
+                    output.exitCode, output.stdout, output.stderr, output.timedOut,
+                    stdoutFile = output.stdoutFile, stderrFile = output.stderrFile, captureError = output.captureError,
+                )
             } ?: ExecResult.failure(WorkspaceScriptScope.REFUSED)
         }.getOrElse { e ->
             if (e is CancellationException) throw e
             Logger.e(TAG, "proot 启动失败: ${e.message}", e)
             ExecResult.failure(e.message ?: "proot 启动失败")
         }
-    }
-
-    private fun collectOutput(process: Process, timeoutMs: Long): ExecResult {
-        val stdout = readAsync(process.inputStream)
-        val stderr = readAsync(process.errorStream)
-        val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
-        if (!finished) process.destroyForcibly()
-        val drainTimeout = if (finished) 5L else 2L
-        return ExecResult(
-            exitCode = if (finished) process.exitValue() else -1,
-            stdout = stdout.get(drainTimeout, TimeUnit.SECONDS).orEmpty(),
-            stderr = stderr.get(drainTimeout, TimeUnit.SECONDS).orEmpty(),
-            timedOut = !finished,
-        )
     }
 
     /**
@@ -168,18 +158,6 @@ class ProotRuntime(
         return result.stdout.trim().takeIf { result.exitCode == 0 && it.startsWith("v") }
     }
 
-    private fun readAsync(input: java.io.InputStream): java.util.concurrent.CompletableFuture<String> {
-        val future = java.util.concurrent.CompletableFuture<String>()
-        Thread {
-            val text = runCatching { input.bufferedReader().use { it.readText() } }.getOrDefault("")
-            future.complete(text)
-        }.apply {
-            isDaemon = true
-            name = "proot-io"
-        }.start()
-        return future
-    }
-
     /** 一次执行的结果。[failureMessage] 非空表示根本没跑起来。 */
     data class ExecResult(
         val exitCode: Int,
@@ -187,8 +165,11 @@ class ProotRuntime(
         val stderr: String,
         val timedOut: Boolean = false,
         val failureMessage: String? = null,
+        val stdoutFile: File? = null,
+        val stderrFile: File? = null,
+        val captureError: String? = null,
     ) {
-        val ok: Boolean get() = failureMessage == null && !timedOut && exitCode == 0
+        val ok: Boolean get() = failureMessage == null && captureError == null && !timedOut && exitCode == 0
 
         companion object {
             fun failure(message: String) = ExecResult(-1, "", "", failureMessage = message)

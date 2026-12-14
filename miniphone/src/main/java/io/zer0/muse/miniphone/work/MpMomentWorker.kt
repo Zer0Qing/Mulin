@@ -25,11 +25,18 @@ class MpMomentWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val runner = resultOf { GlobalContext.get().get<MpMomentAutoRunner>() }
-            .onError { msg, t -> Logger.w(TAG, "朋友圈定时失败 | reason=koin_missing | ${t?.message ?: msg}", t) }
-            .getOrNull()
+        val runner = if (!MiniPhoneMomentScheduler.enabled) {
+            null
+        } else {
+            resultOf { GlobalContext.get().get<MpMomentAutoRunner>() }
+                .onError { msg, t -> Logger.w(TAG, "朋友圈定时失败 | reason=koin_missing | ${t?.message ?: msg}", t) }
+                .getOrNull()
+        }
         if (runner == null) return Result.success()
-        resultOf { runner.run() }
+        resultOf {
+            if (MiniPhoneMomentScheduler.enabled) runner.run()
+            Unit
+        }
             .onError { msg, t -> Logger.w(TAG, "朋友圈定时失败 | reason=runner_error | ${t?.message ?: msg}", t) }
         return Result.success()
     }

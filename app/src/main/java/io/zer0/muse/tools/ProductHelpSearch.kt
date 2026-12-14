@@ -37,8 +37,11 @@ internal object ProductHelpSearch {
 
     private fun terms(text: String): Set<String> = words.findAll(text.lowercase()).flatMap { match ->
         val word = match.value
-        if (word.first().code < 128 || word.length == 1) sequenceOf(word)
-        else word.windowedSequence(2)
+        if (word.first().code < 128 || word.length == 1) {
+            sequenceOf(word)
+        } else {
+            word.windowedSequence(2)
+        }
     }.toSet()
 
     private const val CONTEXT_BEFORE_MATCH = 100

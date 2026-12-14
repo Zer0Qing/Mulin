@@ -1,15 +1,10 @@
 package io.zer0.muse.ui.channel
 
-import io.zer0.muse.ui.theme.titleSmallStrong
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Resources
 import androidx.annotation.StringRes
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,36 +21,33 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import io.zer0.common.avatarInitial
 import io.zer0.muse.R
-import io.zer0.muse.channel.ChannelConnectionState
+import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.channel.ChannelPlatform
-import io.zer0.muse.channel.ChannelRuntimeStatus
+import io.zer0.muse.channel.ChannelReplyWindow
+import io.zer0.muse.channel.canRetryReply
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseChannelBrandPair
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.channelBrandColors
 import io.zer0.muse.ui.theme.pill
-import io.zer0.muse.ui.theme.statusColors
+import io.zer0.muse.ui.theme.titleSmallStrong
 
 /** 取各平台成对品牌色（全部走主题令牌，跟随深浅主题自动切换）。 */
 @Composable
@@ -130,86 +122,11 @@ internal fun PlatformBrandBadge(
     }
 }
 
-/** 实时连接状态胶囊（在线呼吸圆点 / 重连微转圈 / 故障告警 / 停用灰胶囊）。 */
-@Composable
-internal fun LiveStatusPill(enabled: Boolean, status: ChannelRuntimeStatus?, modifier: Modifier = Modifier) {
-    val colors = MaterialTheme.statusColors
-    val state = if (!enabled) ChannelConnectionState.STOPPED else (status?.state ?: ChannelConnectionState.IDLE)
-    val (bg, fg, labelRes) = when {
-        !enabled || state == ChannelConnectionState.STOPPED ->
-            Triple(colors.neutralContainer, colors.neutral, R.string.channel_status_stopped)
-        state == ChannelConnectionState.CONNECTED ->
-            Triple(colors.successContainer, colors.success, R.string.channel_status_connected)
-        state == ChannelConnectionState.CONNECTING ->
-            Triple(colors.infoContainer, colors.info, R.string.channel_status_connecting)
-        state == ChannelConnectionState.RECONNECTING || state == ChannelConnectionState.IDLE ->
-            Triple(colors.warningContainer, colors.warning, R.string.channel_status_reconnecting)
-        state == ChannelConnectionState.AUTH_ERROR ->
-            Triple(colors.errorContainer, colors.error, R.string.channel_status_auth_error)
-        else ->
-            Triple(colors.errorContainer, colors.error, R.string.channel_status_error)
-    }
-
-    val reducedMotion = MuseMotion.isReducedMotion()
-    val pulseAlpha = if (state == ChannelConnectionState.CONNECTED && enabled && !reducedMotion) {
-        val transition = rememberInfiniteTransition(label = "channel_live_dot")
-        val animated by transition.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = MuseMotion.tween(MuseAnimation.LOOP_SLOW_MS),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "channel_live_dot_alpha",
-        )
-        animated
-    } else {
-        1f
-    }
-
-    Surface(
-        modifier = modifier,
-        shape = MuseShapes.pill,
-        color = bg,
-    ) {
-        Row(
-            modifier = Modifier.padding(MusePaddings.chipInnerLoose),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-        ) {
-            when {
-                enabled && (
-                    state == ChannelConnectionState.CONNECTING ||
-                        state == ChannelConnectionState.RECONNECTING
-                    ) -> {
-                    MuseSpinner(size = MuseIconSizes.iconTiny, color = fg)
-                }
-                else -> {
-                    Box(
-                        modifier = Modifier
-                            .size(MuseSpacing.smTight)
-                            .alpha(pulseAlpha)
-                            .clip(CircleShape)
-                            .background(fg),
-                    )
-                }
-            }
-            Text(
-                text = stringResource(labelRes),
-                style = MaterialTheme.typography.labelSmall,
-                color = fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
 /** 联系人圆形头像 + 右下角平台小角标。 */
 @Composable
 internal fun ContactAvatarWithPlatform(displayName: String, platform: ChannelPlatform, isGroup: Boolean, modifier: Modifier = Modifier) {
     val brand = platform.brandColors()
-    val initial = displayName.trim().firstOrNull()?.uppercaseChar()?.toString().orEmpty().ifBlank { "?" }
+    val initial = displayName.avatarInitial(uppercase = true).ifBlank { "?" }
     Box(modifier = modifier.size(MuseAvatarSize.detail)) {
         Surface(
             modifier = Modifier.matchParentSize(),
@@ -264,9 +181,7 @@ internal fun CopyableTokenChip(value: String, modifier: Modifier = Modifier) {
         modifier = modifier
             .clip(MuseShapes.pill)
             .clickable {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText(value, value))
-                MuseToast.show(copiedMsg)
+                copyChannelText(context, value, copiedMsg)
             },
         shape = MuseShapes.pill,
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -325,4 +240,40 @@ internal fun formatChannelRelativeTime(timestamp: Long, resources: Resources, no
         diff < dayMs -> resources.getString(R.string.channel_time_hours_ago, (diff / hourMs).toInt())
         else -> resources.getString(R.string.channel_time_days_ago, (diff / dayMs).toInt())
     }
+}
+
+internal fun copyChannelText(context: Context, value: String, success: String) {
+    val copied = copyChannelValue(context, value)
+    MuseToast.show(if (copied) success else context.getString(R.string.chat_copy_failed))
+}
+
+internal fun copyChannelValue(context: Context, value: String): Boolean = runCatching {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        ?: return@runCatching false
+    clipboard.setPrimaryClip(ClipData.newPlainText("", value))
+    true
+}.getOrDefault(false)
+
+@Composable
+internal fun ChannelInbox.Inbound.retryAvailable(): Boolean {
+    val item = this
+    val available = androidx.compose.runtime.remember(item) { androidx.compose.runtime.mutableStateOf(item.canRetryReply()) }
+    androidx.compose.runtime.LaunchedEffect(item) {
+        val deadline = ChannelReplyWindow.deadline(item)
+        if (available.value && deadline != Long.MAX_VALUE) {
+            kotlinx.coroutines.delay((deadline - System.currentTimeMillis()).coerceAtLeast(0L))
+            available.value = item.canRetryReply()
+        }
+    }
+    return available.value
+}
+
+internal fun updateBlockedMessage(resources: Resources, dispatchId: String, retry: Boolean) {
+    val saved = if (retry) ChannelInbox.retryBlocked(dispatchId) else ChannelInbox.dismissBlocked(dispatchId)
+    val message = when {
+        !saved -> R.string.channel_queue_update_failed
+        retry -> R.string.channel_retry_enqueued
+        else -> R.string.channel_dismiss_done
+    }
+    MuseToast.show(resources.getString(message))
 }

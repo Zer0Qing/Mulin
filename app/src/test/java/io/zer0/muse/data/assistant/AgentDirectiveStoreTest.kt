@@ -34,6 +34,29 @@ class AgentDirectiveStoreTest {
         AgentDirectiveStore.resetForTests()
     }
 
+    @Test
+    fun rewritePreservesIdentityAndRejectsDraftsThatPrecedeRevocation() = runTest {
+        val store = freshStore()
+        assertTrue(store.add("a1", DirectivePolarity.SHOULD, "first").isSuccess)
+        val original = store.directivesFor("a1").single()
+
+        assertTrue(store.rewrite(original, "second", "confirmed", ProactiveDeliveryChannel.INBOX).isSuccess)
+        val updated = store.directivesFor("a1").single()
+        assertEquals(original.id, updated.id)
+        assertEquals(original.createdAt, updated.createdAt)
+        assertEquals(original.position, updated.position)
+        assertEquals("confirmed", updated.deliveryCondition)
+        assertTrue(store.updateDelivery { it.copy(notifications = false) }.isSuccess)
+        assertTrue(store.setEnabled(updated.id, false).isSuccess)
+        assertTrue(store.rewrite(updated, "stale edit", "", null).isError)
+        AgentDirectiveStore.resetForTests()
+
+        val reopened = AgentDirectiveStore.of(context)
+        assertEquals(updated.copy(enabled = false), reopened.directivesFor("a1").single())
+        assertEquals(false, reopened.delivery.value.notifications)
+        assertEquals(emptyList<AgentDirective>(), reopened.directivesFor("a2"))
+    }
+
     private fun freshStore(): AgentDirectiveStore {
         AgentDirectiveStore.resetForTests()
         val dir: File = context.filesDir.also { it.mkdirs() }
@@ -119,5 +142,21 @@ class AgentDirectiveStoreTest {
             assertNotNull(store.move(second.id, 5).getOrNull())
             assertEquals(2, store.directivesFor("a1").size)
         }
+    }
+
+    @Test
+    fun corruptFileRefusesMutationsAndRemainsIntact() = runTest {
+        val store = freshStore()
+        assertTrue(store.add(" ", DirectivePolarity.SHOULD, "x").isError)
+        assertTrue(store.add("a", DirectivePolarity.SHOULD, "字".repeat(200)).isSuccess)
+        assertTrue(store.add("a", DirectivePolarity.SHOULD, "字".repeat(201)).isError)
+        val id = store.directivesFor("a").single().id
+        val file = File(context.filesDir, AgentDirectiveStore.FILE_NAME)
+        file.writeText("{broken")
+        assertTrue(store.add("a", DirectivePolarity.SHOULD, "new").isError)
+        assertTrue(store.setEnabled(id, false).isError)
+        assertTrue(store.remove(id).isError)
+        assertTrue(store.move(id, 1).isError)
+        assertEquals("{broken", file.readText())
     }
 }

@@ -11,7 +11,6 @@
     <string name="automation_permission_a11y">Mulin UI 自动化</string>
     <string name="automation_settings_unavailable">无法打开系统设置,请到系统设置中手动开启权限</string>
     <!-- UI 自动化权限页(v1.x): 三层卡片、Root 授权请求与自测文案 -->
-    <string name="automation_settings_intro">让 Mulin 能看到屏幕并替你操作设备，实现跨 App 任务自动化</string>
     <string name="automation_tier_level">第 %1$d 层</string>
     <string name="automation_tier_accessibility">无障碍服务</string>
     <string name="automation_tier_accessibility_desc">读取屏幕内容、模拟点击滑动。门槛最低，推荐开启。</string>

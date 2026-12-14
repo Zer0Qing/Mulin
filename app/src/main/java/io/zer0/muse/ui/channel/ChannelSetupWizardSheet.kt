@@ -1,9 +1,5 @@
 package io.zer0.muse.ui.channel
 
-import io.zer0.muse.ui.theme.bodyMediumStrong
-import io.zer0.muse.ui.theme.titleSmallStrong
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.ui.unit.dp
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -26,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -47,6 +44,8 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
@@ -61,17 +60,21 @@ import io.zer0.muse.channel.ChannelRuntimeRegistry
 import io.zer0.muse.channel.ChannelRuntimeStatus
 import io.zer0.muse.channel.QqEnvironment
 import io.zer0.muse.channel.WeClawClient
-import io.zer0.muse.channel.weClawApiOrigin
 import io.zer0.muse.channel.buildCredentials
+import io.zer0.muse.channel.weClawApiOrigin
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.LocalMuseSheetDismiss
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.qrcode.QrCodeGenerator
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseAvatarSize
@@ -81,7 +84,11 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.ui.theme.statusColors
+import io.zer0.muse.ui.theme.titleSmallStrong
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -89,22 +96,20 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
-import java.io.File
-import java.io.FileOutputStream
 
 private const val MAX_QR_REFRESH_COUNT = 3
 
 private data class WizardDiagnosticsState(
     val runtime: ChannelRuntimeStatus?,
-    val connected: Boolean,
-    val authChecking: Boolean,
-    val authOk: Boolean?,
-    val authSummary: String,
+    val bindingOk: Boolean?,
+    val accountVerified: Boolean,
+    val bindingFailure: String,
     val receivedMessage: Boolean,
 )
 
 private data class WizardCredentialsState(
     val platform: ChannelPlatform,
+    val assistantName: String,
     val name: String,
     val appId: String,
     val secret: String,
@@ -133,7 +138,7 @@ private data class WizardCredentialValues(
 
 private data class WizardStepState(
     val currentStep: Int,
-    val platform: ChannelPlatform,
+    val selectedPlatform: ChannelPlatform?,
     val credentials: WizardCredentialsState,
     val diagnostics: WizardDiagnosticsState,
 )
@@ -145,6 +150,7 @@ private data class WizardStepActions(
     val advancedContent: @Composable () -> Unit,
     val onBack: () -> Unit,
     val onFinish: () -> Unit,
+    val onOpenConversations: (() -> Unit)?,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -156,15 +162,18 @@ internal fun ChannelSetupWizardSheet(
     onDismiss: () -> Unit,
     onCompleted: (ChannelPlatform) -> Unit,
     onRestartReceiver: (ChannelPlatform) -> Unit,
+    manager: ChannelManager = koinInject(),
+    onOpenConversations: ((String) -> Unit)? = null,
 ) {
     val localizedResources = LocalResources.current
+    val applicationResources = LocalContext.current.applicationContext.resources
     val scope = rememberCoroutineScope()
-    val manager: ChannelManager = koinInject()
     val inbox by ChannelInbox.messages.collectAsStateWithLifecycle()
     val statuses by ChannelRuntimeRegistry.statuses.collectAsStateWithLifecycle()
 
     var step by remember { mutableIntStateOf(if (initialPlatform == null) 1 else 2) }
     var platform by remember { mutableStateOf(initialPlatform ?: ChannelPlatform.WECLAW) }
+    var selectedPlatform by remember { mutableStateOf(initialPlatform) }
     val draftId = remember { java.util.UUID.randomUUID().toString() }
     val wizardStartedAt = remember { System.currentTimeMillis() }
 
@@ -188,24 +197,28 @@ internal fun ChannelSetupWizardSheet(
     var showAdvanced by remember { mutableStateOf(false) }
 
     var savedChannel by remember { mutableStateOf<ChannelConfig?>(null) }
-    var authChecking by remember { mutableStateOf(false) }
-    var authOk by remember { mutableStateOf<Boolean?>(null) }
-    var authSummary by remember { mutableStateOf("") }
+    var bindingOk by remember { mutableStateOf<Boolean?>(null) }
+    var accountVerified by remember { mutableStateOf(false) }
+    var bindingFailure by remember { mutableStateOf("") }
     val canProceedStep2 = platform.buildCredentials(
         appId = appId,
         secret = secret,
         robotCode = robotCode,
         apiBaseUrl = apiBaseUrl,
         region = region,
-    ).isComplete() && (!webhookEnabled || (webhookToken.isNotBlank() &&
-        (!encryptedWebhook || webhookEncryptKey.isNotBlank())))
+    ).isComplete() && (
+        !webhookEnabled || (
+            webhookToken.isNotBlank() &&
+                (!encryptedWebhook || webhookEncryptKey.isNotBlank())
+            )
+        )
 
     suspend fun connect(targetPlatform: ChannelPlatform, bound: WeClawClient.QrStatus? = null) {
-        if (authChecking || savedChannel != null) return
+        if (savedChannel != null || step != 2 || targetPlatform != platform) return
         step = 3
-        authChecking = true
-        authOk = null
-        authSummary = ""
+        bindingOk = null
+        accountVerified = bound != null
+        bindingFailure = ""
 
         val cfg = ChannelConfig(
             id = draftId,
@@ -233,39 +246,42 @@ internal fun ChannelSetupWizardSheet(
             qqEnvironment = if (qqSandbox) QqEnvironment.SANDBOX else QqEnvironment.PRODUCTION,
 
         )
-        try {
-            val result = manager.connectNew(cfg)
-            authOk = result.ok
-            authSummary = if (result.ok) {
-                localizedResources.getString(R.string.channel_wizard_authorized)
-            } else {
-                result.errorDetail
-            }
-            if (result.ok) {
-                savedChannel = manager.channels.value.firstOrNull { it.id == cfg.id }
-                onRestartReceiver(targetPlatform)
-            }
-        } finally {
-            authChecking = false
+        val result = manager.connectNew(cfg)
+        bindingOk = result.ok
+        if (result.ok) {
+            accountVerified = true
+            savedChannel = manager.channels.value.firstOrNull { it.id == cfg.id }
+            onRestartReceiver(targetPlatform)
+        } else {
+            bindingFailure = result.errorDetail.takeUnless {
+                it.isBlank() || it == applicationResources.getString(R.string.channel_binding_rejected) ||
+                    it == localizedResources.getString(R.string.channel_binding_rejected)
+            } ?: localizedResources.getString(R.string.ux89_channel_binding_unconfirmed)
         }
     }
 
     val receivedMessage = remember(inbox, savedChannel) {
-        val channel = savedChannel ?: return@remember false
-        inbox.any { it.sourceChannelId == channel.id && it.replyRouteId == channel.replyRouteId && it.timestamp >= wizardStartedAt }
+        savedChannel?.ux89LatestInboundAt(inbox, since = wizardStartedAt) != null
     }
 
+    val checkingBinding = step == 3 && bindingOk == null
     MuseBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!checkingBinding) onDismiss() },
         maxHeightFraction = 0.94f,
-        headerContent = { ChannelWizardHeader(step = step, assistantName = assistantName, onDismiss = onDismiss) },
+        securePolicy = SecureFlagPolicy.SecureOn,
+        canDismiss = { !checkingBinding },
+        headerContent = {
+            val dismiss = LocalMuseSheetDismiss.current ?: onDismiss
+            ChannelWizardHeader(step = step, assistantName = assistantName, closingEnabled = !checkingBinding, onDismiss = dismiss)
+        },
     ) {
         WizardStepContent(
             state = WizardStepState(
                 currentStep = step,
-                platform = platform,
+                selectedPlatform = selectedPlatform,
                 credentials = WizardCredentialsState(
                     platform = platform,
+                    assistantName = assistantName,
                     name = name,
                     appId = appId,
                     secret = secret,
@@ -275,21 +291,36 @@ internal fun ChannelSetupWizardSheet(
                     canProceed = canProceedStep2,
                 ),
                 diagnostics = WizardDiagnosticsState(
-                    runtime = savedChannel?.id?.let { statuses[it] },
-                    connected = savedChannel?.id?.let { statuses[it] }?.state == ChannelConnectionState.CONNECTED,
-                    authChecking = authChecking,
-                    authOk = authOk,
-                    authSummary = authSummary,
+                    runtime = savedChannel?.let { it.ux89CurrentRuntime(statuses[it.id]) },
+                    bindingOk = bindingOk,
+                    accountVerified = accountVerified,
+                    bindingFailure = bindingFailure,
                     receivedMessage = receivedMessage,
                 ),
             ),
             actions = WizardStepActions(
                 onPickPlatform = { chosen ->
-                    platform = chosen
-                    webhookEnabled = false
-                    webhookToken = ""
-                    encryptedWebhook = false
-                    webhookEncryptKey = ""
+                    if (platform != chosen) {
+                        platform = chosen
+                        name = ""
+                        appId = ""
+                        secret = ""
+                        webhookEnabled = false
+                        webhookToken = ""
+                        encryptedWebhook = false
+                        webhookEncryptKey = ""
+                        targetType = "group"
+                        robotCode = ""
+                        corpId = ""
+                        apiBaseUrl = ""
+                        region = "cn"
+                        qqSandbox = false
+                        showGuide = false
+                        showAdvanced = false
+                    }
+                    showSecret = false
+                    showWebhookToken = false
+                    selectedPlatform = platform
                     step = 2
                 },
                 credentials = WizardCredentialsActions(
@@ -300,9 +331,13 @@ internal fun ChannelSetupWizardSheet(
                     onToggleGuide = { showGuide = !showGuide },
                     onToggleAdvanced = { showAdvanced = !showAdvanced },
                     onPrevious = { step = 1 },
-                    onNext = { scope.launch { connect(platform) } },
+                    onNext = {
+                        val selected = platform
+                        scope.launch { connect(selected) }
+                    },
                 ),
-                onBound = { status ->
+                onBound = bound@{ status ->
+                    if (step != 2 || platform != ChannelPlatform.WECLAW) return@bound
                     secret = status.botToken
                     appId = status.botId
                     scope.launch {
@@ -340,31 +375,29 @@ internal fun ChannelSetupWizardSheet(
                 },
                 onBack = { step = 2 },
                 onFinish = { onCompleted(platform) },
+                onOpenConversations = if (onOpenConversations != null) {
+                    savedChannel?.let { channel ->
+                        {
+                            onCompleted(platform)
+                            onOpenConversations(channel.id)
+                        }
+                    }
+                } else {
+                    null
+                },
             ),
         )
     }
 }
 
 @Composable
-private fun WizardStepContent(
-    state: WizardStepState,
-    actions: WizardStepActions,
-) {
+private fun WizardStepContent(state: WizardStepState, actions: WizardStepActions) {
     AnimatedContent(targetState = state.currentStep, label = "channel_wizard_step") { currentStep ->
         when (currentStep) {
-            1 -> Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                Text(
-                    text = stringResource(R.string.channel_wizard_step1_title),
-                    style = MaterialTheme.typography.titleSmallStrong,
-                )
-                WizardPlatformList(
-                    selected = state.platform,
-                    onPick = actions.onPickPlatform,
-                )
-            }
+            1 -> WizardPlatformList(
+                selected = state.selectedPlatform,
+                onPick = actions.onPickPlatform,
+            )
             2 -> WizardCredentialsStep(
                 state = state.credentials,
                 actions = actions.credentials,
@@ -375,11 +408,13 @@ private fun WizardStepContent(
                 state = state.diagnostics,
                 onBack = actions.onBack,
                 onFinish = actions.onFinish,
+                onOpenConversations = actions.onOpenConversations,
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WizardCredentialsStep(
     state: WizardCredentialsState,
@@ -404,20 +439,8 @@ private fun WizardCredentialsStep(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = stringResource(R.string.channel_wizard_step2_title),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
         }
-        WizardGuideAccordion(
-            platform = state.platform,
-            expanded = state.showGuide,
-            onToggle = actions.onToggleGuide,
-        )
         MuseTextField(
             value = state.name,
             onValueChange = actions.onNameChange,
@@ -426,6 +449,14 @@ private fun WizardCredentialsStep(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+
+        if (state.platform == ChannelPlatform.WECLAW) {
+            Ux89ChannelReplyPlan(
+                assistantName = state.assistantName,
+                scope = state.platform.ux89NewReplyScope(),
+                scopeNoteRes = R.string.ux89_channel_qr_reply_scope,
+            )
+        }
         WizardPlatformCredentials(
             platform = state.platform,
             values = WizardCredentialValues(
@@ -437,6 +468,11 @@ private fun WizardCredentialsStep(
             onSecretChange = actions.onSecretChange,
             onBound = onBound,
             onToggleSecret = actions.onToggleSecret,
+        )
+        WizardGuideAccordion(
+            platform = state.platform,
+            expanded = state.showGuide,
+            onToggle = actions.onToggleGuide,
         )
         if (state.platform in setOf(ChannelPlatform.FEISHU, ChannelPlatform.QQ, ChannelPlatform.DINGTALK)) {
             Surface(
@@ -468,16 +504,17 @@ private fun WizardCredentialsStep(
             if (state.showAdvanced) {
                 advancedContent()
             }
-            Text(
-                text = stringResource(R.string.channel_wizard_reply_scope),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        }
+        if (state.platform != ChannelPlatform.WECLAW) {
+            Ux89ChannelReplyPlan(
+                assistantName = state.assistantName,
+                scope = state.platform.ux89NewReplyScope(),
             )
         }
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
             MuseCapsuleButton(
                 text = stringResource(R.string.channel_wizard_prev),
@@ -499,7 +536,14 @@ private fun WizardCredentialsStep(
 }
 
 @Composable
-private fun ChannelWizardHeader(step: Int, assistantName: String, onDismiss: () -> Unit) {
+private fun ChannelWizardHeader(step: Int, assistantName: String, closingEnabled: Boolean, onDismiss: () -> Unit) {
+    val stepLabel = stringResource(
+        when (step) {
+            1 -> R.string.channel_wizard_step1_title
+            2 -> R.string.channel_wizard_step2_title
+            else -> R.string.channel_wizard_step3_title
+        },
+    )
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -509,23 +553,21 @@ private fun ChannelWizardHeader(step: Int, assistantName: String, onDismiss: () 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.channel_wizard_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Ui106ChannelsHeading(stringResource(R.string.ui106_channels_wizard_step, step, stepLabel))
                 Text(
                     text = assistantName,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             MuseTactileButton(
                 icon = MuseIcons.x,
                 contentDescription = stringResource(R.string.common_close),
+                enabled = closingEnabled,
                 onClick = onDismiss,
-                compact = true,
             )
         }
         MuseProgressBar(progress = step / 3f)
@@ -536,28 +578,25 @@ private fun ChannelWizardHeader(step: Int, assistantName: String, onDismiss: () 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun WizardDiagnosticsStep(
     state: WizardDiagnosticsState,
     onBack: () -> Unit,
     onFinish: () -> Unit,
+    onOpenConversations: (() -> Unit)?,
 ) {
-    val runtime = state.runtime
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
     ) {
-        Text(
-            text = stringResource(R.string.channel_wizard_step3_title),
-            style = MaterialTheme.typography.titleSmallStrong,
-        )
-        WizardDiagnosticsChecks(state = state, runtime = runtime)
-        Row(
+        WizardDiagnosticsChecks(state)
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
-            if (state.authOk == false) {
+            if (state.bindingOk == false) {
                 MuseCapsuleButton(
                     text = stringResource(R.string.channel_wizard_prev),
                     onClick = onBack,
@@ -565,62 +604,69 @@ private fun WizardDiagnosticsStep(
                     fillWidth = false,
                 )
             }
-            if (state.authOk == true) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.channel_wizard_finish),
-                    onClick = onFinish,
-                    variant = IosCapsuleButtonVariant.Primary,
-                    fillWidth = false,
-                )
+            if (state.bindingOk == true) {
+                Ui106ChannelsAction(text = stringResource(R.string.channel_wizard_finish), onClick = onFinish)
+                if (onOpenConversations != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.channel_card_open_chats),
+                        onClick = onOpenConversations,
+                        fillWidth = false,
+                        labelMaxLines = 3,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun WizardDiagnosticsChecks(
-    state: WizardDiagnosticsState,
-    runtime: ChannelRuntimeStatus?,
-) {
+private fun WizardDiagnosticsChecks(state: WizardDiagnosticsState) {
     WizardCheckRow(
         title = stringResource(R.string.channel_wizard_check_auth),
-        detail = when {
-            state.authChecking -> stringResource(R.string.channel_wizard_check_auth_running)
-            state.authOk == true -> state.authSummary
-            state.authOk == false -> state.authSummary
-            else -> stringResource(R.string.channel_wizard_check_auth_running)
-        },
+        detail = stringResource(
+            when {
+                state.accountVerified -> R.string.ux89_channel_account_verified
+                state.bindingOk == null -> R.string.channel_wizard_check_auth_running
+                else -> R.string.ux89_channel_identity_unknown
+            },
+        ),
         state = when {
-            state.authChecking -> WizardCheckState.RUNNING
-            state.authOk == true -> WizardCheckState.DONE
-            state.authOk == false -> WizardCheckState.ERROR
-            else -> WizardCheckState.RUNNING
+            state.accountVerified -> WizardCheckState.DONE
+            state.bindingOk == null -> WizardCheckState.RUNNING
+            else -> WizardCheckState.WAITING
         },
     )
-    if (state.authOk != true) return
+    if (state.bindingOk == false) {
+        Text(
+            text = state.bindingFailure,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+    if (state.bindingOk != true) return
+    val listener = state.runtime?.state
     WizardCheckRow(
-        title = stringResource(R.string.channel_wizard_check_connect),
-        detail = when {
-            runtime?.state == ChannelConnectionState.AUTH_ERROR ||
-                runtime?.state == ChannelConnectionState.ERROR ->
-                runtime.lastError.ifBlank { stringResource(R.string.channel_status_error) }
-            state.connected -> stringResource(R.string.channel_wizard_check_connect_ok)
-            else -> stringResource(R.string.channel_wizard_check_connect_waiting)
-        },
-        state = when {
-            runtime?.state == ChannelConnectionState.AUTH_ERROR ||
-                runtime?.state == ChannelConnectionState.ERROR -> WizardCheckState.ERROR
-            state.connected -> WizardCheckState.DONE
-            else -> WizardCheckState.RUNNING
+        title = stringResource(R.string.ux89_channel_listener),
+        detail = stringResource(ux89ChannelListenerMessage(listener)),
+        state = when (listener) {
+            ChannelConnectionState.CONNECTED -> WizardCheckState.DONE
+            ChannelConnectionState.AUTH_ERROR, ChannelConnectionState.ERROR -> WizardCheckState.ERROR
+            ChannelConnectionState.CONNECTING, ChannelConnectionState.RECONNECTING -> WizardCheckState.RUNNING
+            ChannelConnectionState.IDLE, ChannelConnectionState.STOPPED, null -> WizardCheckState.WAITING
         },
     )
-    if (state.connected || state.receivedMessage) {
-        WizardCheckRow(
-            title = stringResource(R.string.channel_wizard_first_message),
-            detail = stringResource(
-                if (state.receivedMessage) R.string.channel_wizard_first_message_received else R.string.channel_wizard_first_message_optional,
-            ),
-            state = if (state.receivedMessage) WizardCheckState.DONE else WizardCheckState.WAITING,
+    WizardCheckRow(
+        title = stringResource(R.string.channel_wizard_first_message),
+        detail = stringResource(
+            if (state.receivedMessage) R.string.channel_wizard_first_message_received else R.string.ux89_channel_no_inbound,
+        ),
+        state = if (state.receivedMessage) WizardCheckState.DONE else WizardCheckState.WAITING,
+    )
+    if (!state.receivedMessage && listener == ChannelConnectionState.CONNECTED) {
+        Text(
+            text = stringResource(R.string.channel_wizard_first_message_optional),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
@@ -690,66 +736,25 @@ private fun WizardPlatformCredentials(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WizardPlatformList(selected: ChannelPlatform?, onPick: (ChannelPlatform) -> Unit) {
-    val ordered = listOf(
+    val platforms = listOf(
+        ChannelPlatform.FEISHU,
+        ChannelPlatform.QQ,
         ChannelPlatform.WECLAW,
         ChannelPlatform.TELEGRAM,
-        ChannelPlatform.FEISHU,
         ChannelPlatform.DINGTALK,
-        ChannelPlatform.QQ,
     )
-    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-        ordered.forEach { platform ->
-            val brand = platform.brandColors()
-            val isSelected = selected == platform
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onPick(platform) },
-                shape = MuseShapes.large,
-                color = if (isSelected) brand.container.copy(alpha = MuseAlpha.mutedSurface) else MaterialTheme.colorScheme.surface,
-                border = BorderStroke(
-                    width = if (isSelected) MuseBorderWidth.medium else MuseBorderWidth.hairline,
-                    color = if (isSelected) brand.accent else MaterialTheme.colorScheme.outlineVariant,
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.padding(MusePaddings.cardInner),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                ) {
-                    PlatformBrandBadge(platform = platform, badgeSize = MuseAvatarSize.detail)
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            Text(
-                                text = stringResource(channelPlatformNameRes(platform)),
-                                style = MaterialTheme.typography.titleSmallStrong,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = stringResource(channelPlatformDescRes(platform)),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-
-                    }
-                    Icon(
-                        imageVector = MuseIcons.chevronRight,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
+    CardGroup {
+        content {
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                platforms.forEach { platform ->
+                    MuseChoiceRow(
+                        title = stringResource(channelPlatformNameRes(platform)),
+                        supportingText = stringResource(channelPlatformDescRes(platform)),
+                        selected = selected == platform,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onPick(platform) },
                     )
                 }
             }
@@ -827,6 +832,7 @@ private fun WizardGuideAccordion(platform: ChannelPlatform, expanded: Boolean, o
                         }
                     }
                     if (portalUrl.isNotBlank()) {
+                        val openPortalFailed = stringResource(R.string.channel_portal_failed)
                         MuseCapsuleButton(
                             text = stringResource(R.string.channel_wizard_open_portal),
                             onClick = {
@@ -835,7 +841,10 @@ private fun WizardGuideAccordion(platform: ChannelPlatform, expanded: Boolean, o
                                         Intent(Intent.ACTION_VIEW, Uri.parse(portalUrl))
                                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                                     )
-                                }.onFailure { e -> Logger.w("ChannelWizard", "打开开放平台失败: ${e.message}") }
+                                }.onFailure { error ->
+                                    Logger.w("ChannelWizard", "Cannot open platform (${error.javaClass.simpleName})")
+                                    MuseToast.show(openPortalFailed)
+                                }
                             },
                             leadingIcon = MuseIcons.externalLink,
                             variant = IosCapsuleButtonVariant.Secondary,

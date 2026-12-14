@@ -31,11 +31,13 @@ interface MessageFtsDao {
         WHERE content_ngram MATCH :matchQuery
           AND $SEARCHABLE_CONVERSATION
           AND m.deletedAt IS NULL
+          AND (:recallAssistant IS NULL OR (s.assistantId = :recallAssistant AND s.ignoreMemory = 0
+               AND m.role IN ('USER', 'ASSISTANT')))
         ORDER BY m.createdAt DESC
-        LIMIT 50
+        LIMIT :limit
     """,
     )
-    suspend fun searchFts(matchQuery: String): List<MessageSearchJoin>
+    suspend fun searchFts(matchQuery: String, limit: Int = 50, recallAssistant: String? = null): List<MessageSearchJoin>
 
     /** FTS4 ngram search restricted to one session and user-visible conversation roles. */
     @SkipQueryVerification
@@ -54,6 +56,7 @@ interface MessageFtsDao {
         WHERE content_ngram MATCH :matchQuery
           AND m.sessionId = :sessionId
           AND s.deletedAt IS NULL
+          AND s.ignoreMemory = 0
           AND m.deletedAt IS NULL
           AND m.role IN ('USER', 'ASSISTANT')
         ORDER BY m.createdAt DESC
@@ -79,11 +82,13 @@ interface MessageFtsDao {
         WHERE messages_fts MATCH :matchQuery
           AND $SEARCHABLE_CONVERSATION
           AND m.deletedAt IS NULL
+          AND (:recallAssistant IS NULL OR (s.assistantId = :recallAssistant AND s.ignoreMemory = 0
+               AND m.role IN ('USER', 'ASSISTANT')))
         ORDER BY m.createdAt DESC
-        LIMIT 50
+        LIMIT :limit
     """,
     )
-    suspend fun searchFts5(matchQuery: String): List<MessageSearchJoin>
+    suspend fun searchFts5(matchQuery: String, limit: Int = 50, recallAssistant: String? = null): List<MessageSearchJoin>
 
     /** FTS5 search restricted to one session and user-visible conversation roles. */
     @SkipQueryVerification
@@ -102,6 +107,7 @@ interface MessageFtsDao {
         WHERE messages_fts MATCH :matchQuery
           AND m.sessionId = :sessionId
           AND s.deletedAt IS NULL
+          AND s.ignoreMemory = 0
           AND m.deletedAt IS NULL
           AND m.role IN ('USER', 'ASSISTANT')
         ORDER BY m.createdAt DESC

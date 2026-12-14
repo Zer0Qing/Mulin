@@ -31,10 +31,6 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.workspace.WorkspaceManager
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -50,6 +46,10 @@ import org.koin.compose.KoinIsolatedContext
 import org.koin.core.context.GlobalContext
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceExportDeviceTest {
@@ -117,36 +117,7 @@ class WorkspaceExportDeviceTest {
         }
     }
 
-    private fun read(uri: Uri): String =
-        requireNotNull(context.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() }
-
-    private fun saveInSystemPicker() {
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val deadline = SystemClock.uptimeMillis() + 30_000L
-        while (SystemClock.uptimeMillis() < deadline) {
-            val root = automation.rootInActiveWindow
-            if (root?.packageName?.toString()?.endsWith(".documentsui") == true) {
-                val save = root.findSaveButton()
-                if (save != null && save.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
-            }
-            SystemClock.sleep(250L)
-        }
-        error("The system document picker did not show an enabled save button")
-    }
-
-    private fun AccessibilityNodeInfo.findSaveButton(inSaveContainer: Boolean = false): AccessibilityNodeInfo? {
-        val inFooter = inSaveContainer || viewIdResourceName?.endsWith(":id/container_save") == true
-        val saveId = viewIdResourceName?.endsWith(":id/action_menu_save") == true ||
-            (inFooter && viewIdResourceName == "android:id/button1")
-        if (isVisibleToUser && isEnabled && (saveId || text?.toString().equals("Save", ignoreCase = true))) {
-            if (isClickable) return this
-            parent?.takeIf { it.isEnabled && it.isClickable }?.let { return it }
-        }
-        for (index in 0 until childCount) {
-            getChild(index)?.findSaveButton(inFooter)?.let { return it }
-        }
-        return null
-    }
+    private fun read(uri: Uri): String = requireNotNull(context.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() }
 
     private class SystemPicker : ActivityResultRegistryOwner {
         val destination = AtomicReference<Uri?>()
@@ -182,4 +153,32 @@ class WorkspaceExportDeviceTest {
             if (::realLauncher.isInitialized) realLauncher.unregister()
         }
     }
+}
+
+internal fun saveInSystemPicker() {
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    val deadline = SystemClock.uptimeMillis() + 30_000L
+    while (SystemClock.uptimeMillis() < deadline) {
+        val root = automation.rootInActiveWindow
+        if (root?.packageName?.toString()?.endsWith(".documentsui") == true) {
+            val save = root.findSaveButton()
+            if (save != null && save.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+        }
+        SystemClock.sleep(250L)
+    }
+    error("The system document picker did not show an enabled save button")
+}
+
+private fun AccessibilityNodeInfo.findSaveButton(inSaveContainer: Boolean = false): AccessibilityNodeInfo? {
+    val inFooter = inSaveContainer || viewIdResourceName?.endsWith(":id/container_save") == true
+    val saveId = viewIdResourceName?.endsWith(":id/action_menu_save") == true ||
+        (inFooter && viewIdResourceName == "android:id/button1")
+    if (isVisibleToUser && isEnabled && (saveId || text?.toString().equals("Save", ignoreCase = true))) {
+        if (isClickable) return this
+        parent?.takeIf { it.isEnabled && it.isClickable }?.let { return it }
+    }
+    for (index in 0 until childCount) {
+        getChild(index)?.findSaveButton(inFooter)?.let { return it }
+    }
+    return null
 }

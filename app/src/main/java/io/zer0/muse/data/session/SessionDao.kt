@@ -85,7 +85,7 @@ interface SessionDao {
     /** v1.0.54: 按助手查最近 Agent 会话(切换助手时恢复该助手的对话房间)。 */
     @Query(
         "SELECT * FROM sessions WHERE assistantId = :assistantId AND deletedAt IS NULL " +
-        "AND isAgentSession = 1 AND archived = 0 AND external_a2a_session = 0 ORDER BY updatedAt DESC LIMIT :limit",
+            "AND isAgentSession = 1 AND archived = 0 AND external_a2a_session = 0 ORDER BY updatedAt DESC LIMIT :limit",
     )
     suspend fun getRecentAgentByAssistant(assistantId: String, limit: Int): List<SessionEntity>
 
@@ -112,12 +112,32 @@ interface SessionDao {
     fun observeDeleted(cutoff: Long): Flow<List<SessionEntity>>
 
     /** v2.0: 即将被永久删除的软删会话 id — 记忆清理需要先知道哪些会话没了。 */
-    @Query("SELECT id FROM sessions WHERE deletedAt IS NOT NULL AND deletedAt < :cutoff")
+    @Query(
+        "SELECT id FROM sessions WHERE deletedAt IS NOT NULL AND deletedAt < :cutoff AND COALESCE(folderId, '') <> '$CARD_FAVORITE_SESSION_MARKER'",
+    )
     suspend fun listIdsDeletedBefore(cutoff: Long): List<String>
+
+    @Query("SELECT id FROM sessions WHERE COALESCE(folderId, '') <> '$CARD_FAVORITE_SESSION_MARKER'")
+    suspend fun conversationIdsForDeletion(): List<String>
+
+    @Query("SELECT COUNT(*) FROM sessions WHERE deletedAt IS NULL AND COALESCE(folderId, '') <> '$CARD_FAVORITE_SESSION_MARKER'")
+    suspend fun countConversations(): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM messages m JOIN sessions s ON s.id = m.sessionId " +
+            "WHERE s.deletedAt IS NULL AND m.deletedAt IS NULL AND COALESCE(s.folderId, '') <> '$CARD_FAVORITE_SESSION_MARKER'",
+    )
+    suspend fun countConversationMessages(): Int
 
     /** 清空全部会话前先取一遍 id,供记忆清理使用。 */
     @Query("SELECT id FROM sessions")
     suspend fun listAllIds(): List<String>
+
+    @Query("SELECT id FROM sessions WHERE COALESCE(folderId, '') <> '$CARD_FAVORITE_SESSION_MARKER'")
+    suspend fun listConversationIds(): List<String>
+
+    @Query("DELETE FROM sessions WHERE COALESCE(folderId, '') <> '$CARD_FAVORITE_SESSION_MARKER'")
+    suspend fun deleteConversations()
 
     /** 切换会话置顶状态(Phase 8.2 L13 配套)。 */
     @Query("UPDATE sessions SET pinned = :pinned WHERE id = :id AND " + ACTIVE_TASK_CONVERSATION)
@@ -132,7 +152,9 @@ interface SessionDao {
     suspend fun setAssistantId(id: String, assistantId: String): Int
 
     /** v1.0.72: 设置会话"不参考记忆"标志。 */
-    @Query("UPDATE sessions SET ignoreMemory = :ignore, memoryPolicyChangedAt = CASE WHEN ignoreMemory != :ignore THEN :now ELSE memoryPolicyChangedAt END WHERE id = :id AND deletedAt IS NULL")
+    @Query(
+        "UPDATE sessions SET ignoreMemory = :ignore, memoryPolicyChangedAt = CASE WHEN ignoreMemory != :ignore THEN :now ELSE memoryPolicyChangedAt END WHERE id = :id AND deletedAt IS NULL",
+    )
     suspend fun setIgnoreMemory(id: String, ignore: Boolean, now: Long = System.currentTimeMillis()): Int
 
     /**
@@ -187,6 +209,9 @@ interface SessionDao {
      */
     @Query("SELECT id FROM sessions WHERE assistantId = :assistantId AND deletedAt IS NULL")
     suspend fun listIdsByAssistant(assistantId: String): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM sessions WHERE assistantId = :assistantId)")
+    suspend fun hasAnySessionForAssistant(assistantId: String): Boolean
 
     /** 按 id 批量取会话,用于记忆中心关联摘要标题。 */
     @Query("SELECT NOT ignoreMemory FROM sessions WHERE id = :id AND deletedAt IS NULL")

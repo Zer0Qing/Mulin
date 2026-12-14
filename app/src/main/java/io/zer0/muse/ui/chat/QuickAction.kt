@@ -17,7 +17,6 @@ enum class QuickAction(
     val defaultRank: Int = Int.MAX_VALUE,
 ) {
     COPY("copy", io.zer0.muse.R.string.common_copy, MuseIcons.copy, defaultInRow = true, defaultRank = 0),
-    REASONING("reasoning", io.zer0.muse.R.string.message_quick_copy_reasoning, MuseIcons.atom, defaultRank = 10),
     TRANSLATE("translate", io.zer0.muse.R.string.common_translate, MuseIcons.languages, defaultInRow = true, defaultRank = 20),
     SHARE("share", io.zer0.muse.R.string.chat_share_message_text, MuseIcons.share, defaultInRow = true, defaultRank = 30),
     REGENERATE("regenerate", io.zer0.muse.R.string.chat_regenerate_cd, MuseIcons.refresh, defaultInRow = true, defaultRank = 40),
@@ -38,7 +37,7 @@ enum class QuickAction(
     ;
 
     companion object {
-        /** 默认排布：未配置 quickActionOrder 时的回退（对应存量六开关默认值）。 */
+        /** 默认排布：未配置 quickActionOrder 时的回退。 */
         val DEFAULT_ORDER: List<QuickAction> =
             entries.filter { it.defaultInRow }.sortedBy { it.defaultRank }
 
@@ -49,20 +48,21 @@ enum class QuickAction(
 internal val ChatPreferences.hasCustomQuickActions: Boolean
     get() = quickActionOrderCustomized || quickActionOrder.isNotEmpty()
 
-private fun ChatPreferences.legacyAssistantQuickActions(showReasoningOnly: Boolean = false): List<QuickAction> = buildList {
+private fun ChatPreferences.legacyAssistantQuickActions(): List<QuickAction> = buildList {
     if (quickActionCopy) add(QuickAction.COPY)
     if (quickActionTranslate) add(QuickAction.TRANSLATE)
     if (quickActionShare) add(QuickAction.SHARE)
-    if (quickActionReasoning || showReasoningOnly) add(QuickAction.REASONING)
     if (quickActionRegenerate) add(QuickAction.REGENERATE)
     if (quickActionDelete) add(QuickAction.DELETE)
 }
 
 private val legacyUserQuickActions = listOf(QuickAction.COPY, QuickAction.REGENERATE, QuickAction.EDIT, QuickAction.DELETE)
 
-internal fun ChatPreferences.quickActionsInSettings(): List<QuickAction> =
-    if (hasCustomQuickActions) quickActionOrder.mapNotNull(QuickAction::fromId).distinct()
-    else legacyAssistantQuickActions()
+internal fun ChatPreferences.quickActionsInSettings(): List<QuickAction> = if (hasCustomQuickActions) {
+    quickActionOrder.mapNotNull(QuickAction::fromId).distinct()
+} else {
+    legacyAssistantQuickActions()
+}
 
 internal fun ChatPreferences.quickActionsForMessage(
     role: MessageRole,
@@ -77,12 +77,11 @@ internal fun ChatPreferences.quickActionsForMessage(
     val actions = when {
         hasCustomQuickActions -> quickActionsInSettings()
         isUser -> if (hasText) legacyUserQuickActions else emptyList()
-        else -> legacyAssistantQuickActions(showReasoningOnly = !hasText && hasReasoning)
+        else -> legacyAssistantQuickActions()
     }
     return actions.filter { action ->
         when (action) {
             QuickAction.COPY, QuickAction.TRANSLATE, QuickAction.SHARE, QuickAction.FORWARD, QuickAction.DELEGATE -> hasText
-            QuickAction.REASONING -> !isUser && hasReasoning
             QuickAction.REGENERATE -> canRegenerate && (!isUser || hasText)
             QuickAction.DELETE, QuickAction.FAVORITE -> hasText || hasReasoning
             QuickAction.TTS -> !isUser && hasText
@@ -128,7 +127,6 @@ internal fun ChatPreferences.restoreDefaultQuickActions() = copy(
     quickActionOrderCustomized = false,
     quickActionOrder = emptyList(),
     quickActionCopy = true,
-    quickActionReasoning = false,
     quickActionTranslate = true,
     quickActionShare = true,
     quickActionRegenerate = true,

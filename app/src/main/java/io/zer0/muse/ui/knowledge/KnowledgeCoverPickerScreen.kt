@@ -12,7 +12,7 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.knowledge.storage.KnowledgeCoverTarget
 import io.zer0.muse.knowledge.storage.KnowledgeDocumentMetadataEditor
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.screen.CoverManagerScreen
+import io.zer0.muse.ui.screen.Ui106ReaderCoverManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
@@ -23,7 +23,7 @@ internal fun KnowledgeCoverPickerScreen(target: KnowledgeCoverTarget, onBack: ()
     val covers: CoverLibraryRepository = koinInject()
     val editor = remember(database) { KnowledgeDocumentMetadataEditor(database, database.knowledgeDocDao()) }
     val localizedResources = LocalResources.current
-    CoverManagerScreen(onBack, onPick = { item ->
+    Ui106ReaderCoverManager(onBack = onBack, currentFileName = target.previousFileName, onPick = { item ->
         val exists = withContext(Dispatchers.IO) { covers.getCoverFile(item) != null }
         if (!exists) {
             R.string.knowledge_cover_image_missing

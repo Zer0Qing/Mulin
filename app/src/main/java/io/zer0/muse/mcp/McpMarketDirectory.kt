@@ -9,10 +9,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -30,7 +30,12 @@ internal object McpMarketDirectory {
     data class Page(val entries: List<Entry>, val nextCursor: String?)
 
     enum class Auth(val connectOnAdd: Boolean = true) {
-        REGISTRY(false), NONE, TOKEN, OAUTH, HEADERS(false), ENVIRONMENT(false),
+        REGISTRY(false),
+        NONE,
+        TOKEN,
+        OAUTH,
+        HEADERS(false),
+        ENVIRONMENT(false),
     }
 
     enum class Access { LOCAL_CODE, REMOTE_CONNECTION }
@@ -74,14 +79,12 @@ internal object McpMarketDirectory {
             (authFilter == null || auth == authFilter) && (transportFilter == null || transport == transportFilter) &&
                 (accessFilter == null || access == accessFilter)
 
-        fun resolvedUrl(variables: Map<String, String>): String? =
-            if (addressTemplate == null) url else addressTemplate.resolve(variables)
+        fun resolvedUrl(variables: Map<String, String>): String? = if (addressTemplate == null) url else addressTemplate.resolve(variables)
 
         fun connectionId(resolvedUrl: String): String =
             if (addressTemplate == null) id else "${id}_${Hashing.sha256Hex(resolvedUrl).take(24)}"
 
-        fun ownsConnection(config: McpServerConfig): Boolean =
-            config.transportType == transport && config.id == connectionId(config.url)
+        fun ownsConnection(config: McpServerConfig): Boolean = config.transportType == transport && config.id == connectionId(config.url)
 
         fun toConfig(
             token: String = "",
@@ -93,8 +96,12 @@ internal object McpMarketDirectory {
                 val command = requireNotNull(pack.command(packageValues)) { "MCP package requires valid arguments" }
                 val environment = requireNotNull(pack.environment(packageValues)) { "MCP package requires valid environment values" }
                 return McpServerConfig(
-                    id = id, name = title, transportType = McpTransportType.STDIO, command = command,
-                    environment = environment, enabled = false,
+                    id = id,
+                    name = title,
+                    transportType = McpTransportType.STDIO,
+                    command = command,
+                    environment = environment,
+                    enabled = false,
                 )
             }
             val bearer = token.trim()
@@ -119,7 +126,13 @@ internal object McpMarketDirectory {
 
     val featured = listOf(
         featured("com.deepwiki/mcp", "DeepWiki", "https://mcp.deepwiki.com/mcp", Auth.NONE, R.string.mcp_market_deepwiki),
-        featured("com.github/mcp-readonly", "GitHub", "https://api.githubcopilot.com/mcp/x/all/readonly", Auth.TOKEN, R.string.mcp_market_github),
+        featured(
+            "com.github/mcp-readonly",
+            "GitHub",
+            "https://api.githubcopilot.com/mcp/x/all/readonly",
+            Auth.TOKEN,
+            R.string.mcp_market_github,
+        ),
         featured("com.notion/mcp", "Notion", "https://mcp.notion.com/mcp", Auth.OAUTH, R.string.mcp_market_notion),
     )
 
@@ -188,8 +201,12 @@ internal object McpMarketDirectory {
                 } else {
                     null
                 }
-                val url = if (addressTemplate != null) rawUrl else rawUrl.toHttpUrlOrNull()?.takeIf(::isMarketAddress)
-                    ?.toString() ?: return@mapNotNull null
+                val url = if (addressTemplate != null) {
+                    rawUrl
+                } else {
+                    rawUrl.toHttpUrlOrNull()?.takeIf(::isMarketAddress)
+                        ?.toString() ?: return@mapNotNull null
+                }
                 val fields = parseHeaderFields(remote) ?: return@mapNotNull null
                 val auth = if (fields.isEmpty()) Auth.REGISTRY else Auth.HEADERS
                 Entry(
@@ -228,9 +245,13 @@ internal object McpMarketDirectory {
             }
             if (!names.add(key)) return null
             val secret = field.flag("isSecret") || key == "authorization" || key == "cookie"
-            val choices = if (secret) emptyList() else (field["choices"] as? JsonArray).orEmpty().mapNotNull {
-                (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.takeIf(::validHeaderValue)
-            }.distinct().take(16)
+            val choices = if (secret) {
+                emptyList()
+            } else {
+                (field["choices"] as? JsonArray).orEmpty().mapNotNull {
+                    (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content?.takeIf(::validHeaderValue)
+                }.distinct().take(16)
+            }
             val default = field.text("default").takeIf { value ->
                 !secret && validHeaderValue(value) && (choices.isEmpty() || value in choices)
             }.orEmpty()
@@ -250,6 +271,5 @@ internal object McpMarketDirectory {
         "transfer-encoding", "upgrade",
     )
 
-    private fun JsonObject.text(key: String): String =
-        (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
+    private fun JsonObject.text(key: String): String = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
 }

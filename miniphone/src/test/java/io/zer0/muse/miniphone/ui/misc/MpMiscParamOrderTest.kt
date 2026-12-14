@@ -39,6 +39,32 @@ class MpMiscParamOrderTest {
     }
 
     @Test
+    fun grantsAreReleasedOnlyForTheLastRingtoneThatOwnsThem() = runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val resolver = context.contentResolver
+        val store = MpRingtoneStore(db)
+        val grants = RingtoneGrants(context, store)
+        val shared = android.net.Uri.parse("content://test/audio/shared")
+        val existing = android.net.Uri.parse("content://test/audio/existing")
+        val read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+        resolver.takePersistableUriPermission(existing, read)
+        try {
+            grants.save("c1", "甲", shared.toString(), MpRingtoneStore.KIND_VOICE)
+            grants.save("", "乙", shared.toString(), MpRingtoneStore.KIND_VIDEO)
+            val ids = store.observeAll().first().map { it.id }
+            grants.delete(ids.first())
+            org.junit.Assert.assertTrue(resolver.persistedUriPermissions.any { it.uri == shared && it.isReadPermission })
+            grants.delete(ids.last())
+            org.junit.Assert.assertFalse(resolver.persistedUriPermissions.any { it.uri == shared })
+            grants.save("", "丙", existing.toString(), MpRingtoneStore.KIND_VOICE)
+            grants.delete(store.observeAll().first().single().id)
+            org.junit.Assert.assertTrue(resolver.persistedUriPermissions.any { it.uri == existing })
+        } finally {
+            resolver.releasePersistableUriPermission(existing, read)
+        }
+    }
+
+    @Test
     fun `铃声的 uri 与 kind 各自落到自己的列`() = runBlocking {
         val store = MpRingtoneStore(db)
         val kind = MpRingtoneStore.KIND_VOICE

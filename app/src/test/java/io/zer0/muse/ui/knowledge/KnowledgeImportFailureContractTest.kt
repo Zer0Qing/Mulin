@@ -94,7 +94,9 @@ class KnowledgeImportFailureContractTest {
         assertTrue(
             "单篇重索引与批量重索引必须走同一服务",
             source.contains("val indexTarget = KnowledgeIndexTarget.Document(doc.id, doc.title)") &&
-                source.contains("else startReindex(indexTarget)") &&
+                source.contains("onReindex = { if (!reindexing) startReindex(indexTarget) }") &&
+                source.contains("startReindex(KnowledgeIndexTarget.AllLibraries)") &&
+                source.contains("indexOperations.start(target)") &&
                 File("src/main/java/io/zer0/muse/rag/KnowledgeIndexOperations.kt").readText()
                     .contains("rag.reindexDocument(target.id, config, restoreGeneration = generation)"),
         )

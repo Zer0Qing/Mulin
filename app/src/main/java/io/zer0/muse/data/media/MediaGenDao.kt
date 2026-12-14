@@ -33,6 +33,34 @@ interface MediaGenDao {
     @Query("SELECT * FROM media_gen_tasks WHERE status IN ('QUEUED', 'RUNNING') ORDER BY createdAt DESC")
     fun observeActiveTasks(): Flow<List<MediaGenTaskEntity>>
 
+    @Query(
+        """
+        SELECT * FROM media_gen_assets
+        WHERE (:kind = '' OR kind = :kind) AND (:favorites = 0 OR favorite = 1)
+        ORDER BY createdAt DESC, id DESC LIMIT :limit
+        """,
+    )
+    fun observeGallery(kind: String, favorites: Boolean, limit: Int): Flow<List<MediaGenAssetEntity>>
+
+    @Query(
+        """
+        SELECT * FROM media_gen_tasks WHERE hiddenFromRecent = 0 AND status IN ('FAILED', 'CANCELLED')
+            AND (:kind = '' OR kind = :kind)
+        ORDER BY createdAt DESC, id DESC LIMIT :limit
+        """,
+    )
+    fun observeRecoverableTasks(kind: String, limit: Int): Flow<List<MediaGenTaskEntity>>
+
+    @Query(
+        """
+        SELECT * FROM media_gen_tasks
+        WHERE source = 'studio' AND status = 'SUCCEEDED' AND hiddenFromRecent = 0
+            AND (:kind = '' OR kind = :kind)
+        ORDER BY updatedAt DESC, id DESC LIMIT :limit
+        """,
+    )
+    fun observeStudioHistory(kind: String, limit: Int): Flow<List<MediaGenTaskEntity>>
+
     @Query("SELECT * FROM media_gen_assets ORDER BY createdAt DESC LIMIT 200")
     fun observeAllAssets(): Flow<List<MediaGenAssetEntity>>
 
@@ -79,7 +107,9 @@ interface MediaGenDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTask(task: MediaGenTaskEntity)
 
-    @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id")
+    @Query(
+        "UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id",
+    )
     suspend fun updateTaskStatus(id: String, status: String, errorMessage: String?, updatedAt: Long)
 
     @Query(
@@ -102,16 +132,24 @@ interface MediaGenDao {
     )
     suspend fun setTaskHidden(id: String, expectedUpdatedAt: Long, hidden: Boolean, now: Long): Int
 
-    @Query("UPDATE media_gen_tasks SET elapsedSeconds = :elapsedSeconds, updatedAt = MAX(:updatedAt, updatedAt) WHERE id = :id AND status = 'RUNNING'")
+    @Query(
+        "UPDATE media_gen_tasks SET elapsedSeconds = :elapsedSeconds, updatedAt = MAX(:updatedAt, updatedAt) WHERE id = :id AND status = 'RUNNING'",
+    )
     suspend fun updateTaskProgress(id: String, elapsedSeconds: Int, updatedAt: Long)
 
-    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = MAX(:updatedAt, updatedAt) WHERE id = :id AND status = 'RUNNING'")
+    @Query(
+        "UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = MAX(:updatedAt, updatedAt) WHERE id = :id AND status = 'RUNNING'",
+    )
     suspend fun updateRunningTaskParams(id: String, paramsJson: String, updatedAt: Long): Int
 
-    @Query("UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id AND kind = 'VIDEO' AND status IN ('RUNNING', 'CANCELLED')")
+    @Query(
+        "UPDATE media_gen_tasks SET paramsJson = :paramsJson, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id AND kind = 'VIDEO' AND status IN ('RUNNING', 'CANCELLED')",
+    )
     suspend fun checkpointVideoTask(id: String, paramsJson: String, updatedAt: Long): Int
 
-    @Query("UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id AND status = 'RUNNING'")
+    @Query(
+        "UPDATE media_gen_tasks SET status = :status, errorMessage = :errorMessage, updatedAt = MAX(:updatedAt, updatedAt + 1) WHERE id = :id AND status = 'RUNNING'",
+    )
     suspend fun finishRunningTask(id: String, status: String, errorMessage: String?, updatedAt: Long): Int
 
     @Query(
@@ -127,11 +165,20 @@ interface MediaGenDao {
     suspend fun insertAssets(assets: List<MediaGenAssetEntity>)
 
     @Transaction
-    suspend fun finishRunningTaskWithAssets(id: String, assets: List<MediaGenAssetEntity>, updatedAt: Long): Boolean {
-        if (finishRunningTask(id, MediaGenTaskEntity.STATUS_SUCCEEDED, null, updatedAt) != 1) return false
+    suspend fun finishRunningTaskWithAssets(
+        id: String,
+        assets: List<MediaGenAssetEntity>,
+        updatedAt: Long,
+        saveError: String? = null,
+    ): Boolean {
+        val status = if (saveError == null) MediaGenTaskEntity.STATUS_SUCCEEDED else MediaGenTaskEntity.STATUS_FAILED
+        if (finishRunningTask(id, status, saveError, updatedAt) != 1) return false
         insertAssets(assets)
         return true
     }
+
+    @Query("UPDATE media_gen_assets SET favorite = NOT favorite WHERE id = :id")
+    suspend fun toggleAssetFavorite(id: String)
 
     @Query("UPDATE media_gen_assets SET favorite = :favorite WHERE id = :id")
     suspend fun setAssetFavorite(id: String, favorite: Boolean)

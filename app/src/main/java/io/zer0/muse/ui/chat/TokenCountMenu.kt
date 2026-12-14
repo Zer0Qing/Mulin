@@ -18,8 +18,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
@@ -44,10 +44,7 @@ internal data class TokenCountSnapshot(
 }
 
 @Composable
-internal fun ContextUsageControl(
-    calculate: suspend () -> TokenCountSnapshot?,
-    modifier: Modifier = Modifier,
-) {
+internal fun ContextUsageControl(calculate: suspend () -> TokenCountSnapshot?, modifier: Modifier = Modifier) {
     var showDetails by remember { mutableStateOf(false) }
     MuseCapsuleButton(
         text = stringResource(R.string.chat_token_usage),

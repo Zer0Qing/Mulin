@@ -8,16 +8,13 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.os.ParcelFileDescriptor
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.provider.Settings
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.every
 import io.mockk.mockk
 import io.zer0.muse.accessibility.IAccessibilityProvider
-import java.io.File
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -29,9 +26,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.shadows.ShadowLog
-import java.io.FileOutputStream
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class)
@@ -44,7 +44,8 @@ class AccessibilityProviderConnectionTest {
             context.contentResolver,
             Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             component.flattenToString().replace(
-                AccessibilityClient.PROVIDER_BRIDGE_CLASS, AccessibilityClient.PROVIDER_SERVICE_CLASS,
+                AccessibilityClient.PROVIDER_BRIDGE_CLASS,
+                AccessibilityClient.PROVIDER_SERVICE_CLASS,
             ),
         )
         val client = AccessibilityClient(context)
@@ -52,6 +53,22 @@ class AccessibilityProviderConnectionTest {
         val first = withContext(Dispatchers.IO) { context.binds.poll(3, TimeUnit.SECONDS) }
         requireNotNull(first).onServiceConnected(component, provider("first").asBinder())
         assertEquals(AccessibilityClient.ConnectionState.READY, connectionState.await())
+
+        var stops = 0
+        context.providerVersion = 1
+        assertSame(AccessibilityClient.AbortRegistration.Outdated, client.registerVolumeAbort { true })
+        org.junit.Assert.assertNull(abort)
+        assertEquals("first", client.getPageInfo())
+        context.providerVersion = 2
+        acceptAbort = false
+        assertSame(AccessibilityClient.AbortRegistration.Unavailable, client.registerVolumeAbort { true })
+        org.junit.Assert.assertNull(abort)
+        acceptAbort = true
+        val registration = requireNotNull(client.registerVolumeAbort { stops++ == 0 } as? AccessibilityClient.AbortRegistration.Active)
+        assertTrue(requireNotNull(abort).stopIfActive())
+        assertEquals(1, stops)
+        registration.handle.close()
+        org.junit.Assert.assertNull(abort)
 
         first.onBindingDied(component)
         assertSame(first, context.unbinds.poll(3, TimeUnit.SECONDS))
@@ -73,7 +90,15 @@ class AccessibilityProviderConnectionTest {
         }
     }
 
+    private var acceptAbort = true
+    private var abort: io.zer0.muse.accessibility.IVolumeAbort? = null
+
     private fun provider(text: String): IAccessibilityProvider = object : IAccessibilityProvider.Stub() {
+        override fun setVolumeAbort(callback: io.zer0.muse.accessibility.IVolumeAbort, active: Boolean): Boolean {
+            if (active && !acceptAbort) return false
+            abort = if (active) callback else null
+            return true
+        }
         override fun getUiHierarchy() = text
         override fun isAccessibilityServiceEnabled() = true
         override fun canTakeScreenshot() = true
@@ -95,9 +120,12 @@ class AccessibilityProviderConnectionTest {
     private class ProviderContext(base: Context) : ContextWrapper(base) {
         val binds = LinkedBlockingQueue<ServiceConnection>()
         val unbinds = LinkedBlockingQueue<ServiceConnection>()
+        var providerVersion = 2
         private val packages = mockk<PackageManager> {
             @Suppress("DEPRECATION")
-            every { getPackageInfo(AccessibilityClient.PROVIDER_PACKAGE, 0) } returns PackageInfo()
+            every { getPackageInfo(AccessibilityClient.PROVIDER_PACKAGE, 0) } answers {
+                PackageInfo().apply { versionCode = providerVersion }
+            }
         }
 
         override fun getApplicationContext(): Context = this

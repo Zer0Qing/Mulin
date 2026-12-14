@@ -4,15 +4,15 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -118,12 +118,15 @@ internal fun feishuMediaDeliveryRequest(
     }
     val body = buildJsonObject {
         if (reply == null) put("receive_id", target)
-        put("msg_type", when (kind) {
-            MediaKind.IMAGE -> "image"
-            MediaKind.DOCUMENT -> "file"
-            MediaKind.VIDEO -> "media"
-            MediaKind.AUDIO -> "audio"
-        })
+        put(
+            "msg_type",
+            when (kind) {
+                MediaKind.IMAGE -> "image"
+                MediaKind.DOCUMENT -> "file"
+                MediaKind.VIDEO -> "media"
+                MediaKind.AUDIO -> "audio"
+            },
+        )
         put("content", content)
         if (reply != null) {
             put("uuid", reply.actionId)

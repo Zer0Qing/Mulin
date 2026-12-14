@@ -11,11 +11,6 @@ import io.zer0.muse.quicktask.MaterialResultPackage
 import io.zer0.muse.quicktask.MaterialSyncImportResult
 import io.zer0.muse.quicktask.QuickTaskStore
 import io.zer0.muse.quicktask.ReviewedMaterialPackage
-import java.io.File
-import java.io.RandomAccessFile
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -23,6 +18,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.RandomAccessFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 internal data class MaterialSyncReview(
     val delivery: MaterialSyncDelivery,
@@ -51,7 +51,9 @@ internal class MaterialSyncCoordinator(
         val index = queue.snapshot()
         if (index.watched.isNotEmpty() || index.outgoing.any { it.state == MaterialSyncSendState.Pending } ||
             tasks.pendingSyncAcknowledgements().isNotEmpty()
-        ) scheduleWork()
+        ) {
+            scheduleWork()
+        }
     }
 
     suspend fun fingerprint(): String = withContext(Dispatchers.IO) { signer.materialSyncFingerprint() }
@@ -61,14 +63,22 @@ internal class MaterialSyncCoordinator(
         requireCurrentNode(binding)
         queue.update { before ->
             val updated = before.watched.filterNot { it.nodeId == binding.nodeId } + binding
-            before.copy(watched = updated, incoming = before.incoming.filter { it.binding.nodeId != binding.nodeId || it.binding == binding })
+            before.copy(
+                watched = updated,
+                incoming = before.incoming.filter { it.binding.nodeId != binding.nodeId || it.binding == binding },
+            )
         }
         scheduleWork()
     }
 
     suspend fun unwatch(binding: MaterialSyncBinding) {
-        queue.update { before -> before.copy(watched = before.watched - binding, incoming = before.incoming.filterNot { it.binding == binding },
-            receiveIssues = before.receiveIssues - binding.pairing) }
+        queue.update { before ->
+            before.copy(
+                watched = before.watched - binding,
+                incoming = before.incoming.filterNot { it.binding == binding },
+                receiveIssues = before.receiveIssues - binding.pairing,
+            )
+        }
     }
 
     suspend fun stopSending(id: String) = cycleLock.withLock {
@@ -97,11 +107,19 @@ internal class MaterialSyncCoordinator(
             val task = taskId?.let { id -> requireNotNull(library.receipts.find { it.id == id }) }
             val manifest = MaterialResultPackage.manifest(material, task)
             val source = AppJson.encodeToString(manifest)
-            val id = Hashing.sha256Hex(listOf("muse-material-out-v1", binding.pairing, recipient, signer.materialSyncFingerprint(), source)
-                .joinToString("\u0000"))
+            val id = Hashing.sha256Hex(
+                listOf("muse-material-out-v1", binding.pairing, recipient, signer.materialSyncFingerprint(), source)
+                    .joinToString("\u0000"),
+            )
             val existing = queue.snapshot().outgoing.find { it.id == id }
             if (existing != null) {
-                if (existing.state == MaterialSyncSendState.Pending) scheduleWork()
+                if (existing.state == MaterialSyncSendState.Pending) {
+                    val archive = queue.archive(existing.id)
+                    if (!archive.isFile || archive.length() != existing.delivery.receipt.bytes) {
+                        return@withLock existing.copy(issue = MaterialSyncTransferIssue.MissingArchive)
+                    }
+                    scheduleWork()
+                }
                 return@withLock existing
             }
 
@@ -198,8 +216,11 @@ internal class MaterialSyncCoordinator(
             } catch (failure: Exception) {
                 Logger.w(TAG, "Could not refresh material relay: ${failure.javaClass.simpleName}")
                 queue.update { current ->
-                    if (binding in current.watched) current.copy(receiveIssues = current.receiveIssues + (binding.pairing to transferIssue(failure)))
-                    else current
+                    if (binding in current.watched) {
+                        current.copy(receiveIssues = current.receiveIssues + (binding.pairing to transferIssue(failure)))
+                    } else {
+                        current
+                    }
                 }
             }
         }
@@ -219,10 +240,14 @@ internal class MaterialSyncCoordinator(
         if (!allowed() || currentNode(binding) == null) return
         val imported = tasks.importedSyncDeliveries()
         queue.update { before ->
-            if (binding !in before.watched) before else before.copy(
-                incoming = before.incoming.filterNot { it.binding == binding } + found.filterNot { it.id in imported },
-                receiveIssues = before.receiveIssues - binding.pairing,
-            )
+            if (binding !in before.watched) {
+                before
+            } else {
+                before.copy(
+                    incoming = before.incoming.filterNot { it.binding == binding } + found.filterNot { it.id in imported },
+                    receiveIssues = before.receiveIssues - binding.pairing,
+                )
+            }
         }
     }
 
@@ -292,5 +317,7 @@ internal class MaterialSyncCoordinator(
         if (file.exists() && !file.delete()) Logger.w(TAG, "Could not remove staged material package")
     }
 
-    private companion object { const val TAG = "MaterialSyncCoordinator" }
+    private companion object {
+        const val TAG = "MaterialSyncCoordinator"
+    }
 }

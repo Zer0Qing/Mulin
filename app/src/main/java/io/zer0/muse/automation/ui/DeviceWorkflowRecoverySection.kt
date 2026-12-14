@@ -1,7 +1,5 @@
 package io.zer0.muse.automation.ui
 
-import io.zer0.muse.automation.core.AutomationExecutionState
-
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.text.format.DateUtils
@@ -27,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.automation.core.AutomationExecutionState
 import io.zer0.muse.automation.tools.AutomationWorkflowBindings
 import io.zer0.muse.automation.tools.DeviceWorkflowPause
 import io.zer0.muse.automation.tools.DeviceWorkflowRecovery
@@ -34,9 +33,9 @@ import io.zer0.muse.automation.tools.DeviceWorkflowResolution
 import io.zer0.muse.automation.tools.WORKFLOW_MAX_BOUND_TEXT
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -73,7 +72,9 @@ internal fun DeviceWorkflowRecoverySection() {
             pending.isEmpty() -> item(headlineContent = { Text(stringResource(R.string.workflow_recovery_empty)) })
             else -> for (pause in pending) {
                 val timestamp = DateUtils.formatDateTime(
-                    context, pause.recordedAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME,
+                    context,
+                    pause.recordedAt,
+                    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME,
                 )
                 navigationItem(
                     key = pause.checkpointId,
@@ -112,9 +113,11 @@ internal fun WorkflowResolutionDialog(
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 val state = if (pause.outcomeUnknown) AutomationExecutionState.RESULT_UNKNOWN else AutomationExecutionState.NEEDS_REVIEW
                 Text(stringResource(state.label), style = MaterialTheme.typography.labelMedium)
-                Text(stringResource(
-                    if (pause.outcomeUnknown) R.string.workflow_recovery_unknown else R.string.workflow_recovery_incomplete,
-                ))
+                Text(
+                    stringResource(
+                        if (pause.outcomeUnknown) R.string.workflow_recovery_unknown else R.string.workflow_recovery_incomplete,
+                    ),
+                )
                 Column(
                     modifier = Modifier.fillMaxWidth().selectableGroup(),
                     verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
@@ -177,16 +180,18 @@ internal fun WorkflowResolutionDialog(
 
 @Composable
 private fun workflowStepTitle(pause: DeviceWorkflowPause): String {
-    val action = stringResource(when (pause.action) {
-        "launch", "virtual_launch" -> R.string.workflow_recovery_action_launch
-        "tap_text", "virtual_tap", "virtual_tap_text" -> R.string.workflow_recovery_action_tap
-        "input_text", "virtual_text" -> R.string.workflow_recovery_action_input
-        "read", "virtual_read" -> R.string.workflow_recovery_action_read
-        "node_script" -> R.string.workflow_recovery_action_script
-        "wait", "virtual_wait" -> R.string.workflow_recovery_action_wait
-        "swipe", "virtual_swipe" -> R.string.workflow_recovery_action_swipe
-        else -> R.string.workflow_recovery_action_device
-    })
+    val action = stringResource(
+        when (pause.action) {
+            "launch", "virtual_launch" -> R.string.workflow_recovery_action_launch
+            "tap_text", "virtual_tap", "virtual_tap_text" -> R.string.workflow_recovery_action_tap
+            "input_text", "virtual_text" -> R.string.workflow_recovery_action_input
+            "read", "virtual_read" -> R.string.workflow_recovery_action_read
+            "node_script" -> R.string.workflow_recovery_action_script
+            "wait", "virtual_wait" -> R.string.workflow_recovery_action_wait
+            "swipe", "virtual_swipe" -> R.string.workflow_recovery_action_swipe
+            else -> R.string.workflow_recovery_action_device
+        },
+    )
     return stringResource(R.string.workflow_recovery_step, pause.stepIndex + 1, action)
 }
 

@@ -12,18 +12,18 @@ import io.zer0.muse.quicktask.MaterialResultPackage
 import io.zer0.muse.quicktask.ReviewedMaterialPackage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -62,8 +62,8 @@ import java.net.Proxy
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.security.MessageDigest
 import java.security.GeneralSecurityException
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
@@ -110,6 +110,10 @@ class MuseNodeClient(
         this.endpointOverride = endpointOverride
     }
 
+    internal fun closeTunnel(nodeId: String) {
+        tunnelManager?.close(nodeId)
+    }
+
     /** GET /health。 */
     suspend fun health(node: RemoteComputeNodeEntity): NodeHealth {
         val endpoint = resolveEndpoint(node)
@@ -118,6 +122,39 @@ class MuseNodeClient(
             throw errorFromJson(json, 200)
         }
         return decodeOrInvalid("health", NodeHealth.serializer(), json)
+    }
+
+    internal suspend fun botLiveEpoch(node: RemoteComputeNodeEntity): String? {
+        val endpoint = resolveEndpoint(node)
+        val json = executeJson(endpoint, HttpMethod.GET, listOf("health"), sensitive = true)
+        val health = decodeOrInvalid("health", NodeHealth.serializer(), json)
+        return health.botLiveBrowserEpoch.takeIf {
+            health.browserProfilesEnabled && health.botLiveBrowserProtocol == BOT_LIVE_NODE_PROTOCOL &&
+                BOT_LIVE_NODE_UUID.matches(it)
+        }
+    }
+
+    internal suspend fun botLiveCommand(
+        node: RemoteComputeNodeEntity,
+        request: BotLiveNodeRequest,
+        envelope: BotLiveNodeEnvelope,
+        stillAllowed: suspend () -> Boolean = { true },
+    ): BotLiveNodeReceipt {
+        require(node.nodeId == request.grant.nodeId)
+        val endpoint = resolveEndpoint(node)
+        if (!stillAllowed()) throw IOException("Task browser command expired during connection")
+        val json = executeJson(
+            endpoint,
+            HttpMethod.POST,
+            listOf("browser", "task", "v1"),
+            body = AppJson.encodeToString(BotLiveNodeEnvelope.serializer(), envelope),
+            sensitive = true,
+        )
+        val receipt = decodeOrInvalid("task browser", BotLiveNodeReceipt.serializer(), json)
+        if (!receipt.matches(request)) {
+            throw MuseNodeException(MuseNodeError.INVALID_RESPONSE, message = "Task browser receipt identity mismatch")
+        }
+        return receipt
     }
 
     /**
@@ -178,20 +215,19 @@ class MuseNodeClient(
         )
     }
 
-    private suspend fun execStatus(node: RemoteComputeNodeEntity, runId: String): JsonObject? =
-        withTimeoutOrNull(3_000) {
-            try {
-                val json = executeJson(resolveEndpoint(node), HttpMethod.GET, listOf("exec", runId))
-                if (json["ok"]?.jsonPrimitive?.booleanOrNull != true || json.stringValue("runId") != runId) {
-                    invalidResponse("Exec status does not match the requested runId")
-                }
-                json
-            } catch (error: MuseNodeException) {
-                if (error.error !in setOf(MuseNodeError.NETWORK, MuseNodeError.NOT_FOUND, MuseNodeError.TUNNEL_UNAVAILABLE)) throw error
-                Logger.w(TAG, "无法核对远程命令状态", error)
-                null
+    private suspend fun execStatus(node: RemoteComputeNodeEntity, runId: String): JsonObject? = withTimeoutOrNull(3_000) {
+        try {
+            val json = executeJson(resolveEndpoint(node), HttpMethod.GET, listOf("exec", runId))
+            if (json["ok"]?.jsonPrimitive?.booleanOrNull != true || json.stringValue("runId") != runId) {
+                invalidResponse("Exec status does not match the requested runId")
             }
+            json
+        } catch (error: MuseNodeException) {
+            if (error.error !in setOf(MuseNodeError.NETWORK, MuseNodeError.NOT_FOUND, MuseNodeError.TUNNEL_UNAVAILABLE)) throw error
+            Logger.w(TAG, "无法核对远程命令状态", error)
+            null
         }
+    }
 
     /**
      * 启动命令并直接返回输出帧流；适合工具层透传。
@@ -306,11 +342,7 @@ class MuseNodeClient(
             ?: MaterialHandoff.LEGACY_MAX_BYTES
     }
 
-    internal suspend fun uploadHandoff(
-        node: RemoteComputeNodeEntity,
-        delivery: MaterialHandoff,
-        bytes: ByteArray,
-    ) {
+    internal suspend fun uploadHandoff(node: RemoteComputeNodeEntity, delivery: MaterialHandoff, bytes: ByteArray) {
         require(bytes.size == delivery.bytes && bytes.size in 1..MAX_FILE_BYTES)
         val response = executeJson(
             endpoint = resolveEndpoint(node),
@@ -324,11 +356,7 @@ class MuseNodeClient(
         verifyHandoff(delivery, response)
     }
 
-    internal suspend fun uploadHandoffStream(
-        node: RemoteComputeNodeEntity,
-        delivery: MaterialHandoff,
-        openOriginal: () -> InputStream?,
-    ) {
+    internal suspend fun uploadHandoffStream(node: RemoteComputeNodeEntity, delivery: MaterialHandoff, openOriginal: () -> InputStream?) {
         val operation = currentCoroutineContext()
         val body = object : RequestBody() {
             override fun contentType(): MediaType = OCTET_STREAM
@@ -383,8 +411,12 @@ class MuseNodeClient(
 
     internal suspend fun materialSyncPage(node: RemoteComputeNodeEntity, recipient: String, after: String? = null): MaterialSyncPage {
         require(recipient.matches(MATERIAL_SYNC_DIGEST) && (after == null || after.matches(MATERIAL_SYNC_DIGEST)))
-        val reply = materialSyncJson<MaterialSyncPage>(node, HttpMethod.GET, listOf("material-sync", recipient),
-            query = if (after == null) emptyMap() else mapOf("after" to after))
+        val reply = materialSyncJson<MaterialSyncPage>(
+            node,
+            HttpMethod.GET,
+            listOf("material-sync", recipient),
+            query = if (after == null) emptyMap() else mapOf("after" to after),
+        )
         if (!reply.matches(recipient, after)) invalidResponse("Material sync page did not match requested recipient or cursor")
         return reply
     }
@@ -398,49 +430,57 @@ class MuseNodeClient(
         require(file.length() == receipt.bytes)
         verifyMaterialArchive(file, receipt)
         val result = materialSyncJson<MaterialSyncReceipt>(
-            node, HttpMethod.PUT, listOf("material-sync", receipt.recipient, receipt.sha256),
-            requestBody = file.asRequestBody(MaterialResultPackage.MIME.toMediaType()), headers = receipt.uploadHeaders(signer),
+            node,
+            HttpMethod.PUT,
+            listOf("material-sync", receipt.recipient, receipt.sha256),
+            requestBody = file.asRequestBody(MaterialResultPackage.MIME.toMediaType()),
+            headers = receipt.uploadHeaders(signer),
         )
         if (result != receipt) invalidResponse("Material delivery receipt did not match the upload")
     }
 
-    internal suspend fun downloadMaterialSync(node: RemoteComputeNodeEntity, receipt: MaterialSyncReceipt, output: File): ReviewedMaterialPackage =
-        withContext(Dispatchers.IO) {
-            val parent = requireNotNull(output.absoluteFile.parentFile)
-            val staged = File.createTempFile("material-sync-", ".tmp", parent)
-            try {
-                val operation = currentCoroutineContext()
-                executeRawResponse(
-                    endpoint = resolveEndpoint(node), method = HttpMethod.GET,
-                    pathSegments = listOf("material-sync", receipt.recipient, receipt.sha256), sensitive = true,
-                ) { response ->
-                    val body = response.body
-                    if (body.contentLength() != receipt.bytes || body.contentType()?.toString() != MaterialResultPackage.MIME) {
-                        invalidResponse("Invalid material package response headers")
-                    }
-                    val source = body.source()
-                    staged.outputStream().use { disk ->
-                        val buffer = ByteArray(64 * 1024)
-                        var remaining = receipt.bytes
-                        while (remaining > 0L) {
-                            operation.ensureActive()
-                            val read = source.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
-                            if (read <= 0) invalidResponse("Incomplete material package")
-                            disk.write(buffer, 0, read)
-                            remaining -= read
-                        }
-                        if (!source.exhausted()) invalidResponse("Material package exceeded its declared length")
-                    }
+    internal suspend fun downloadMaterialSync(
+        node: RemoteComputeNodeEntity,
+        receipt: MaterialSyncReceipt,
+        output: File,
+    ): ReviewedMaterialPackage = withContext(Dispatchers.IO) {
+        val parent = requireNotNull(output.absoluteFile.parentFile)
+        val staged = File.createTempFile("material-sync-", ".tmp", parent)
+        try {
+            val operation = currentCoroutineContext()
+            executeRawResponse(
+                endpoint = resolveEndpoint(node),
+                method = HttpMethod.GET,
+                pathSegments = listOf("material-sync", receipt.recipient, receipt.sha256),
+                sensitive = true,
+            ) { response ->
+                val body = response.body
+                if (body.contentLength() != receipt.bytes || body.contentType()?.toString() != MaterialResultPackage.MIME) {
+                    invalidResponse("Invalid material package response headers")
                 }
-                operation.ensureActive()
-                if (Hashing.sha256Hex(staged) != receipt.sha256) invalidResponse("Material package digest did not match the receipt")
-                val review = verifyMaterialArchive(staged, receipt)
-                Files.move(staged.toPath(), output.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-                review
-            } finally {
-                if (staged.exists() && !staged.delete()) Logger.w(TAG, "Could not remove incomplete material download")
+                val source = body.source()
+                staged.outputStream().use { disk ->
+                    val buffer = ByteArray(64 * 1024)
+                    var remaining = receipt.bytes
+                    while (remaining > 0L) {
+                        operation.ensureActive()
+                        val read = source.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                        if (read <= 0) invalidResponse("Incomplete material package")
+                        disk.write(buffer, 0, read)
+                        remaining -= read
+                    }
+                    if (!source.exhausted()) invalidResponse("Material package exceeded its declared length")
+                }
             }
+            operation.ensureActive()
+            if (Hashing.sha256Hex(staged) != receipt.sha256) invalidResponse("Material package digest did not match the receipt")
+            val review = verifyMaterialArchive(staged, receipt)
+            Files.move(staged.toPath(), output.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            review
+        } finally {
+            if (staged.exists() && !staged.delete()) Logger.w(TAG, "Could not remove incomplete material download")
         }
+    }
 
     private fun verifyMaterialArchive(file: File, receipt: MaterialSyncReceipt): ReviewedMaterialPackage {
         val review = try {
@@ -459,7 +499,9 @@ class MuseNodeClient(
         signer: MaterialPackageSigner,
     ) {
         val reply = materialSyncJson<MaterialSyncAcknowledgement>(
-            node, HttpMethod.POST, listOf("material-sync", receipt.recipient, receipt.sha256, "ack"),
+            node,
+            HttpMethod.POST,
+            listOf("material-sync", receipt.recipient, receipt.sha256, "ack"),
             headers = receipt.acknowledgementHeaders(signer),
         )
         if (reply.recipient != receipt.recipient || reply.sha256 != receipt.sha256 || !reply.received) {
@@ -474,7 +516,15 @@ class MuseNodeClient(
         query: Map<String, String> = emptyMap(),
         requestBody: RequestBody? = null,
         headers: Map<String, String> = emptyMap(),
-    ): T = executeRawResponse(resolveEndpoint(node), method, path, query, sensitive = true, requestBody = requestBody, headers = headers) { response ->
+    ): T = executeRawResponse(
+        resolveEndpoint(node),
+        method,
+        path,
+        query,
+        sensitive = true,
+        requestBody = requestBody,
+        headers = headers,
+    ) { response ->
         val source = response.body.source()
         if (source.request(MATERIAL_SYNC_REPLY_BYTES + 1)) invalidResponse("Material sync response exceeded its size limit")
         try {
@@ -485,19 +535,28 @@ class MuseNodeClient(
     }
 
     internal suspend fun documentStatus(
-        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation,
+        node: RemoteComputeNodeEntity,
+        delivery: MaterialHandoff,
+        operation: HandoffDocumentOperation,
     ): HandoffDocumentStatus = documentRequest(node, delivery, operation, HttpMethod.GET)
 
     internal suspend fun startDocument(
-        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation,
+        node: RemoteComputeNodeEntity,
+        delivery: MaterialHandoff,
+        operation: HandoffDocumentOperation,
     ): HandoffDocumentStatus = documentRequest(node, delivery, operation, HttpMethod.POST)
 
     internal suspend fun cancelDocument(
-        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation,
+        node: RemoteComputeNodeEntity,
+        delivery: MaterialHandoff,
+        operation: HandoffDocumentOperation,
     ): HandoffDocumentStatus = documentRequest(node, delivery, operation, HttpMethod.DELETE)
 
     private suspend fun documentRequest(
-        node: RemoteComputeNodeEntity, delivery: MaterialHandoff, operation: HandoffDocumentOperation, method: HttpMethod,
+        node: RemoteComputeNodeEntity,
+        delivery: MaterialHandoff,
+        operation: HandoffDocumentOperation,
+        method: HttpMethod,
     ): HandoffDocumentStatus {
         val reply = executeJson(
             endpoint = resolveEndpoint(node),
@@ -516,7 +575,9 @@ class MuseNodeClient(
             val sha256 = payload.stringValue("sha256")
             if (payload.stringValue("name") != operation.fileName || payload.stringValue("sourceSha256") != delivery.sha256 ||
                 length !in 1..operation.maxBytes || !sha256.matches(Regex("[a-f0-9]{64}"))
-            ) invalidResponse("Invalid document result metadata")
+            ) {
+                invalidResponse("Invalid document result metadata")
+            }
             HandoffDocumentResult(operation.fileName, length, sha256)
         } else {
             null // Pending and terminal failures have no downloadable file.
@@ -544,7 +605,9 @@ class MuseNodeClient(
         ) { response ->
             if (response.body.contentLength() != result.bytes.toLong() ||
                 response.body.contentType()?.let { "${it.type}/${it.subtype}" } != operation.mime
-            ) invalidResponse("Invalid document download headers")
+            ) {
+                invalidResponse("Invalid document download headers")
+            }
             response.body.byteStream().use { input ->
                 output.outputStream().use { file ->
                     val buffer = ByteArray(64 * 1024)
@@ -573,14 +636,11 @@ class MuseNodeClient(
         }
     }
 
-    internal suspend fun openAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt =
-        acpRequest(node, HttpMethod.PUT, id)
+    internal suspend fun openAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt = acpRequest(node, HttpMethod.PUT, id)
 
-    internal suspend fun getAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt =
-        acpRequest(node, HttpMethod.GET, id)
+    internal suspend fun getAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt = acpRequest(node, HttpMethod.GET, id)
 
-    internal suspend fun closeAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt =
-        acpRequest(node, HttpMethod.DELETE, id)
+    internal suspend fun closeAcp(node: RemoteComputeNodeEntity, id: String): AcpSessionReceipt = acpRequest(node, HttpMethod.DELETE, id)
 
     internal suspend fun submitAcp(node: RemoteComputeNodeEntity, session: String, turn: String, prompt: String): AcpTurnReceipt =
         acpRequest(node, HttpMethod.PUT, session, turn, body = buildJsonObject { put("prompt", prompt) }.toString())
@@ -606,7 +666,11 @@ class MuseNodeClient(
             if (cancel) add("cancel")
         }
         val result = executeJson(
-            endpoint = resolveEndpoint(node), method = method, pathSegments = requestPath, body = body, sensitive = true,
+            endpoint = resolveEndpoint(node),
+            method = method,
+            pathSegments = requestPath,
+            body = body,
+            sensitive = true,
         )
         val receipt = try {
             AppJson.decodeFromJsonElement<T>(result)
@@ -835,11 +899,10 @@ class MuseNodeClient(
     }
 
     /** WebSocket 可能长时间没有输出帧；关闭读超时，避免 /exec 长任务被 5 分钟静默切断。 */
-    private fun webSocketClientFor(endpoint: ResolvedEndpoint): OkHttpClient =
-        clientFor(endpoint).newBuilder()
-            .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-            .pingInterval(20, java.util.concurrent.TimeUnit.SECONDS)
-            .build()
+    private fun webSocketClientFor(endpoint: ResolvedEndpoint): OkHttpClient = clientFor(endpoint).newBuilder()
+        .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
+        .pingInterval(20, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
 
     private fun privateBrowserClient(endpoint: ResolvedEndpoint, webSocket: Boolean = false): OkHttpClient =
         clientFor(endpoint).newBuilder().apply {
@@ -881,7 +944,8 @@ class MuseNodeClient(
         requestBody: RequestBody? = null,
     ): JsonObject {
         val payload = requestBody ?: (bodyBytes ?: body?.toByteArray(Charsets.UTF_8))?.toRequestBody(contentType)
-        val bytes = executeRaw(endpoint, method, pathSegments, query, sessionAccess = sessionAccess, sensitive = sensitive, requestBody = payload)
+        val bytes =
+            executeRaw(endpoint, method, pathSegments, query, sessionAccess = sessionAccess, sensitive = sensitive, requestBody = payload)
         return parseJsonObject(String(bytes, Charsets.UTF_8))
     }
 
@@ -1128,6 +1192,8 @@ data class NodeHealth(
     val outboxCount: Int = 0,
     val browserProfilesEnabled: Boolean = false,
     val acpAvailable: Boolean = false,
+    val botLiveBrowserProtocol: Int = 0,
+    val botLiveBrowserEpoch: String = "",
 )
 
 /** 命令类型，与服务端 /exec 的 kind 字段一致。 */
@@ -1279,7 +1345,9 @@ private fun execResultUnknown(runId: String, cause: Throwable? = null) = MuseNod
 )
 
 private fun missingExecOutput() = ExecEvent.Output(
-    ExecStream.STDERR, "\n[muse-node] 部分历史输出已截断\n", System.currentTimeMillis(),
+    ExecStream.STDERR,
+    "\n[muse-node] 部分历史输出已截断\n",
+    System.currentTimeMillis(),
 )
 
 internal data class ExecWireFrame(val event: ExecEvent, val sequence: Long?, val gap: Boolean)
@@ -1502,8 +1570,8 @@ class BrowserSession internal constructor(
         )
     }
 
-    fun type(text: String) {
-        send(
+    fun type(text: String): Boolean {
+        return send(
             buildJsonObject {
                 put("type", "text")
                 put("value", text)
@@ -1524,12 +1592,14 @@ class BrowserSession internal constructor(
         send(buildJsonObject { put("type", "handoff_done") })
     }
 
-    private fun send(payload: JsonObject) {
+    private fun send(payload: JsonObject): Boolean {
         val socket = socketRef.get()
-        if (socket == null || !socket.send(payload.toString())) {
+        if (finished.get() || socket == null || !socket.send(payload.toString())) {
             // 用户可能在帧流尚未开始收集前点击；丢弃时留下日志，避免表现为无响应。
             Logger.w(TAG, "browser command dropped: websocket is not open")
+            return false
         }
+        return true
     }
 
     override fun close() {

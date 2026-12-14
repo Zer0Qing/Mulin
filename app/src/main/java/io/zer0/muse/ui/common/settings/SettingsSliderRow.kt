@@ -121,7 +121,13 @@ fun SettingsSliderRow(
                     isError = candidate.isNotEmpty() && validValue == null,
                     supportingText = if (candidate.isNotEmpty() && validValue == null) {
                         {
-                            Text(stringResource(R.string.settings_slider_value_invalid, format(valueRange.start), format(valueRange.endInclusive)))
+                            Text(
+                                stringResource(
+                                    R.string.settings_slider_value_invalid,
+                                    format(valueRange.start),
+                                    format(valueRange.endInclusive),
+                                ),
+                            )
                         }
                     } else {
                         null

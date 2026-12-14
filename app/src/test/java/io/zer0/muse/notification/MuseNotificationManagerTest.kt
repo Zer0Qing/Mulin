@@ -6,9 +6,12 @@ import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.R
 import io.zer0.muse.rag.ReindexAllWorker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -17,6 +20,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [Build.VERSION_CODES.TIRAMISU])
 class MuseNotificationManagerTest {
+
+    @Test
+    fun `approval reminder only offers opening the owning request and hides lock screen content`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val platform = context.getSystemService(NotificationManager::class.java)
+        val notifications = MuseNotificationManager(context)
+        notifications.ensureChannels()
+        val first = MuseNotificationTarget.ToolApproval("fixture-a", "request-a")
+        val second = MuseNotificationTarget.ToolApproval("fixture-b", "request-b")
+        assertTrue(notifications.notifyChatPendingApproval(first))
+        assertTrue(notifications.notifyChatPendingApproval(second))
+        val entries = platform.activeNotifications.associateBy { it.tag }
+        assertEquals(setOf(first.requestKey, second.requestKey), entries.keys)
+        val notice = entries.getValue(first.requestKey).notification
+        assertEquals(Notification.VISIBILITY_SECRET, notice.visibility)
+        assertEquals(context.getString(R.string.notif_chat_pending_approval_title), notice.extras.getString(Notification.EXTRA_TITLE))
+        assertNull(notice.extras.getCharSequence(Notification.EXTRA_TEXT))
+        assertTrue(notice.actions.isNullOrEmpty())
+        assertTrue(entries.getValue(second.requestKey).notification.contentIntent != notice.contentIntent)
+        notifications.cancelChatPendingApproval(first)
+        assertEquals(setOf(second.requestKey), platform.activeNotifications.map { it.tag }.toSet())
+    }
 
     @Test
     fun `reindex notification ids do not collide with chat approval or backup ids`() {

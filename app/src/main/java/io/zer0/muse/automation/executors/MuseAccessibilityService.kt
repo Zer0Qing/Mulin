@@ -46,6 +46,7 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
                 Logger.w(TAG, "示范录制器获取失败，Teach Mode 事件捕获关闭: ${error.message}", error)
             }
             .getOrNull()
+        teachRecorder?.setEventSource(true)
     }
 
     /**
@@ -61,6 +62,8 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
             trackReplayWindow(event)
         }
         if (replayActive || recorder == null || state?.recording != true) return
+        recorder.refreshLimit()
+        if (!recorder.state.value.canRecord) return
         val rawEvent = event.toTeachRawEvent()
         val decision = TeachEventSanitizer.decide(
             event = rawEvent,
@@ -118,12 +121,16 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        teachRecorder?.setEventSource(false)
+        teachRecorder = null
         replayOverlay?.close()
         replayWindow = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        teachRecorder?.setEventSource(false)
+        teachRecorder = null
         replayOverlay?.close()
         replayWindow = null
         super.onDestroy()
@@ -139,11 +146,13 @@ class MuseAccessibilityService : io.zer0.muse.accessibility.MuseAccessibilitySer
                 return@withContext TeachReplayCheck.Stopped(TeachReplayStop.VERSION_CHANGED)
             }
             TeachReplayTarget.check(
-                step, click, { rootInActiveWindow }, ::observedTeachActivity,
+                step,
+                click,
+                { rootInActiveWindow },
+                ::observedTeachActivity,
                 mayClick = { !ProcessWriteGate.restoring && isAccessibilityServiceEnabled() },
             )
         }
-
 
     private fun countRecordedSelectorMatches(windowId: Int, packageName: String, viewId: String): Int? {
         val root = rootInActiveWindow ?: return null

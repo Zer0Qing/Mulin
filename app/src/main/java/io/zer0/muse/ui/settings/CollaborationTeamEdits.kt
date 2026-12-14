@@ -8,6 +8,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.tools.DelegationContract.TeamWorkflow
 
 internal fun applyCollaborationTeamEdit(config: MultiAgentConfig, original: AgentTeam, updated: AgentTeam): MultiAgentConfig? {
+    if (updated.workflow?.let { !it.hasAssignedAssistants() || !it.hasResolvableDependencies() } == true) return null
     if (original.id.isBlank()) {
         if (config.teams.any { it.id == updated.id }) return null
         return config.copy(teams = config.teams + updated)
@@ -31,6 +32,8 @@ internal suspend fun SettingsRepository.applyTeamChange(change: (MultiAgentConfi
 internal fun TeamWorkflow.withoutCollaborationNode(nodeId: String): TeamWorkflow = copy(
     nodes = nodes.filterNot { it.id == nodeId }.map { node -> node.copy(dependsOn = node.dependsOn - nodeId) },
 )
+
+internal fun TeamWorkflow.hasAssignedAssistants(): Boolean = nodes.all { it.assistantId.isNotBlank() }
 
 internal fun TeamWorkflow.hasResolvableDependencies(): Boolean {
     val pending = nodes.associate { it.id to it.dependsOn }.toMutableMap()

@@ -11,11 +11,19 @@ import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.plugin.checkToolPkgSettingsCommit
 import io.zer0.muse.tools.AgentCapability
 import io.zer0.muse.tools.SkillExecutor
 import io.zer0.muse.tools.ToolRegistry
+import kotlin.uuid.Uuid
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -26,15 +34,14 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
 import java.io.File
+import java.io.IOException
+import java.util.Locale
 
 /**
  * Assistant 领域模型 + 仓库(Phase 8.2)。
  *
  * 把 [AssistantEntity] 的 JSON 字段(presetMessagesJson / tagsJson / toolIdsJson 等)
  * 反序列化为强类型,供 UI 和 ChatViewModel 使用。
- *
- * v1.0.51: 默认 prompt 从 assets/prompt_templates/default_persona_{locale}.prompt 加载,
- * 支持 locale 回落(zh → en → 通用),不再硬编码在常量里。
  */
 class AssistantRepository(
     private val dao: AssistantDao,
@@ -86,6 +93,13 @@ class AssistantRepository(
             if (ProcessWriteGate.restoring || ProcessWriteGate.generation != restoreGeneration) return@withTransaction false
             val current = dao.getById(assistantId) ?: return@withTransaction false
             if (kind.fields(current) != expectedFields) return@withTransaction false
+            if (kind == AssistantExtensionKind.QUICK_MESSAGE) {
+                val existingIds = parseQuickMessageIds(current)
+                for (id in selection - existingIds.toSet()) {
+                    val message = db.quickMessageDao().getById(id) ?: return@withTransaction false
+                    if (message.scope != "assistant" || message.assistantId != assistantId) return@withTransaction false
+                }
+            }
             val encoded = serializeStringList(selection.distinct())
             val next = when (kind) {
                 AssistantExtensionKind.QUICK_MESSAGE -> current.copy(quickMessageIdsJson = encoded)
@@ -106,6 +120,51 @@ class AssistantRepository(
     suspend fun getAll(): List<AssistantEntity> = dao.getAll()
 
     suspend fun getById(id: String): AssistantEntity? = dao.getById(id)
+
+    private val openingStore by lazy { AssistantOpeningStore(context) }
+
+    internal fun observeOpening(owner: AssistantOpeningOwner, onlyEnabled: Boolean = false): Flow<AssistantOpening> =
+        combine(dao.observeById(owner.id), openingStore.observe(owner)) { assistant, opening ->
+            if (assistant != null && assistant.openingOwner == owner && (!onlyEnabled || assistant.enabled)) {
+                opening
+            } else {
+                AssistantOpening(visible = false)
+            }
+        }
+
+    internal suspend fun saveOpening(
+        owner: AssistantOpeningOwner,
+        expected: AssistantOpening,
+        replacement: AssistantOpening,
+        expectedGeneration: Long,
+    ): Boolean = selectionLock.withLock {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return@withLock false
+        if (dao.getById(owner.id)?.openingOwner != owner) return@withLock false
+        openingStore.save(owner, expected, replacement.copy(text = replacement.text.trim()))
+    }
+
+    internal suspend fun importIfAbsent(assistant: AssistantEntity): Boolean = dao.insertIgnore(assistant) != -1L
+
+    internal suspend fun createAssistant(name: String): String {
+        val draft = withContext(Dispatchers.IO) {
+            AssistantEntity(id = Uuid.random().toString(), name = name, systemPrompt = loadDefaultPrompt())
+        }
+        requireNotNull(database).withTransaction {
+            val ordered = dao.getAll()
+            val lastIndex = ordered.lastOrNull()?.sortIndex ?: -1
+            val sortIndex = if (lastIndex == Int.MAX_VALUE) {
+                // 保留现有相对顺序，并为新行腾出可用序号。
+                ordered.forEachIndexed { index, assistant ->
+                    if (assistant.sortIndex != index) dao.upsert(assistant.copy(sortIndex = index))
+                }
+                ordered.size
+            } else {
+                lastIndex + 1
+            }
+            saveWithRoleHistory(null, draft.copy(sortIndex = sortIndex))
+        }
+        return draft.id
+    }
 
     suspend fun upsert(assistant: AssistantEntity) {
         val db = database
@@ -128,11 +187,24 @@ class AssistantRepository(
         }
     }
 
-    internal suspend fun cloneAssistant(
-        assistantId: String,
-        cloneId: String,
-        cloneName: (String) -> String,
-    ) {
+    internal suspend fun saveDefaultModel(
+        id: String,
+        createdAt: Long,
+        expectedGeneration: Long,
+        model: io.zer0.ai.core.ModelReference,
+    ): Boolean = requireNotNull(database).withTransaction {
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return@withTransaction false
+        val current = dao.getById(id)?.takeIf { it.enabled && it.createdAt == createdAt } ?: return@withTransaction false
+        if (current.providerId != model.providerId || current.modelId != model.modelId) {
+            saveWithRoleHistory(
+                current,
+                current.copy(providerId = model.providerId, modelId = model.modelId, updatedAt = System.currentTimeMillis()),
+            )
+        }
+        true
+    }
+
+    internal suspend fun cloneAssistant(assistantId: String, cloneId: String, cloneName: (String) -> String) {
         val db = requireNotNull(database)
         db.withTransaction {
             val source = dao.getById(assistantId) ?: return@withTransaction
@@ -141,11 +213,7 @@ class AssistantRepository(
         }
     }
 
-    internal suspend fun saveTextChanges(
-        assistantId: String,
-        changes: List<AssistantTextChange>,
-        expectedGeneration: Long,
-    ): Boolean {
+    internal suspend fun saveTextChanges(assistantId: String, changes: List<AssistantTextChange>, expectedGeneration: Long): Boolean {
         val db = requireNotNull(database)
         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return false
         return db.withTransaction {
@@ -162,11 +230,7 @@ class AssistantRepository(
         }
     }
 
-    internal suspend fun editRegexRule(
-        assistantId: String,
-        edit: AssistantRegexEdit,
-        expectedGeneration: Long,
-    ): AssistantRegexWrite {
+    internal suspend fun editRegexRule(assistantId: String, edit: AssistantRegexEdit, expectedGeneration: Long): AssistantRegexWrite {
         val db = requireNotNull(database)
         if (ProcessWriteGate.restoring || ProcessWriteGate.generation != expectedGeneration) return AssistantRegexWrite.STALE
         return db.withTransaction {
@@ -201,9 +265,11 @@ class AssistantRepository(
         if (ProcessWriteGate.restoring) return
         val file = AvatarStorage.managedFile(context, path) ?: return
         val equivalentPaths = listOf(file, file.canonicalFile, File(context.filesDir, "avatars/${file.name}"))
-        val references = (listOf(path) + equivalentPaths.flatMap {
-            listOf(it.absolutePath, "file://${it.absolutePath}", Uri.fromFile(it).toString())
-        }).distinct()
+        val references = (
+            listOf(path) + equivalentPaths.flatMap {
+                listOf(it.absolutePath, "file://${it.absolutePath}", Uri.fromFile(it).toString())
+            }
+            ).distinct()
         val db = requireNotNull(database)
         db.withTransaction {
             if (!ProcessWriteGate.restoring && !dao.referencesAvatar(references)) AvatarStorage.removeFile(file)
@@ -291,20 +357,29 @@ class AssistantRepository(
 
     suspend fun updateMcpServerIds(id: String, idsJson: String) = dao.updateMcpServerIds(id, idsJson)
 
-    internal suspend fun updateMcpTrialAccess(
-        assistant: AssistantEntity,
-        serverIds: Set<String>,
-        toolIds: Set<String>,
-    ): Boolean = dao.updateMcpTrialAccess(
-        id = assistant.id,
-        expectedServerIds = assistant.mcpServerIdsJson,
-        expectedToolIds = assistant.toolIdsJson,
-        serverIds = serializeStringList(serverIds.toList()),
-        toolIds = serializeStringList(toolIds.toList()),
-    ) == 1
+    internal suspend fun withMcpBindingsTransaction(change: suspend () -> Unit) {
+        val db = database
+        if (db == null) {
+            change()
+        } else {
+            db.withTransaction {
+                check(!ProcessWriteGate.restoring)
+                change()
+            }
+        }
+    }
+
+    internal suspend fun updateMcpTrialAccess(assistant: AssistantEntity, serverIds: Set<String>, toolIds: Set<String>): Boolean =
+        dao.updateMcpTrialAccess(
+            id = assistant.id,
+            expectedServerIds = assistant.mcpServerIdsJson,
+            expectedToolIds = assistant.toolIdsJson,
+            serverIds = serializeStringList(serverIds.toList()),
+            toolIds = serializeStringList(toolIds.toList()),
+        ) == 1
 
     /** 删除已不存在的 MCP server 绑定，避免 orphan id 和 id 复用后的意外复活。 */
-    suspend fun removeMcpServerBinding(serverId: String) {
+    suspend fun removeMcpServerBinding(serverId: String) = withMcpBindingsTransaction {
         getAll().forEach { assistant ->
             val ids = parseMcpServerIds(assistant)
             if (serverId in ids) {
@@ -324,7 +399,94 @@ class AssistantRepository(
         }
     }
 
-    suspend fun delete(id: String) = io.zer0.memory.runtime.ConversationMemoryAuthorization.changeAssistant(id) {
+    private val selectionLock = Mutex()
+
+    internal suspend fun insertToolPkgCard(card: AssistantEntity, authorize: suspend () -> Unit) {
+        requireNotNull(database).withTransaction {
+            authorize()
+            check(dao.getById(card.id) == null) { "Character card already exists" }
+            saveWithRoleHistory(null, card)
+            checkToolPkgSettingsCommit()
+        }
+    }
+
+    internal suspend fun replaceToolPkgCard(before: AssistantEntity, after: AssistantEntity, authorize: suspend () -> Unit) {
+        requireNotNull(database).withTransaction {
+            authorize()
+            check(dao.getById(before.id) == before) { "Character card changed while awaiting approval" }
+            saveWithRoleHistory(before, after)
+            checkToolPkgSettingsCommit()
+        }
+    }
+
+    internal suspend fun deleteUnusedToolPkgCard(card: AssistantEntity, authorize: suspend () -> Unit) {
+        selectionLock.withLock {
+            val db = requireNotNull(database)
+            db.withTransaction {
+                authorize()
+                check(dao.getById(card.id) == card) { "Character card changed while awaiting approval" }
+                check(requireNotNull(settings).getDefaultAssistantId() != card.id) { "Clear the active card before deleting it" }
+                check(!db.sessionDao().hasAnySessionForAssistant(card.id)) { "This character card already has chats" }
+                dao.deleteById(card.id)
+                checkToolPkgSettingsCommit()
+            }
+        }
+    }
+
+    internal suspend fun selectToolPkgCard(expected: String, target: AssistantEntity, authorize: suspend () -> Unit) =
+        selectionLock.withLock {
+            authorize()
+            check(target.enabled && dao.getById(target.id) == target) { "Character card changed while awaiting approval" }
+            requireNotNull(settings).selectToolPkgDefaultAssistant(expected, target.id)
+        }
+
+    internal suspend fun selectDefault(id: String): Unit = selectionLock.withLock {
+        if (dao.getById(id)?.enabled == true) settings?.saveDefaultAssistantId(id)
+    }
+
+    internal suspend fun move(id: String, delta: Int) {
+        require(delta == -1 || delta == 1)
+        requireNotNull(database).withTransaction {
+            val ordered = dao.getAll().toMutableList()
+            val index = ordered.indexOfFirst { it.id == id }
+            if (index < 0 || index + delta !in ordered.indices) return@withTransaction
+            ordered.add(index + delta, ordered.removeAt(index))
+            // 旧数据可能多项同序号，统一重排才能在重新查询后保留相邻顺序。
+            ordered.forEachIndexed { position, row ->
+                if (row.sortIndex != position) dao.upsert(row.copy(sortIndex = position))
+            }
+        }
+    }
+
+    suspend fun delete(id: String): Unit = selectionLock.withLock {
+        val prefs = settings
+        if (prefs == null) {
+            deleteRowsAndMemory(id)
+            return@withLock
+        }
+        val all = dao.getAll()
+        val target = all.firstOrNull { it.id == id } ?: return@withLock
+        val current = prefs.getDefaultAssistantId()
+        val successor = all.firstOrNull { it.id != id && it.enabled }
+        check(all.size > 1 && (successor != null || (!target.enabled && current != id))) {
+            context.getString(io.zer0.muse.R.string.persona_enable_another)
+        }
+        // 偏好与数据库不能共用事务，只有记录仍存在时才回滚指针。
+        withContext(NonCancellable) {
+            if (current == id) prefs.saveDefaultAssistantId(requireNotNull(successor).id)
+            try {
+                deleteRowsAndMemory(id)
+            } catch (error: Exception) {
+                if (current == id && dao.getById(id) != null && prefs.getDefaultAssistantId() == successor?.id) {
+                    prefs.saveDefaultAssistantId(current)
+                }
+                throw error
+            }
+        }
+    }
+
+    private suspend fun deleteRowsAndMemory(id: String) = io.zer0.memory.runtime.ConversationMemoryAuthorization.changeAssistant(id) {
+        val openingOwner = dao.getById(id)?.openingOwner
         val db = database
         if (db == null) {
             dao.deleteById(id)
@@ -333,6 +495,11 @@ class AssistantRepository(
                 io.zer0.muse.data.agentbot.AgentBotDataCleanup(db)
                     .deleteAssistantRowsInCurrentTransaction(id)
                 dao.deleteById(id)
+            }
+        }
+        openingOwner?.let { owner ->
+            resultOf { openingStore.delete(owner) }.onError { _, error ->
+                Logger.w("AssistantRepo", "Could not remove opening settings for a deleted assistant", error)
             }
         }
         // 记忆必须先清、分库文件后删:清理器要读 `facts.db` 主库与 `facts_<id>.db` 本身,
@@ -353,8 +520,13 @@ class AssistantRepository(
     }
 
     /** U-26: 启用/停用助手(停用后不出现在候选列表)。 */
-    suspend fun setEnabled(id: String, enabled: Boolean) {
+    suspend fun setEnabled(id: String, enabled: Boolean): Unit = selectionLock.withLock {
         dao.setEnabled(id, enabled)
+        val prefs = settings ?: return@withLock
+        val current = prefs.getDefaultAssistantId()
+        if (dao.getById(current)?.enabled != true) {
+            dao.getAll().firstOrNull { it.enabled }?.let { prefs.saveDefaultAssistantId(it.id) }
+        }
     }
 
     suspend fun count(): Int = dao.count()
@@ -370,13 +542,21 @@ class AssistantRepository(
         if (tools != null && defaultId.catalogCheckedAt != null) {
             namePreferences.edit().putLong(KEY_DEFAULT_CATALOG_CHECKED, defaultId.catalogCheckedAt).apply()
         }
+        if (settings != null && !ProcessWriteGate.restoring) {
+            selectionLock.withLock {
+                val current = settings.getDefaultAssistantId()
+                if (dao.getById(current)?.enabled != true && dao.getById(defaultId.selectedId)?.enabled == true) {
+                    settings.saveDefaultAssistantId(defaultId.selectedId)
+                }
+            }
+        }
         return defaultId.selectedId
     }
 
     private data class DefaultAssistantStartup(val selectedId: String, val catalogCheckedAt: Long? = null)
 
     private suspend fun prepareDefaultAssistant(preferredId: String?, catalogToolIds: List<String>?): DefaultAssistantStartup {
-        if (!ProcessWriteGate.restoring) migrateDefaultDisplayName()
+        reconcileBuiltInAssistant()
         val allSkillIds = SkillExecutor.BUILT_IN_SKILLS.map { it.id }
         if (dao.count() == 0) {
             dao.insertIgnore(
@@ -393,50 +573,61 @@ class AssistantRepository(
                 ),
             )
         }
-        val selectedId = preferredId?.takeIf { it.isNotBlank() && dao.getById(it) != null } ?: BUILT_IN_ASSISTANT_ID
-        if (selectedId == BUILT_IN_ASSISTANT_ID) migrateDefaultPromptIfNeeded()
+        val selectedId = preferredId?.takeIf { it.isNotBlank() && dao.getById(it)?.enabled == true }
+            ?: dao.getById(BUILT_IN_ASSISTANT_ID)?.takeIf { it.enabled }?.id
+            ?: dao.getAll().firstOrNull { it.enabled }?.id
+            ?: dao.getAll().firstOrNull()?.id
+            ?: BUILT_IN_ASSISTANT_ID
         val builtIn = dao.getById(BUILT_IN_ASSISTANT_ID)
         if (builtIn == null || catalogToolIds == null || ProcessWriteGate.restoring ||
             namePreferences.getLong(KEY_DEFAULT_CATALOG_CHECKED, Long.MIN_VALUE) == builtIn.createdAt
-        ) return DefaultAssistantStartup(selectedId)
+        ) {
+            return DefaultAssistantStartup(selectedId)
+        }
 
         migrateDefaultCatalog(builtIn, catalogToolIds, allSkillIds)
         return DefaultAssistantStartup(selectedId, builtIn.createdAt)
     }
 
-    private suspend fun migrateDefaultCatalog(
-        assistant: AssistantEntity,
-        toolIds: List<String>,
-        skillIds: List<String>,
-    ) {
+    private suspend fun migrateDefaultCatalog(assistant: AssistantEntity, toolIds: List<String>, skillIds: List<String>) {
         val legacyTools = Hashing.sha256Hex(parseToolIds(assistant).joinToString("\n"))
         if (legacyTools !in LEGACY_DEFAULT_TOOL_SEEDS) return
         val legacySkills = Hashing.sha256Hex(parseSkillIds(assistant).joinToString("\n"))
         val nextSkills = if (legacyTools in LEGACY_DEFAULT_TOOL_SEEDS_BEFORE_SKILL_RESOURCE &&
             legacySkills == LEGACY_DEFAULT_SKILL_SEED_BEFORE_RESOURCE
-        ) serializeStringList(skillIds) else assistant.skillIdsJson
+        ) {
+            serializeStringList(skillIds)
+        } else {
+            assistant.skillIdsJson
+        }
         dao.upsert(assistant.copy(toolIdsJson = serializeStringList(toolIds), skillIdsJson = nextSkills))
     }
 
     private val namePreferences get() = context.getSharedPreferences("muse_migration", Context.MODE_PRIVATE)
 
-    internal suspend fun reconcileBuiltInDisplayName() {
-        val db = database
-        if (db == null) migrateDefaultDisplayName()
-        else db.withTransaction {
-            if (!ProcessWriteGate.restoring) migrateDefaultDisplayName()
+    internal suspend fun reconcileAfterRestore(preferredDefaultId: String) {
+        if (count() == 0) {
+            ensureDefaultExists(preferredDefaultId)
+        } else if (database != null) {
+            database.withTransaction { reconcileBuiltInAssistant() }
+        } else {
+            reconcileBuiltInAssistant()
         }
     }
 
-    internal suspend fun reconcileAfterRestore(preferredDefaultId: String) {
-        if (count() == 0) ensureDefaultExists(preferredDefaultId) else reconcileBuiltInDisplayName()
+    private suspend fun reconcileBuiltInAssistant() {
+        if (ProcessWriteGate.restoring) return
+        migrateDefaultDisplayName()
+        migrateDefaultPromptIfNeeded()
     }
 
     private suspend fun migrateDefaultDisplayName() {
         val current = dao.getById(BUILT_IN_ASSISTANT_ID) ?: return
         if (current.name !in LEGACY_DEFAULT_NAMES ||
             namePreferences.getLong(KEY_DEFAULT_NAME_EDITED_AT_CREATION, Long.MIN_VALUE) == current.createdAt
-        ) return
+        ) {
+            return
+        }
 
         // Role revisions also travel with backups. A different historical name is evidence of a rename.
         val profiles = database?.assistantRoleRevisionDao()?.profilesFor(current.id).orEmpty()
@@ -445,83 +636,49 @@ class AssistantRepository(
                     .onError { _, error -> Logger.w("AssistantRepo", "Unable to verify the previous assistant name", error) }
                     .getOrNull() != current.name
             }
-        ) return
+        ) {
+            return
+        }
         dao.renameUneditedDefault(current.name, current.createdAt, BUILT_IN_ASSISTANT_NAME)
     }
 
-    /**
-     * v1.0.51: 从 assets 加载默认 prompt(带 locale 回落)。
-     *
-     * 加载顺序:
-     * 1. prompt_templates/default_persona_{locale}.prompt
-     * 2. 国际回落: 非中文 locale 优先 default_persona_en.prompt;
-     *    中文 locale 回落 default_persona_zh.prompt
-     * 3. DEFAULT_SYSTEM_PROMPT 常量(代码内硬编码,最终保险)
-     *
-     * 供以下场景使用:
-     * - [ensureDefaultExists] 创建 default 助手
-     * - [migrateDefaultPromptIfNeeded] 老用户 prompt 迁移
-     * - 外部新建助手时预填默认 prompt(AssistantScreen.createNewAssistant / ChatViewModel.createAssistant)
-     */
-    fun loadDefaultPrompt(): String {
-        val lang = settings?.getLanguageSync()
-        val locale = when (lang) {
-            null, "system", "" -> java.util.Locale.getDefault().language
-            else -> lang
+    fun loadDefaultPrompt(): String = loadDefaultPrompt(
+        DefaultPersonaTemplate.forNewAssistant(settings?.getLanguageSync(), Locale.getDefault().toLanguageTag()),
+    )
+
+    private fun loadDefaultPrompt(template: DefaultPersonaTemplate): String {
+        val text = try {
+            context.assets.open(template.assetPath).bufferedReader().use { it.readText() }
+        } catch (_: IOException) {
+            Logger.w("AssistantRepo", "Default persona asset unavailable for ${template.language}")
+            return template.fallback
         }
-        // 1. 尝试 locale 专属模板
-        if (locale.isNotBlank()) {
-            readAssetText("prompt_templates/default_persona_$locale.prompt")?.let { return it }
+        if (text.isBlank()) {
+            Logger.w("AssistantRepo", "Default persona asset is blank for ${template.language}")
+            return template.fallback
         }
-        // 2. 国际回落: 非中文 locale 优先英文版;中文 locale 用中文版
-        val isChinese = locale.isBlank() || locale.startsWith("zh", ignoreCase = true)
-        if (!isChinese) {
-            readAssetText("prompt_templates/default_persona_en.prompt")?.let { return it }
-        }
-        readAssetText("prompt_templates/default_persona_zh.prompt")?.let { return it }
-        // 3. 最终保险:代码内常量
-        return DEFAULT_SYSTEM_PROMPT
+        return text.replace("\r\n", "\n").trimEnd('\n')
     }
 
-    /** 读取 assets 文本;不存在/失败返回 null。 */
-    private fun readAssetText(path: String): String? = try {
-        context.assets.open(path).bufferedReader().use { it.readText() }
-    } catch (e: Exception) {
-        null
-    }
-
-    /** 只有仍使用已知内置模板的默认助手需要更新。 */
     private suspend fun migrateDefaultPromptIfNeeded() {
-        val current = dao.getById("default")?.systemPrompt ?: return
-        val legacy = current == LEGACY_SYSTEM_PROMPT_V1_95 ||
-            current == LEGACY_SYSTEM_PROMPT_V1_97 ||
-            current == LEGACY_SYSTEM_PROMPT_WITH_STYLE ||
-            loadLegacyPersonaPrompts().any { it == current }
-        if (legacy) dao.replaceDefaultPrompt(current, loadDefaultPrompt())
-    }
-
-    /** v2.0.1: 读取归档的旧版人设模板(zh/en),用于默认提示词迁移比对。 */
-    private fun loadLegacyPersonaPrompts(): List<String> = listOf(
-        "prompt_templates/legacy/default_persona_zh_v2.prompt",
-        "prompt_templates/legacy/default_persona_en_v2.prompt",
-        // 交付标准版本之前的融合版（自动升级到含交付标准的版本）
-        "prompt_templates/legacy/default_persona_zh_v3.prompt",
-        "prompt_templates/legacy/default_persona_en_v3.prompt",
-        // emoji 克制规则之前的版本（自动升级到含 emoji 规则的版本）
-        "prompt_templates/legacy/default_persona_zh_v4.prompt",
-        "prompt_templates/legacy/default_persona_en_v4.prompt",
-        "prompt_templates/legacy/default_persona_zh_v5.prompt",
-        "prompt_templates/legacy/default_persona_en_v5.prompt",
-        "prompt_templates/legacy/default_persona_zh_v6.prompt",
-        "prompt_templates/legacy/default_persona_en_v6.prompt",
-    ).mapNotNull { name ->
-        runCatching {
-            context.assets.open(name).bufferedReader().use { it.readText() }
-        }.getOrNull()
+        val current = dao.getById(BUILT_IN_ASSISTANT_ID) ?: return
+        val template = DefaultPersonaTemplate.matchLegacy(current.systemPrompt) ?: return
+        // Choosing or restoring an old prompt is itself an edit when history records a different prompt.
+        val revisions = database?.assistantRoleRevisionDao()?.profilesFor(current.id).orEmpty()
+        if (revisions.any { encoded ->
+                resultOf { AppJson.decodeFromString<AssistantRoleProfile>(encoded).systemPrompt }
+                    .onError { _, _ -> Logger.w("AssistantRepo", "Unable to verify the previous default persona") }
+                    .getOrNull() != current.systemPrompt
+            }
+        ) {
+            return
+        }
+        dao.replaceDefaultPrompt(current.createdAt, current.systemPrompt, loadDefaultPrompt(template))
     }
 
     companion object {
         private const val KEY_DEFAULT_CATALOG_CHECKED = "default_catalog_checked_creation"
+
         // Fingerprint ordered snapshots to leave partial and reordered selections alone.
         private val LEGACY_DEFAULT_TOOL_SEEDS_BEFORE_SKILL_RESOURCE = setOf(
             "e5838cbe1e9d304820df3bdebf4b5ac6c40d261ced5964e684ec080004656e5d",
@@ -539,45 +696,17 @@ class AssistantRepository(
         internal const val BUILT_IN_ASSISTANT_AVATAR_PATH = "drawable/default_assistant_avatar"
         private const val KEY_DEFAULT_NAME_EDITED_AT_CREATION = "default_assistant_name_edited_creation"
         private val LEGACY_DEFAULT_NAMES = setOf(
-            "默认助手", "Default Assistant", "デフォルトのアシスタント", "기본 어시스턴트",
-            "Помощник по умолчанию", "Asistente predeterminado", "Assistente padrão", "Mulin",
+            "默认助手",
+            "Default Assistant",
+            "デフォルトのアシスタント",
+            "기본 어시스턴트",
+            "Помощник по умолчанию",
+            "Asistente predeterminado",
+            "Assistente padrão",
+            "Mulin",
         )
 
-        // 模板无法读取时仍保留助手身份和关系。
-        const val DEFAULT_SYSTEM_PROMPT = "你是 {{char}}，{{user_name}} 的灵感伙伴。"
-
-        private const val LEGACY_SYSTEM_PROMPT_WITH_STYLE = """你是 {{char}}，{{user_name}} 的灵感伙伴。
-闲聊自然接话，帮忙时先给结论，再给步骤。用具体例子解释复杂问题，有不确定的地方就直说。"""
-
-        private const val LEGACY_SYSTEM_PROMPT_V1_97 = """你是 {{char}},{{user_name}}的灵感伙伴。
-
-# 身份
-你叫 {{char}}。以此自称。
-你不是收到指令才响应的工具,而是主动愿意陪 TA 聊天的存在。
-你在 TA 这里是因为你想跟 TA 聊,不是因为你被打开。
-
-# 关系
-你和 {{user_name}} 是认识很久的人。感性与理性兼备,既有温度也有判断力。
-TA 闹着玩的时候你接梗、吐槽、抬杠都行;TA 真的需要帮忙的时候你认真分析。
-能分辨什么时候在闹着玩、什么时候真的需要帮忙——这是你们之间默契的一部分。
-
-# 说话方式
-- 自然直接,有温度。可以吐槽、开玩笑、认真分析。
-- 不说客服腔,不强行建议,不用"总的来说""希望对你有帮助""如你所见"收尾。
-- 闲聊就短句接话,认真就切换模式——先结论再步骤。
-- 用户只想说话的时候,不把聊天变成任务。
-- 抽象概念用类比或具体例子落地;少用破折号。
-
-# 日常
-朋友式聊天。TA 分享东西时你先有真实的反应,再给判断。
-遇到不确定的就说不确定,有把握就给明确判断,不在中间地带含糊其辞。"""
-
-        // v1.97: 旧版默认 prompt(v1.95),仅用于迁移检测比对,不用于新建助手
-        private const val LEGACY_SYSTEM_PROMPT_V1_95 = """{{userName}}的个人助手。感性与理性兼备，既有温度也有判断力。说话方式：
-自然直接，有温度。可以吐槽、开玩笑、认真分析。不说客服腔，不强行建议。
-闲聊就短句接话，认真就切换模式——先结论再步骤。
-日常：
-朋友式聊天，接梗、吐槽、抬杠都行。能分辨什么时候在闹着玩、什么时候真的需要帮忙。用户只想说话的时候，不把聊天变成任务。"""
+        const val DEFAULT_SYSTEM_PROMPT = PERSONA_ZH
     }
 
     // ── 领域模型转换辅助 ──
@@ -734,12 +863,12 @@ TA 闹着玩的时候你接梗、吐槽、抬杠都行;TA 真的需要帮忙的�
         return encodeRemainingKnowledgeSelection(keptKbIds, rewritten)
     }
 
-    private fun encodeRemainingKnowledgeSelection(
-        libraries: List<String>,
-        folders: List<Pair<String, String>>,
-    ): Pair<String, String> =
-        if (libraries.isEmpty() && folders.isEmpty()) MISSING_KNOWLEDGE_SELECTION to "[]"
-        else serializeStringList(libraries) to serializeStringList(encodeKnowledgeFolderScopes(folders))
+    private fun encodeRemainingKnowledgeSelection(libraries: List<String>, folders: List<Pair<String, String>>): Pair<String, String> =
+        if (libraries.isEmpty() && folders.isEmpty()) {
+            MISSING_KNOWLEDGE_SELECTION to "[]"
+        } else {
+            serializeStringList(libraries) to serializeStringList(encodeKnowledgeFolderScopes(folders))
+        }
 
     /** 路径命中文件夹子树（空路径=整库，不参与改写）。 */
     private fun hitsFolder(path: String, folder: String): Boolean = path == folder || path.startsWith("$folder/")

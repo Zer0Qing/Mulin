@@ -147,14 +147,13 @@ internal object McpToolResultPresentation {
             else -> false
         }
 
-        private fun isBase64Symbol(char: Char): Boolean =
-            char in 'A'..'Z' ||
-                char in 'a'..'z' ||
-                char in '0'..'9' ||
-                char == '+' ||
-                char == '/' ||
-                char == '-' ||
-                char == '_'
+        private fun isBase64Symbol(char: Char): Boolean = char in 'A'..'Z' ||
+            char in 'a'..'z' ||
+            char in '0'..'9' ||
+            char == '+' ||
+            char == '/' ||
+            char == '-' ||
+            char == '_'
     }
 
     private fun portableResourceUri(value: String): String? = runCatching {

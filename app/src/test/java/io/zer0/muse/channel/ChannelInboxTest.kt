@@ -186,6 +186,37 @@ class ChannelInboxTest {
     }
 
     @Test
+    fun blockedRepliesKeepOnlyRetryableOriginalSourcesAcrossRestart() {
+        for (platform in listOf("DINGTALK", "WECLAW")) {
+            val source = ChannelInbox.Source(platform, "peer", platform, "event", "fixture-$platform")
+            val expiry = nowMillis.get() + 30_000L
+            val entry = inbound(source, "hello").copy(anchor = ChannelMessageAnchor("original", expiresAtMillis = expiry))
+            assertTrue(journal.record(source, entry))
+            val id = requireNotNull(journal.claimNextPending()).dispatchId
+            journal.blockDispatch(id, "retry_exhausted")
+            val blocked = journal.snapshot().single { it.dispatchId == id }
+            assertTrue(blocked.canRetryReply(expiry - 1))
+            assertFalse(blocked.canRetryReply(expiry))
+            assertFalse(blocked.copy(encryptedReplyContextToken = "").canRetryReply(expiry - 1))
+            assertFalse(blocked.copy(dispatchErrorCode = "rate_limit_deadline").canRetryReply(expiry - 1))
+            assertTrue(ProcessWriteGate.begin())
+            try {
+                assertFalse(journal.retryBlocked(id))
+                assertFalse(journal.dismissBlocked(id))
+                assertEquals(blocked, journal.snapshot().single { it.dispatchId == id })
+            } finally {
+                ProcessWriteGate.end()
+            }
+            journal = newJournal().also { it.attach(inboxFile, ledgerFile) }
+            assertTrue(journal.retryBlocked(id))
+            val claimed = requireNotNull(journal.claimNextPending())
+            assertEquals(source.encryptedReplyContextToken, claimed.encryptedReplyContextToken)
+            journal.completeDispatch(id, ignored = false)
+            assertEquals("", journal.snapshot().single { it.dispatchId == id }.encryptedReplyContextToken)
+        }
+    }
+
+    @Test
     fun legacyInboxJsonDefaultsToCompletedAndIsNotReplayed() {
         inboxFile.writeText(
             """[{"platform":"QQ","from":"legacy-user","summary":"old message","raw":"","timestamp":123}]""",

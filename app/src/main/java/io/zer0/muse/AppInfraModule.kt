@@ -260,6 +260,10 @@ val appInfraModule = module {
                 get<io.zer0.muse.rag.EmbeddingService>().getProvider(cfg).embed(texts)
             },
             // v2.6.2: LLM 深化开关 —— 读用户配置（默认关）
+            edgeBuildAllowed = { trigger ->
+                val frequency = get<SettingsRepository>().memoryGraphConfigFlow.first().edgeBuildFrequency
+                shouldBuildSessionEdges(frequency, trigger)
+            },
             edgeEnhanceEnabled = {
                 get<io.zer0.muse.data.SettingsRepository>().memoryGraphConfigCache.aiEnhanceEnabled
             },
@@ -285,3 +289,12 @@ val appInfraModule = module {
         )
     }
 }
+
+internal fun shouldBuildSessionEdges(
+    frequency: io.zer0.muse.data.EdgeBuildFrequency,
+    trigger: io.zer0.memory.ai.MemoryEdgeBuilder.Trigger,
+): Boolean = frequency == io.zer0.muse.data.EdgeBuildFrequency.SESSION_END &&
+    (
+        trigger == io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.CHAT_SESSION_END ||
+            trigger == io.zer0.memory.ai.MemoryEdgeBuilder.Trigger.BOT_SESSION_END
+        )

@@ -1,7 +1,7 @@
 package io.zer0.muse.runtime
 
-import java.net.URI
 import java.net.InetAddress
+import java.net.URI
 
 /**
  * 运行环境网络地址边界。

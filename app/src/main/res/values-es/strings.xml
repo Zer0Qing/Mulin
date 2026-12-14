@@ -109,14 +109,16 @@
     <string name="err_memory_config_invalid">La configuración de la memoria no es válida. (%1$s)</string>
     <string name="err_memory_token_budget_invalid">Presupuesto de token de memoria no válido. (%1$s)</string>
     <string name="err_network_error">Se interrumpió la conexión de red. Comprueba tu conexión.</string>
-    <string name="err_no_model_selected">El proveedor no tiene ningún modelo configurado. Añade un modelo en Ajustes.</string>
-    <string name="err_no_provider_configured">No hay ningún proveedor configurado. Ve a Ajustes e introduce una clave API.</string>
+    <string name="err_no_model_selected">No hay ningún modelo disponible seleccionado. Elige o añade uno en «Proveedores y modelos», dentro de Ajustes.</string>
+    <string name="err_no_provider_configured">No hay ningún proveedor disponible. Revisa la configuración en «Proveedores y modelos», dentro de Ajustes.</string>
     <string name="err_not_found">Recurso no encontrado.</string>
     <string name="err_overloaded">El servidor está sobrecargado. Inténtalo de nuevo más tarde.</string>
     <string name="err_permission_denied">Permiso denegado.</string>
     <string name="err_precondition_failed">La condición previa de la operación falló.</string>
     <string name="err_rate_limited">Demasiadas solicitudes. Espera un poco y vuelve a intentarlo.</string>
     <string name="err_reply_truncated">(Respuesta truncada por el límite de longitud)</string>
+    <string name="chat_reply_missing">No llegó una respuesta escrita.</string>
+    <string name="chat_reply_missing_retry">Completar solo el texto de la respuesta</string>
     <string name="err_request_timeout">Se agotó el tiempo de espera de la solicitud.</string>
     <string name="err_resource_exhausted">Cuota agotada. Inténtalo de nuevo más tarde.</string>
     <string name="err_service_unavailable">El servicio no está disponible temporalmente. Inténtalo de nuevo más tarde.</string>
@@ -302,7 +304,7 @@
     <string name="voice_reconnecting">Error de red, reconectando…</string>
     <string name="voice_release_to_recognize">Suelta para reconocer · desliza hacia arriba para cancelar</string>
     <string name="voice_stop_recording">Detener grabación</string>
-    <string name="widget_chat_description">Mostrar la última respuesta de IA</string>
+    <string name="widget_chat_description">Muestra el asistente en la pantalla de inicio y, si quieres, una vista previa de su última respuesta</string>
     <string name="widget_chat_no_content">Aún no hay conversación, toca para comenzar</string>
     <string name="widget_chat_pick_assistant">Elige el asistente a mostrar</string>
     <string name="widget_description">Inicio rápido del chat de Mulin</string>
@@ -315,4 +317,12 @@
     <string name="workspace_media_info">%1$s | %2$s | %3$s. Este archivo no tiene texto legible.</string>
     <string name="workspace_media_no_handler">Ninguna aplicación de este dispositivo puede abrir este tipo de archivo</string>
     <string name="workspace_media_open_external">Abrir con otra aplicación</string>
+    <string name="ux89_widget_conversations">Chats de %1$s</string>
+    <string name="ux89_widget_display">Contenido del widget</string>
+    <string name="ux89_widget_empty">No hay chats para abrir</string>
+    <string name="ux89_widget_name_only">Mostrar solo el nombre</string>
+    <string name="ux89_widget_no_reply">No hay respuestas recientes</string>
+    <string name="ux89_widget_recent_reply">Mostrar la última respuesta</string>
+    <string name="ux89_widget_unavailable">Widget del asistente no disponible</string>
+    <string name="muse_bottom_sheet_dismiss">Cerrar panel</string>
 </resources>

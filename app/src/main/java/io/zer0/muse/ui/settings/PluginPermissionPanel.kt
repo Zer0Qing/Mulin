@@ -1,19 +1,17 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.theme.bodySmallStrong
-import io.zer0.muse.ui.theme.labelLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -21,12 +19,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginCapabilityAudit
 import io.zer0.muse.data.plugin.PluginCapabilityGateway
 import io.zer0.muse.data.plugin.PluginCapabilityLedgers
 import io.zer0.muse.data.plugin.PluginPermissionTier
+import io.zer0.muse.data.plugin.ToolPkgHost
+import io.zer0.muse.data.plugin.ToolPkgMemoryPolicy
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.settings.StatusDot
 import io.zer0.muse.ui.common.surface.CardGroup
@@ -34,6 +38,8 @@ import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodySmallStrong
+import io.zer0.muse.ui.theme.labelLargeStrong
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
 import java.text.DateFormat
@@ -58,9 +64,24 @@ fun PluginPermissionPanel(
     runtime: String = "js",
 ) {
     // 账本是网关内部状态，Compose 看不见它；用改版本号的方式让每次操作后重新读一次。
-    var revision by remember { mutableIntStateOf(0) }
-    val snapshot = remember(pluginId, declaredCapabilities, runtime, revision) {
-        PermissionSnapshot.from(gateway, pluginId, declaredCapabilities, runtime)
+    val revision by gateway.changes.collectAsStateWithLifecycle()
+    val saveError = stringResource(R.string.plugin_change_failed)
+    val context = LocalContext.current
+    fun save(action: () -> Unit) {
+        runCatching(action).onFailure {
+            io.zer0.muse.ui.common.feedback.MuseToast.show(saveError)
+        }
+    }
+    val identity = ToolPkgHost.current()?.manager?.findPlugin(pluginId)?.contentSha256
+    val snapshot = remember(pluginId, declaredCapabilities, runtime, revision, identity) {
+        PermissionSnapshot.from(gateway, pluginId, declaredCapabilities, runtime, identity)
+    }
+    fun setCapability(row: CapabilityRow, next: Boolean) = save {
+        if (row.capability in ToolPkgMemoryPolicy.capabilities) {
+            gateway.grantToolPkgMemory(pluginId, row.capability, next, declaredCapabilities, requireNotNull(identity))
+        } else {
+            gateway.grant(pluginId, row.capability, next, declaredCapabilities, PluginPermissionTier.ALWAYS)
+        }
     }
 
     Column(
@@ -69,7 +90,8 @@ fun PluginPermissionPanel(
     ) {
         Text(
             text = stringResource(R.string.plugin_permission_section_title),
-            style = MaterialTheme.typography.labelLargeStrong,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.semantics { heading() },
         )
         Text(
             text = stringResource(R.string.plugin_permission_hint),
@@ -77,16 +99,11 @@ fun PluginPermissionPanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        // 待批块独立成块：它是"先看一眼再决定"的信息，混进开关卡片会被当成普通行扫过去。
         if (snapshot.pendingApproval.isNotEmpty()) {
-            WarningBlock(
-                title = stringResource(R.string.plugin_permission_pending_title),
-                detail = snapshot.pendingApproval.joinToString("、"),
-                actionLabel = stringResource(R.string.plugin_permission_approve),
-                onAction = {
-                    gateway.approveDeclaration(pluginId, declaredCapabilities)
-                    revision++
-                },
+            Text(
+                stringResource(R.string.plugin_permission_pending_title),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.semantics { heading() },
             )
         }
 
@@ -117,54 +134,44 @@ fun PluginPermissionPanel(
                     subtitle = stringResource(R.string.plugin_permission_python_warning),
                     checked = snapshot.pythonAllowed,
                     onCheckedChange = { next ->
-                        gateway.grant(
-                            pluginId = pluginId,
-                            capability = PluginCapabilityGateway.RUNTIME_PYTHON,
-                            allowed = next,
-                            declared = declaredCapabilities,
-                        )
-                        revision++
+                        save {
+                            gateway.grant(
+                                pluginId = pluginId,
+                                capability = PluginCapabilityGateway.RUNTIME_PYTHON,
+                                allowed = next,
+                                declared = declaredCapabilities,
+                            )
+                        }
                     },
                 )
             }
             snapshot.declared.forEach { row ->
                 // 显示"这会做什么"而不是能力标识符：用户点的是后果，不是键名。
                 // 标识符仍挂在开关的无障碍描述上 —— 文案随语言变，键不能变。
-                val label = PluginCapabilityCopy.text(LocalContext.current, row.capability)
+                val label = PluginCapabilityCopy.text(context, row.capability)
                 val sensitive = PluginCapabilityCopy.isSensitive(row.capability)
                 item(
                     key = row.capability,
-                    onClick = {
-                        gateway.grant(
-                            pluginId = pluginId,
-                            capability = row.capability,
-                            allowed = !row.allowed,
-                            declared = declaredCapabilities,
-                            tier = PluginPermissionTier.ALWAYS,
-                        )
-                        revision++
-                    },
+                    onClick = { setCapability(row, !row.allowed) },
                     trailingContent = {
                         MuseSwitch(
                             checked = row.allowed,
-                            onCheckedChange = { next ->
-                                gateway.grant(
-                                    pluginId = pluginId,
-                                    capability = row.capability,
-                                    allowed = next,
-                                    declared = declaredCapabilities,
-                                    tier = PluginPermissionTier.ALWAYS,
-                                )
-                                revision++
-                            },
-                            contentDescription = row.capability,
+                            onCheckedChange = { next -> setCapability(row, next) },
+                            contentDescription = label,
                         )
+                    },
+                    supportingContent = {
+                        val permissionState = when {
+                            row.capability in snapshot.pendingApproval -> R.string.ui107_mcp_permission_off
+                            row.allowed && row.capability in snapshot.persistentlyAllowed -> R.string.ui107_mcp_permission_allowed
+                            row.allowed -> R.string.ui107_mcp_permission_temporary
+                            else -> R.string.ui107_mcp_permission_off
+                        }
+                        Text(stringResource(permissionState))
                     },
                     headlineContent = {
                         Text(
                             text = label,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
                             color = if (sensitive) {
                                 MaterialTheme.colorScheme.error
                             } else {
@@ -191,15 +198,18 @@ fun PluginPermissionPanel(
 
         DeniedCallsBlock(snapshot.blockedAttempts) { capability ->
             // 逃生口：不写进账本，进程结束即失效 —— 让老插件能跑，又不静默永久扩权。
-            gateway.grant(
-                pluginId = pluginId,
-                capability = capability,
-                allowed = true,
-                declared = declaredCapabilities,
-                tier = PluginPermissionTier.SESSION,
-            )
-            revision++
+            save {
+                gateway.grant(
+                    pluginId = pluginId,
+                    capability = capability,
+                    allowed = true,
+                    declared = declaredCapabilities,
+                    tier = PluginPermissionTier.SESSION,
+                )
+            }
         }
+
+        if (pluginId.startsWith("toolpkg-")) ToolPkgMemoryManagement(pluginId)
 
         RecentCallsBlock(snapshot.recent)
     }
@@ -213,24 +223,29 @@ private fun DeniedCallsBlock(attempts: List<PluginCapabilityAudit.Event>, onAllo
         text = stringResource(R.string.plugin_permission_denied_title),
         style = MaterialTheme.typography.labelLargeStrong,
     )
-    attempts.forEach { attempt ->
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-        ) {
-            Text(
-                text = stringResource(R.string.plugin_permission_denied_row, attempt.action, attempt.capability),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextAction(
-                text = stringResource(R.string.plugin_permission_allow_session),
-                onClick = { onAllowSession(attempt.capability) },
-            )
+    val context = LocalContext.current
+    CardGroup {
+        attempts.forEach { attempt ->
+            content(key = "blocked_${attempt.capability}") {
+                Column(
+                    modifier = Modifier.padding(MusePaddings.cardInner),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
+                    Text(
+                        PluginCapabilityCopy.text(context, attempt.capability),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        "${timeText(attempt.timestamp)} · ${attempt.action}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextAction(
+                        text = stringResource(R.string.plugin_permission_allow_session),
+                        onClick = { onAllowSession(attempt.capability) },
+                    )
+                }
+            }
         }
     }
 }
@@ -291,7 +306,8 @@ fun PluginPermissionDisclosure(
     val context = LocalContext.current
     val gateway = remember(context) { PluginCapabilityLedgers.shared(context) }
     var expanded by remember(pluginId) { mutableStateOf(false) }
-    val pendingCount = remember(pluginId, declaredCapabilities) {
+    val revision by gateway.changes.collectAsStateWithLifecycle()
+    val pendingCount = remember(pluginId, declaredCapabilities, revision) {
         gateway.addedCapabilities(pluginId, declaredCapabilities).size
     }
 
@@ -338,7 +354,7 @@ fun PluginPermissionDisclosure(
 }
 
 /** 面板一次渲染需要的账本快照。 */
-private data class PermissionSnapshot(
+internal data class PermissionSnapshot(
     val declared: List<CapabilityRow>,
     val pendingApproval: List<String>,
     val blockedAttempts: List<PluginCapabilityAudit.Event>,
@@ -346,22 +362,39 @@ private data class PermissionSnapshot(
     val pythonRuntime: Boolean = false,
     val pythonAllowed: Boolean = false,
     val nodeRuntime: Boolean = false,
+    val persistentlyAllowed: Set<String> = emptySet(),
 ) {
     companion object {
-        fun from(gateway: PluginCapabilityGateway, pluginId: String, declared: List<String>, runtime: String = "js"): PermissionSnapshot {
+        fun from(
+            gateway: PluginCapabilityGateway,
+            pluginId: String,
+            declared: List<String>,
+            runtime: String = "js",
+            identity: String? = null,
+        ): PermissionSnapshot {
             val granted = gateway.grantedCapabilities(pluginId, declared)
-            val audit = gateway.recentAudit()
-            val declaredNames = declared.map(::canonical)
+            val grants = gateway.permissionView(pluginId).grants
+            val audit = gateway.recentFor(pluginId)
+            val declaredNames = declared.map(::canonical).distinct() - PluginCapabilityGateway.RUNTIME_PYTHON
             return PermissionSnapshot(
                 nodeRuntime = runtime.equals("node", ignoreCase = true),
+                persistentlyAllowed = grants.filterValues { it.allowed }.keys,
                 pythonRuntime = runtime.equals("python", ignoreCase = true),
                 pythonAllowed = gateway.isApproved(pluginId, PluginCapabilityGateway.RUNTIME_PYTHON),
-                declared = declaredNames.map { CapabilityRow(it, it in granted) },
+                declared = declaredNames.map {
+                    val allowed = if (it in ToolPkgMemoryPolicy.capabilities) {
+                        ToolPkgMemoryPolicy.isExplicit(gateway.permissionView(pluginId).grants[it], identity)
+                    } else {
+                        it in granted
+                    }
+                    CapabilityRow(it, allowed)
+                },
                 pendingApproval = gateway.addedCapabilities(pluginId, declared).sorted(),
                 blockedAttempts = audit.filter { event ->
-                    !event.allowed && canonical(event.capability) !in declaredNames && event.capability != "-"
+                    !event.allowed && canonical(event.capability) in declaredNames && canonical(event.capability) !in granted &&
+                        canonical(event.capability) !in ToolPkgMemoryPolicy.capabilities
                 }.distinctBy { it.capability }.takeLast(4).reversed(),
-                recent = audit.filter { it.capability != "-" }.takeLast(6).reversed(),
+                recent = audit.takeLast(6).reversed(),
             )
         }
 
@@ -369,49 +402,14 @@ private data class PermissionSnapshot(
     }
 }
 
-private data class CapabilityRow(val capability: String, val allowed: Boolean)
+internal data class CapabilityRow(val capability: String, val allowed: Boolean)
 
-@Composable
-private fun WarningBlock(title: String, detail: String, actionLabel: String, onAction: () -> Unit) {
-    Surface(
-        shape = MuseShapes.semiLarge,
-        color = MaterialTheme.statusColors.warningContainer,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodySmallStrong,
-                )
-                Text(
-                    text = detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            TextAction(text = actionLabel, onClick = onAction)
-        }
-    }
-}
-
-/** 小面积可点文本：面板里用文字按钮比 Button 更克制，也不会把行高撑开。 */
 @Composable
 private fun TextAction(text: String, onClick: () -> Unit) {
-    Text(
+    MuseActionSheetRow(
         text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.primary,
-        maxLines = 1,
-        modifier = Modifier
-            .padding(MuseSpacing.xs)
-            .clickable(onClick = onClick),
+        modifier = Modifier.heightIn(min = MusePaddings.touchTarget),
+        onClick = onClick,
     )
 }
 

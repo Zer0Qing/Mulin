@@ -32,8 +32,6 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.knowledge.study.StudyTopicStore
 import io.zer0.muse.ui.knowledge.StudyTopicsScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -45,6 +43,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class StudyTopicsDeviceTest {
@@ -171,9 +171,8 @@ class StudyTopicsDeviceTest {
         pageText(source.title).performClick()
         dialogText(action).assertIsDisplayed()
         runBlocking { database.knowledgeDocDao().delete(source.id) }
-        dialogText(action).performClick()
-        dialogText(label(R.string.study_topic_source_unavailable)).assertIsDisplayed()
-        dialogText("Read the checklist before release.").assertIsDisplayed()
+        pageText(label(R.string.study_topic_missing_sources)).assertIsDisplayed()
+        compose.onNode(hasText(source.content) and hasAnyAncestor(isDialog())).assertDoesNotExist()
         assertNull(opened.get())
     }
 
@@ -191,6 +190,7 @@ class StudyTopicsDeviceTest {
         }
         pageText("Ready topic").performClick()
         pageText(label(R.string.study_topic_regenerate)).performClick()
+        dialogText(label(R.string.study_topic_generate)).performClick()
         pageText(label(R.string.study_topic_generating)).assertIsDisplayed()
         compose.waitUntil(12_000) { requests.get() == 1 }
         pageText(label(R.string.common_cancel)).performClick()
@@ -198,13 +198,22 @@ class StudyTopicsDeviceTest {
         assertEquals("Saved brief", runBlocking { store.observeTopic(id).first() }?.material?.brief?.single()?.text)
 
         pageText(label(R.string.study_topic_regenerate)).performClick()
-        pageText("Brief after retry").assertIsDisplayed()
+        dialogText(label(R.string.study_topic_generate)).performClick()
+        compose.waitUntil(12_000) {
+            runBlocking { store.observeTopic(id).first() }?.material?.brief?.single()?.text == "Brief after retry"
+        }
+        compose.waitForIdle()
+        scrollToPageText("Brief after retry").assertIsDisplayed()
+        scrollToPageText(label(R.string.ui107_study_start_review)).performClick()
         val showAnswer = label(R.string.study_topic_reveal)
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(showAnswer))
         pageText(showAnswer).performClick()
         val remembered = label(R.string.study_topic_remembered)
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(remembered))
         pageText(remembered).performClick()
+        pageText(label(R.string.ui107_study_review_complete)).assertIsDisplayed()
+        pageText(label(R.string.ui107_study_back_to_topic)).performClick()
+        scrollToPageText(context.getString(R.string.ui107_study_progress_count, 1, 1)).assertIsDisplayed()
         compose.waitUntil(12_000) { pageHasTextPrefix(context.getString(R.string.study_topic_next_review, "").trim()) }
         assertEquals(1, runBlocking { store.observeTopic(id).first() }?.material?.cards?.single()?.intervalDays)
     }

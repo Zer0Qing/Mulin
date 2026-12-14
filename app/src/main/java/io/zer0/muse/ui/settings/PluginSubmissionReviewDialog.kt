@@ -24,15 +24,14 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun PluginSubmissionReviewDialog(
-    receipts: PluginSubmissionReceipts,
-    catalog: PluginCatalogRepository,
-    onClose: () -> Unit,
-) {
+internal fun PluginSubmissionReviewDialog(receipts: PluginSubmissionReceipts, catalog: PluginCatalogRepository, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
     var records by remember { mutableStateOf<List<PluginSubmissionReceipt>?>(null) }
@@ -40,7 +39,9 @@ internal fun PluginSubmissionReviewDialog(
     var url by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(receipts) {
+    var reload by remember { mutableStateOf(0) }
+    LaunchedEffect(receipts, reload) {
+        failed = false
         resultOf { receipts.list() }
             .onSuccess { records = it }
             .onError { _, cause ->
@@ -49,30 +50,55 @@ internal fun PluginSubmissionReviewDialog(
             }
     }
     val current = selected
+    fun back() {
+        if (busy) return
+        if (selected == null) {
+            onClose()
+        } else {
+            selected = null
+            failed = false
+        }
+    }
     MuseDialog(
-        onDismissRequest = onClose,
-        title = stringResource(R.string.plugin_market_submission_status),
+        onDismissRequest = ::back,
+        title = current?.name ?: stringResource(R.string.plugin_market_submission_status),
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 if (current == null) {
-                    if (records?.isEmpty() == true) Text(stringResource(R.string.plugin_submission_receipt_empty))
-                    records.orEmpty().forEach { record ->
-                        MuseCapsuleButton(
-                            text = "${record.name} ${record.version}",
-                            variant = IosCapsuleButtonVariant.Text,
-                            onClick = { selected = record; url = record.issueUrl.orEmpty(); failed = false },
-                        )
+                    val rows = records
+                    when {
+                        failed -> Unit
+                        rows == null -> MuseSpinner()
+                        rows.isEmpty() -> Text(stringResource(R.string.plugin_submission_receipt_empty))
+                        else -> CardGroup {
+                            rows.forEach { record ->
+                                navigationItem(
+                                    key = record.packageSha256,
+                                    title = "${record.name} ${record.version}",
+                                    subtitle = stringResource(record.state.label()),
+                                    onClick = {
+                                        selected = record
+                                        url = record.issueUrl.orEmpty()
+                                        failed = false
+                                    },
+                                )
+                            }
+                        }
                     }
                 } else {
-                    Text("${current.name} ${current.version}", style = MaterialTheme.typography.titleSmall)
-                    Text(stringResource(current.state.label()))
+                    Text(current.version, style = MaterialTheme.typography.labelMedium)
+                    if (current.issueUrl == null || current.matchesInput(url)) Text(stringResource(current.state.label()))
                     MuseTextField(
                         value = url,
-                        onValueChange = { url = it.take(250); failed = false },
+                        enabled = !busy,
+                        onValueChange = {
+                            url = it.take(250)
+                            failed = false
+                        },
                         label = { Text(stringResource(R.string.plugin_submission_receipt_link)) },
                         singleLine = true,
                     )
-                    current.issueUrl?.let { checked ->
+                    current.issueUrl?.takeIf { current.matchesInput(url) }?.let { checked ->
                         MuseCapsuleButton(
                             text = stringResource(R.string.plugin_submission_receipt_open),
                             variant = IosCapsuleButtonVariant.Text,
@@ -85,7 +111,18 @@ internal fun PluginSubmissionReviewDialog(
                         )
                     }
                 }
-                if (failed) Text(stringResource(R.string.plugin_submission_receipt_failed), color = MaterialTheme.colorScheme.error)
+                if (busy) MuseSpinner()
+                if (failed) {
+                    Text(stringResource(R.string.plugin_submission_receipt_failed), color = MaterialTheme.colorScheme.error)
+                    if (current == null) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.common_retry),
+                            variant = IosCapsuleButtonVariant.Text,
+                            fillWidth = false,
+                            onClick = { reload += 1 },
+                        )
+                    }
+                }
             }
         },
         confirmText = stringResource(if (busy) R.string.plugin_submission_receipt_checking else R.string.plugin_submission_receipt_refresh),
@@ -93,13 +130,15 @@ internal fun PluginSubmissionReviewDialog(
         onConfirm = current?.let { record ->
             {
                 if (!busy) {
+                    val submitted = url.trim()
                     busy = true
                     failed = false
                     scope.launch {
                         try {
-                            resultOf { receipts.verify(record, url, catalog.loadCache().signedCatalog) }
+                            resultOf { receipts.verify(record, submitted, catalog.loadCache().signedCatalog) }
                                 .onSuccess { updated ->
                                     selected = updated
+                                    url = updated.issueUrl ?: submitted
                                     records = records.orEmpty().map { if (it.packageSha256 == record.packageSha256) updated else it }
                                 }
                                 .onError { _, cause ->
@@ -113,15 +152,14 @@ internal fun PluginSubmissionReviewDialog(
                 }
             }
         },
-        dismissText = stringResource(if (current == null) R.string.common_cancel else R.string.plugin_submission_receipt_back),
-        onDismiss = {
-            if (!busy) {
-                if (current == null) onClose() else {
-                    selected = null
-                    failed = false
-                }
-            }
+        dismissText = if (busy) {
+            null
+        } else {
+            stringResource(
+                if (current == null) R.string.common_cancel else R.string.plugin_submission_receipt_back,
+            )
         },
+        onDismiss = ::back,
     )
 }
 

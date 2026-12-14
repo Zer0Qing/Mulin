@@ -210,12 +210,14 @@ internal fun WorkspaceAudioTranscriptDialog(
                             val count = progress
                             val position = count?.processedMs?.let { DateUtils.formatElapsedTime(it / 1000L) }
                             val duration = count?.durationMs?.let { DateUtils.formatElapsedTime(it / 1000L) }
-                            Text(when {
-                                saving -> stringResource(R.string.groupchat_saving)
-                                position == null -> stringResource(R.string.recording_transcript_preparing)
-                                duration != null -> stringResource(R.string.recording_transcript_progress, position, duration)
-                                else -> stringResource(R.string.recording_transcript_elapsed, position)
-                            })
+                            Text(
+                                when {
+                                    saving -> stringResource(R.string.groupchat_saving)
+                                    position == null -> stringResource(R.string.recording_transcript_preparing)
+                                    duration != null -> stringResource(R.string.recording_transcript_progress, position, duration)
+                                    else -> stringResource(R.string.recording_transcript_elapsed, position)
+                                },
+                            )
                             MuseCapsuleButton(
                                 text = stringResource(R.string.recording_transcript_stop),
                                 onClick = { if (!saving) job?.cancel() },
@@ -264,7 +266,15 @@ internal fun WorkspaceAudioTranscriptDialog(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    MuseSwitch(checked = distinguishSpeakers, onCheckedChange = { distinguishSpeakers = it })
+                                    MuseSwitch(
+                                        contentDescription = stringResource(
+                                            R.string.recording_speaker_toggle,
+                                        ),
+                                        checked = distinguishSpeakers,
+                                        onCheckedChange = {
+                                            distinguishSpeakers = it
+                                        },
+                                    )
                                 }
                             }
                             MuseCapsuleButton(
@@ -274,16 +284,18 @@ internal fun WorkspaceAudioTranscriptDialog(
                             if (!speakersAvailable) RecordingSpeakerResourceCard()
                         }
                     }
-                    if (removable != null && !pending && !reading) item {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.recording_transcript_remove),
-                            onClick = {
-                                error = null
-                                confirmRemove = true
-                            },
-                            enabled = !saving,
-                            variant = IosCapsuleButtonVariant.Text,
-                        )
+                    if (removable != null && !pending && !reading) {
+                        item {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.recording_transcript_remove),
+                                onClick = {
+                                    error = null
+                                    confirmRemove = true
+                                },
+                                enabled = !saving,
+                                variant = IosCapsuleButtonVariant.Text,
+                            )
+                        }
                     }
                 }
             }
@@ -344,12 +356,7 @@ private fun RecordingTranscriptLine.editKey(): String =
     Hashing.sha256Hex(AppJson.encodeToString(RecordingTranscriptLine.serializer(), this))
 
 @Composable
-private fun TranscriptLine(
-    line: RecordingTranscriptLine,
-    onPlayFrom: (() -> Unit)?,
-    onCopy: () -> Unit,
-    onEditSpeaker: () -> Unit,
-) {
+private fun TranscriptLine(line: RecordingTranscriptLine, onPlayFrom: (() -> Unit)?, onCopy: () -> Unit, onEditSpeaker: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MuseShapes.medium) {
         Column(
             Modifier.fillMaxWidth().padding(MusePaddings.cardInner),

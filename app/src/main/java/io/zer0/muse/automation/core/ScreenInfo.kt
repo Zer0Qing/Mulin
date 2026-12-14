@@ -29,9 +29,8 @@ data class ScreenInfo(
     val incompleteReason: String? = null,
     val windowVersion: String? = null,
 ) {
-    internal fun requiresUserAction(): Boolean =
-        packageName?.let(USER_ACTION_PACKAGES::contains) == true ||
-            nodes.any { it.isProtectedInput || it.packageName?.let(USER_ACTION_PACKAGES::contains) == true }
+    internal fun requiresUserAction(): Boolean = packageName?.let(USER_ACTION_PACKAGES::contains) == true ||
+        nodes.any { it.isProtectedInput || it.packageName?.let(USER_ACTION_PACKAGES::contains) == true }
 
     /**
      * 在控件树中选择最有可能代表用户目标的节点。
@@ -212,11 +211,15 @@ data class UiNode(
 
     fun toShortString(): String {
         val rawId = viewIdResourceName?.substringAfterLast('/')?.takeIf { it.isNotBlank() && !isProtectedInput }
-        val label = if (isProtectedInput) "受保护输入" else text?.take(30)
-            ?: contentDescription?.take(30)
-            ?: rawId
-            ?: className?.substringAfterLast('.')
-            ?: "未命名"
+        val label = if (isProtectedInput) {
+            "受保护输入"
+        } else {
+            text?.take(30)
+                ?: contentDescription?.take(30)
+                ?: rawId
+                ?: className?.substringAfterLast('.')
+                ?: "未命名"
+        }
         val idSuffix = if (rawId != null && rawId != label) " #$rawId" else ""
         val tags = buildList {
             if (isClickable) add("可点")

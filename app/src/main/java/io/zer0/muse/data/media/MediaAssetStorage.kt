@@ -75,6 +75,12 @@ internal enum class ReviewedMediaFormat(val extension: String, val mimeType: Str
 
 internal data class ReviewedMediaBytes(val format: ReviewedMediaFormat, val bytes: ByteArray)
 
+internal sealed interface StudioImageWrite {
+    data class Saved(val file: StoredMediaFile) : StudioImageWrite
+    data object RetryDownload : StudioImageWrite
+    data object Unavailable : StudioImageWrite
+}
+
 internal data class PreviewMediaFile(val file: File, val mimeType: String)
 
 internal fun MediaGenAssetEntity.previewRemoteUrl(): HttpUrl? =
@@ -185,7 +191,12 @@ class MediaAssetStorage(
         }
     }
 
-    private fun downloadPreview(initial: HttpUrl, target: File, maxBytes: Long): String? {
+    private fun downloadPreview(
+        initial: HttpUrl,
+        target: File,
+        maxBytes: Long,
+        onTransientFailure: () -> Unit = {},
+    ): String? {
         var url = initial
         repeat(PREVIEW_REDIRECT_LIMIT + 1) { hop ->
             if (url.username.isNotEmpty() || url.password.isNotEmpty() || SsrfGuard.isBlocked(url.toString())) return null
@@ -194,12 +205,19 @@ class MediaAssetStorage(
                 if (response.code in PREVIEW_REDIRECT_CODES) {
                     return@use response.header("Location")?.let(url::resolve)
                 }
-                if (response.code != 200) return null
+                if (response.code != 200) {
+                    if (response.code in 500..599 || response.code == 408 || response.code == 429) onTransientFailure()
+                    return null
+                }
                 val body = response.body
                 val length = body.contentLength()
                 if (length == 0L || length > maxBytes || length > (target.parentFile?.usableSpace ?: 0L)) return null
                 if (!body.byteStream().use { copyBoundedFile(it, target, maxBytes) }) return null
-                if (target.length() !in 1..maxBytes || (length >= 0 && target.length() != length)) return null
+                if (length > 0 && target.length() != length) {
+                    onTransientFailure()
+                    return null
+                }
+                if (target.length() !in 1..maxBytes) return null
                 return body.contentType()?.let { "${it.type}/${it.subtype}" }.orEmpty()
             }
             url = next ?: return null
@@ -239,14 +257,51 @@ class MediaAssetStorage(
         stored.copy(remoteUrl = remoteUrl)
     }
 
-    private fun persistImageFile(source: String, staging: File, stem: String, maxBytes: Long): StoredMediaFile? {
+    internal suspend fun persistStudioImage(source: String, assetId: String): StudioImageWrite = runInterruptible(Dispatchers.IO) {
+        val url = source.trim().toHttpUrlOrNull()
+        val staging = File(imagesDir, "$assetId.part")
+        var transient = false
+        val stored = persistImageFile(source, staging, assetId, MAX_IMAGE_BYTES, verifyHeader = true) {
+            if (url == null) {
+                source.trimStart().startsWith("data:image/", ignoreCase = true) &&
+                    writeImageToTarget(source, staging, MAX_IMAGE_BYTES)
+            } else {
+                try {
+                    downloadPreview(url, staging, MAX_IMAGE_BYTES) { transient = true } != null
+                } catch (error: java.io.IOException) {
+                    Logger.w(TAG, "Studio image download interrupted: " + error.javaClass.simpleName)
+                    transient = true
+                    false
+                }
+            }
+        }
+        when {
+            stored != null -> StudioImageWrite.Saved(stored.copy(remoteUrl = url?.toString()))
+            transient -> StudioImageWrite.RetryDownload
+            else -> StudioImageWrite.Unavailable
+        }
+    }
+
+    private fun persistImageFile(
+        source: String,
+        staging: File,
+        stem: String,
+        maxBytes: Long,
+        verifyHeader: Boolean = false,
+        write: () -> Boolean = { writeImageToTarget(source, staging, maxBytes) },
+    ): StoredMediaFile? {
         return try {
-            if (!writeImageToTarget(source, staging, maxBytes)) return null
+            if (!write()) return null
+            val header = staging.inputStream().use { it.readNBytesCompat(12) }
+            val mime = if (verifyHeader) {
+                ReviewedMediaFormat.entries.firstOrNull {
+                    it.kind == MediaGenTaskEntity.KIND_IMAGE && it.matches(header)
+                }?.mimeType ?: return null
+            } else {
+                inferImageMime(header, source.take(128).substringBefore(','))
+            }
             val bounds = decodeImageBounds(staging)
             if (bounds.first <= 0 || bounds.second <= 0) return null
-            val header = staging.inputStream().use { it.readNBytesCompat(12) }
-            val hint = source.take(128).substringBefore(',')
-            val mime = inferImageMime(header, hint)
             val target = File(staging.parentFile, "$stem.${extensionForMime(mime, defaultExt = "png")}")
             Files.move(staging.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
             StoredMediaFile(localPath = target.absolutePath, mimeType = mime, width = bounds.first, height = bounds.second)
@@ -390,6 +445,9 @@ class MediaAssetStorage(
         persistImageFile(trimmed, staging, stem, MAX_REF_IMAGE_BYTES)?.localPath
     }
 
+    internal fun hasReusableReference(path: String): Boolean =
+        File(path).let { it.isFile && it.canRead() && it.length() in 1..MAX_REF_IMAGE_BYTES && isInsideRoot(it) }
+
     /** Read a cached reference file path back into a data URI for provider submission. */
     fun readFileAsDataUri(localPath: String): String? {
         val file = File(localPath.removePrefix("file://"))
@@ -469,8 +527,9 @@ class MediaAssetStorage(
             } else {
                 val baseDir = Environment.getExternalStoragePublicDirectory(relativeRoot)
                 val museDir = File(baseDir, "Muse").apply { mkdirs() }
-                val dest = File(museDir, displayName)
-                localFile.copyTo(dest, overwrite = true)
+                val dest = writeNewMediaFile(museDir, displayName) { output ->
+                    localFile.inputStream().use { check(it.copyTo(output) == localFile.length()) }
+                }
                 suspendCancellableCoroutine { cont ->
                     MediaScannerConnection.scanFile(
                         context,
@@ -660,5 +719,28 @@ class MediaAssetStorage(
         private val PREVIEW_REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val PREVIEW_IMAGE_FORMATS = mapOf("png" to "image/png", "jpg" to "image/jpeg", "webp" to "image/webp", "gif" to "image/gif")
         private val PREVIEW_VIDEO_FORMATS = mapOf("mp4" to "video/mp4", "webm" to "video/webm")
+    }
+}
+
+internal fun writeNewMediaFile(directory: File, name: String, write: (java.io.OutputStream) -> Unit): File {
+    require(name.isNotBlank() && File(name).name == name)
+    val stem = name.substringBeforeLast('.')
+    val suffix = name.removePrefix(stem)
+    var index = 0
+    while (true) {
+        val target = File(directory, if (index == 0) name else "$stem ($index)$suffix")
+        val output = try {
+            java.nio.file.Files.newOutputStream(target.toPath(), java.nio.file.StandardOpenOption.CREATE_NEW)
+        } catch (exists: java.nio.file.FileAlreadyExistsException) {
+            index++
+            continue
+        }
+        try {
+            output.use(write)
+            return target
+        } catch (error: Exception) {
+            if (!target.delete()) Logger.w("MediaExport", "Could not remove incomplete download")
+            throw error
+        }
     }
 }

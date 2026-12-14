@@ -56,8 +56,10 @@ object BotCardKind {
     const val ARTIFACT = "ARTIFACT"
     const val CUE_BRIEFING = "CUE_BRIEFING"
     const val RECONNECT = "RECONNECT"
+    const val REPLY_FAILURE = "REPLY_FAILURE"
+    const val TASK_PLAN = "TASK_PLAN"
 
-    val all: Set<String> = setOf(MISSION, APPROVAL, CHOICE, ARTIFACT, CUE_BRIEFING, RECONNECT)
+    val all: Set<String> = setOf(MISSION, APPROVAL, CHOICE, ARTIFACT, CUE_BRIEFING, RECONNECT, REPLY_FAILURE, TASK_PLAN)
 }
 
 object BotCardStatus {
@@ -67,6 +69,11 @@ object BotCardStatus {
 
     val all: Set<String> = setOf(ACTIVE, RESOLVED, DISMISSED)
 }
+
+internal fun BotMessageCardEntity.agentReplyFailure(): AgentReplyFailure? =
+    if (cardKind == BotCardKind.REPLY_FAILURE) agentReplyFailure(title) else null
+
+internal fun AgentTurnIdentity.replyFailureCardId() = "reply-failure:$requestId"
 
 @Dao
 interface BotMessageCardDao {

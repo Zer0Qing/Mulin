@@ -216,7 +216,9 @@ internal object MigrationsB {
             db.execSQL("ALTER TABLE assistants ADD COLUMN memoryPolicyChangedAt INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE group_chats ADD COLUMN ignoreMemory INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE group_chat_memories ADD COLUMN spaceId TEXT NOT NULL DEFAULT 'default'")
-            db.execSQL("CREATE INDEX index_group_chat_memories_groupChatId_assistantId_spaceId ON group_chat_memories (groupChatId, assistantId, spaceId)")
+            db.execSQL(
+                "CREATE INDEX index_group_chat_memories_groupChatId_assistantId_spaceId ON group_chat_memories (groupChatId, assistantId, spaceId)",
+            )
         }
     }
 
@@ -225,6 +227,15 @@ internal object MigrationsB {
             db.execSQL("ALTER TABLE messages ADD COLUMN reasoningReceiptJson TEXT DEFAULT NULL")
             db.execSQL("ALTER TABLE group_chat_messages ADD COLUMN reasoningReceiptJson TEXT DEFAULT NULL")
             db.execSQL("ALTER TABLE milestones ADD COLUMN source_message_id TEXT DEFAULT NULL")
+        }
+    }
+
+    val MIGRATION_158_159 = object : Migration(158, 159) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `scheduled_task_creations` (" +
+                    "`task_id` TEXT NOT NULL, `original_call_id` TEXT NOT NULL, PRIMARY KEY(`task_id`))",
+            )
         }
     }
 
@@ -243,63 +254,75 @@ internal object MigrationsB {
                 "CREATE INDEX IF NOT EXISTS index_agent_messages_localUserDelivery_to_agent_id_from_agent_id_created_at_id " +
                     "ON agent_messages(localUserDelivery, to_agent_id, from_agent_id, created_at, id)",
             )
-            val columns = "id, from_agent_id, to_agent_id, content, is_read, created_at, taskId, " +
-                "originSessionId, sourceMessageId, senderName, localUserDelivery"
-            db.execSQL(
-                """INSERT OR IGNORE INTO agent_messages ($columns)
-                   SELECT 'local-user:' || m.id, p.assistantId, 'recipient:local-user', m.content,
-                       CASE WHEN p.state IN ('OPENED', 'REPLIED') THEN 1 ELSE 0 END, m.createdAt, '',
-                       s.id, m.id, COALESCE(NULLIF(p.notificationTitle, ''), a.name, ''), 1
-                   FROM proactive_outcome p
-                   JOIN sessions s ON s.id = p.sessionId AND s.assistantId = p.assistantId
-                   JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
-                   LEFT JOIN assistants a ON a.id = p.assistantId
-                   WHERE s.external_a2a_session = 0 AND s.isMiniPhone = 0 AND m.role = 'ASSISTANT'""",
-            )
-            val noticeCopies =
-                """INSERT OR IGNORE INTO agent_messages ($columns)
-                   SELECT 'local-user:' || m.id, p.botId, 'recipient:local-user', m.content, 0, m.createdAt,
-                       '', s.id, m.id, COALESCE(a.name, ''), 1
-                   FROM bot_publications p
-                   JOIN sessions s ON s.id = p.originSessionId AND s.assistantId = p.botId
-                   JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
-                   LEFT JOIN assistants a ON a.id = p.botId"""
-            val localBotCopies =
-                """INSERT OR IGNORE INTO agent_messages ($columns)
-                   SELECT 'local-user:' || m.id, p.botId, 'recipient:local-user', m.content, 0, m.createdAt,
-                       origin.taskId, s.id, m.id, COALESCE(a.name, ''), 1
-                   FROM bot_publications p
-                   JOIN sessions s ON s.id = p.originSessionId AND s.assistantId = p.botId
-                   JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
-                   LEFT JOIN assistants a ON a.id = p.botId"""
-            val committedLocal = "p.status = 'COMMITTED' AND s.external_a2a_session = 0 AND s.isMiniPhone = 0 AND m.role = 'ASSISTANT'"
-            db.execSQL(
-                """$noticeCopies
-                   WHERE $committedLocal AND (p.publicationId LIKE 'pk:node-outbox:%' OR p.publicationId LIKE 'pk:github-pr:%')""",
-            )
-            db.execSQL(
-                """$localBotCopies
-                   JOIN bot_task_runs r ON p.publicationId IN (
-                       'pk:task=' || r.taskId || ':run=' || r.runId || ':rev=' || r.taskRevision,
-                       'pk:decision:task=' || r.taskId || ':run=' || r.runId || ':rev=' || r.taskRevision)
-                   JOIN bot_tasks origin ON origin.taskId = r.taskId AND origin.originSessionId = s.id AND origin.botId = p.botId
-                   WHERE $committedLocal AND origin.requestMessageId NOT LIKE 'routine-step:%'""",
-            )
-            db.execSQL(
-                """$localBotCopies
-                   JOIN bot_events e ON p.publicationId = 'pk:event=' || e.eventId || ':failure'
-                   JOIN bot_tasks origin ON origin.taskId = e.taskId AND origin.originSessionId = s.id AND origin.botId = p.botId
-                   WHERE $committedLocal AND e.kind = 'TaskFailed' AND origin.requestMessageId NOT LIKE 'routine-step:%'""",
-            )
-            db.execSQL(
-                """$localBotCopies
-                   JOIN bot_routine_workflow_runs run ON p.publicationId = 'pk:routine-workflow:' || run.runId
-                       AND p.botId = run.botId AND s.id = run.originSessionId
-                   JOIN bot_tasks origin ON origin.taskId = run.currentTaskId
-                       AND origin.originSessionId = s.id AND origin.botId = p.botId
-                   WHERE $committedLocal AND run.remote_owner = '' AND run.remote_scope = '' AND run.remote_grant = ''""",
-            )
+            backfillUserInbox(db)
         }
+    }
+
+    internal fun backfillImportedInbox(db: SupportSQLiteDatabase) {
+        // A backup with its own inbox is authoritative, including read receipts.
+        db.query("SELECT 1 FROM agent_messages WHERE localUserDelivery = 1 LIMIT 1").use {
+            if (it.moveToFirst()) return
+        }
+        backfillUserInbox(db)
+    }
+
+    private fun backfillUserInbox(db: SupportSQLiteDatabase) {
+        val columns = "id, from_agent_id, to_agent_id, content, is_read, created_at, taskId, " +
+            "originSessionId, sourceMessageId, senderName, localUserDelivery"
+        db.execSQL(
+            """INSERT OR IGNORE INTO agent_messages ($columns)
+               SELECT 'local-user:' || m.id, p.assistantId, 'recipient:local-user', m.content,
+                   CASE WHEN p.state IN ('OPENED', 'REPLIED') THEN 1 ELSE 0 END, m.createdAt, '',
+                   s.id, m.id, COALESCE(NULLIF(p.notificationTitle, ''), a.name, ''), 1
+               FROM proactive_outcome p
+               JOIN sessions s ON s.id = p.sessionId AND s.assistantId = p.assistantId
+               JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
+               LEFT JOIN assistants a ON a.id = p.assistantId
+               WHERE s.deletedAt IS NULL AND m.deletedAt IS NULL AND s.external_a2a_session = 0 AND s.isMiniPhone = 0 AND m.role = 'ASSISTANT'""",
+        )
+        val noticeCopies =
+            """INSERT OR IGNORE INTO agent_messages ($columns)
+               SELECT 'local-user:' || m.id, p.botId, 'recipient:local-user', m.content, 0, m.createdAt,
+                   '', s.id, m.id, COALESCE(a.name, ''), 1
+               FROM bot_publications p
+               JOIN sessions s ON s.id = p.originSessionId AND s.assistantId = p.botId
+               JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
+               LEFT JOIN assistants a ON a.id = p.botId"""
+        val localBotCopies =
+            """INSERT OR IGNORE INTO agent_messages ($columns)
+               SELECT 'local-user:' || m.id, p.botId, 'recipient:local-user', m.content, 0, m.createdAt,
+                   origin.taskId, s.id, m.id, COALESCE(a.name, ''), 1
+               FROM bot_publications p
+               JOIN sessions s ON s.id = p.originSessionId AND s.assistantId = p.botId
+               JOIN messages m ON m.id = p.messageId AND m.sessionId = s.id
+               LEFT JOIN assistants a ON a.id = p.botId"""
+        val committedLocal = "p.status = 'COMMITTED' AND s.deletedAt IS NULL AND m.deletedAt IS NULL AND s.external_a2a_session = 0 AND s.isMiniPhone = 0 AND m.role = 'ASSISTANT'"
+        db.execSQL(
+            """$noticeCopies
+               WHERE $committedLocal AND (p.publicationId LIKE 'pk:node-outbox:%' OR p.publicationId LIKE 'pk:github-pr:%')""",
+        )
+        db.execSQL(
+            """$localBotCopies
+               JOIN bot_task_runs r ON p.publicationId IN (
+                   'pk:task=' || r.taskId || ':run=' || r.runId || ':rev=' || r.taskRevision,
+                   'pk:decision:task=' || r.taskId || ':run=' || r.runId || ':rev=' || r.taskRevision)
+               JOIN bot_tasks origin ON origin.taskId = r.taskId AND origin.originSessionId = s.id AND origin.botId = p.botId
+               WHERE $committedLocal AND origin.requestMessageId NOT LIKE 'routine-step:%'""",
+        )
+        db.execSQL(
+            """$localBotCopies
+               JOIN bot_events e ON p.publicationId = 'pk:event=' || e.eventId || ':failure'
+               JOIN bot_tasks origin ON origin.taskId = e.taskId AND origin.originSessionId = s.id AND origin.botId = p.botId
+               WHERE $committedLocal AND e.kind = 'TaskFailed' AND origin.requestMessageId NOT LIKE 'routine-step:%'""",
+        )
+        db.execSQL(
+            """$localBotCopies
+               JOIN bot_routine_workflow_runs run ON p.publicationId = 'pk:routine-workflow:' || run.runId
+                   AND p.botId = run.botId AND s.id = run.originSessionId
+               JOIN bot_tasks origin ON origin.taskId = run.currentTaskId
+                   AND origin.originSessionId = s.id AND origin.botId = p.botId
+               WHERE $committedLocal AND run.remote_owner = '' AND run.remote_scope = '' AND run.remote_grant = ''""",
+        )
     }
 
     private fun repairDelegationDefaults(db: SupportSQLiteDatabase) {
@@ -317,7 +340,12 @@ internal object MigrationsB {
             db.execSQL("CREATE INDEX IF NOT EXISTS index_agent_messages_taskId ON agent_messages (taskId)")
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_agent_messages_requestId ON agent_messages (requestId)")
         }
-        if (hasMissingDefaults(db, "subagent_threads", setOf("parentTaskId", "parentRunId", "parentRequestId", "taskRevision", "lastRequestId"))) {
+        if (hasMissingDefaults(
+                db,
+                "subagent_threads",
+                setOf("parentTaskId", "parentRunId", "parentRequestId", "taskRevision", "lastRequestId"),
+            )
+        ) {
             db.execSQL(
                 "CREATE TABLE subagent_threads_v154 (threadId TEXT NOT NULL, " +
                     "parentSessionId TEXT NOT NULL, childSessionId TEXT, childSessionPath TEXT NOT NULL, " +

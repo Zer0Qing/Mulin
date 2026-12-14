@@ -12,11 +12,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 
 /** 用户可配的静默时段:起点(含)到终点(不含),支持跨零点。 */
@@ -54,13 +54,14 @@ data class MpMomentAutoSettings(
 
 interface MpMomentAutoStore {
     suspend fun readAutoSettings(): MpMomentAutoSettings = MpMomentAutoSettings(
-        isEnabled(), lastGeneratedAt(), nextEligibleAt(), quietHours(), interactiveCharacterIds(),
+        isEnabled(),
+        lastGeneratedAt(),
+        nextEligibleAt(),
+        quietHours(),
+        interactiveCharacterIds(),
     )
 
-    suspend fun publishIfAllowed(
-        expected: MpMomentAutoSettings,
-        publish: suspend () -> Unit,
-    ): Boolean {
+    suspend fun publishIfAllowed(expected: MpMomentAutoSettings, publish: suspend () -> Unit): Boolean {
         if (readAutoSettings() != expected) return false
         publish()
         return true
@@ -181,14 +182,12 @@ internal class DataStoreMpMomentAutoStore(
         )
     }
 
-    override suspend fun publishIfAllowed(
-        expected: MpMomentAutoSettings,
-        publish: suspend () -> Unit,
-    ): Boolean = publicationMutex.withLock {
-        if (readAutoSettings() != expected) return@withLock false
-        publish()
-        true
-    }
+    override suspend fun publishIfAllowed(expected: MpMomentAutoSettings, publish: suspend () -> Unit): Boolean =
+        publicationMutex.withLock {
+            if (readAutoSettings() != expected) return@withLock false
+            publish()
+            true
+        }
 
     override val enabledFlow: Flow<Boolean> = preferences.map { prefs ->
         prefs[KEY_AUTO_ENABLED] ?: DEFAULT_AUTO_ENABLED
@@ -240,8 +239,11 @@ internal class DataStoreMpMomentAutoStore(
         publicationMutex.withLock {
             dataStore.edit { prefs ->
                 if (prefs[KEY_INTERACTIVE_CHARACTER_IDS] != updated) {
-                    if (updated == null) prefs.remove(KEY_INTERACTIVE_CHARACTER_IDS)
-                    else prefs[KEY_INTERACTIVE_CHARACTER_IDS] = updated
+                    if (updated == null) {
+                        prefs.remove(KEY_INTERACTIVE_CHARACTER_IDS)
+                    } else {
+                        prefs[KEY_INTERACTIVE_CHARACTER_IDS] = updated
+                    }
                     prefs[KEY_AUTO_REVISION] = (prefs[KEY_AUTO_REVISION] ?: 0L) + 1L
                 }
             }
@@ -292,8 +294,7 @@ internal class DataStoreMpMomentAutoStore(
         }
     }
 
-    override suspend fun lastMaterialFingerprint(characterId: String): String? =
-        dataStore.data.first()[materialFingerprintKey(characterId)]
+    override suspend fun lastMaterialFingerprint(characterId: String): String? = dataStore.data.first()[materialFingerprintKey(characterId)]
 
     override suspend fun markMaterialFingerprint(characterId: String, fingerprint: String) {
         dataStore.edit { prefs -> prefs[materialFingerprintKey(characterId)] = fingerprint }

@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -29,15 +31,15 @@ import io.zer0.muse.data.groupchat.GroupChatEntity
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.ByteArrayOutputStream
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.ByteArrayOutputStream
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatCopyDeviceTest {
@@ -55,11 +57,11 @@ class GroupChatCopyDeviceTest {
         withGroup(listOf(text, photo)) { clipboard ->
             val copyLabel = label(R.string.common_copy)
             val selectTextLabel = label(R.string.action_select_text)
-            longPress(body)
+            openTextMenu(body)
             compose.onNodeWithText(copyLabel).performClick()
             waitForClipboard(clipboard, body)
-            longPress(body)
-            compose.onNodeWithText(selectTextLabel).performClick()
+            openTextMenu(body)
+            compose.onNodeWithText(selectTextLabel).performScrollTo().performClick()
             compose.onNode(hasText(body) and hasAnyAncestor(isDialog())).assertIsDisplayed()
             compose.onNodeWithContentDescription(label(R.string.common_close)).performClick()
 
@@ -68,10 +70,10 @@ class GroupChatCopyDeviceTest {
                 compose.onAllNodes(hasContentDescription(imageLabel), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithContentDescription(imageLabel, useUnmergedTree = true)
-                .performTouchInput { longClick() }
+                .performScrollTo().assertIsDisplayed().performTouchInput { longClick() }
             compose.onNodeWithText(copyLabel).assertDoesNotExist()
             compose.onNodeWithText(selectTextLabel).assertDoesNotExist()
-            compose.onNodeWithText(label(R.string.groupchat_select)).performClick()
+            compose.onNodeWithText(label(R.string.groupchat_select)).performScrollTo().performClick()
             compose.onNodeWithText(copyLabel).assertIsNotEnabled()
             assertEquals(body, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         }
@@ -91,8 +93,8 @@ class GroupChatCopyDeviceTest {
             compose.onNodeWithText(copyLabel).performClick()
             waitForClipboard(clipboard, summary.body)
 
-            longPress(last.body)
-            compose.onNodeWithText(label(R.string.groupchat_select)).performClick()
+            openTextMenu(last.body)
+            compose.onNodeWithText(label(R.string.groupchat_select)).performScrollTo().performClick()
             compose.onNodeWithText(moreLabel).performClick()
             compose.onNodeWithText(label(R.string.groupchat_select_all)).performClick()
             compose.onNodeWithText(label(R.string.groupchat_selected_count, 5)).assertIsDisplayed()
@@ -117,9 +119,11 @@ class GroupChatCopyDeviceTest {
         val group = GroupChatEntity(chatId, "Group copy fixture", memberIdsJson = "[]")
         runBlocking {
             database.groupChatDao().insert(group)
-            database.groupChatMessageDao().insertAll(messages.mapIndexed { index, message ->
-                message.copy(chatId = chatId, timestamp = index.toLong() + 1)
-            })
+            database.groupChatMessageDao().insertAll(
+                messages.mapIndexed { index, message ->
+                    message.copy(chatId = chatId, timestamp = index.toLong() + 1)
+                },
+            )
         }
         val clipboard = requireNotNull(context.getSystemService(ClipboardManager::class.java))
         try {
@@ -153,8 +157,16 @@ class GroupChatCopyDeviceTest {
         }
     }
 
-    private fun longPress(text: String) {
-        compose.onNodeWithText(text, useUnmergedTree = true).performTouchInput { longClick() }
+    private fun openTextMenu(text: String) {
+        compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().performTouchInput {
+            // Start a separate gesture after the preceding menu action or text selection.
+            advanceEventTime(500)
+            doubleClick()
+        }
+        compose.waitUntil(
+            5_000,
+        ) { compose.onAllNodes(hasText(label(R.string.chat_message_menu_actions))).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun waitForClipboard(clipboard: ClipboardManager, text: String) {
@@ -164,8 +176,7 @@ class GroupChatCopyDeviceTest {
     private fun label(id: Int, vararg args: Int): String =
         if (args.isEmpty()) context.getString(id) else context.getString(id, args.single())
 
-    private fun exported(vararg messages: GroupChatMessageEntity) =
-        messages.joinToString("\n\n") { "${it.senderName}: ${it.body}" }
+    private fun exported(vararg messages: GroupChatMessageEntity) = messages.joinToString("\n\n") { "${it.senderName}: ${it.body}" }
 
     private fun testImage(): String {
         val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)

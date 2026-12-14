@@ -218,7 +218,7 @@ object WorkspaceTool {
         val blocked: String? = when {
             transcriber == null -> "读不到语音识别设置"
             !transcriber.supportsTranscription() ->
-                "当前语音识别引擎不支持整段音频转写（需 OpenAI Whisper 兼容端点，设置 → 语音 → 语音识别）"
+                manager.mediaContext.getString(io.zer0.muse.R.string.audio_workspace_engine)
 
             media.sizeBytes > WorkspaceMediaReport.AUDIO_MAX_BYTES ->
                 "文件 ${WorkspaceMediaReport.formatBytes(media.sizeBytes)}，超过转写上限 " +
@@ -226,23 +226,46 @@ object WorkspaceTool {
 
             else -> null
         }
-        val bytes = if (blocked == null) {
-            media.uri?.let { uri ->
-                runCatching {
-                    manager.mediaContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                }.getOrNull()
+        val bytes = if (blocked == null && media.uri != null) {
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val decoded = WorkspaceWave()
+                    io.zer0.muse.asr.local.RecordingAudioDecoder().read(
+                        context = manager.mediaContext,
+                        uri = checkNotNull(media.uri),
+                        onPcm = decoded::append,
+                        onSegment = {},
+                        onProgress = { _, _ -> },
+                    )
+                    decoded.finish()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Logger.w(TAG, "Audio decode failed (${failure.javaClass.simpleName})")
+                null
             }
         } else {
             null
         }
         val transcript = if (bytes != null && transcriber != null) {
-            runCatching { transcriber.transcribe(bytes) }.getOrNull()
+            try {
+                transcriber.transcribe(bytes)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Logger.w(TAG, "Transcription failed (${failure.javaClass.simpleName})")
+                null
+            }
         } else {
             null
         }
         val missing = when {
             blocked != null -> blocked
-            bytes == null -> "音频读不出来"
+            bytes == null -> manager.mediaContext.getString(
+                io.zer0.muse.R.string.audio_workspace_decode,
+                WorkspaceMediaReport.formatBytes(WorkspaceMediaReport.AUDIO_MAX_BYTES),
+            )
             transcript.isNullOrBlank() -> "转写未返回文字（引擎拒答或音频格式不支持）"
             else -> null
         }
@@ -286,8 +309,8 @@ object WorkspaceTool {
             "PDF/压缩包/可执行文件只回类型与大小。类型按内容判定，不信扩展名。" + PATH_HINT,
         parameters = mapOf(
             "path" to "文件路径",
-            "offset_chars" to "字符起始游标;继续读取时使用上次返回的 offset_chars。",
-            "length_chars" to "单页字符数,最大 ${io.zer0.muse.tools.TOOL_OUTPUT_READ_PAGE_CHARS}。",
+            "offset_chars" to "UTF-16 字符起始位置；续读使用上次返回的 next_offset_chars。",
+            "length_chars" to "单页字符数，受工具正文预算和路径长度限制。",
         ),
         required = setOf("path"),
         category = "built-in",
@@ -520,7 +543,9 @@ object WorkspaceTool {
         val path = args["path"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: return "Error: 参数 path 必填"
         val offsetChars = args["offset_chars"]?.toIntOrNull()
-        val lengthChars = args["length_chars"]?.toIntOrNull()
+        val lengthChars = io.zer0.muse.workspace.WorkspaceReadContract.inlinePageLength(
+            path, args["length_chars"]?.toIntOrNull(), SMALL_TOOL_RESULT_INLINE_CHARS,
+        ) ?: return "Error: 路径过长，无法返回文件正文"
         return when (val r = manager.readFilePage(path, offsetChars, lengthChars, scope)) {
             is WorkspaceManager.ReadResult.Success -> io.zer0.muse.workspace.WorkspaceReadContract.render(
                 meta = io.zer0.muse.workspace.WorkspaceReadContract.Meta(
@@ -529,6 +554,7 @@ object WorkspaceTool {
                     offsetChars = r.offsetChars,
                     returnedChars = r.content.length,
                     totalChars = r.totalChars,
+                    nextOffsetChars = r.nextOffsetChars,
                 ),
                 content = r.content,
             )
@@ -860,4 +886,20 @@ internal sealed class EditPlan {
 
     /** 可落盘：换好的全文 + 回执要用的 diff。 */
     data class Applied(val updated: String, val diff: EditDiff) : EditPlan()
+}
+
+internal class WorkspaceWave(private val limit: Long = WorkspaceMediaReport.AUDIO_MAX_BYTES) {
+    private val pcm = java.io.ByteArrayOutputStream()
+    private var rate = 0
+
+    fun append(samples: ShortArray, sampleRate: Int) {
+        require(sampleRate > 0 && (rate == 0 || rate == sampleRate))
+        require(44L + pcm.size() + samples.size * 2L <= limit)
+        rate = sampleRate
+        val buffer = java.nio.ByteBuffer.allocate(samples.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        buffer.asShortBuffer().put(samples)
+        pcm.write(buffer.array())
+    }
+
+    fun finish(): ByteArray? = if (pcm.size() == 0) null else io.zer0.muse.asr.PcmWavConverter.toWav(pcm.toByteArray(), rate)
 }

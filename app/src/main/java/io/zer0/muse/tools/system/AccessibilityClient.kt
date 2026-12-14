@@ -1,29 +1,28 @@
 package io.zer0.muse.tools.system
 
-import io.zer0.muse.automation.core.beforeDeviceAutomationAction
-import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
-
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ServiceInfo
-import android.os.IBinder
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
-import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import io.zer0.common.Logger
 import io.zer0.muse.accessibility.IAccessibilityProvider
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
 import io.zer0.muse.automation.executors.MuseAccessibilityService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 /**
  * P3-3: 无障碍服务客户端 — 双路绑定(独立 Provider 优先,应用内服务兜底)。
@@ -52,6 +51,7 @@ class AccessibilityClient(context: Context) {
 
     companion object {
         private const val TAG = "AccessibilityClient"
+        private const val VOLUME_ABORT_VERSION = 2
 
         /** 主 App 清单中注册的稳定服务类名,用于匹配系统授权记录。 */
         val SERVICE_CLASS_NAME: String = MuseAccessibilityService::class.java.name
@@ -114,7 +114,9 @@ class AccessibilityClient(context: Context) {
 
     private val lock = Any()
     private val handler = Handler(Looper.getMainLooper())
+
     @Volatile private var connection: ProviderConnection? = null
+
     @Volatile private var providerProxy: IAccessibilityProvider? = null
 
     private inner class ProviderConnection(val mayRetry: Boolean) : ServiceConnection {
@@ -217,6 +219,29 @@ class AccessibilityClient(context: Context) {
         }
     }
 
+    @Suppress("DEPRECATION")
+    internal fun providerNeedsAbortUpdate(): Boolean =
+        context.packageManager.getPackageInfo(PROVIDER_PACKAGE, 0).versionCode < VOLUME_ABORT_VERSION
+
+    internal sealed interface AbortRegistration {
+        data object Disabled : AbortRegistration
+        data object Outdated : AbortRegistration
+        data object Unavailable : AbortRegistration
+        class Active(val handle: AutoCloseable) : AbortRegistration
+    }
+
+    internal suspend fun registerVolumeAbort(stop: () -> Boolean): AbortRegistration {
+        if (!providerEnabled()) return AbortRegistration.Disabled
+        // 旧组件不认识新增事务，不能把一次无异常的空响应当成已经注册。
+        if (providerNeedsAbortUpdate()) return AbortRegistration.Outdated
+        val remote = enabledRemote(awaitProvider()) ?: return AbortRegistration.Unavailable
+        val callback = object : io.zer0.muse.accessibility.IVolumeAbort.Stub() {
+            override fun stopIfActive(): Boolean = stop()
+        }
+        if (!remote.setVolumeAbort(callback, true)) return AbortRegistration.Unavailable
+        return AbortRegistration.Active(AutoCloseable { remote.setVolumeAbort(callback, false) })
+    }
+
     internal suspend fun connectionState(): ConnectionState = withContext(Dispatchers.IO) {
         if (enabledRemote(awaitProvider()) != null || MuseAccessibilityService.instance != null) {
             return@withContext ConnectionState.READY
@@ -300,8 +325,7 @@ class AccessibilityClient(context: Context) {
 
     suspend fun findFocusedNodeId(): String = withProvider("") { it.findFocusedNodeId() }
 
-    suspend fun setText(nodeId: String, text: String): Boolean =
-        withProvider(false, mutation = true) { it.setTextOnNode(nodeId, text) }
+    suspend fun setText(nodeId: String, text: String): Boolean = withProvider(false, mutation = true) { it.setTextOnNode(nodeId, text) }
 
     suspend fun screenshot(path: String, format: String = "PNG"): Boolean =
         withProvider(false, screenObservation = true) { it.takeScreenshot(path, format) }
@@ -333,14 +357,7 @@ class AccessibilityClient(context: Context) {
                 if (service == null) {
                     defaultOnError
                 } else {
-                    try {
-                        block(LocalOps(service))
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Logger.w(TAG, "Local accessibility request failed", e)
-                        defaultOnError
-                    }
+                    localAccessibilityResult(defaultOnError) { block(LocalOps(service)) }
                 }
             },
         )
@@ -464,4 +481,15 @@ internal fun <T> routeAccessibilityRequest(
         }
     }
     return local()
+}
+
+internal fun <T> localAccessibilityResult(defaultOnError: T, block: () -> T): T = try {
+    block()
+} catch (cancelled: kotlinx.coroutines.CancellationException) {
+    throw cancelled
+} catch (unconfirmed: io.zer0.muse.accessibility.GestureUnconfirmed) {
+    throw AccessibilityClient.OperationUnconfirmed(unconfirmed)
+} catch (error: Exception) {
+    Logger.w("AccessibilityClient", "Local accessibility request failed", error)
+    defaultOnError
 }

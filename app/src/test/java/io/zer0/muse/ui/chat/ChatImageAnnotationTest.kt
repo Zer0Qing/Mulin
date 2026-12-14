@@ -3,6 +3,7 @@ package io.zer0.muse.ui.chat
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,9 +18,27 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatImageAnnotationTest {
     @Test
+    fun renderingFailureNeverWritesAReplacementDraft() = runBlocking {
+        var wroteDraft = false
+        val saved = renderAndSaveAnnotation(
+            render = { error("Rendering failed") },
+            saveCopy = {
+                wroteDraft = true
+                true
+            },
+        )
+        assertFalse(saved)
+        assertFalse(wroteDraft)
+    }
+
+    @Test
     fun annotatedCopyMarkerSurvivesDraftRoundTripAndRemainsDecodable() {
         val bitmap = Bitmap.createBitmap(80, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
-        val original = try { encodeChatImage(bitmap) } finally { bitmap.recycle() }
+        val original = try {
+            encodeChatImage(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
         val copy = renderAnnotation(original, listOf(listOf(Offset(0.1f, 0.5f), Offset(0.9f, 0.5f))), Color.RED)
         val restored = ChatInputDraft.decode(ChatInputDraft(imageRefs = listOf(original, copy)).encode())
         assertEquals(listOf(original, copy), restored.imageRefs)

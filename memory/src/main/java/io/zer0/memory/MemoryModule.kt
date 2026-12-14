@@ -38,6 +38,7 @@ val memoryModule: Module = module {
             currentVersion = MEMORY_DB_VERSION,
         )
         Room.databaseBuilder(context, MemoryDb::class.java, MEMORY_DB_NAME)
+            .openHelperFactory(io.zer0.memory.db.SnapshotOpenHelperFactory)
             // v2: session summary 增加 space_id，只做加法迁移，保留旧数据。
             // v2.x: 新增 context_checkpoints（会话压缩检查点），同样是纯增表。
             .addMigrations(
@@ -178,14 +179,16 @@ val memoryModule: Module = module {
             factDbs = {
                 buildList {
                     add(factDbProvider.getFactDb("default"))
-                    factDbProvider.listAssistantDbIds().forEach { id -> add(factDbProvider.getFactDb(id)) }
+                    factDbProvider.listAssistantDbIds(strict = true).forEach { id -> add(factDbProvider.getFactDb(id)) }
                 }
             },
             memoryDb = get(),
             fileWriter = get(),
             contradictions = get(),
+            pins = get(),
             compiler = get(),
             writeGate = get(),
+            groupSummaries = get(),
         )
     }
     single { io.zer0.memory.space.MemorySpaceRepository(spaceDao = get(), memoryLinkDao = get(), mergeDeps = get()) }

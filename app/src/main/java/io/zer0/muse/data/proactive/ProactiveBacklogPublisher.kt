@@ -2,6 +2,7 @@ package io.zer0.muse.data.proactive
 
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
+import io.zer0.muse.data.assistant.ProactiveDeliveryChannel
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.notification.MuseNotificationIdPolicy
@@ -27,10 +28,24 @@ class ProactiveBacklogPublisher(
         assistantName: String,
         now: Long,
         canPublish: suspend () -> Boolean = { true },
+    ): BacklogPublishResult = publish(
+        claim, content, assistantName, now, ProactiveDeliveryChannel.BOTH, canPublish = canPublish,
+    )
+
+    suspend fun publish(
+        claim: ClaimedBacklog,
+        content: String,
+        assistantName: String,
+        now: Long,
+        channel: ProactiveDeliveryChannel,
+        notifications: Boolean = true,
+        canPublish: suspend () -> Boolean = { true },
     ): BacklogPublishResult {
         if (claim.thought.sourceRef?.startsWith("followup:") != true &&
             io.zer0.muse.data.milestone.CompanionshipMilestones.isAnnouncement(content)
-        ) return BacklogPublishResult.TargetUnavailable
+        ) {
+            return BacklogPublishResult.TargetUnavailable
+        }
         val dispatchId = claim.dispatch.dispatchId
         val messageId = stableUuid("message:$dispatchId")
         val outcomeId = stableUuid("outcome:$dispatchId")
@@ -42,6 +57,7 @@ class ProactiveBacklogPublisher(
                 sessionId = claim.dispatch.sessionId,
                 assistantId = claim.dispatch.assistantId,
                 assistantName = assistantName,
+                channel = channel,
                 message = UIMessage(
                     id = Uuid.parse(messageId),
                     role = MessageRole.ASSISTANT,
@@ -79,7 +95,7 @@ class ProactiveBacklogPublisher(
                     kind = thought.kind,
                     sentAt = now,
                     state = OutcomeState.PENDING.name,
-                    notificationState = ProactiveNotificationState.PENDING,
+                    notificationState = if (notifications) ProactiveNotificationState.PENDING else ProactiveNotificationState.NONE,
                     notificationId = notificationId,
                     notificationTitle = assistantName,
                     notificationPreview = content,

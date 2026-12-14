@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.chat
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.image.ImageGenParams
 import io.zer0.muse.asr.ASRStatus
@@ -29,6 +30,7 @@ internal fun RichInputBar(
     isDrawMode: Boolean,
     isWebSearchEnabled: Boolean,
     allowReasoningSelection: Boolean = true,
+    reasoningSessionId: String? = null,
     isDeepThinkingEnabled: Boolean = false,
     deepThinkingLevel: io.zer0.ai.core.ReasoningLevel = io.zer0.ai.core.ReasoningLevel.HIGH,
     reasoningDecision: io.zer0.muse.data.ReasoningDecision? = null,
@@ -39,7 +41,7 @@ internal fun RichInputBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onInterject: () -> Unit = {},
-    onEnqueuePending: () -> Unit = {},
+    draftActions: ComposerDraftActions? = null,
     onScheduleMessage: (() -> Unit)? = null,
     onNavigateInputHistory: (Int) -> Boolean = { false },
     onPickDocument: () -> Unit,
@@ -63,6 +65,7 @@ internal fun RichInputBar(
     onPickGalleryImages: (List<android.net.Uri>) -> Unit = {},
     onCapturePhoto: () -> Unit = {},
     onRemovePendingImage: (Int) -> Unit = {},
+    onMovePendingImage: ((List<String>, Int, Int) -> Boolean)? = null,
     beginImageAnnotation: (String) -> (suspend (String) -> Boolean)? = { null },
     pendingDocuments: List<io.zer0.muse.ui.chat.PendingDocument> = emptyList(),
     onRemovePendingDocument: (PendingDocument) -> Unit = {},
@@ -77,7 +80,7 @@ internal fun RichInputBar(
     isRecording: Boolean = false,
     asrStatus: ASRStatus = ASRStatus.Idle,
     asrErrorMessage: String? = null,
-    recordingAmplitudes: List<Float> = emptyList(),
+    recordingAmplitudes: State<List<Float>>? = null,
     onStartRecording: () -> Boolean = { false },
     onStopRecording: () -> Unit = {},
     onCancelRecording: () -> Unit = {},
@@ -98,6 +101,7 @@ internal fun RichInputBar(
 ) {
     // 由输入胶囊统一消费键盘和导航栏内边距。
     InputBar(
+        voiceAmplitudes = recordingAmplitudes,
         state = MuseInputState(
             text = text,
             assistantName = assistantName,
@@ -106,6 +110,7 @@ internal fun RichInputBar(
             isDrawMode = isDrawMode,
             isWebSearchEnabled = isWebSearchEnabled,
             allowReasoningSelection = allowReasoningSelection,
+            reasoningSessionId = reasoningSessionId,
             isDeepThinkingEnabled = isDeepThinkingEnabled,
             deepThinkingLevel = deepThinkingLevel,
             reasoningDecision = reasoningDecision,
@@ -123,7 +128,6 @@ internal fun RichInputBar(
             isRecording = isRecording,
             asrStatus = asrStatus,
             asrErrorMessage = asrErrorMessage,
-            recordingAmplitudes = recordingAmplitudes,
             showMic = showMic,
             toolCallCompleted = toolCallCompleted,
             toolCallTotal = toolCallTotal,
@@ -140,7 +144,7 @@ internal fun RichInputBar(
             onSend = onSend,
             onStop = onStop,
             onInterject = onInterject,
-            onEnqueuePending = onEnqueuePending,
+            draftActions = draftActions,
             onScheduleMessage = onScheduleMessage,
             onNavigateInputHistory = onNavigateInputHistory,
             onPickDocument = onPickDocument,
@@ -159,6 +163,7 @@ internal fun RichInputBar(
             onPickGalleryImages = onPickGalleryImages,
             onCapturePhoto = onCapturePhoto,
             onRemovePendingImage = onRemovePendingImage,
+            onMovePendingImage = onMovePendingImage,
             beginImageAnnotation = beginImageAnnotation,
             onRemovePendingDocument = onRemovePendingDocument,
             onPickVideo = onPickVideo,

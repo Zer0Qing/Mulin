@@ -1,9 +1,5 @@
 package io.zer0.muse.automation.localadb
 
-import io.zer0.muse.automation.core.DeviceDispatchDenied
-import io.zer0.muse.automation.core.beforeDeviceAutomationAction
-import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
-
 import android.content.Context
 import android.database.ContentObserver
 import android.os.Build
@@ -16,29 +12,10 @@ import android.util.Base64
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.BoundedAdbPairing
 import io.zer0.common.Logger
+import io.zer0.muse.automation.core.DeviceDispatchDenied
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
 import io.zer0.muse.data.SecureKeyStore
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.io.FileNotFoundException
-import java.io.IOException
-import java.math.BigInteger
-import java.io.EOFException
-import java.net.ConnectException
-import java.net.Socket
-import java.net.SocketTimeoutException
-import javax.net.ssl.SSLException
-import java.security.KeyFactory
-import java.security.KeyPair
-import java.security.KeyPairGenerator
-import java.security.PrivateKey
-import java.security.SecureRandom
-import java.security.cert.Certificate
-import java.security.spec.PKCS8EncodedKeySpec
-import java.security.spec.RSAPublicKeySpec
-import java.security.interfaces.RSAPrivateCrtKey
-import java.util.Date
-import java.util.UUID
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +33,28 @@ import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.math.BigInteger
+import java.net.ConnectException
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.cert.Certificate
+import java.security.interfaces.RSAPrivateCrtKey
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.RSAPublicKeySpec
+import java.util.Date
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 /** The only commands on this connection are the fixed probes and Muse UI actions below. */
 internal class LocalWirelessDebugging(
@@ -232,13 +231,7 @@ internal class LocalWirelessDebugging(
         }.trimEnd()
     }
 
-    private suspend fun act(
-        client: MuseAdbConnection,
-        session: String,
-        id: String,
-        nodeIndex: Int?,
-        onDispatch: () -> Unit,
-    ): String {
+    private suspend fun act(client: MuseAdbConnection, session: String, id: String, nodeIndex: Int?, onDispatch: () -> Unit): String {
         val prior = observation?.takeIf {
             it.id == id && it.session == session && SystemClock.elapsedRealtime() - it.createdAt <= OBSERVATION_TTL_MS
         } ?: return STALE_SCREEN
@@ -441,17 +434,19 @@ internal class LocalWirelessDebugging(
     }
 }
 
-internal suspend fun <T> withPairingSocket(block: (Socket) -> T): T =
-    suspendCancellableCoroutine { continuation ->
-        val socket = Socket()
-        continuation.invokeOnCancellation {
-            runCatching { socket.close() }
-                .onFailure { Logger.w(LocalWirelessDebugging.TAG, "Failed to close cancelled pairing socket") }
-        }
-        Dispatchers.IO.dispatch(continuation.context, Runnable {
-            if (continuation.isActive) continuation.resumeWith(runCatching { socket.use(block) })
-        })
+internal suspend fun <T> withPairingSocket(block: (Socket) -> T): T = suspendCancellableCoroutine { continuation ->
+    val socket = Socket()
+    continuation.invokeOnCancellation {
+        runCatching { socket.close() }
+            .onFailure { Logger.w(LocalWirelessDebugging.TAG, "Failed to close cancelled pairing socket") }
     }
+    Dispatchers.IO.dispatch(
+        continuation.context,
+        Runnable {
+            if (continuation.isActive) continuation.resumeWith(runCatching { socket.use(block) })
+        },
+    )
+}
 
 private class MuseAdbConnection(key: KeyPair) : AbsAdbConnectionManager() {
     private val identity = key.private

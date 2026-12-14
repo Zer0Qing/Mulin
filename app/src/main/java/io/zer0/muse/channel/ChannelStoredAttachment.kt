@@ -39,6 +39,8 @@ internal data class ChannelAttachmentSelection(
 
     fun hasSource(conversation: ChannelConversationStore.Conversation?, currentGeneration: Long): Boolean =
         generation == currentGeneration && path.isNotBlank() && conversation != null &&
-            (conversation.turns.any { it.storedAttachmentRef()?.path == path } ||
-                conversation.archivedAttachments.any { it.path == path })
+            (
+                conversation.turns.any { it.storedAttachmentRef()?.path == path } ||
+                    conversation.archivedAttachments.any { it.path == path }
+                )
 }

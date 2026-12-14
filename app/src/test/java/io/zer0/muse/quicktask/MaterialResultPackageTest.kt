@@ -29,8 +29,10 @@ class MaterialResultPackageTest {
     private val original = QuickTaskInboxFile(Hashing.sha256Hex(bytes), "source.txt", "text/plain", bytes.size)
     private val material = requireNotNull(
         QuickTaskInboxMaterial.capture(
-            QuickTaskInput.Content("Fruits for the trip", fromFile = true), 10,
-            chatSessionId = "local-chat-private", files = listOf(original),
+            QuickTaskInput.Content("Fruits for the trip", fromFile = true),
+            10,
+            chatSessionId = "local-chat-private",
+            files = listOf(original),
         ),
     )
     private val task = QuickTaskReceipt(
@@ -74,7 +76,9 @@ class MaterialResultPackageTest {
         val changedManifest = rewrite(originalArchive) { name, data ->
             if (name == "manifest.json") {
                 data.decodeToString().replace("Fruits for the trip", "Local change").encodeToByteArray()
-            } else data
+            } else {
+                data
+            }
         }
         assertThrows(IllegalArgumentException::class.java) { MaterialResultPackage.read(changedBytes) }
         assertThrows(IllegalArgumentException::class.java) { MaterialResultPackage.read(changedManifest) }
@@ -115,10 +119,15 @@ class MaterialResultPackageTest {
         assertEquals(listOf(first.signerFingerprint, second.signerFingerprint), merged.library.materials.single().packageSources)
     }
 
-    private suspend fun writeArchive(signingKey: MaterialPackageSigner = signer): File =
-        folder.newFile().also { file ->
-            file.outputStream().use { MaterialResultPackage.write(it, MaterialResultPackage.manifest(material, task), signingKey) { bytes } }
+    private suspend fun writeArchive(signingKey: MaterialPackageSigner = signer): File = folder.newFile().also { file ->
+        file.outputStream().use {
+            MaterialResultPackage.write(
+                it,
+                MaterialResultPackage.manifest(material, task),
+                signingKey,
+            ) { bytes }
         }
+    }
 
     private fun rewrite(file: File, extra: String? = null, transform: (String, ByteArray) -> ByteArray): File =
         folder.newFile().also { target ->

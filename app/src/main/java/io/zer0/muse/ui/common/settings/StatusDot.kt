@@ -4,14 +4,11 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -32,13 +29,11 @@ import io.zer0.muse.ui.theme.MuseSpacing
 @Composable
 fun StatusDot(color: Color, size: Dp = MuseSpacing.sm, pulse: Boolean = false, contentDescription: String? = null) {
     val reducedMotion = MuseMotion.isReducedMotion()
-    val alpha = if (!pulse) {
-        1f
-    } else if (reducedMotion) {
-        MuseAlpha.subtleBorder
+    val alpha = if (!pulse || reducedMotion) {
+        null
     } else {
         val transition = rememberInfiniteTransition(label = "status_dot_pulse")
-        val animatedAlpha by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0.35f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -47,13 +42,14 @@ fun StatusDot(color: Color, size: Dp = MuseSpacing.sm, pulse: Boolean = false, c
             ),
             label = "status_dot_alpha",
         )
-        animatedAlpha
     }
     Box(
         modifier = Modifier
             .size(size)
-            .clip(CircleShape)
-            .background(color.copy(alpha = alpha))
+            .drawBehind {
+                val opacity = alpha?.value ?: if (pulse) MuseAlpha.subtleBorder else 1f
+                drawCircle(color.copy(alpha = opacity))
+            }
             // L-SC6: 注册 contentDescription 语义, TalkBack 可朗读连接状态(如"已连接")。
             .semantics(mergeDescendants = false) {
                 if (contentDescription != null) {

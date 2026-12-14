@@ -28,6 +28,5 @@ internal class MediaAssetPublication(private val mediaRoot: File, private val jo
         Files.deleteIfExists(File(journal, assetId).toPath())
     }
 
-    private fun isAttemptId(value: String): Boolean =
-        runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
+    private fun isAttemptId(value: String): Boolean = runCatching { UUID.fromString(value).toString() == value }.getOrDefault(false)
 }

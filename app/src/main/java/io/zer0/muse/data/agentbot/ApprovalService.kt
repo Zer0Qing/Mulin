@@ -1,6 +1,7 @@
 package io.zer0.muse.data.agentbot
 
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -22,15 +23,8 @@ import kotlinx.coroutines.CancellationException
 class ApprovalService(
     private val repository: AgentBotRepository,
     private val now: () -> Long = { System.currentTimeMillis() },
-    /**
-     * 审批结算后把任务拉回队列。
-     *
-     * 缺了这一步，任务会永远停在 WAITING_APPROVAL —— 用户点了"允许"，
-     * 卡片消失，但什么都没发生。那是最容易让人失去信任的失败方式。
-     *
-     * 为 null 时跳过（纯 JVM 测试）。
-     */
-    private val onSettled: (suspend (taskId: String, approvalId: String, status: String) -> Unit)? = null,
+    /** CAS 提交后唤醒调度器，避免已结算的任务等待下一轮轮询。 */
+    private val onSettled: (suspend (taskId: String, approvalId: String, status: String, generation: Long) -> Unit)? = null,
     private val selfApprovalPolicy: () -> Boolean = { false },
 ) {
 
@@ -86,6 +80,7 @@ class ApprovalService(
         canDecide: (ApprovalRequestEntity) -> Boolean,
         staleReason: (ApprovalRequestEntity) -> String,
     ): Outcome {
+        val generation = ProcessWriteGate.generation
         val approval = repository.getApproval(approvalId) ?: return Outcome.Stale("missing")
         if (!canDecide(approval)) return Outcome.Stale("scope_changed")
         if (ApprovalStatus.isSettled(approval.status)) return existingOutcome(approval)
@@ -94,25 +89,28 @@ class ApprovalService(
         if (!approval.isOverdue(now())) {
             val status = if (invalidationReason.isEmpty()) target else ApprovalStatus.INVALIDATED
             val decisionActor = if (invalidationReason.isEmpty()) actor else ACTOR_SYSTEM
-            if (repository.settleApproval(approvalId, status, decisionActor, invalidationReason.ifEmpty { reason })) {
-                settleAndNotify(approval.taskId, approvalId, status)
+            if (repository.settleApproval(approvalId, status, decisionActor, invalidationReason.ifEmpty { reason }, generation)) {
+                settleAndNotify(approval.taskId, approvalId, status, generation)
                 return if (invalidationReason.isEmpty()) Outcome.Settled(target) else Outcome.Stale(invalidationReason)
             }
         }
 
         // The decision can cross the deadline between reading the request and writing it.
-        if (!canDecide(approval)) return Outcome.Stale("scope_changed")
-        if (expire(approval)) return Outcome.Expired(ApprovalStatus.EXPIRED)
+        if (!canDecide(approval) || ProcessWriteGate.restoring || generation != ProcessWriteGate.generation) {
+            return Outcome.Stale("scope_changed")
+        }
+        if (expire(approval, generation)) return Outcome.Expired(ApprovalStatus.EXPIRED)
         val latest = repository.getApproval(approvalId) ?: return Outcome.Stale("missing")
-        check(ApprovalStatus.isSettled(latest.status)) { "Approval changed before the decision could be saved" }
+        if (!ApprovalStatus.isSettled(latest.status)) return Outcome.Stale("scope_changed")
         return existingOutcome(latest)
     }
 
     /** Cancellation settles requests when the task is stopped. */
     suspend fun cancel(approvalId: String, reason: String = "task_cancelled"): Outcome {
+        val generation = ProcessWriteGate.generation
         val current = repository.getApproval(approvalId) ?: return Outcome.Stale("missing")
         if (ApprovalStatus.isSettled(current.status)) return existingOutcome(current)
-        if (repository.settleApproval(approvalId, ApprovalStatus.CANCELLED, ACTOR_SYSTEM, reason)) {
+        if (repository.settleApproval(approvalId, ApprovalStatus.CANCELLED, ACTOR_SYSTEM, reason, generation)) {
             return Outcome.Settled(ApprovalStatus.CANCELLED)
         }
         return repository.getApproval(approvalId)?.let(::existingOutcome) ?: Outcome.Stale("missing")
@@ -120,27 +118,27 @@ class ApprovalService(
 
     /** Expire pending requests even when their cards are off-screen. */
     suspend fun sweepExpired(): Int {
+        val generation = ProcessWriteGate.generation
         val currentTime = now()
         var count = 0
         for (approval in repository.pendingApprovals()) {
-            if (approval.isOverdue(currentTime) && expire(approval)) count++
+            if (approval.isOverdue(currentTime) && expire(approval, generation)) count++
         }
         if (count > 0) Logger.i("ApprovalService", "Expired approvals: $count")
         return count
     }
 
-    private fun existingOutcome(approval: ApprovalRequestEntity): Outcome =
-        if (approval.status == ApprovalStatus.EXPIRED) {
-            Outcome.Expired(ApprovalStatus.EXPIRED)
-        } else {
-            Outcome.AlreadySettled(approval.status)
-        }
+    private fun existingOutcome(approval: ApprovalRequestEntity): Outcome = if (approval.status == ApprovalStatus.EXPIRED) {
+        Outcome.Expired(ApprovalStatus.EXPIRED)
+    } else {
+        Outcome.AlreadySettled(approval.status)
+    }
 
     private fun ApprovalRequestEntity.isOverdue(at: Long): Boolean = expiresAt > 0 && expiresAt <= at
 
-    private suspend fun expire(approval: ApprovalRequestEntity): Boolean {
-        val settled = repository.settleApproval(approval.approvalId, ApprovalStatus.EXPIRED, ACTOR_SYSTEM, "timeout")
-        if (settled) settleAndNotify(approval.taskId, approval.approvalId, ApprovalStatus.EXPIRED)
+    private suspend fun expire(approval: ApprovalRequestEntity, generation: Long): Boolean {
+        val settled = repository.settleApproval(approval.approvalId, ApprovalStatus.EXPIRED, ACTOR_SYSTEM, "timeout", generation)
+        if (settled) settleAndNotify(approval.taskId, approval.approvalId, ApprovalStatus.EXPIRED, generation)
         return settled
     }
 
@@ -152,22 +150,10 @@ class ApprovalService(
      */
     fun canBotSelfApprove(): Boolean = selfApprovalPolicy()
 
-    /**
-     * 结算已发生但不会进入正常路径时的统一收尾。
-     *
-     * ## 为什么早退分支也要回调
-     *
-     * 过期、参数漂移、资源漂移 —— 这三种情况下审批卡已经结算（用户看不到它了），
-     * 但任务还停在 WAITING_APPROVAL。不回调的话它永远出不来：
-     *
-     *   - `expireApprovals` 只扫 PENDING，卡已结算，扫不到；
-     *   - 状态机里 WAITING_APPROVAL 没有别的出口。
-     *
-     * 用户看到"参数已变更"，然后这个任务只能取消。
-     */
-    private suspend fun settleAndNotify(taskId: String, approvalId: String, status: String) {
+    /** 交给同代的调度唤醒处理，失败时仍保留已提交的决定供下一轮复核。 */
+    private suspend fun settleAndNotify(taskId: String, approvalId: String, status: String, generation: Long) {
         try {
-            onSettled?.invoke(taskId, approvalId, status)
+            onSettled?.invoke(taskId, approvalId, status, generation)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

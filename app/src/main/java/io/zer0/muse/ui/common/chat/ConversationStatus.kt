@@ -345,11 +345,7 @@ private fun ConversationStatusPage(
 }
 
 @Composable
-private fun ConversationStatusEventCard(
-    event: ConversationStatusEvent,
-    onHide: () -> Unit,
-    onRunAction: () -> Unit,
-) {
+private fun ConversationStatusEventCard(event: ConversationStatusEvent, onHide: () -> Unit, onRunAction: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val hasAction = event.action != null && event.actionLabel != null
     MuseSurface(

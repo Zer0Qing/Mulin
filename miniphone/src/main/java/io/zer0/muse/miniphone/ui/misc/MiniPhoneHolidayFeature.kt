@@ -24,7 +24,7 @@ internal fun MiniPhoneHolidayFeature(onBack: () -> Unit) {
     MiniPhoneHolidayScreen(
         events = store.observeAll(),
         onAdd = { dateKey, name, note, year ->
-            scope.launchGuarded(TAG_HOLIDAY, "记录节日") { store.add(dateKey = dateKey, name = name, note = note, year = year) }
+            checkNotNull(store.add(dateKey = dateKey, name = name, note = note, year = year))
         },
         onDelete = { id -> scope.launchGuarded(TAG_HOLIDAY, "删除节日") { store.delete(id) } },
         onBack = onBack,

@@ -6,8 +6,8 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.ai.core.ReasoningControl
 import io.zer0.ai.core.ReasoningLevel
-import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.ChatAgentState
+import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.requestedReasoning
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals

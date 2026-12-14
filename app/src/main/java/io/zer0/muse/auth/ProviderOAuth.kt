@@ -12,28 +12,25 @@ import kotlinx.coroutines.withContext
 
 private val providerAuthorization = Mutex()
 
-internal suspend fun authorizeProvider(
-    config: ProviderConfig,
-    activity: Activity?,
-    credentialId: String,
-): ProviderOAuthBinding = providerAuthorization.withLock {
-    val oauth = requireNotNull(config.oauthConfig)
-    val fingerprint = requireNotNull(config.oauthTargetFingerprint())
-    var completed = false
-    try {
-        if (oauth.deviceCodeUrl.isNullOrBlank()) {
-            OAuthManager.launchAuthorizationCodeFlow(requireNotNull(activity), oauth, credentialId).getOrThrow()
-        } else {
-            OAuthManager.launchDeviceFlow(oauth, credentialId).getOrThrow()
+internal suspend fun authorizeProvider(config: ProviderConfig, activity: Activity?, credentialId: String): ProviderOAuthBinding =
+    providerAuthorization.withLock {
+        val oauth = requireNotNull(config.oauthConfig)
+        val fingerprint = requireNotNull(config.oauthTargetFingerprint())
+        var completed = false
+        try {
+            if (oauth.deviceCodeUrl.isNullOrBlank()) {
+                OAuthManager.launchAuthorizationCodeFlow(requireNotNull(activity), oauth, credentialId).getOrThrow()
+            } else {
+                OAuthManager.launchDeviceFlow(oauth, credentialId).getOrThrow()
+            }
+            check(OAuthManager.getStoredToken(credentialId) != null) { "The authorization could not be saved." }
+            completed = true
+            ProviderOAuthBinding(credentialId, fingerprint)
+        } finally {
+            if (!completed) withContext(NonCancellable) { OAuthManager.revokeStoredToken(credentialId) }
+            OAuthManager.resetState()
         }
-        check(OAuthManager.getStoredToken(credentialId) != null) { "The authorization could not be saved." }
-        completed = true
-        ProviderOAuthBinding(credentialId, fingerprint)
-    } finally {
-        if (!completed) withContext(NonCancellable) { OAuthManager.revokeStoredToken(credentialId) }
-        OAuthManager.resetState()
     }
-}
 
 internal suspend fun prepareProviderOAuth(config: ProviderConfig): ProviderConfig {
     val binding = config.oauthBinding ?: return config

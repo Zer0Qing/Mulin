@@ -59,7 +59,7 @@ class AutonomousAccessibilityApprovalTest {
     }
 
     @Test
-    fun `输入在白名单内时与其它动作一样自动放行`() {
+    fun `旧计划允许输入也不能跳过确认`() {
         val result =
             AutonomousAccessibilityApproval.evaluate(
                 window = window.copy(allowedActions = window.allowedActions + AutomationAction.INPUT),
@@ -71,12 +71,11 @@ class AutonomousAccessibilityApprovalTest {
                 pending = ToolApprovalState.Pending,
             )
 
-        assertEquals(ToolApprovalState.Auto, result.approval)
+        assertSame(ToolApprovalState.Pending, result.approval)
     }
 
     @Test
     fun `输入不在白名单内时仍按白名单拦下`() {
-        // 去掉 INPUT 的硬闸后，输入是否放行完全交给动作白名单：不在名单照样 Pending。
         val result =
             AutonomousAccessibilityApproval.evaluate(
                 window = window, // allowedActions 不含 INPUT

@@ -61,9 +61,20 @@ class QuickNotePersistenceTest {
         val model = QuickNotesViewModel(dao, context)
         dao.upsert(note("local", "Local edit"))
         dao.upsert(note("trash").copy(deleted = true, deletedAt = 2))
-        val json = AppJson.encodeToString(listOf("local", "trash", "imported").map { id ->
-            QuickNoteExportDto(id, id, "Imported text", listOf("tag"), false, attachmentsJson = "[\"local.png\"]", createdAt = 1, updatedAt = 1)
-        })
+        val json = AppJson.encodeToString(
+            listOf("local", "trash", "imported").map { id ->
+                QuickNoteExportDto(
+                    id,
+                    id,
+                    "Imported text",
+                    listOf("tag"),
+                    false,
+                    attachmentsJson = "[\"local.png\"]",
+                    createdAt = 1,
+                    updatedAt = 1,
+                )
+            },
+        )
 
         assertEquals(QuickNotesViewModel.ImportSummary(1, 2), model.importFromJson(json))
         assertEquals(QuickNotesViewModel.ImportSummary(0, 3), model.importFromJson(json))

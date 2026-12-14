@@ -60,14 +60,18 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
             val steps = readProtectedPlan(manifest) ?: return@withContext DeviceWorkflowCheckpointState.Unavailable
             if (workflowStepKeys(steps, journal).values.toList() != manifest.keys ||
                 steps.map { it.action.trim().lowercase() } != manifest.actions
-            ) return@withContext DeviceWorkflowCheckpointState.Unavailable
+            ) {
+                return@withContext DeviceWorkflowCheckpointState.Unavailable
+            }
             val entries = verifiedEntries(runId, manifest) ?: return@withContext DeviceWorkflowCheckpointState.Unavailable
             if (entries.any { entry ->
                     val action = manifest.actions[entry.nodeSeq]
                     entry.status == "done" && !isTransientScreenWorkflowResult(action, entry.result) &&
                         decodeWorkflowResult(entry.nodeSeq, action, entry.result) == null
                 }
-            ) return@withContext DeviceWorkflowCheckpointState.Unavailable
+            ) {
+                return@withContext DeviceWorkflowCheckpointState.Unavailable
+            }
             val waiting = entries.firstOrNull { it.status != "done" }
             when {
                 runId in running -> DeviceWorkflowCheckpointState.Busy
@@ -129,18 +133,24 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
             val payload = if (retry) {
                 ""
             } else {
-                AppJson.encodeToString(AutomationWorkflowStepResult.serializer(), AutomationWorkflowStepResult(
-                    index = entry.nodeSeq,
-                    action = action,
-                    success = true,
-                    message = if (text == null) "用户确认跳过此步骤" else "用户已补录结果",
-                    outputText = text,
-                    resolution = resolution,
-                ))
+                AppJson.encodeToString(
+                    AutomationWorkflowStepResult.serializer(),
+                    AutomationWorkflowStepResult(
+                        index = entry.nodeSeq,
+                        action = action,
+                        success = true,
+                        message = if (text == null) "用户确认跳过此步骤" else "用户已补录结果",
+                        outputText = text,
+                        resolution = resolution,
+                    ),
+                )
             }
             withContext(Dispatchers.IO) { touchManifest(pause.runId) }
             journal.recordRequired(
-                pause.runId, entry.nodeSeq, entry.key, payload,
+                pause.runId,
+                entry.nodeSeq,
+                entry.key,
+                payload,
                 if (retry) WORKFLOW_RETRY_APPROVED else "done",
                 if (text == null) WorkflowJournal.NODE_KIND_TOOL_ONLY else WorkflowJournal.NODE_KIND_SENSITIVE_TOOL,
             )
@@ -183,7 +193,14 @@ class DeviceWorkflowRecovery(private val journal: WorkflowJournal) {
 
     private fun pauseFor(runId: String, manifest: Manifest, entry: WorkflowJournal.Entry): DeviceWorkflowPause? =
         entry.checkpointId?.let { checkpoint ->
-            DeviceWorkflowPause(runId, entry.nodeSeq, manifest.actions[entry.nodeSeq], entry.status != STATUS_FAILED_KNOWN, entry.ts, checkpoint)
+            DeviceWorkflowPause(
+                runId,
+                entry.nodeSeq,
+                manifest.actions[entry.nodeSeq],
+                entry.status != STATUS_FAILED_KNOWN,
+                entry.ts,
+                checkpoint,
+            )
         }
 
     @Suppress("ReturnCount")

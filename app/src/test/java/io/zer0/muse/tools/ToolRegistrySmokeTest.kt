@@ -257,6 +257,87 @@ class ToolRegistrySmokeTest {
         assertTrue("缺少核心工具: $missing", missing.isEmpty())
     }
 
+    @Test
+    fun bothSelfChecksAreRegisteredExactlyOnceAndIncludedInDefaultTools() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        RuntimeSelfCheckToolRegistrar(registry, context)
+        PlatformSelfCheckToolRegistrar(registry, context)
+        for (name in listOf("runtime_selfcheck", "platform_selfcheck")) {
+            assertEquals(1, registry.listToolsAsToolDefinitions().count { it.name == name })
+            assertTrue(name in registry.defaultAssistantToolIds())
+            assertTrue(name in ToolRegistry.BUILT_IN_TOOL_IDS)
+        }
+    }
+
+    @Test
+    fun missingTerminalJobAndFailedKillAreErrorsWithoutLaunchingAProcess() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        TerminalJobTools.register(registry, context.filesDir, io.zer0.muse.workspace.WorkspaceSessionBindingStore(context))
+        val session = ToolExecutionContext("main", "default", sessionId = "isolated")
+        for (name in listOf("terminal_job_status", "terminal_job_kill")) {
+            val result = registry.execute(name, mapOf("job_id" to "missing"), session)
+            assertTrue(result.isError)
+            assertTrue(!ToolResultJudge.isSuccess(registry.executeFromJson(name, """{"job_id":"missing"}""", session)))
+        }
+        assertTrue(!registry.execute("terminal_job_list", emptyMap(), session).isError)
+        val rejected = io.zer0.muse.terminal.TerminalJobRegistry.SubmitResult.Rejected(
+            io.zer0.muse.terminal.TerminalJobRegistry.Rejection.TOO_MANY_RUNNING,
+            4,
+        )
+        assertTrue(TerminalJobTools.submissionOutcome(rejected).isError)
+    }
+
+    @Test
+    fun managementListIncludesDisabledSharedSkillsAndCanEnableThem() = runBlocking {
+        val dao = io.mockk.mockk<io.zer0.muse.data.skill.SkillDao>()
+        val enabled = io.zer0.muse.data.skill.SkillEntity("active", "Active", "")
+        val disabled = enabled.copy(id = "inactive", name = "Inactive", enabled = false)
+        io.mockk.every { dao.observeAll() } returns kotlinx.coroutines.flow.flowOf(listOf(enabled, disabled))
+        io.mockk.coEvery { dao.listShared() } returns listOf(enabled, disabled)
+        io.mockk.coEvery { dao.getById("inactive") } returns disabled
+        io.mockk.coEvery { dao.setEnabled("inactive", true, any()) } returns Unit
+        SkillManageTools(io.zer0.muse.data.skill.SkillRepository(dao), ApplicationProvider.getApplicationContext()).register(registry)
+        val result = registry.execute("skill_manage_list", emptyMap())
+        assertTrue(result.content.contains("active | Active") && result.content.contains("启用"))
+        assertTrue(result.content.contains("inactive | Inactive") && result.content.contains("停用"))
+        registry.execute("skill_manage_toggle", mapOf("skill_id" to "inactive", "enabled" to "true"))
+        io.mockk.coVerify(exactly = 1) { dao.setEnabled("inactive", true, any()) }
+    }
+
+    @Test
+    fun retryRequiresOriginalRouteEvenWhenReplacementUsesAnIdenticalSchema() = runBlocking {
+        val name = "probe_context"
+        val def = ToolRegistry.ToolDef(name, "probe", emptyMap(), riskLevel = ToolRiskLevel.NORMAL)
+        var dispatched = 0
+        registry.registerWithContext(def) { _, ctx ->
+            dispatched++
+            ctx.sessionId.orEmpty()
+        }
+        val local = RouteTable.snapshot(registry.listToolsAsToolDefinitions(), emptyList())
+        val context = ToolExecutionContext("main", "space", sessionId = "owner", expectedRegistration = def)
+        val origin = ToolRetryOrigin(context, "turn", "trace", 1, local, mapOf(name to def))
+        val assistant = io.zer0.muse.data.assistant.AssistantEntity("default", "A")
+        assertTrue(origin.accepts(name, assistant, registry) { null })
+        assertTrue(!origin.accepts(name, assistant.copy(toolIdsJson = """["other"]"""), registry) { null })
+        assertTrue(!origin.accepts(name, assistant.copy(enabled = false), registry) { null })
+        assertEquals("owner", registry.executeFromJson(name, "{}", context))
+        registry.unregister(name)
+        assertTrue(!origin.accepts(name, assistant, registry) { null })
+        registry.register(def.copy()) {
+            dispatched++
+            "wrong"
+        }
+        assertTrue(!origin.accepts(name, assistant, registry) { null })
+        assertTrue(registry.executeFromJson(name, "{}", context).startsWith("Error:"))
+        assertEquals(1, dispatched)
+        val skill = io.zer0.muse.data.skill.SkillEntity("retry_skill", "Retry", "prompt")
+        val remote = ToolRetryOrigin(context, "turn", "trace", 1, RouteTable.snapshot(emptyList(), listOf(skill)), emptyMap())
+        assertTrue(remote.accepts(skill.id, assistant, registry) { skill })
+        assertTrue(!remote.accepts(skill.id, assistant, registry) { skill.copy(enabled = false) })
+        assertTrue(!remote.accepts(skill.id, assistant, registry) { skill.copy(implementationKotlin = "other") })
+        assertTrue(!remote.accepts(skill.id, assistant.copy(skillIdsJson = """["other"]"""), registry) { skill })
+    }
+
     companion object {
         /** 安全工具单工具超时(毫秒)。 */
         private const val SAFE_TOOL_TIMEOUT_MS = 5_000L
@@ -386,7 +467,7 @@ class ToolRegistrySmokeTest {
             // v2.x 终端一期:应用沙盒终端命令
             "terminal_exec",
             // v2.x 扩展运行时:内置 Node 沙盒自检(只读;依赖运行时,Robolectric 下不执行)
-            "runtime_selfcheck",
+            "runtime_selfcheck", "platform_selfcheck",
             // v2.7 扩展运行时:Python 脚本执行(依赖内置运行时,Robolectric 下不执行)
             "execute_python_script",
             // v2.2.1: Termux 通道(完整 Linux 环境命令;运行时注册,Robolectric 下不执行)

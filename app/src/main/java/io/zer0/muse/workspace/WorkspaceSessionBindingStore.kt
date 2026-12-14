@@ -2,9 +2,9 @@ package io.zer0.muse.workspace
 
 import android.content.Context
 import io.zer0.common.Logger
-import io.zer0.muse.data.AtomicFileStore
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -68,18 +68,21 @@ class WorkspaceSessionBindingStore(private val context: Context) {
      *
      * @param ids 为空集合时表示清除绑定，回到不限制
      */
-    suspend fun setAllowed(sessionId: String, ids: Set<String>): Boolean =
-        replaceScope(sessionId, ids.takeIf { it.isNotEmpty() })
+    suspend fun setAllowed(sessionId: String, ids: Set<String>): Boolean = replaceScope(sessionId, ids.takeIf { it.isNotEmpty() })
 
     internal suspend fun replaceScope(sessionId: String, ids: Set<String>?): Boolean = withContext(Dispatchers.IO) {
         if (sessionId.isBlank()) return@withContext false
         mutex.withLock {
             val saved = resultOf {
                 val state = read()
-                val updated = if (ids == null) state.copy(mounts = state.mounts - sessionId) else state.copy(
-                    mounts = state.mounts + (sessionId to ids.sorted()),
-                    revocations = state.revocations + (sessionId to UUID.randomUUID().toString()),
-                )
+                val updated = if (ids == null) {
+                    state.copy(mounts = state.mounts - sessionId)
+                } else {
+                    state.copy(
+                        mounts = state.mounts + (sessionId to ids.sorted()),
+                        revocations = state.revocations + (sessionId to UUID.randomUUID().toString()),
+                    )
+                }
                 write(updated)
             }.onError { _, error -> Logger.w(TAG, "无法保存会话的目录授权", error) }.isSuccess
             if (saved && ids != null) {
@@ -112,8 +115,11 @@ class WorkspaceSessionBindingStore(private val context: Context) {
             ?.takeIf { it.bindingFile == storeFile && it.sessionId == sessionId }
         val command = mutex.withLock {
             val state = readForAuthorization() ?: return@withLock null
-            val allowed = if (script == null) sessionId !in state.mounts
-            else !script.revoked.isCompleted && authorizationMatches(state, sessionId, script.authorizationToken)
+            val allowed = if (script == null) {
+                sessionId !in state.mounts
+            } else {
+                !script.revoked.isCompleted && authorizationMatches(state, sessionId, script.authorizationToken)
+            }
             if (!allowed) return@withLock null
             RunningProcess(launch()).also { runningProcesses.getOrPut(key) { mutableSetOf() }.add(it) }
         } ?: return@withContext null
@@ -168,8 +174,7 @@ class WorkspaceSessionBindingStore(private val context: Context) {
         if (commands.isEmpty()) runningProcesses.remove(key)
     }
 
-    private fun allowsUnrestrictedCommand(sessionId: String): Boolean =
-        readForAuthorization()?.let { sessionId !in it.mounts } == true
+    private fun allowsUnrestrictedCommand(sessionId: String): Boolean = readForAuthorization()?.let { sessionId !in it.mounts } == true
 
     internal suspend fun <T> withUnrestrictedOutput(
         sessionId: String,
@@ -199,6 +204,64 @@ class WorkspaceSessionBindingStore(private val context: Context) {
         }
     }
 
+    internal suspend fun recordFileAccess(access: WorkspaceFileAccess) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val state = read()
+            val previousDecision = state.fileAccess.firstOrNull { it.id == access.id }
+            if (previousDecision != null) {
+                check(previousDecision.sessionId == access.sessionId && previousDecision.file == access.file)
+                return@withLock
+            }
+            val id = access.sessionId
+            val marker = WorkspaceFileAccess.SCOPE_PREFIX + access.id
+            val scope = if (id == null) state.mounts else {
+                val previous = state.mounts[id]
+                check(previous == null || previous == listOf(marker))
+                state.mounts + (id to listOf(marker))
+            }
+            val recent = (listOf(access) + state.fileAccess.filterNot { it.id == access.id })
+            val retained = recent.filterIndexed { index, entry ->
+                index < 100 || entry.stateAt(access.createdAt) == WorkspaceFileAccessState.ACTIVE
+            }
+            write(state.copy(mounts = scope, fileAccess = retained))
+        }
+    }
+
+    internal suspend fun recentFileAccess(): List<WorkspaceFileAccess> = withContext(Dispatchers.IO) {
+        mutex.withLock { read().let { state -> state.fileAccess.map { state.effectiveAccess(it) } } }
+    }
+
+    internal suspend fun scopedFileAccess(scope: Set<String>): WorkspaceFileAccess? = withContext(Dispatchers.IO) {
+        val marker = scope.singleOrNull()?.takeIf { it.startsWith(WorkspaceFileAccess.SCOPE_PREFIX) }
+            ?: return@withContext null
+        mutex.withLock {
+            val state = read()
+            state.fileAccess.firstOrNull { WorkspaceFileAccess.SCOPE_PREFIX + it.id == marker }
+                ?.let { state.effectiveAccess(it) }
+        }
+    }
+
+    internal suspend fun revokeFileAccess(id: String, now: Long) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val state = read()
+            write(state.copy(fileAccess = state.fileAccess.map {
+                if (it.id == id && it.revokedAt == null) it.copy(revokedAt = now) else it
+            }))
+        }
+    }
+
+    internal suspend fun revokeFileTree(mountId: String, path: String, now: Long) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val state = read()
+            val updated = state.fileAccess.map {
+                if (it.sessionId != null && it.revokedAt == null && it.file.mountId == mountId &&
+                    (it.file.path == path || it.file.path.startsWith("$path/"))
+                ) it.copy(revokedAt = now) else it
+            }
+            if (state.fileAccess != updated) write(state.copy(fileAccess = updated))
+        }
+    }
+
     /** 清除某个会话的绑定。 */
     suspend fun clear(sessionId: String): Boolean = setAllowed(sessionId, emptySet())
 
@@ -207,9 +270,18 @@ class WorkspaceSessionBindingStore(private val context: Context) {
         mutex.withLock {
             resultOf {
                 val state = read()
-                if (state.mounts.values.any { mountId in it }) {
-                    write(state.copy(mounts = state.mounts.mapValues { (_, ids) -> ids - mountId }))
-                }
+                val now = System.currentTimeMillis()
+                val updated = state.copy(
+                    mounts = state.mounts.mapValues { (_, ids) -> ids - mountId },
+                    fileAccess = state.fileAccess.map {
+                        if (it.file.mountId == mountId && it.sessionId != null && it.revokedAt == null) {
+                            it.copy(revokedAt = now)
+                        } else {
+                            it
+                        }
+                    },
+                )
+                if (updated != state) write(updated)
             }.onError { _, error -> Logger.w(TAG, "无法清理已移除目录的会话引用", error) }.isSuccess
         }
     }
@@ -243,13 +315,21 @@ class WorkspaceSessionBindingStore(private val context: Context) {
                 BindingState(mounts = sessionIds.associateWith { emptyList() })
             } else {
                 val root = json.parseToJsonElement(raw) as? JsonObject ?: error("Invalid workspace scope backup")
-                if (root["version"] == JsonPrimitive(1)) json.decodeFromString(BindingState.serializer(), raw)
-                else BindingState(mounts = json.decodeFromString(serializer, raw))
+                if (root["version"] == JsonPrimitive(1)) {
+                    json.decodeFromString(BindingState.serializer(), raw)
+                } else {
+                    BindingState(mounts = json.decodeFromString(serializer, raw))
+                }
             }
-            write(restored.copy(
-                mounts = restored.mounts.filterKeys { it in sessionIds },
-                revocations = sessionIds.associateWith { UUID.randomUUID().toString() },
-            ))
+            write(
+                restored.copy(
+                    mounts = restored.mounts.filterKeys { it in sessionIds }.mapValues { (_, ids) ->
+                        ids.filterNot { it.startsWith(WorkspaceFileAccess.SCOPE_PREFIX) }
+                    },
+                    revocations = sessionIds.associateWith { UUID.randomUUID().toString() },
+                    fileAccess = emptyList(),
+                ),
+            )
         }
     }
 
@@ -269,7 +349,18 @@ class WorkspaceSessionBindingStore(private val context: Context) {
         val version: Int = 1,
         val mounts: Map<String, List<String>> = emptyMap(),
         val revocations: Map<String, String> = emptyMap(),
-    )
+        val fileAccess: List<WorkspaceFileAccess> = emptyList(),
+    ) {
+        fun effectiveAccess(access: WorkspaceFileAccess): WorkspaceFileAccess {
+            val session = access.sessionId ?: return access
+            val marker = WorkspaceFileAccess.SCOPE_PREFIX + access.id
+            return if (access.revokedAt == null && mounts[session] != listOf(marker)) {
+                access.copy(revokedAt = access.createdAt)
+            } else {
+                access
+            }
+        }
+    }
 }
 
 internal sealed interface WorkspaceOutput<out T> {

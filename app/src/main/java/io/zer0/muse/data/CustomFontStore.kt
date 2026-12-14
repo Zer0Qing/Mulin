@@ -6,15 +6,19 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.ui.text.font.FontFamily
 import io.zer0.common.Logger
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 internal enum class FontImportIssue {
-    UNSUPPORTED, TOO_LARGE, UNREADABLE, SAVE_FAILED, CHANGED,
+    UNSUPPORTED,
+    TOO_LARGE,
+    UNREADABLE,
+    SAVE_FAILED,
+    CHANGED,
 }
 
 internal data class CustomFontDraft(

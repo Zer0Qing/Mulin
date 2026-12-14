@@ -7,6 +7,12 @@ import io.zer0.ai.core.UIMessage
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.skill.runHistoryOwner
+import io.zer0.muse.data.skill.runHistoryVersion
+import io.zer0.muse.extension.ExtensionFailure
+import io.zer0.muse.extension.ExtensionOperation
+import io.zer0.muse.extension.ExtensionRunHistory
+import io.zer0.muse.extension.ExtensionStage
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.data.plugin.PluginManager
@@ -115,6 +121,10 @@ class SkillExecutor(
 ) {
     private val workspaceBindings = WorkspaceSessionBindingStore(context)
 
+    internal suspend fun clearSearchTurn(key: String) {
+        searchTools?.clearSearchTurn(key)
+    }
+
     /**
      * 执行 skill。
      * @param skill skill 实体(含 implementationKotlin 路由 key)
@@ -132,16 +142,38 @@ class SkillExecutor(
         executionContext: ToolExecutionContext? = null,
         onKnowledgeUserResult: (String) -> Unit = {},
     ): String = withContext(Dispatchers.IO) {
+        val run = ExtensionRunHistory.get(context, ExtensionRunHistory.Domain.SKILL).start(
+            skill.runHistoryOwner(), ExtensionOperation.SKILL_CALL, skill.runHistoryVersion(),
+            execution = executionContext, sessionId = sessionId,
+        )
+        run.track {
+            executeRecorded(skill, argumentsJson, onProgress, turnKey, sessionId, executionContext, onKnowledgeUserResult, this)
+        }
+    }
+
+    private suspend fun executeRecorded(
+        skill: SkillEntity,
+        argumentsJson: String,
+        onProgress: (String) -> Unit,
+        turnKey: String,
+        sessionId: String,
+        executionContext: ToolExecutionContext?,
+        onKnowledgeUserResult: (String) -> Unit,
+        run: ExtensionRunHistory.Recording,
+    ): String {
+        run.step(ExtensionStage.ACCESS)
         WorkspaceToolScope.refusal(skill.implementationKotlin, sessionId, workspaceBindings)?.let {
-            return@withContext it
+            run.finish(ExtensionFailure.DENIED)
+            return it
         }
         val args = ToolArgsParser.parse(argumentsJson, skill.id)
         // H-SE1: 改用 resultOf{}(正确重抛 CancellationException),避免 runCatching 吞协程取消信号
-        resultOf {
+        run.step(ExtensionStage.DISPATCH)
+        val response = resultOf {
             when (skill.implementationKotlin) {
                 "read_file" -> fileTools?.execReadFile(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "write_file" -> fileTools?.execWriteFile(args) ?: context.getString(R.string.skill_impl_not_configured)
-                "http_get" -> searchTools?.execHttpGet(args) ?: context.getString(R.string.skill_impl_not_configured)
+                "http_get" -> searchTools?.execHttpGet(args, turnKey) ?: context.getString(R.string.skill_impl_not_configured)
                 "http_post" -> searchTools?.execHttpPost(args) ?: context.getString(R.string.skill_impl_not_configured)
                 // v0.24: 搜索与信息获取类
                 "web_search" -> {
@@ -150,7 +182,7 @@ class SkillExecutor(
                 }
                 "web_fetch" -> {
                     onProgress(context.getString(R.string.skill_progress_fetching))
-                    searchTools?.execWebFetch(args) ?: context.getString(R.string.skill_impl_not_configured)
+                    searchTools?.execWebFetch(args, turnKey) ?: context.getString(R.string.skill_impl_not_configured)
                 }
                 "knowledge_search" -> searchTools?.execKnowledgeSearch(args, executionContext, onKnowledgeUserResult)
                     ?: context.getString(R.string.skill_impl_not_configured)
@@ -173,11 +205,12 @@ class SkillExecutor(
                 // v1.55: Agent 工作流(结构化任务计划)
                 "task_plan" -> {
                     onProgress(context.getString(R.string.skill_progress_planning))
-                    agentTools?.execTaskPlan(args, sessionId) ?: context.getString(R.string.skill_impl_not_configured)
+                    agentTools?.execTaskPlan(args, sessionId, executionContext?.botTaskPlans)
+                        ?: planToolUnavailable(executionContext)
                 }
                 "update_plan_step" ->
-                    agentTools?.execUpdatePlanStep(args, sessionId)
-                        ?: context.getString(R.string.skill_impl_not_configured)
+                    agentTools?.execUpdatePlanStep(args, sessionId, executionContext?.botTaskPlans)
+                        ?: planToolUnavailable(executionContext)
                 // v1.30: 群聊工具(多 Agent 群聊中发言/跳过/读取上下文)
                 "channel_reply" -> agentTools?.execChannelReply(args) ?: context.getString(R.string.skill_impl_not_configured)
                 "channel_pass" -> agentTools?.execChannelPass(args) ?: context.getString(R.string.skill_impl_not_configured)
@@ -225,7 +258,7 @@ class SkillExecutor(
                         // 会话身份随协程上下文带进来：插件与模型都无法把它伪造成别的会话，
                         // 也不需要给 execPluginTool 加参数（它的 ReturnCount 由基线按签名压制）。
                         kotlinx.coroutines.withContext(
-                            io.zer0.muse.data.plugin.PluginSessionContext(sessionId),
+                            io.zer0.muse.data.plugin.PluginSessionContext(sessionId, executionContext, onProgress),
                         ) {
                             mediaTools?.execPluginTool(skill, argumentsJson)
                                 ?: context.getString(R.string.skill_impl_not_configured)
@@ -234,13 +267,26 @@ class SkillExecutor(
                         context.getString(R.string.skill_unknown_impl, skill.implementationKotlin)
                     }
             }
-        }.onError { msg, t ->
-            Logger.e("SkillExecutor", "skill ${skill.id} 执行失败: $msg", t)
-        }.getOrNull() ?: context.getString(R.string.skill_exec_exception)
+        }.onError { _, _ ->
+            Logger.w("SkillExecutor", "Skill execution failed")
+        }.getOrNull()
+        run.step(ExtensionStage.RESPONSE)
+        run.finish(when (response) {
+            null -> ExtensionFailure.EXECUTION
+            context.getString(R.string.skill_impl_not_configured),
+            context.getString(R.string.skill_unknown_impl, skill.implementationKotlin) -> ExtensionFailure.CONFIGURATION
+            else -> null
+        })
+        return response ?: context.getString(R.string.skill_exec_exception)
     }
 
     /** v1.55: 供 ChatViewModel 读取活跃计划。 */
     fun getActivePlans(): Map<String, io.zer0.muse.ui.taskcard.AgentPlan> = agentTools?.getActivePlans().orEmpty()
+
+    private fun planToolUnavailable(executionContext: ToolExecutionContext?): String {
+        val message = context.getString(R.string.skill_impl_not_configured)
+        return if (executionContext?.botTaskPlans == null) message else "Error: $message"
+    }
 
     fun getActivePlans(sessionId: String): Map<String, io.zer0.muse.ui.taskcard.AgentPlan> = agentTools?.getActivePlans(sessionId).orEmpty()
 
@@ -256,8 +302,7 @@ class SkillExecutor(
     fun settleUnfinishedPlans(
         sessionId: String = "default",
         budgetEndReason: String? = null,
-    ): Map<String, io.zer0.muse.ui.taskcard.AgentPlan> =
-        agentTools?.settleUnfinishedPlans(sessionId, budgetEndReason).orEmpty()
+    ): Map<String, io.zer0.muse.ui.taskcard.AgentPlan> = agentTools?.settleUnfinishedPlans(sessionId, budgetEndReason).orEmpty()
 
     // v1.0.81: parseArgs 已抽取为 ToolArgsParser（可单测），不再在 SkillExecutor 内联。
 
@@ -901,7 +946,7 @@ class SkillExecutor(
                                                 "{\"id\":\"fetch_weather\",\"name\":\"查询天气\",\"description\":\"查询城市天气\"," +
                                                 "\"parametersJson\":\"" +
                                                 "{\\\"type\\\":\\\"object\\\",\\\"properties\\\":" +
-                                                    "{\\\"url\\\":{\\\"type\\\":\\\"string\\\"}}}\"," +
+                                                "{\\\"url\\\":{\\\"type\\\":\\\"string\\\"}}}\"," +
                                                 "\"implementationKotlin\":\"http_get\"}",
                                         )
                                     },

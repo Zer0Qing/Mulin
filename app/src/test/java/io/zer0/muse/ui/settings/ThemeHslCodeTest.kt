@@ -17,7 +17,12 @@ class ThemeHslCodeTest {
     @Test
     fun rejectsExtraOrOutOfRangeValuesInsteadOfSavingAnUnrelatedColor() {
         listOf(
-            "hsl(0 0% 0%)junk", "hsl(0 0% 0% 2%)", "foo 267 30 48", "361 30 48", "10,-5%,50%", "10 0 101%",
+            "hsl(0 0% 0%)junk",
+            "hsl(0 0% 0% 2%)",
+            "foo 267 30 48",
+            "361 30 48",
+            "10,-5%,50%",
+            "10 0 101%",
         ).forEach { assertNull(it, parseHslCode(it)) }
     }
 }

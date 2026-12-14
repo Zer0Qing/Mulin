@@ -1,8 +1,10 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
-import io.zer0.ai.core.UIMessage
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlin.uuid.Uuid
 
@@ -14,11 +16,14 @@ internal data class ChatInputDraft(
     val reply: ChatReplyDraft? = null,
     val revision: String? = null,
     val branchId: String? = null,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val fromAgentPrediction: Boolean = false,
 ) {
     val hasContent: Boolean get() = text.isNotBlank() || documents.isNotEmpty() || imageRefs.isNotEmpty() || reply != null
 
     fun encode(): String = if (revision == null && branchId == null && documents.isEmpty() && imageRefs.isEmpty() &&
-        reply == null && !text.startsWith(PREFIX)
+        reply == null && !fromAgentPrediction && !text.startsWith(PREFIX)
     ) {
         text
     } else {
@@ -43,16 +48,12 @@ internal data class ChatInputDraft(
     companion object {
         private const val PREFIX = "\u001eMuseDraft:1\n"
 
-        fun capture(
-            text: String,
-            documents: List<PendingDocument>,
-            replySource: UIMessage? = null,
-            quoteOverride: String? = null,
-        ) = ChatInputDraft(
-            text = text,
-            documents = documents.filter(PendingDocument::persistWithDraft).map { it.copy(uri = null) },
-            reply = replySource?.let { ChatReplyDraft(it.id, it.role, it.content, quoteOverride) },
-        )
+        fun capture(text: String, documents: List<PendingDocument>, replySource: UIMessage? = null, quoteOverride: String? = null) =
+            ChatInputDraft(
+                text = text,
+                documents = documents.filter(PendingDocument::persistWithDraft).map { it.copy(uri = null) },
+                reply = replySource?.let { ChatReplyDraft(it.id, it.role, it.content, quoteOverride) },
+            )
 
         fun capture(state: ChatUiState, text: String = state.inputHistoryDraft ?: state.input) =
             capture(text, state.pendingDocuments, state.replyingTo, state.replyQuoteOverride)

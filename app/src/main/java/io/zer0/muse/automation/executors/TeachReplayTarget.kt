@@ -53,7 +53,9 @@ internal object TeachReplayTarget {
                 node.windowId != root.windowId || node.viewIdResourceName != step.viewId ||
                 step.targetText.isNotBlank() && node.text?.toString()?.trim() != step.targetText ||
                 step.contentDescription.isNotBlank() && node.contentDescription?.toString()?.trim() != step.contentDescription
-            ) return TeachReplayCheck.Stopped(TeachReplayStop.CONTROL_CHANGED)
+            ) {
+                return TeachReplayCheck.Stopped(TeachReplayStop.CONTROL_CHANGED)
+            }
             val caption = "${node.text?.toString().orEmpty()} ${node.contentDescription?.toString().orEmpty()}"
             if (TeachSkillCompiler.classifyRisk(caption, step.targetPackage) != null) {
                 return TeachReplayCheck.Stopped(TeachReplayStop.MANUAL_STEP)
@@ -63,9 +65,14 @@ internal object TeachReplayTarget {
             try {
                 if (current.windowId != root.windowId || current.packageName?.toString() != step.targetPackage ||
                     activity(current.windowId, step.targetPackage) != step.activityName || !mayClick()
-                ) return TeachReplayCheck.Stopped(TeachReplayStop.PAGE_CHANGED)
-                return if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) TeachReplayCheck.Ready
-                else TeachReplayCheck.Stopped(TeachReplayStop.RESULT_UNKNOWN)
+                ) {
+                    return TeachReplayCheck.Stopped(TeachReplayStop.PAGE_CHANGED)
+                }
+                return if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    TeachReplayCheck.Ready
+                } else {
+                    TeachReplayCheck.Stopped(TeachReplayStop.RESULT_UNKNOWN)
+                }
             } finally {
                 current.recycle()
             }

@@ -1,6 +1,7 @@
 package io.zer0.muse.miniphone.ui.moments
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -15,10 +16,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,8 +40,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import io.zer0.muse.miniphone.R
@@ -41,6 +51,7 @@ import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.moment.MOMENT_MAX_IMAGES
 import io.zer0.muse.miniphone.data.moment.MpMomentAudience
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
+import io.zer0.muse.miniphone.ui.shell.characterChoiceNames
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 
 /**
@@ -53,7 +64,7 @@ import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
 @Composable
 internal fun MomentPublishScreen(
     onClose: () -> Unit,
-    onPublish: (String, List<Uri>, MpMomentAudience) -> Unit,
+    onPublish: suspend (String, List<Uri>, MpMomentAudience) -> Unit,
     modifier: Modifier = Modifier,
     characters: List<MpCharacter> = emptyList(),
 ) {
@@ -61,18 +72,28 @@ internal fun MomentPublishScreen(
     val dimens = MiniPhoneTheme.dimens
     val typography = MiniPhoneTheme.typography
     var text by rememberSaveable { mutableStateOf("") }
-    var picked by remember { mutableStateOf(emptyList<Uri>()) }
+    val context = LocalContext.current
+    val save = io.zer0.muse.miniphone.ui.rememberMiniWrite(R.string.mp_publish_failed)
+    var picked by rememberSaveable { mutableStateOf(emptyList<Uri>()) }
     var audienceKey by rememberSaveable { mutableStateOf(AUDIENCE_PUBLIC) }
-    var selectedCharacterIds by remember { mutableStateOf(setOf<String>()) }
+    var selectedIds by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val selectedCharacterIds = selectedIds.intersect(characters.map { it.id }.toSet())
     val pickImages = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(MOMENT_MAX_IMAGES),
-    ) { uris -> picked = (picked + uris).distinct().take(MOMENT_MAX_IMAGES) }
+    ) { uris ->
+        val merged = (picked + uris).distinct()
+        if (merged.size > MOMENT_MAX_IMAGES) {
+            Toast.makeText(context, R.string.mp_pick_limit, Toast.LENGTH_SHORT).show()
+        } else {
+            picked = merged
+        }
+    }
     val audience = when (audienceKey) {
         AUDIENCE_PRIVATE -> MpMomentAudience.Private
         AUDIENCE_SELECTED -> MpMomentAudience.Selected(selectedCharacterIds)
         else -> MpMomentAudience.Public
     }
-    val canPublish = (text.isNotBlank() || picked.isNotEmpty()) &&
+    val canPublish = !save.busy && (text.isNotBlank() || picked.isNotEmpty()) &&
         (audienceKey != AUDIENCE_SELECTED || selectedCharacterIds.isNotEmpty())
     Column(
         modifier = modifier
@@ -83,23 +104,33 @@ internal fun MomentPublishScreen(
         PublishTopBar(
             canPublish = canPublish,
             onClose = onClose,
-            onConfirm = { onPublish(text, picked, audience) },
+            onConfirm = {
+                val content = text
+                val images = picked
+                save { onPublish(content, images, audience) }
+            },
         )
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = dimens.pageMargin, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PublishTextField(text = text, onTextChange = { text = it })
+            PublishTextField(text = text, onTextChange = { if (!save.busy) text = it })
             PickedImageGrid(
                 picked = picked,
+                onRemove = { if (!save.busy) picked = picked - it },
                 onPick = {
-                    runCatching {
-                        pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }.onFailure { error ->
-                        io.zer0.common.Logger.w("MomentPublishScreen", "打开图片选择器失败: ${error.message}", error)
+                    if (!save.busy) {
+                        runCatching {
+                            pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }.onFailure { error ->
+                            Toast.makeText(context, R.string.mp_pick_failed, Toast.LENGTH_SHORT).show()
+                            io.zer0.common.Logger.w("MomentPublishScreen", "打开图片选择器失败: ${error.message}", error)
+                        }
                     }
                 },
             )
@@ -113,16 +144,17 @@ internal fun MomentPublishScreen(
                 mode = audienceKey,
                 characters = characters,
                 selectedCharacterIds = selectedCharacterIds,
-                onModeChange = { mode -> audienceKey = mode },
+                onModeChange = { mode -> if (!save.busy) audienceKey = mode },
                 onToggleCharacter = { characterId ->
-                    selectedCharacterIds = if (characterId in selectedCharacterIds) {
-                        selectedCharacterIds - characterId
-                    } else {
-                        selectedCharacterIds + characterId
+                    if (!save.busy) {
+                        selectedIds = if (characterId in selectedCharacterIds) {
+                            selectedIds - characterId
+                        } else {
+                            selectedIds + characterId
+                        }
                     }
                 },
             )
-            Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -217,14 +249,14 @@ private fun PublishTextField(text: String, onTextChange: (String) -> Unit) {
 
 /** 已选图片:三列方格,末尾一格是选图入口,选满九张后不再显示。 */
 @Composable
-private fun PickedImageGrid(picked: List<Uri>, onPick: () -> Unit) {
+private fun PickedImageGrid(picked: List<Uri>, onRemove: (Uri) -> Unit, onPick: () -> Unit) {
     val cellCount = picked.size + if (picked.size < MOMENT_MAX_IMAGES) 1 else 0
     val rows = (0 until cellCount).chunked(PICKED_COLUMNS)
     Column(verticalArrangement = Arrangement.spacedBy(PickedGap)) {
         for (row in rows) {
             Row(horizontalArrangement = Arrangement.spacedBy(PickedGap)) {
                 for (index in row) {
-                    if (index < picked.size) PickedThumb(uri = picked[index]) else PickerTile(onPick = onPick)
+                    if (index < picked.size) PickedThumb(uri = picked[index], onRemove = onRemove) else PickerTile(onPick = onPick)
                 }
             }
         }
@@ -233,17 +265,18 @@ private fun PickedImageGrid(picked: List<Uri>, onPick: () -> Unit) {
 
 /** 已选的一张图。 */
 @Composable
-private fun PickedThumb(uri: Uri) {
+private fun PickedThumb(uri: Uri, onRemove: (Uri) -> Unit) {
     val colors = MiniPhoneTheme.colors
     Box(
         modifier = Modifier
             .size(PickedCell)
             .clip(RoundedCornerShape(PickedCorner))
-            .background(colors.divider),
+            .background(colors.divider)
+            .clickable { onRemove(uri) },
     ) {
         AsyncImage(
             model = uri,
-            contentDescription = null,
+            contentDescription = stringResource(R.string.mp_remove_photo),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
@@ -302,7 +335,7 @@ private fun AudiencePicker(
             style = typography.caption.copy(color = colors.textSecondary),
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AudienceOption(
                 label = stringResource(AUDIENCE_PUBLIC_RES),
                 selected = mode == AUDIENCE_PUBLIC,
@@ -333,6 +366,8 @@ private fun AudiencePicker(
                     style = typography.timestamp.copy(color = colors.textSecondary),
                 )
             } else {
+                val fallback = stringResource(AUDIENCE_UNNAMED_RES)
+                val names = remember(characters, fallback) { characterChoiceNames(characters, fallback) }
                 characters.chunked(AUDIENCE_COLUMNS).forEach { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -340,7 +375,8 @@ private fun AudiencePicker(
                     ) {
                         row.forEach { character ->
                             AudienceOption(
-                                label = character.name.ifBlank { stringResource(AUDIENCE_UNNAMED_RES) },
+                                label = names.getValue(character.id),
+                                multiple = true,
                                 selected = character.id in selectedCharacterIds,
                                 tag = MiniPhoneMomentsTags.publishCharacter(character.id),
                                 onClick = { onToggleCharacter(character.id) },
@@ -361,6 +397,7 @@ private fun AudiencePicker(
 private fun AudienceOption(
     label: String,
     selected: Boolean,
+    multiple: Boolean = false,
     tag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -372,7 +409,14 @@ private fun AudienceOption(
             .clip(RoundedCornerShape(VisibilityCorner))
             .background(if (selected) colors.accent.copy(alpha = SELECTED_ALPHA) else colors.background)
             .border(MiniPhoneTheme.dimens.hairline, if (selected) colors.accent else colors.divider, RoundedCornerShape(VisibilityCorner))
-            .clickable(onClick = onClick)
+            .then(
+                if (multiple) {
+                    Modifier.toggleable(value = selected, role = Role.Checkbox) { onClick() }
+                } else {
+                    Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+                },
+            )
+            .heightIn(min = TopBarButton)
             .testTag(tag)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
@@ -380,7 +424,6 @@ private fun AudienceOption(
         Text(
             text = label,
             style = typography.timestamp.copy(color = if (selected) colors.accent else colors.textPrimary),
-            maxLines = 1,
         )
     }
 }

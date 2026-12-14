@@ -16,7 +16,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -96,11 +98,14 @@ class ThemeDisplayDeviceTest {
             awaitText(label(R.string.settings_theme_base_mode_explanation))
             compose.onNodeWithText(currentDark).assertDoesNotExist()
             openModeChooser(R.string.settings_theme_follow_system)
-            listOf(R.string.settings_theme_follow_system, R.string.settings_theme_light, R.string.settings_theme_dark).forEach {
-                assertModeLabelFits(it)
-            }
+            val labels = listOf(R.string.settings_theme_follow_system, R.string.settings_theme_light, R.string.settings_theme_dark)
+            val layouts = labels.associateWith(::readModeLabel)
             compose.onNode(hasText(label(R.string.settings_theme_light)) and hasAnyAncestor(isDialog()))
                 .performScrollTo().performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() &&
+                    runBlocking { settings.baseThemeModeFlow.first() } == BaseThemeMode.LIGHT
+            }
             awaitText(label(R.string.settings_theme_light))
             assertEquals(BaseThemeMode.LIGHT, runBlocking { settings.baseThemeModeFlow.first() })
             compose.runOnIdle { assertTrue(effectiveDark) }
@@ -108,10 +113,58 @@ class ThemeDisplayDeviceTest {
             runBlocking { settings.saveThemeSchedule(ThemeScheduleConfig()) }
             compose.waitUntil(10_000) { compose.runOnIdle { !effectiveDark } }
             openModeChooser(R.string.settings_theme_light)
+            // Keep the choice and scheduling checks observable even if a label overflows.
+            layouts.forEach { (resource, text) ->
+                assertFalse(
+                    "${label(resource)} overflows ${text.size}: paragraph ${text.multiParagraph.width}×${text.multiParagraph.height}",
+                    text.hasVisualOverflow,
+                )
+            }
         } finally {
             runBlocking {
                 settings.saveThemeMode(previous.baseMode.wireValue)
                 settings.saveThemeSchedule(previous.schedule)
+            }
+        }
+    }
+
+    @Test
+    fun widgetPickerFollowsAppThemeContrastAndSize() {
+        val previous = runBlocking { settings.appearance.themeSettingsFlow.first() }
+        val scale = runBlocking { settings.fontSizeScaleFlow.first() }
+        val contrast = readHighContrast()
+        var dark = false
+        var highContrast = false
+        var bodySize = 0f
+        try {
+            runBlocking {
+                settings.saveThemeSchedule(ThemeScheduleConfig())
+                settings.saveThemeMode(BaseThemeMode.DARK.wireValue)
+                settings.saveHighContrast(true)
+                settings.saveFontSizeScale("1.2")
+            }
+            compose.setContent {
+                io.zer0.muse.widget.WidgetPickerTheme {
+                    val isDark = io.zer0.muse.ui.theme.LocalIsDarkTheme.current
+                    val enabled = io.zer0.muse.ui.theme.LocalMuseHighContrast.current
+                    val size = androidx.compose.material3.MaterialTheme.typography.bodyLarge.fontSize.value
+                    SideEffect {
+                        dark = isDark
+                        highContrast = enabled
+                        bodySize = size
+                    }
+                }
+            }
+            val expected = io.zer0.muse.ui.theme.MuseTypography.bodyLarge.fontSize.value * 1.2f
+            compose.waitUntil(10_000) { compose.runOnIdle { dark && highContrast && bodySize == expected } }
+            runBlocking { settings.saveThemeMode(BaseThemeMode.LIGHT.wireValue) }
+            compose.waitUntil(10_000) { compose.runOnIdle { !dark && highContrast } }
+        } finally {
+            runBlocking {
+                settings.saveThemeMode(previous.baseMode.wireValue)
+                settings.saveThemeSchedule(previous.schedule)
+                settings.saveHighContrast(contrast)
+                settings.saveFontSizeScale(scale)
             }
         }
     }
@@ -156,21 +209,19 @@ class ThemeDisplayDeviceTest {
     }
 
     private fun openModeChooser(resource: Int) {
-        compose.onNodeWithText(label(resource)).performScrollTo().performClick()
-        val selected = hasText(label(resource)) and SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)
+        compose.onNode(hasText(label(resource)) and hasClickAction() and !hasAnyAncestor(isDialog()))
+            .performScrollTo().assertIsDisplayed().performClick()
+        val selected = hasText(label(resource)) and hasAnyAncestor(isDialog()) and
+            SemanticsMatcher.expectValue(SemanticsProperties.Selected, true)
         compose.waitUntil(10_000) { compose.onAllNodes(selected).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private fun assertModeLabelFits(resource: Int) {
+    private fun readModeLabel(resource: Int): TextLayoutResult {
         val layout = mutableListOf<TextLayoutResult>()
         val textInSheet = hasText(label(resource)) and hasAnyAncestor(isDialog())
         compose.onNode(textInSheet, useUnmergedTree = true).performScrollTo()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { readLayout -> assertTrue(readLayout(layout)) }
-        val text = layout.single()
-        assertFalse(
-            "${label(resource)} overflows ${text.size}: paragraph ${text.multiParagraph.width}×${text.multiParagraph.height}",
-            text.hasVisualOverflow,
-        )
+        return layout.single()
     }
 
     private fun awaitText(text: String) = compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }

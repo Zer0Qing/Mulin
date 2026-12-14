@@ -49,11 +49,13 @@ internal class MemoryEdgeJudge(
     private suspend fun classifyBatch(edges: List<MemoryLinkEntity>): Map<Int, String> {
         val input = buildJsonArray {
             edges.forEachIndexed { index, edge ->
-                add(buildJsonObject {
-                    put("id", index + 1)
-                    put("a", edge.sourceTitle)
-                    put("b", edge.targetTitle)
-                })
+                add(
+                    buildJsonObject {
+                        put("id", index + 1)
+                        put("a", edge.sourceTitle)
+                        put("b", edge.targetTitle)
+                    },
+                )
             }
         }
         batchCalls++

@@ -58,16 +58,18 @@ internal class ChatMenuPositionProvider(
         layoutDirection: LayoutDirection,
         popupContentSize: IntSize,
     ): IntOffset {
-        val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
-        val maxY = (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx)
+        val freeX = (windowSize.width - popupContentSize.width).coerceAtLeast(0)
+        val freeY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+        val insetX = minOf(marginPx, freeX / 2)
+        val insetY = minOf(marginPx, freeY / 2)
         val rawX = if (alignEnd) {
             anchorBounds.right - popupContentSize.width - marginPx
         } else {
             anchorBounds.left + marginPx
         }
         val aboveY = anchorBounds.top - popupContentSize.height - gapPx
-        val rawY = if (aboveY >= marginPx) aboveY else anchorBounds.bottom + gapPx
-        return IntOffset(rawX.coerceIn(marginPx, maxX), rawY.coerceIn(marginPx, maxY))
+        val rawY = if (aboveY >= insetY) aboveY else anchorBounds.bottom + gapPx
+        return IntOffset(rawX.coerceIn(insetX, freeX - insetX), rawY.coerceIn(insetY, freeY - insetY))
     }
 }
 

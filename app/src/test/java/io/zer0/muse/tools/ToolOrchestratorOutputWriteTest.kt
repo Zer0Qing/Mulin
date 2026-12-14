@@ -41,6 +41,9 @@ import kotlin.uuid.Uuid
 class ToolOrchestratorOutputWriteTest {
 
     @get:Rule
+    val checkpoint = ToolCheckpointRule()
+
+    @get:Rule
     val tempFolder = TemporaryFolder()
 
     private lateinit var registry: ToolRegistry

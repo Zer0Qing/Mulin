@@ -120,9 +120,7 @@ object WebSearchProviderCatalog {
             return ProviderSetupState.READY
         }
 
-        val entry = config.providerEntries.firstOrNull {
-            canonicalKey(it.type).equals(canonical, ignoreCase = true)
-        }
+        val entry = config.providerEntry(canonical)
         if (meta.needsKey) {
             val entryHasKey = entry?.apiKeys.orEmpty().any { it.isNotBlank() }
             val mappedHasKey = config.apiKeys.entries.any { (storedKey, value) ->

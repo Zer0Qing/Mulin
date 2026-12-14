@@ -8,14 +8,16 @@ import io.zer0.muse.backup.BackupObjectRevision
 import io.zer0.muse.backup.BackupObjectWrite
 import io.zer0.muse.backup.DeviceBackupBlob
 import io.zer0.muse.backup.RemoteFile
+import io.zer0.muse.backup.StandardCloudBackupWrite
 import io.zer0.muse.backup.backupWriteOutcome
+import io.zer0.muse.backup.copyBackupToFile
+import io.zer0.muse.backup.executeStandardBackupPut
 import io.zer0.muse.backup.readBackupHead
 import io.zer0.muse.backup.readVerifiedBackupSnapshot
 import io.zer0.muse.ui.theme.MuseDateFormats
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import io.zer0.muse.backup.copyBackupToFile
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -101,7 +103,10 @@ class S3Client(
         val url = "$endpoint/$bucket/$key"
         val payloadHash = sha256Hex("".toByteArray())
         val req = buildSignedRequest("HEAD", url, bucket, key, payloadHash, null, null)
-        return execute(req, false) { resp -> resp.isSuccessful }
+        return client.newCall(req).execute().use { response ->
+            check(response.isSuccessful || response.code == 404) { "Cloud status failed: ${response.code}" }
+            response.isSuccessful
+        }
     }
 
     internal fun readBackupHead(bucket: String, key: String): BackupHeadRead {
@@ -111,7 +116,13 @@ class S3Client(
 
     internal fun writeBackupHead(bucket: String, key: String, data: ByteArray, expected: BackupObjectRevision): BackupObjectWrite {
         val request = buildSignedRequest(
-            "PUT", "$endpoint/$bucket/$key", bucket, key, sha256Hex(data), data, "application/json",
+            "PUT",
+            "$endpoint/$bucket/$key",
+            bucket,
+            key,
+            sha256Hex(data),
+            data,
+            "application/json",
             precondition = expected,
         )
         return execute(request, BackupObjectWrite.Unavailable, okhttp3.Response::backupWriteOutcome)
@@ -152,9 +163,9 @@ class S3Client(
      * @param localFile 本地文件
      * @param bucket bucket 名
      * @param key 对象 key
-     * @return true 成功
+     * @return 服务器确认、拒绝或尚无回执
      */
-    suspend fun upload(localFile: File, bucket: String, key: String): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun upload(localFile: File, bucket: String, key: String): StandardCloudBackupWrite = withContext(Dispatchers.IO) {
         val url = "$endpoint/$bucket/$key"
         val req = buildSignedRequest(
             method = "PUT",
@@ -166,7 +177,7 @@ class S3Client(
             contentType = "application/octet-stream",
             bodyFile = localFile,
         )
-        execute(req, false) { resp -> resp.isSuccessful }
+        executeStandardBackupPut(client, req)
     }
 
     /**
@@ -202,9 +213,10 @@ class S3Client(
         val url = "$endpoint/$bucket?list-type=2&prefix=$encodedPrefix"
         val payloadHash = sha256Hex("".toByteArray())
         val req = buildSignedRequest("GET", url, bucket, "", payloadHash, null, null)
-        execute(req, emptyList()) { resp ->
-            if (!resp.isSuccessful) return@execute emptyList()
-            val xml = resp.body?.string() ?: return@execute emptyList()
+        client.newCall(req).execute().use { resp ->
+            check(resp.isSuccessful) { "Cloud listing failed: ${resp.code}" }
+            val xml = checkNotNull(resp.body).string()
+            check(xml.contains("ListBucketResult", ignoreCase = true)) { "Invalid cloud listing" }
             parseListBucketResult(xml)
         }
     }

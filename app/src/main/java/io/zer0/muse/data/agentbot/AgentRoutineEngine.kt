@@ -108,8 +108,10 @@ class AgentRoutineEngine(
         val steps = loadTaskSteps(task.taskId)
         return repository.writeRoutineConfiguration(generation) {
             val current = repository.getTask(task.taskId)
-            check(current?.status == BotTaskStatus.SUCCEEDED && current.revision == task.revision &&
-                current.botId == task.botId && current.originSessionId == task.originSessionId)
+            check(
+                current?.status == BotTaskStatus.SUCCEEDED && current.revision == task.revision &&
+                    current.botId == task.botId && current.originSessionId == task.originSessionId,
+            )
             repository.getRoutineBySourceTask(task.botId, task.taskId) ?: createOrUpdate(
                 botId = task.botId,
                 title = title.trim().ifBlank { task.goal.trim().take(MAX_TITLE_LENGTH) },
@@ -218,8 +220,9 @@ class AgentRoutineEngine(
         require(trigger.isValid)
         val scopedId = io.zer0.muse.data.skill.SCOPED_SKILL_ID_PREFIX
         if (ownerSpaceId.isNotBlank() || skillId.startsWith(scopedId) || routineId.startsWith(scopedId)) {
-            require(botId.isNotBlank() && ownerSpaceId.isNotBlank() && skillId == routineId && skillId.startsWith(scopedId) &&
-                trigger.type == RoutineTriggerType.MANUAL && !runStepByStep
+            require(
+                botId.isNotBlank() && ownerSpaceId.isNotBlank() && skillId == routineId && skillId.startsWith(scopedId) &&
+                    trigger.type == RoutineTriggerType.MANUAL && !runStepByStep,
             ) { "空间技能仅可绑定所属空间的手动惯例" }
         }
         val ts = now()
@@ -262,14 +265,18 @@ class AgentRoutineEngine(
         if (!trigger.isValid || edit.title.isBlank() || edit.goal.isBlank() ||
             edit.stepByStep && (expected.isSkillBacked || !RoutineWorkflowPlan.isValid(RoutineWorkflowPlan.stepsFrom(edit.steps))) ||
             expected.isScopedSkillRoutine && (trigger.type != RoutineTriggerType.MANUAL || edit.stepByStep)
-        ) return false
+        ) {
+            return false
+        }
         val timestamp = now()
         val nextAt = nextRoutineSchedule(trigger, timestamp)
         return repository.writeRoutineConfiguration {
             val current = repository.getRoutine(expected.routineId)
             if (current == null || !current.visibleInSpace(requestingSpaceId) || !current.hasSameWorkflowPlan(expected) ||
                 current.triggerSettings != expected.triggerSettings || current.ownerSpaceId != expected.ownerSpaceId
-            ) return@writeRoutineConfiguration false
+            ) {
+                return@writeRoutineConfiguration false
+            }
             val edited = current.copy(
                 title = edit.title.trim(),
                 goalPrompt = edit.goal.trim(),
@@ -291,12 +298,7 @@ class AgentRoutineEngine(
         return next
     }
 
-    private suspend fun saveSchedule(
-        routine: BotRoutineEntity,
-        originSessionId: String,
-        nextAt: Long?,
-        timestamp: Long,
-    ): String {
+    private suspend fun saveSchedule(routine: BotRoutineEntity, originSessionId: String, nextAt: Long?, timestamp: Long): String {
         val scheduleId = "routine:${routine.routineId}"
         check(routine.scheduledTaskId.isEmpty() || routine.scheduledTaskId == scheduleId)
         val dao = scheduledTaskDao
@@ -325,7 +327,7 @@ class AgentRoutineEngine(
                 retryCount = if (changed) 0 else existing.retryCount,
                 dedicatedSessionId = session,
                 updatedAt = timestamp,
-            )
+            ),
         )
         return scheduleId
     }
@@ -345,27 +347,43 @@ class AgentRoutineEngine(
         if (!active.enabled || active.botId != routine.botId || active.goalPrompt.isBlank()) return null
         if (!active.visibleInSpace(requestingSpaceId)) return null
         val isScoped = active.isScopedSkillRoutine
-        if (isScoped && (scheduledAt != null || active.triggerType != RoutineTriggerType.MANUAL ||
-                active.runStepByStep || active.skillId != active.routineId ||
-                !repository.canUseLocalRoutineSession(active.botId, originSessionId))
-        ) return null
+        if (isScoped && (
+                scheduledAt != null || active.triggerType != RoutineTriggerType.MANUAL ||
+                    active.runStepByStep || active.skillId != active.routineId ||
+                    !repository.canUseLocalRoutineSession(active.botId, originSessionId)
+                )
+        ) {
+            return null
+        }
         if (scheduledAt == null && active.runStepByStep != routine.runStepByStep) return null
         if (reviewed && (!active.hasSameWorkflowPlan(routine) || active.triggerSettings != routine.triggerSettings)) return null
         if (input.length > RoutineWorkflowPlan.MAX_VALUE_LENGTH) return null
-        if (event != null && (scheduledAt != null || !reviewed ||
-            event.source == RoutineDispatchSource.NOTIFICATION && active.triggerType != RoutineTriggerType.NOTIFICATION ||
-            event.source == RoutineDispatchSource.CHANNEL && active.triggerType != RoutineTriggerType.CHANNEL ||
-            event.source == RoutineDispatchSource.MANUAL || event.source == RoutineDispatchSource.SCHEDULED)
-        ) return null
+        if (event != null && (
+                scheduledAt != null || !reviewed ||
+                    event.source == RoutineDispatchSource.NOTIFICATION && active.triggerType != RoutineTriggerType.NOTIFICATION ||
+                    event.source == RoutineDispatchSource.CHANNEL && active.triggerType != RoutineTriggerType.CHANNEL ||
+                    event.source == RoutineDispatchSource.MANUAL || event.source == RoutineDispatchSource.SCHEDULED
+                )
+        ) {
+            return null
+        }
         val source = when {
             scheduledAt != null -> RoutineDispatchSource.SCHEDULED
             event != null -> event.source
             else -> RoutineDispatchSource.MANUAL
         }
-        val eventKey = event?.let { UUID.nameUUIDFromBytes("${active.routineId}:${it.source}:${it.eventId}".encodeToByteArray()).toString() }
+        val eventKey = event?.let {
+            UUID.nameUUIDFromBytes(
+                "${active.routineId}:${it.source}:${it.eventId}".encodeToByteArray(),
+            ).toString()
+        }
         if (active.runStepByStep) {
             val first = repository.startRoutineWorkflow(
-                active.routineId, active.botId, originSessionId, input, scheduledAt,
+                active.routineId,
+                active.botId,
+                originSessionId,
+                input,
+                scheduledAt,
                 expectedPlan = routine.takeIf { scheduledAt == null },
                 source = source,
                 eventDedupeId = eventKey,
@@ -561,13 +579,13 @@ class AgentRoutineEngine(
             Unit
         }
 
-    suspend fun delete(routine: BotRoutineEntity, requestingSpaceId: String? = null) =
-        repository.writeRoutineConfiguration {
-            val active = repository.getRoutine(routine.routineId) ?: return@writeRoutineConfiguration
-            if (active.botId != routine.botId || !active.visibleInSpace(requestingSpaceId)) return@writeRoutineConfiguration
-            if (active.scheduledTaskId == "routine:${active.routineId}") scheduledTaskDao?.delete(active.scheduledTaskId)
-            repository.deleteRoutine(active.routineId)
-        }
+    suspend fun delete(routine: BotRoutineEntity, requestingSpaceId: String? = null): Boolean = repository.writeRoutineConfiguration {
+        val active = repository.getRoutine(routine.routineId) ?: return@writeRoutineConfiguration false
+        if (active.botId != routine.botId || !active.visibleInSpace(requestingSpaceId)) return@writeRoutineConfiguration false
+        if (active.scheduledTaskId == "routine:${active.routineId}") scheduledTaskDao?.delete(active.scheduledTaskId)
+        repository.deleteRoutine(active.routineId)
+        repository.getRoutine(active.routineId) == null
+    }
 
     /**
      * 匹配通知或外部渠道事件触发器：命中已启用惯例时生成一条主动建议卡，

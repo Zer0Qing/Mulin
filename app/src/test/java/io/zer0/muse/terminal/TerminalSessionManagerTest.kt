@@ -51,7 +51,7 @@ class TerminalSessionManagerTest {
             withTimeout(3_000) { first.closed.await() }
             assertEquals(nextGeneration, manager.state.value.generation)
             assertTrue(manager.state.value.running)
-            assertEquals(true, withTimeout(3_000) { manager.write(nextGeneration, "new")?.await() })
+            assertEquals(TerminalWriteResult.WRITTEN, withTimeout(3_000) { manager.write(nextGeneration, "new")?.await() })
             assertEquals("new", next.written.await())
         } finally {
             first.exit.complete(Unit)
@@ -59,7 +59,43 @@ class TerminalSessionManagerTest {
         }
     }
 
-    private class FakeTerminal(private val code: Int) : TerminalTransport {
+    @Test
+    fun partialWriteReceiptStaysWithItsOriginalGenerationAfterRestart() = runBlocking {
+        val releaseWrite = CompletableDeferred<Unit>()
+        val first = FakeTerminal(9) {
+            runBlocking { releaseWrite.await() }
+            TerminalWriteResult.UNCONFIRMED
+        }
+        val next = FakeTerminal(0)
+        val transports = listOf(first, next).iterator()
+        val manager = TerminalSessionManager { transports.next() }
+        try {
+            manager.ensureStarted()
+            val original = manager.state.value.generation
+            val inFlight = requireNotNull(manager.write(original, "same input"))
+            withTimeout(3_000) { first.written.await() }
+            val queued = requireNotNull(manager.write(original, "queued"))
+
+            manager.restart()
+            val replacement = manager.state.value.generation
+            releaseWrite.complete(Unit)
+
+            assertEquals(TerminalWriteResult.NOT_WRITTEN, withTimeout(3_000) { queued.await() })
+            assertEquals(TerminalWriteResult.UNCONFIRMED, withTimeout(3_000) { inFlight.await() })
+            assertNull(manager.write(original, "same input"))
+            assertTrue(!next.written.isCompleted)
+            assertEquals(TerminalWriteResult.WRITTEN, withTimeout(3_000) { manager.write(replacement, "same input")?.await() })
+        } finally {
+            releaseWrite.complete(Unit)
+            first.exit.complete(Unit)
+            next.exit.complete(Unit)
+        }
+    }
+
+    private class FakeTerminal(
+        private val code: Int,
+        private val writeResult: () -> TerminalWriteResult = { TerminalWriteResult.WRITTEN },
+    ) : TerminalTransport {
         val waiting = CompletableDeferred<Unit>()
         val stopped = CompletableDeferred<Unit>()
         val exit = CompletableDeferred<Unit>()
@@ -71,7 +107,10 @@ class TerminalSessionManagerTest {
             -1
         }
 
-        override fun write(buffer: ByteArray, active: () -> Boolean): Boolean = written.complete(buffer.decodeToString())
+        override fun write(buffer: ByteArray, active: () -> Boolean): TerminalWriteResult {
+            written.complete(buffer.decodeToString())
+            return writeResult()
+        }
 
         override fun waitFor(): Int = runBlocking {
             waiting.complete(Unit)

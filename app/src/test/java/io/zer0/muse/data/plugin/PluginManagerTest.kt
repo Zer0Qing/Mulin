@@ -11,6 +11,7 @@ import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.skill.SkillRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -48,6 +49,204 @@ import java.util.zip.ZipOutputStream
 class PluginManagerTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun coldRecoveryRestoresPreviouslyRegisteredSignedVersionAndItsSkillState() = runBlocking {
+        val fixture = interruptedUpdate(committed = false)
+        assertNull(fixture.manager.loadVerifiedPlugin(fixture.id))
+
+        fixture.manager.recoverPendingPluginUpdates()
+        fixture.manager.recoverPendingPluginUpdates()
+
+        assertEquals("1.0.0", fixture.manager.loadVerifiedPlugin(fixture.id)?.manifest?.version)
+        assertEquals(false, fixture.skills.rows[fixture.oldSkill]?.enabled)
+        assertNull(fixture.skills.rows[fixture.newSkill])
+        assertFalse(fixture.recovery.pending(fixture.id))
+        assertTrue(fixture.unrelatedDirectory.isDirectory)
+    }
+
+    @Test
+    fun coldRecoveryKeepsTheSignedVersionAlreadyCommittedInTheRegistry() = runBlocking {
+        val fixture = interruptedUpdate(committed = true)
+        fixture.skills.rows.remove(fixture.newSkill)
+        assertNull(fixture.manager.loadVerifiedPlugin(fixture.id))
+
+        fixture.manager.recoverPendingPluginUpdates()
+
+        assertEquals("2.0.0", fixture.manager.loadVerifiedPlugin(fixture.id)?.manifest?.version)
+        assertTrue(fixture.skills.rows[fixture.newSkill]?.enabled == true)
+        assertNull(fixture.skills.rows[fixture.oldSkill])
+        assertFalse(fixture.recovery.pending(fixture.id))
+        assertTrue(fixture.unrelatedDirectory.isDirectory)
+    }
+
+    @Test
+    fun coldRecoveryKeepsPendingFilesWhenPublisherTrustIsRevoked() = runBlocking {
+        val fixture = interruptedUpdate(committed = false)
+        fixture.manager.revokePublisher("publisher.test")
+
+        fixture.manager.recoverPendingPluginUpdates()
+
+        assertNull(fixture.manager.loadVerifiedPlugin(fixture.id))
+        assertTrue(fixture.recovery.pending(fixture.id))
+        assertEquals(false, fixture.manager.findPlugin(fixture.id)?.enabled)
+        assertTrue(fixture.manager.findPlugin(fixture.id)?.userDisabled == true)
+        assertTrue(fixture.backup.isDirectory)
+        assertTrue(fixture.unrelatedDirectory.isDirectory)
+    }
+
+    @Test
+    fun coldRecoveryKeepsTheUnchangedDirectoriesWhenBackupFailsVerification() = runBlocking {
+        val fixture = interruptedUpdate(committed = false)
+        val activeEntry = File(fixture.manager.pluginDirFor(fixture.id), "main.js")
+        val activeBefore = activeEntry.readText()
+        File(fixture.backup, "main.js").writeText("synthetic mismatch")
+
+        fixture.manager.recoverPendingPluginUpdates()
+
+        assertNull(fixture.manager.loadVerifiedPlugin(fixture.id))
+        assertTrue(fixture.recovery.pending(fixture.id))
+        assertEquals(activeBefore, activeEntry.readText())
+        assertTrue(fixture.unrelatedDirectory.isDirectory)
+    }
+
+    @Test
+    fun marketApprovalMustBeRenewedAfterPendingUpdateRecovery() = runBlocking {
+        val fixture = interruptedUpdate(committed = false)
+        val archive = signedZip(fixture.id, "3.0.0", "third", fixture.signingKey).file
+        val preview = fixture.manager.reviewFromFile(archive).getOrThrow().preview
+        val stale = fixture.manager.captureMarketInstallBaseline(fixture.id)
+        val activeEntry = File(fixture.manager.pluginDirFor(fixture.id), "main.js")
+        val activeBefore = activeEntry.readText()
+
+        val marketResult = kotlinx.coroutines.withTimeout(5_000) {
+            fixture.manager.installConfirmedFromFile(archive, preview, true, stale)
+        }
+        assertTrue(marketResult.exceptionOrNull() is PluginManager.MarketInstallBaselineChanged)
+        val localResult = kotlinx.coroutines.withTimeout(5_000) {
+            fixture.manager.installConfirmedFromFile(archive, preview, true)
+        }
+        assertEquals("插件更新尚未恢复", localResult.exceptionOrNull()?.message)
+        assertTrue(fixture.recovery.pending(fixture.id))
+        assertTrue(fixture.backup.isDirectory)
+        assertEquals(activeBefore, activeEntry.readText())
+
+        fixture.manager.recoverPendingPluginUpdates()
+        assertFalse(fixture.recovery.pending(fixture.id))
+        assertEquals("1.0.0", fixture.manager.loadVerifiedPlugin(fixture.id)?.manifest?.version)
+        val old = fixture.manager.installConfirmedFromFile(archive, preview, true, stale)
+        assertTrue(old.exceptionOrNull() is PluginManager.MarketInstallBaselineChanged)
+
+        val refreshed = fixture.manager.captureMarketInstallBaseline(fixture.id)
+        fixture.manager.installConfirmedFromFile(archive, preview, true, refreshed).getOrThrow()
+        assertEquals("3.0.0", fixture.manager.loadVerifiedPlugin(fixture.id)?.manifest?.version)
+    }
+
+    private data class InterruptedUpdate(
+        val manager: PluginManager,
+        val recovery: PluginInstallRecovery,
+        val skills: FakeSkillDao,
+        val signingKey: java.security.KeyPair,
+        val id: String,
+        val oldSkill: String,
+        val newSkill: String,
+        val backup: File,
+        val unrelatedDirectory: File,
+    )
+
+    private suspend fun interruptedUpdate(committed: Boolean): InterruptedUpdate {
+        val id = "fixture-update"
+        val key = signingKey()
+        val dao = FakeSkillDao()
+        val repository = SkillRepository(dao)
+        val manager = PluginManager(context, repository)
+        suspend fun install(version: String, tool: String): PluginManager.InstalledPlugin {
+            val file = signedZip(id, version, tool, key).file
+            val preview = manager.reviewFromFile(file).getOrThrow().preview
+            return manager.installConfirmedFromFile(file, preview, trustPublisher = true).getOrThrow()
+        }
+        fun identity(plugin: PluginManager.InstalledPlugin): PluginInstallRecovery.Identity =
+            PluginInstallRecovery.Identity(plugin.version, plugin.contentSha256, plugin.publisherId, plugin.publisherKeyFingerprint)
+
+        val previous = install("1.0.0", "first")
+        val oldSkill = PluginManager.skillId(id, "first")
+        val newSkill = PluginManager.skillId(id, "second")
+        val registry = File(context.filesDir, "plugin_registry.json")
+        val previousRegistry = registry.readBytes()
+        val recovery = PluginInstallRecovery(
+            File(context.filesDir, "plugins"),
+            File(context.filesDir, "plugin_update_recovery"),
+        )
+        val token = recovery.newToken()
+        val backup = recovery.backup(id, token)
+        check(manager.pluginDirFor(id).copyRecursively(backup))
+        val unrelatedDirectory = File(context.filesDir, "plugins/.backup_unrelated_fixture").apply { check(mkdir()) }
+        val next = install("2.0.0", "second")
+        recovery.begin(
+            id,
+            PluginInstallRecovery.Update(token, identity(previous), identity(next), mapOf(oldSkill to false), setOf(oldSkill, newSkill)),
+        )
+        if (!committed) registry.writeBytes(previousRegistry)
+        return InterruptedUpdate(PluginManager(context, repository), recovery, dao, key, id, oldSkill, newSkill, backup, unrelatedDirectory)
+    }
+
+    @Test
+    fun uninstallClearsPrivateStateAndDisallowsLateWrites() = runBlocking {
+        PluginCapabilityLedgers.resetForTests()
+        val manager = PluginManager(context, SkillRepository(FakeSkillDao()))
+        val id = draftInstall(manager, zip()).getOrThrow().id
+        val gw = PluginCapabilityLedgers.shared(context)
+        gw.grant(id, "runtime.python", true, listOf("network"))
+        gw.grant(id, "network", true, listOf("network"), PluginPermissionTier.SESSION)
+        manager.setPluginConfig(id, "field", JsonPrimitive("old"))
+        manager.uninstall(id).getOrThrow()
+        assertFalse(gw.isApproved(id, "network"))
+        assertFalse(gw.isApproved(id, "runtime.python"))
+        assertTrue(runCatching { manager.setPluginConfig(id, "field", JsonPrimitive("late")) }.isFailure)
+        PluginCapabilityLedgers.resetForTests()
+        val restarted = PluginManager(context, SkillRepository(FakeSkillDao()))
+        draftInstall(restarted, zip()).getOrThrow()
+        assertNull(restarted.getPluginConfig(id, "field"))
+        assertTrue(PluginCapabilityLedgers.shared(context).permissionView(id).grants.isEmpty())
+        PluginCapabilityLedgers.resetForTests()
+    }
+
+    @Test
+    fun concurrentConfigWritesSurviveRestartAndInvalidDataIsPreserved() = runBlocking {
+        val repository = SkillRepository(FakeSkillDao())
+        val manager = PluginManager(context, repository)
+        val id = draftInstall(manager, zip()).getOrThrow().id
+        kotlinx.coroutines.coroutineScope {
+            repeat(12) { i -> launch { manager.setPluginConfig(id, "key$i", JsonPrimitive(i)) } }
+        }
+        val restarted = PluginManager(context, repository)
+        repeat(12) { i -> assertEquals(JsonPrimitive(i), restarted.getPluginConfig(id, "key$i")) }
+        val file = File(context.filesDir, "plugin_configs.json")
+        file.writeText("{bad")
+        val broken = PluginManager(context, repository)
+        assertTrue(runCatching { broken.setPluginConfig(id, "new", JsonPrimitive(true)) }.isFailure)
+        assertEquals("{bad", file.readText())
+        assertNull(broken.getPluginConfig(id, "new"))
+        assertTrue(broken.uninstall(id).isFailure)
+        assertNotNull(broken.findPlugin(id))
+        assertEquals("{bad", file.readText())
+    }
+
+    @Test
+    fun revokedPublisherReportsUnsyncedTools() = runBlocking {
+        val dao = FakeSkillDao()
+        val manager = PluginManager(context, SkillRepository(dao))
+        val file = signedZip("revoke-plugin").file
+        val preview = manager.reviewFromFile(file).getOrThrow().preview
+        manager.installConfirmedFromFile(file, preview, trustPublisher = true).getOrThrow()
+        assertEquals(1, manager.publisherFlow.value.size)
+        dao.failToggle = true
+        val failure = runCatching { manager.revokePublisher("publisher.test") }.exceptionOrNull()
+        assertTrue(failure is PluginManager.PartialRevocation)
+        assertTrue(manager.publisherFlow.value.isEmpty())
+        assertFalse(manager.list().single().enabled)
+        assertNull(manager.loadVerifiedPlugin("revoke-plugin"))
+    }
 
     @Test
     fun corruptedRegistryIsQuarantinedInsteadOfAccepted() = runBlocking {
@@ -191,7 +390,10 @@ class PluginManagerTest {
             if (row.implementationKotlin.endsWith(":other")) throw java.io.IOException("second write failed")
             rows[row.id] = row
         }
-        coEvery { skillRepo.delete(any()) } coAnswers { rows.remove(firstArg<String>()); Unit }
+        coEvery { skillRepo.delete(any()) } coAnswers {
+            rows.remove(firstArg<String>())
+            Unit
+        }
         val manager = PluginManager(context, skillRepo)
         val zip = zip(
             manifest = """
@@ -637,25 +839,31 @@ class PluginManagerTest {
         val file: File,
     )
 
-    private fun signedZip(id: String): SignedZip {
-        val generator = KeyPairGenerator.getInstance("EC")
-        generator.initialize(ECGenParameterSpec("secp256r1"))
-        val keyPair = generator.generateKeyPair()
+    private fun signingKey(): java.security.KeyPair = KeyPairGenerator.getInstance("EC").apply {
+        initialize(ECGenParameterSpec("secp256r1"))
+    }.generateKeyPair()
+
+    private fun signedZip(
+        id: String,
+        version: String = "1.0.0",
+        tool: String = "hello",
+        keyPair: java.security.KeyPair = signingKey(),
+    ): SignedZip {
         val publicKey = Base64.getEncoder().encodeToString(keyPair.public.encoded)
-        val entryCode = "function hello() { return 'signed'; }"
+        val entryCode = "function $tool() { return 'signed'; }"
         val unsignedManifest = PluginManifest(
             id = id,
             name = "Signed Plugin",
-            version = "1.0.0",
+            version = version,
             entry = "main.js",
             capabilities = listOf("resource.read"),
             tools = listOf(
                 io.zer0.muse.tools.script.ToolDeclaration(
-                    name = "hello",
+                    name = tool,
                     description = "say hello",
                     parametersJson = "{}",
                     requiredJson = "[]",
-                    functionName = "hello",
+                    functionName = tool,
                 ),
             ),
             signature = PluginSignature("publisher.test", publicKey, ""),
@@ -666,7 +874,7 @@ class PluginManagerTest {
             update(PluginSecurityGate.signaturePayload(unsignedPackage))
         }.sign()
         val manifest = unsignedManifest.copy(
-            signature = unsignedManifest.signature!!.copy(
+            signature = checkNotNull(unsignedManifest.signature).copy(
                 signature = Base64.getEncoder().encodeToString(signature),
             ),
         )
@@ -745,6 +953,7 @@ class PluginManagerTest {
 
         override fun observeAll(): Flow<List<SkillEntity>> = MutableStateFlow(rows.values.toList())
 
+        override suspend fun listShared(): List<SkillEntity> = rows.values.toList()
         override suspend fun listEnabled(): List<SkillEntity> = rows.values.filter { it.enabled }
 
         override suspend fun listEnabledByIds(ids: List<String>): List<SkillEntity> = rows.values.filter { it.enabled && it.id in ids }
@@ -794,7 +1003,10 @@ class PluginManagerTest {
             rows.remove(id)
         }
 
+        var failToggle = false
+
         override suspend fun setEnabled(id: String, enabled: Boolean, updatedAt: Long) {
+            check(!failToggle)
             rows[id]?.let { rows[id] = it.copy(enabled = enabled, updatedAt = updatedAt) }
         }
 

@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.ui.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,6 +8,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,9 +22,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,11 +50,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import io.zer0.common.graphemeCount
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.chat.GROUP_TITLE_MAX_LENGTH
 import io.zer0.muse.miniphone.data.chat.MIN_GROUP_MEMBERS_AFTER_REMOVE
-import io.zer0.muse.miniphone.data.chat.normalizeGroupTitle
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
 import io.zer0.muse.miniphone.ui.shell.GroupPickHeader
 import io.zer0.muse.miniphone.ui.shell.GroupPickList
@@ -69,6 +74,7 @@ internal class GroupAdminActions(
     val onAddMembers: (characterIds: List<String>) -> Unit = {},
     val onRemoveMember: (characterId: String) -> Unit = {},
     val onDisband: () -> Unit = {},
+    val disbandAndWait: (suspend () -> Boolean)? = null,
 )
 
 /** 成员行上能做的事。 */
@@ -178,6 +184,11 @@ internal fun GroupMembersPage(
             )
         }
         if (addingMembers) {
+            val closePicker = {
+                addingMembers = false
+                addSelection = emptyList()
+            }
+            BackHandler(onBack = closePicker)
             GroupAddMembersPage(
                 sections = contactSectionsOf(addableCharactersOf(characters, members)),
                 selectedIds = addSelection.toSet(),
@@ -188,10 +199,7 @@ internal fun GroupMembersPage(
                         addSelection + characterId
                     }
                 },
-                onBack = {
-                    addingMembers = false
-                    addSelection = emptyList()
-                },
+                onBack = closePicker,
                 onDone = {
                     actions.onAddMembers(addSelection)
                     addingMembers = false
@@ -315,9 +323,12 @@ private fun GroupMemberRow(member: ChatMemberUi, onLongPress: (() -> Unit)?) {
         modifier = Modifier
             .fillMaxWidth()
             .testTag(MiniPhoneChatTags.member(member.characterId))
-            .combinedClickable(
-                onClick = { },
-                onLongClick = onLongPress,
+            .then(
+                if (onLongPress == null) {
+                    Modifier
+                } else {
+                    Modifier.combinedClickable(onClick = onLongPress, onLongClick = onLongPress)
+                },
             )
             .padding(horizontal = dimens.pageMargin, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -408,7 +419,8 @@ private fun GroupTitleEditDialog(initialTitle: String, onDismiss: () -> Unit, on
     val typography = MiniPhoneTheme.typography
     val shape = RoundedCornerShape(dimens.cardRadius)
     var draft by rememberSaveable(initialTitle) { mutableStateOf(initialTitle) }
-    val normalized = normalizeGroupTitle(draft)
+    val normalized = draft.trim()
+    val length = remember(normalized) { normalized.graphemeCount() }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -417,6 +429,7 @@ private fun GroupTitleEditDialog(initialTitle: String, onDismiss: () -> Unit, on
                 .clip(shape)
                 .background(colors.surface)
                 .border(dimens.hairline, colors.divider, shape)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Text(text = stringResource(R.string.mp_members_rename_title), style = typography.title.copy(color = colors.textPrimary))
@@ -442,14 +455,14 @@ private fun GroupTitleEditDialog(initialTitle: String, onDismiss: () -> Unit, on
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = titleHintOf(normalized.length),
+                text = titleHintOf(length),
                 style = typography.timestamp.copy(color = colors.textSecondary),
             )
             Spacer(Modifier.height(14.dp))
             DialogActions(
                 confirmColor = colors.accent,
                 confirmTag = MiniPhoneChatTags.GROUP_TITLE_EDIT_SAVE,
-                confirmEnabled = normalized.isNotEmpty(),
+                confirmEnabled = length in 1..GROUP_TITLE_MAX_LENGTH,
                 confirmLabel = stringResource(R.string.mp_save),
                 cancelTag = MiniPhoneChatTags.GROUP_TITLE_EDIT_CANCEL,
                 onCancel = onDismiss,
@@ -510,6 +523,7 @@ private fun ConfirmDialog(
                 .clip(shape)
                 .background(colors.surface)
                 .border(dimens.hairline, colors.divider, shape)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Text(text = title, style = typography.title.copy(color = colors.textPrimary))
@@ -530,6 +544,7 @@ private fun ConfirmDialog(
 }
 
 /** 确认框底部两个文字按钮:取消在左,危险动作在右。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DialogActions(
     confirmColor: Color,
@@ -542,7 +557,13 @@ private fun DialogActions(
 ) {
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    val dimens = MiniPhoneTheme.dimens
+    val gap = dimens.pageMargin / 2
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(gap),
+    ) {
         Text(
             text = stringResource(R.string.mp_cancel),
             style = typography.body.copy(color = colors.textSecondary),
@@ -553,7 +574,6 @@ private fun DialogActions(
                 .heightIn(min = DialogActionHeight)
                 .padding(horizontal = 14.dp, vertical = 8.dp),
         )
-        Spacer(Modifier.width(8.dp))
         Text(
             text = confirmLabel,
             style = typography.body.copy(color = if (confirmEnabled) confirmColor else colors.textSecondary),

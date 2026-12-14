@@ -2,113 +2,128 @@
 
 package io.zer0.muse.ui.knowledge
 
-import io.zer0.muse.knowledge.domain.KnowledgeJobState
-import io.zer0.muse.knowledge.ingest.KnowledgeImportResult
-import io.zer0.muse.knowledge.ingest.KnowledgeImportService
-import io.zer0.muse.tools.CoverImageProviderUnavailableException
+import io.zer0.muse.ui.common.settings.SettingsSwitchRow
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.room.withTransaction
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.data.knowledge.KnowledgeBaseEntity
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
 import io.zer0.muse.data.knowledge.KnowledgeFolderEntity
+import io.zer0.muse.knowledge.ingest.KnowledgeImportService
+import io.zer0.muse.knowledge.ingest.ParseCoverage
+import io.zer0.muse.knowledge.integration.EvidenceSourceResolver
+import io.zer0.muse.knowledge.storage.KnowledgeCoverTarget
 import io.zer0.muse.knowledge.storage.KnowledgeDocumentMetadataEditor
 import io.zer0.muse.knowledge.storage.KnowledgeDocumentMetadataEditor.Outcome
-import io.zer0.muse.knowledge.storage.KnowledgeCoverTarget
 import io.zer0.muse.knowledge.storage.KnowledgeLibraryEdit
+import io.zer0.muse.knowledge.study.StudyTopicStore
 import io.zer0.muse.rag.KNOWLEDGE_DOCUMENT_PREVIEW_CHARS
+import io.zer0.muse.rag.KeywordFallbackResult
 import io.zer0.muse.rag.KnowledgeDocumentChanged
 import io.zer0.muse.rag.KnowledgeFolderBrowser
 import io.zer0.muse.rag.KnowledgeIndexOperation
 import io.zer0.muse.rag.KnowledgeIndexOperations
 import io.zer0.muse.rag.KnowledgeIndexTarget
 import io.zer0.muse.rag.KnowledgeRestoreInProgress
-import io.zer0.muse.rag.RagService
+import io.zer0.muse.tools.CoverImageProviderUnavailableException
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseFloatingButton
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.museAnimateItem
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.common.surface.MusePageScaffold
+import io.zer0.muse.ui.screen.KnowledgeSearchPassage
+import io.zer0.muse.ui.screen.observeSearchMatches
 import io.zer0.muse.ui.settings.SettingField
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseDialogSizes
-import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.util.launchSafely
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.koin.compose.koinInject
-import java.io.File
 
 // L-KUI1: 内容截断上限,防止超大文档导致 OOM
 private const val MAX_CONTENT_LENGTH = KNOWLEDGE_DOCUMENT_PREVIEW_CHARS
 
+internal fun sortLibraries(libraries: List<KnowledgeBaseEntity>, sort: KnowledgeSortMode): List<KnowledgeBaseEntity> = when (sort) {
+    KnowledgeSortMode.UPDATED -> libraries.sortedByDescending { it.updatedAt }
+    KnowledgeSortMode.CREATED -> libraries.sortedByDescending { it.createdAt }
+    KnowledgeSortMode.TITLE -> libraries.sortedBy { it.name.lowercase() }
+    KnowledgeSortMode.SIZE -> libraries.sortedByDescending { it.docCount }
+}
+
 private enum class KnowledgeLibraryChoice { Import, Study }
 
 private data class KnowledgeFolderListing(val kbId: String, val folders: List<KnowledgeFolderEntity>, val paths: List<String>)
+
+private data class KnowledgeSelectedSearchHit(val updatedAt: Long, val match: KeywordFallbackResult)
 
 internal fun Outcome.errorMessage(): Int? = when (this) {
     Outcome.SAVED -> null
@@ -147,6 +162,12 @@ internal fun parseCoverageOf(metadataJson: String): io.zer0.muse.knowledge.inges
     io.zer0.muse.knowledge.ingest.ParseCoverage.entries.firstOrNull { it.name == name }
 }
 
+internal fun parseCoverageNoteOf(metadataJson: String): String = resultOf {
+    io.zer0.common.AppJson.parseToJsonElement(metadataJson).jsonObject[META_COVERAGE_NOTE]?.jsonPrimitive?.content.orEmpty()
+}.onError { _, error ->
+    Logger.w("KnowledgeReader", "Could not read document parsing details", error)
+}.getOrNull().orEmpty()
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun KnowledgeScreen(
@@ -170,6 +191,12 @@ internal fun KnowledgeScreen(
     initialDocumentId: String? = null,
     initialCitation: io.zer0.ai.core.RagCitation? = null,
     onOpenStudyTopics: ((String) -> Unit)? = null,
+    initialSearchQuery: String? = null,
+    initialStudyTopicId: String? = null,
+    initialSearchPassageKey: String? = null,
+    manageOnly: Boolean = false,
+    onOpenCoverLibrary: (() -> Unit)? = null,
+    onOpenRagSettings: (() -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -177,36 +204,38 @@ internal fun KnowledgeScreen(
     val imports = koinInject<KnowledgeImportService>()
     val tasks by remember(imports) { imports.observeTasks() }.collectAsStateWithLifecycle(initialValue = emptyList())
     var showImportTasks by rememberSaveable { mutableStateOf(false) }
+    var searching by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    // v1.0.74 fix (前端审计 6.5): 搜索 300ms 防抖 — 原 remember(searchQuery) 每敲一个字符
-    // 都重启 Room Flow 查询,输入卡顿。用 snapshotFlow+debounce 驱动实际查询词。
-    var debouncedQuery by remember { mutableStateOf("") }
-    LaunchedEffect(searchQuery) {
-        snapshotFlow { searchQuery }
-            .debounce(300)
-            .collect { debouncedQuery = it }
+    var searchLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchFolderPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusSearch by remember { mutableStateOf(false) }
+    var showSearchScope by rememberSaveable { mutableStateOf(false) }
+    var sortMode by rememberSaveable { mutableStateOf(KnowledgeSortMode.UPDATED) }
+    var enqueueFailures by rememberSaveable { mutableIntStateOf(0) }
+    val historyPreferences = remember(context) {
+        context.getSharedPreferences("knowledge_open_history", android.content.Context.MODE_PRIVATE)
     }
-    // v1.66: 知识库排序切换(原仅按 updated_at DESC,现支持 4 种排序)
-    var sortMode by remember { mutableStateOf(KnowledgeSortMode.UPDATED) }
+    var shelfMode by rememberSaveable { mutableStateOf(historyPreferences.getBoolean("shelf_mode", true)) }
+    var recentIds by remember(historyPreferences) { mutableStateOf(readLibraryRecents(historyPreferences)) }
+    DisposableEffect(historyPreferences) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { preferences, name ->
+            if (name == LIBRARY_RECENTS_KEY) recentIds = readLibraryRecents(preferences)
+        }
+        historyPreferences.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { historyPreferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    var showManagement by rememberSaveable(manageOnly) { mutableStateOf(manageOnly) }
+    var showLibraryStatus by rememberSaveable { mutableStateOf(false) }
+    var statusDocumentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var bindingLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var askTarget by remember { mutableStateOf<LibraryAskTarget?>(null) }
     // v1.0.62: 下拉刷新键,自增会重建 DAO flow 触发重新查询
     var refreshKey by remember { mutableStateOf(0) }
     var isRefreshing by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
-    // v1.48: h13 首次加载用 null 显示加载态;搜索场景保留 emptyList,避免每次输入闪加载态
-    // M-KB1: 搜索时转义 LIKE 通配符(% _ \),配合 DAO 的 ESCAPE '\' 子句
-    // 浏览和搜索共用资料库查询，避免把会话附件当成可管理的资料。
-    // v1.0.74 fix (前端审计 6.5): 用防抖后的 debouncedQuery 驱动查询
-    // ST-01: DAO Flow 加错误捕获 + 重试。loadError 独立于 produceState,
-    // producer 仅在 retryKey 变化时重启,避免在 producer 内写 loadError 触发重组死循环。
     var docsRetryKey by remember { mutableStateOf(0) }
     var docsLoadError by remember { mutableStateOf<String?>(null) }
-    val docs by produceState<List<KnowledgeDocEntity>?>(
-        if (debouncedQuery.isBlank()) null else emptyList(),
-        debouncedQuery,
-        refreshKey,
-        docsRetryKey,
-    ) {
-        value = if (debouncedQuery.isBlank()) null else emptyList()
+    val docs by produceState<List<KnowledgeDocEntity>?>(null, dao, refreshKey, docsRetryKey) {
         try {
             dao.observeLibraryDocuments().collect {
                 docsLoadError = null
@@ -215,7 +244,8 @@ internal fun KnowledgeScreen(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            docsLoadError = e.message ?: context.getString(R.string.common_load_failed)
+            Logger.w("KnowledgeScreen", "Could not load knowledge documents", e)
+            docsLoadError = context.getString(R.string.common_load_failed)
         }
     }
     // v1.0.62: 下拉刷新时短暂显示指示器,让重新查询有可感知反馈
@@ -228,9 +258,9 @@ internal fun KnowledgeScreen(
     }
     var detailTarget by remember { mutableStateOf<KnowledgeDocEntity?>(null) }
     var selectedCover by remember { mutableStateOf<Pair<String, File>?>(null) }
-    val documentListState = rememberLazyListState()
-    var selectedSearchHit by remember { mutableStateOf<io.zer0.muse.rag.KeywordFallbackResult?>(null) }
+    var selectedSearchHit by remember { mutableStateOf<KnowledgeSelectedSearchHit?>(null) }
     var detailDocumentId by rememberSaveable(initialDocumentId) { mutableStateOf(initialDocumentId) }
+    var detailSearchQuery by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(dao, detailDocumentId) {
         val documentId = detailDocumentId ?: return@LaunchedEffect
         try {
@@ -239,6 +269,8 @@ internal fun KnowledgeScreen(
                 if (document == null) {
                     detailDocumentId = null
                     MuseToast.show(context.getString(R.string.knowledge_document_unavailable))
+                } else if (detailDocumentId == document.id && recentIds.firstOrNull() != document.id && initialCitation == null) {
+                    recentIds = recordLibraryRecent(historyPreferences, document.id)
                 }
             }
         } catch (error: kotlinx.coroutines.CancellationException) {
@@ -270,6 +302,10 @@ internal fun KnowledgeScreen(
     // 文件选择器的结果只使用当前这次选择所关联的目标。
     var importTargetKbId by rememberSaveable { mutableStateOf<String?>(null) }
     var importTargetFolderPath by rememberSaveable { mutableStateOf("") }
+    var importSelectionGeneration by rememberSaveable { mutableStateOf(0L) }
+    var confirmedImportLibrary by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmImport by rememberSaveable { mutableStateOf(false) }
+    var importAssistantLookup by rememberSaveable { mutableStateOf(true) }
     var browsingKbId by rememberSaveable { mutableStateOf<String?>(null) }
     var currentFolderPath by rememberSaveable { mutableStateOf("") }
     var moveFolderTarget by remember { mutableStateOf<KnowledgeDocEntity?>(null) }
@@ -277,25 +313,42 @@ internal fun KnowledgeScreen(
     // 选完文件、还没决定导入到哪个库的那一批（普通文件才需要走这一步；压缩包直接开始）
     var pendingImportUris by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
     val observedLibraries by kbDao.observeAll().collectAsStateWithLifecycle(initialValue = null)
-    val kbs = observedLibraries.orEmpty()
-    val searchHits by produceState<List<io.zer0.muse.rag.KeywordFallbackResult>>(
-        emptyList(), debouncedQuery, browsingKbId, currentFolderPath, docs, refreshKey,
-    ) {
-        value = emptyList()
-        if (debouncedQuery.isBlank()) return@produceState
-        val libraryId = browsingKbId
-        val permitted = libraryId?.let { id ->
-            docs.orEmpty().filter { doc ->
-                doc.kbId == id && KnowledgeFolderBrowser.isWithin(KnowledgeFolderBrowser.folderPath(doc), currentFolderPath)
+    val kbs = remember(observedLibraries, sortMode) {
+        sortLibraries(observedLibraries.orEmpty(), sortMode)
+    }
+    val normalizedQuery = searchQuery.trim()
+    val folderScopePath = searchFolderPath
+    val queryLibrary = searchLibraryId
+    val searchResult = key(searching, normalizedQuery, queryLibrary, folderScopePath, docs, refreshKey, docsRetryKey) {
+        produceState<Ui106LibrarySearchResult>(Ui106LibrarySearchResult.Loading) {
+            val documents = docs
+            if (!searching || normalizedQuery.isBlank() || documents == null) return@produceState
+            delay(300)
+            val permitted = documents.filter { doc ->
+                !doc.isInternal && (queryLibrary == null || doc.kbId == queryLibrary) &&
+                    (folderScopePath == null || KnowledgeFolderBrowser.isWithin(KnowledgeFolderBrowser.folderPath(doc), folderScopePath))
             }.map { it.id }
-        }
-        value = resultOf { ragService.searchIndexedKnowledge(debouncedQuery, 50, permitted) }
-            .onError { _, error -> Logger.w("KnowledgeScreen", "Could not search indexed passages", error) }
-            .getOrNull().orEmpty()
+            val result = resultOf {
+                val matches = permitted.chunked(800).flatMap { ids ->
+                    dao.observeSearchMatches(normalizedQuery, permittedIds = ids).first()
+                }
+                val indexed = permitted.chunked(800).flatMap { ids ->
+                    ragService.searchIndexedKnowledge(normalizedQuery, 50, ids, assistantUse = false)
+                }.sortedByDescending { it.score }
+                val byDoc = indexed.distinctBy { it.docId }.associateBy { it.docId }
+                val exact = matches.map { match ->
+                    byDoc[match.id] ?: KeywordFallbackResult(match.id, match.title, match.passages.firstOrNull()?.text.orEmpty())
+                }
+                Ui106LibrarySearchResult.Found((exact + indexed).distinctBy { it.docId }.take(50).associateBy { it.docId })
+            }.onError { _, error ->
+                Logger.w("KnowledgeScreen", "Could not search indexed passages", error)
+            }
+            value = result.getOrNull() ?: Ui106LibrarySearchResult.Failed
+        }.value
     }
-    val searchHitByDocument = remember(searchHits) {
-        searchHits.distinctBy { it.docId }.associateBy { it.docId }
-    }
+    val searchLoading = searching && normalizedQuery.isNotEmpty() && searchResult == Ui106LibrarySearchResult.Loading
+    val searchFailed = searching && searchResult == Ui106LibrarySearchResult.Failed
+    val searchHitByDocument = (searchResult as? Ui106LibrarySearchResult.Found)?.hits.orEmpty()
     val selectedLibrary = kbs.firstOrNull { it.id == browsingKbId }
     val folderListing by produceState<KnowledgeFolderListing?>(null, database, browsingKbId) {
         value = null
@@ -359,17 +412,23 @@ internal fun KnowledgeScreen(
         dao.observeLibraryEmbeddingMismatch(currentEmbedKey, lastEmbedKey)
     }.collectAsStateWithLifecycle(initialValue = false)
 
-    fun startImport(uris: List<Uri>, targetKbId: String, targetFolderPath: String?) {
+    fun startImport(uris: List<Uri>, targetKbId: String, targetFolderPath: String?, assistantLookup: Boolean) {
         if (importing || uris.isEmpty()) return
         importing = true
+        enqueueFailures = 0
+        val generation = ProcessWriteGate.generation
         scope.launch {
             try {
                 uris.forEach { uri ->
+                    if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+                        enqueueFailures++
+                        return@forEach
+                    }
                     persistKnowledgeUriReadPermission(context, uri)
-                    resultOf { imports.enqueue(uri, targetKbId, targetFolderPath.orEmpty()) }
+                    resultOf { imports.enqueue(uri, targetKbId, targetFolderPath.orEmpty(), assistantLookup = assistantLookup) }
                         .onError { _, error ->
                             Logger.w("KnowledgeScreen", "Could not queue document import", error)
-                            MuseToast.show(context.getString(R.string.knowledge_import_status_failed))
+                            enqueueFailures++
                         }
                 }
                 showImportTasks = true
@@ -384,38 +443,69 @@ internal fun KnowledgeScreen(
         val target = importTargetKbId
         val folder = importTargetFolderPath
         importTargetKbId = null
-        importTargetFolderPath = ""
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        when {
-            uris.all { uri -> isArchiveUri(context, uri) } -> startImport(uris, targetKbId = "", targetFolderPath = null)
-            target != null -> startImport(uris, target, folder)
-            else -> {
-                uris.forEach { persistKnowledgeUriReadPermission(context, it) }
-                pendingImportUris = ArrayList(uris)
-                libraryChoice = KnowledgeLibraryChoice.Import
+        if (uris.isEmpty()) {
+            importTargetFolderPath = ""
+            return@rememberLauncherForActivityResult
+        }
+        if (ProcessWriteGate.restoring || ProcessWriteGate.generation != importSelectionGeneration) {
+            importTargetFolderPath = ""
+            MuseToast.show(context.getString(R.string.ui107_library_scope_changed))
+            return@rememberLauncherForActivityResult
+        }
+        pendingImportUris = ArrayList(uris)
+        if (uris.all { uri -> isArchiveUri(context, uri) }) {
+            confirmedImportLibrary = null
+            importTargetFolderPath = ""
+            confirmImport = true
+        } else if (target != null) {
+            confirmedImportLibrary = target
+            importTargetFolderPath = folder
+            confirmImport = true
+        } else {
+            libraryChoice = KnowledgeLibraryChoice.Import
+        }
+    }
+
+    var replacementId by rememberSaveable { mutableStateOf<String?>(null) }
+    var replacementVersion by rememberSaveable { mutableStateOf(0L) }
+    var replacementGeneration by rememberSaveable { mutableStateOf(0L) }
+    val replaceSource = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val id = replacementId
+        val version = replacementVersion
+        val generation = replacementGeneration
+        replacementId = null
+        if (uri != null) {
+            scope.launch {
+                resultOf {
+                    val target = id?.let { dao.getLibraryDocument(it) }
+                    if (target == null || target.updatedAt != version || ProcessWriteGate.restoring ||
+                        generation != ProcessWriteGate.generation
+                    ) {
+                        MuseToast.show(context.getString(R.string.knowledge_document_changed))
+                        return@resultOf
+                    }
+                    persistKnowledgeUriReadPermission(context, uri)
+                    imports.enqueue(uri, target.kbId, KnowledgeFolderBrowser.folderPath(target), target)
+                    showImportTasks = true
+                }.onError { _, error ->
+                    Logger.w("KnowledgeScreen", "Could not queue a replacement file", error)
+                    MuseToast.show(context.getString(R.string.knowledge_import_status_failed))
+                }
             }
         }
     }
 
-    var replacementTarget by remember { mutableStateOf<KnowledgeDocEntity?>(null) }
-    val replaceSource = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val target = replacementTarget
-        replacementTarget = null
-        if (target != null && uri != null) {
-            persistKnowledgeUriReadPermission(context, uri)
-            scope.launch {
-                resultOf { imports.enqueue(uri, target.kbId, KnowledgeFolderBrowser.folderPath(target), target) }
-                    .onSuccess { showImportTasks = true }
-                    .onError { _, error ->
-                        Logger.w("KnowledgeScreen", "Could not queue a replacement file", error)
-                        MuseToast.show(context.getString(R.string.knowledge_import_status_failed))
-                    }
-            }
-        }
+    fun replaceDocumentSource(document: KnowledgeDocEntity) {
+        replacementId = document.id
+        replacementVersion = document.updatedAt
+        replacementGeneration = ProcessWriteGate.generation
+        if (!replaceSource.launchSafely(arrayOf("*/*"), context)) replacementId = null
     }
 
     fun launchImportPicker(targetKb: String? = null, targetFolder: String = "") {
         if (importing) return
+        importAssistantLookup = true
+        importSelectionGeneration = ProcessWriteGate.generation
         importTargetKbId = targetKb
         importTargetFolderPath = targetFolder
         if (!importLauncher.launchSafely(arrayOf("*/*"), context)) {
@@ -456,457 +546,526 @@ internal fun KnowledgeScreen(
         }
     }
 
-    // v2.5.0 fix: 系统返回手势与顶栏返回键同层退出 —— 搜索 > 文件夹上一级 > KB 列表 > 退出知识库。
-    // 此前文件夹/KB 视图内没有接 BackHandler，系统手势直接退出整个知识库页面。
+    val focusManager = LocalFocusManager.current
     val closeReader: () -> Unit = {
         if (initialDocumentId != null) onBack() else detailDocumentId = null
     }
-    BackHandler {
+    val backToLibrary: () -> Unit = {
         when {
-            detailDocumentId != null -> closeReader()
-            searchQuery.isNotBlank() -> searchQuery = ""
+            searching -> {
+                focusManager.clearFocus()
+                searching = false
+                searchQuery = ""
+                showSearchScope = false
+            }
             currentFolderPath.isNotBlank() -> currentFolderPath = KnowledgeFolderBrowser.parent(currentFolderPath)
             browsingKbId != null -> browsingKbId = null
+            showManagement && !manageOnly -> showManagement = false
             else -> onBack()
+        }
+    }
+    BackHandler {
+        if (detailDocumentId != null) closeReader() else backToLibrary()
+    }
+    val libraryScroll = rememberSaveableStateHolder()
+    val startSearch = {
+        libraryScroll.removeState("search")
+        searchLibraryId = selectedLibrary?.id
+        searchFolderPath = currentFolderPath.takeIf { selectedLibrary != null && it.isNotEmpty() }
+        searchQuery = ""
+        focusSearch = true
+        searching = true
+    }
+    val openDocument: (KnowledgeDocEntity, File?) -> Unit = { doc, cover ->
+        focusManager.clearFocus()
+        detailSearchQuery = searchQuery.trim().takeIf { searching && it.isNotEmpty() }
+        selectedSearchHit = searchHitByDocument[doc.id]?.let { KnowledgeSelectedSearchHit(doc.updatedAt, it) }
+        selectedCover = cover?.let { doc.id to it }
+        detailTarget = doc
+        detailDocumentId = doc.id
+    }
+    val rowActions: (KnowledgeBaseEntity) -> KbRowActions = { kb ->
+        KbRowActions(
+            onOpen = {
+                browsingKbId = kb.id
+                currentFolderPath = ""
+            },
+            onEdit = { editingKb = KnowledgeLibraryEdit(kb.id, kb.name, kb.description) },
+            onDelete = { deletingKb = LibraryDeleteRequest(kb.id, kb.name) },
+            onReindex = { if (reindexing) reindexDialogVisible = true else reindexConfirmKb = kb },
+            onAddDocument = { launchImportPicker(kb.id) },
+        )
+    }
+    val scopeChoices = remember(kbs) { kbs.associateBy { it.id } }
+    val libraryStatus = remember(docs, tasks, scopeChoices) {
+        libraryStatusCounts(docs.orEmpty(), tasks, scopeChoices.keys)
+    }
+    val searchScopeLabel = when {
+        observedLibraries != null && searchLibraryId?.let { it !in scopeChoices } == true ->
+            stringResource(R.string.ui107_library_scope_unavailable)
+        searchFolderPath != null -> searchFolderPath.orEmpty()
+        else -> searchLibraryId?.let(scopeChoices::get)?.name ?: stringResource(R.string.ui106_library_all)
+    }
+    val inOverview = browsingKbId == null
+    val scrollKey = when {
+        searching -> "search"
+        inOverview -> when {
+            showManagement -> "management"
+            shelfMode -> "shelf"
+            else -> "list"
+        }
+        else -> "folder:$browsingKbId/$currentFolderPath"
+    }
+    val readerScroll = rememberSaveableStateHolder()
+    val readerKey = detailTarget?.let { "${it.id}:${it.contentHash}" }
+    var previousReaderKey by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(readerKey, detailDocumentId) {
+        if (readerKey != null && detailTarget?.id == detailDocumentId && readerKey != previousReaderKey) {
+            previousReaderKey?.let(readerScroll::removeState)
+            previousReaderKey = readerKey
         }
     }
 
     KnowledgeReaderTransition(
         showingReader = detailDocumentId != null && detailTarget?.id == detailDocumentId,
         list = {
-            io.zer0.muse.ui.common.surface.MusePageScaffold(
+            MusePageScaffold(
                 topBar = {
                     MuseTopBar(
-                        title = stringResource(R.string.knowledge_title),
-                        onBack = {
-                            when {
-                                searchQuery.isNotBlank() -> searchQuery = ""
-                                currentFolderPath.isNotBlank() -> currentFolderPath = KnowledgeFolderBrowser.parent(currentFolderPath)
-                                browsingKbId != null -> browsingKbId = null
-                                else -> onBack()
-                            }
+                        title = when {
+                            searching -> stringResource(R.string.ui106_library_search)
+                            currentFolderPath.isNotEmpty() -> currentFolderPath.substringAfterLast('/')
+                            showManagement && inOverview -> stringResource(R.string.ui107_library_manage)
+                            else -> selectedLibrary?.name ?: stringResource(R.string.knowledge_title)
                         },
-                        largeTitle = false,
+                        onBack = backToLibrary,
                         actions = {
-                            onOpenStudyTopics?.let { open ->
-                                MuseTactileButton(
-                                    icon = MuseIcons.school,
-                                    onClick = {
-                                        val direct = selectedLibrary ?: kbs.singleOrNull()
-                                        if (direct != null) open(direct.id) else libraryChoice = KnowledgeLibraryChoice.Study
-                                    },
-                                    contentDescription = stringResource(R.string.study_topics_title),
-                                    enabled = kbs.isNotEmpty(),
-                                )
-                            }
-                            // v2.4.6: 新建知识库(顶层视图时可用)
-                            if (browsingKbId == null) {
-                                MuseTactileButton(
-                                    icon = MuseIcons.plus,
-                                    onClick = { editingKb = KnowledgeLibraryEdit() },
-                                    contentDescription = stringResource(R.string.kb_manage_create),
-                                )
-                            }
-                            // v1.66: 排序切换入口(动作弹窗)
-                            MuseTactileButton(
-                                icon = MuseIcons.sort,
-                                onClick = { showSortMenu = true },
-                                contentDescription = stringResource(R.string.knowledge_sort),
-                            )
-                            MuseTactileButton(
-                                icon = MuseIcons.refresh,
-                                onClick = {
-                                    if (reindexing) reindexDialogVisible = true else startReindex(KnowledgeIndexTarget.KeywordRepair)
-                                },
-                                contentDescription = stringResource(
-                                    if (reindexing) R.string.knowledge_index_progress else R.string.knowledge_keyword_repair,
-                                ),
-                            )
-                        },
-                    )
-                },
-                floatingActionButton = {
-                    MuseFloatingButton(
-                        icon = MuseIcons.plus,
-                        // 先选文件，选完再看类型：
-                        //  - 压缩包自带一个完整资料集 → 直接解压成它自己的新库，不问你放哪；
-                        //  - 单个/多个普通文件 → 才需要问一句要进哪个库。
-                        // 原来反着来（先问库再选文件），导入压缩包时那个问题纯属多余。
-                        onClick = {
-                            val library = selectedLibrary?.takeIf { searchQuery.isBlank() }
-                            launchImportPicker(library?.id, if (library != null) currentFolderPath else "")
-                        },
-                        contentDescription = stringResource(R.string.knowledge_import),
-                    )
-                },
-                containerColor = MaterialTheme.colorScheme.background,
-            ) { innerPadding ->
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .padding(horizontal = MusePaddings.screen),
-                ) {
-                    // 凹槽式搜索栏(surfaceVariant 背景 + 无框输入 + 圆角 + 搜索/清空图标)
-                    Surface(
-                        shape = MuseShapes.semiLarge,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                imageVector = MuseIcons.search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = stringResource(R.string.knowledge_search_placeholder),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            if (!searching) {
+                                onOpenStudyTopics?.let { open ->
+                                    MuseTactileButton(
+                                        icon = MuseIcons.school,
+                                        onClick = {
+                                            val direct = selectedLibrary ?: kbs.singleOrNull()
+                                            if (direct != null) open(direct.id) else libraryChoice = KnowledgeLibraryChoice.Study
+                                        },
+                                        contentDescription = stringResource(R.string.study_topics_title),
+                                        enabled = kbs.isNotEmpty(),
                                     )
                                 }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    singleLine = true,
-                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    ),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                Box {
+                                    var expanded by remember { mutableStateOf(false) }
+                                    MuseTactileButton(
+                                        icon = MuseIcons.moreVertical,
+                                        onClick = { expanded = true },
+                                        contentDescription = stringResource(R.string.action_more),
+                                    )
+                                    MuseAnchoredMenu(expanded, onDismissRequest = { expanded = false }, alignEnd = true) {
+                                        if (inOverview && !showManagement) {
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    showManagement = true
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.ui107_library_manage)) },
+                                            )
+                                        }
+                                        onOpenCoverLibrary?.let { open ->
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    open()
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.cover_library_title)) },
+                                            )
+                                        }
+                                        onOpenRagSettings?.let { open ->
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    open()
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.ui107_library_rag_settings)) },
+                                            )
+                                        }
+                                        selectedLibrary?.let { kb ->
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    askTarget = LibraryAskTarget(kb.id, kb.name, folder = currentFolderPath)
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.ui107_library_ask_scope)) },
+                                            )
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    bindingLibraryId = kb.id
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.ui107_library_assistant_access)) },
+                                            )
+                                        }
+                                        MuseListItem(
+                                            onClick = {
+                                                expanded = false
+                                                showImportTasks = true
+                                            },
+                                            headlineContent = { Text(stringResource(R.string.knowledge_import_tasks)) },
+                                        )
+                                        MuseListItem(
+                                            onClick = {
+                                                expanded = false
+                                                showSortMenu = true
+                                            },
+                                            headlineContent = { Text(stringResource(R.string.knowledge_sort)) },
+                                        )
+                                        if (indexOperation != null) {
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    reindexDialogVisible = true
+                                                },
+                                                headlineContent = {
+                                                    Text(stringResource(if (reindexing) R.string.knowledge_index_progress else R.string.knowledge_index_result))
+                                                },
+                                            )
+                                        }
+                                        if (!reindexing) {
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    startReindex(KnowledgeIndexTarget.KeywordRepair)
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.knowledge_keyword_repair)) },
+                                            )
+                                        }
+                                        selectedLibrary?.let { kb ->
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    rowActions(kb).onEdit()
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.kb_manage_edit)) },
+                                            )
+                                            MuseListItem(
+                                                onClick = {
+                                                    expanded = false
+                                                    rowActions(kb).onReindex()
+                                                },
+                                                headlineContent = {
+                                                    Text(stringResource(if (reindexing) R.string.knowledge_index_progress else R.string.kb_reindex_all))
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            if (searchQuery.isNotEmpty()) {
-                                MuseTactileButton(
-                                    icon = MuseIcons.x,
-                                    onClick = { searchQuery = "" },
-                                    contentDescription = stringResource(R.string.common_clear),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    size = 48.dp,
-                                    iconSize = 18.dp,
-                                )
-                            }
+                        },
+                    )
+                },
+                bottomBar = {
+                    if (!searching) {
+                        val importLabel = stringResource(R.string.knowledge_import)
+                        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
+                            Ui106LibraryAction(
+                                label = stringResource(if (inOverview) R.string.ui106_library_import else R.string.ui110_library_add_material),
+                                icon = MuseIcons.upload,
+                                onClick = { launchImportPicker(selectedLibrary?.id, currentFolderPath) },
+                                enabled = !importing,
+                                emphasis = true,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm)
+                                    .testTag("ui106_library_import").semantics { contentDescription = importLabel },
+                            )
                         }
                     }
-                    Spacer(Modifier.height(MusePaddings.itemGap))
-
-                    if (tasks.isNotEmpty()) {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.knowledge_import_tasks),
-                            onClick = { showImportTasks = true },
-                            fillWidth = false,
-                        )
+                },
+            ) { inset ->
+                BoxWithConstraints(
+                    Modifier.fillMaxSize().padding(inset).imePadding()
+                        .then(if (searching) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(horizontal = MusePaddings.screen),
+                ) {
+                    val shelfColumns = if (maxWidth >= MusePaddings.previewThumb * 3 && LocalDensity.current.fontScale < 1.35f) 2 else 1
+                    val libraryRows = remember(kbs, shelfColumns) { kbs.chunked(shelfColumns) }
+                    val folderId = browsingKbId
+                    val visibleDocs = remember(docs, sortMode) { docs.orEmpty().filterNot { it.isInternal }.sortedWith(sortMode.comparator) }
+                    val libraryDocuments = remember(visibleDocs, folderId) { visibleDocs.filter { it.kbId == folderId } }
+                    val childFolders = remember(libraryDocuments, currentFolderPath, explicitFolders) {
+                        ui106ChildFolders(libraryDocuments, explicitFolders, currentFolderPath)
                     }
-
-                    indexOperation?.let { operation ->
-                        KnowledgeIndexNotice(operation, onOpen = { reindexDialogVisible = true })
-                        Spacer(Modifier.height(MusePaddings.itemGap))
+                    val folderFiles = remember(libraryDocuments, currentFolderPath) {
+                        KnowledgeFolderBrowser.documentsInFolder(libraryDocuments, currentFolderPath)
                     }
-
-                    if (embeddingMigrated && !reindexing) {
-                        androidx.compose.material3.Surface(
-                            shape = MuseShapes.semiLarge,
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    val visibleById = remember(visibleDocs) { visibleDocs.associateBy { it.id } }
+                    val recentDocs = remember(recentIds, visibleById, scopeChoices) {
+                        recentIds.mapNotNull(visibleById::get).filter { it.kbId in scopeChoices }
+                    }
+                    val resultDocs = remember(searchHitByDocument, visibleById, sortMode) {
+                        searchHitByDocument.keys.mapNotNull(visibleById::get).sortedWith(sortMode.comparator)
+                    }
+                    val attentionImports = tasks.count { it.needsUi106Attention() } + enqueueFailures
+                    val activeImports = tasks.count { !it.state.isTerminal }
+                    libraryScroll.SaveableStateProvider(scrollKey) {
+                        val listState = rememberLazyListState()
+                        PullToRefreshBox(isRefreshing = isRefreshing, onRefresh = { refreshKey++ }, modifier = Modifier.fillMaxSize()) {
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(vertical = MuseSpacing.sm),
+                                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                                modifier = Modifier.fillMaxSize().testTag("ui106_library_content"),
                             ) {
-                                Icon(
-                                    MuseIcons.info,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.knowledge_embedding_migrated),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.knowledge_reindex),
-                                    onClick = { startReindex(KnowledgeIndexTarget.AllLibraries) },
-                                    enabled = !reindexing,
-                                    fillWidth = false,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(MusePaddings.itemGap))
-                    }
-
-                    PullToRefreshBox(
-                        isRefreshing = isRefreshing,
-                        onRefresh = { refreshKey++ },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    ) {
-                        val docsList = docs
-                        // v2.x: 动效补齐 — 加载/错误/空/列表四态切换走令牌淡入淡出
-                        val knowledgeContentState = when {
-                            docsLoadError != null && docsList.isNullOrEmpty() -> 0
-                            docsList == null -> 1
-                            else -> 2
-                        }
-                        Crossfade(
-                            targetState = knowledgeContentState,
-                            animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS),
-                            label = "knowledgeContent",
-                            modifier = Modifier.fillMaxSize(),
-                        ) { kind ->
-                            when (kind) {
-                                0 -> {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
+                                if (searching) {
+                                    item(key = "search-input") {
+                                        Ui106LibrarySearchField(searchQuery, { searchQuery = it }, focusSearch, { focusSearch = false })
+                                    }
+                                    item(key = "search-scope") {
+                                        MuseChoiceRow(
+                                            title = stringResource(R.string.ui106_library_scope, searchScopeLabel),
+                                            trailingIcon = MuseIcons.chevronDown,
+                                            onClick = {
+                                                focusManager.clearFocus()
+                                                showSearchScope = true
+                                            },
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = MuseSpacing.sm).testTag("ui106_library_scope"),
+                                        )
+                                    }
+                                } else {
+                                    item(key = "search-entry") {
+                                        Ui106LibraryAction(
+                                            label = stringResource(R.string.ui106_library_search),
+                                            icon = MuseIcons.search,
+                                            onClick = startSearch,
+                                            modifier = Modifier.fillMaxWidth().padding(bottom = MuseSpacing.sm).testTag("ui106_library_search"),
+                                        )
+                                    }
+                                }
+                                if (!searching && inOverview && !showManagement && recentDocs.isNotEmpty()) {
+                                    item(key = "recent-heading") {
+                                        Ui106LibraryHeading(stringResource(R.string.ui106_library_recent), Modifier.padding(bottom = MuseSpacing.sm))
+                                    }
+                                    items(recentDocs, key = { "recent:${it.id}" }) { recent ->
+                                        Ui106LibraryRecent(recent, scopeChoices[recent.kbId]?.name.orEmpty()) { cover ->
+                                            openDocument(recent, cover)
+                                        }
+                                    }
+                                }
+                                if (!searching && inOverview && showManagement && docs != null && observedLibraries != null) {
+                                    item(key = "library-status") {
+                                        LibraryStatusOverview(libraryStatus) { showLibraryStatus = true }
+                                    }
+                                }
+                                if (!searching && (attentionImports > 0 || activeImports > 0)) {
+                                    item(key = "import-status") {
+                                        Ui106LibraryAction(
+                                            label = stringResource(R.string.knowledge_import_tasks),
+                                            detail = when {
+                                                attentionImports > 0 -> stringResource(R.string.ui106_library_import_attention, attentionImports)
+                                                activeImports > 0 -> stringResource(R.string.ui106_library_import_active, activeImports)
+                                                else -> null
+                                            },
+                                            icon = MuseIcons.clock,
+                                            trailingIcon = MuseIcons.chevronRight,
+                                            onClick = { showImportTasks = true },
+                                            modifier = Modifier.fillMaxWidth().padding(top = MuseSpacing.md),
+                                        )
+                                    }
+                                }
+                                if (!searching) {
+                                    indexOperation?.let { operation ->
+                                        item(key = "index-status") {
+                                            Box(Modifier.padding(top = MuseSpacing.md)) {
+                                                KnowledgeIndexNotice(operation, onOpen = { reindexDialogVisible = true })
+                                            }
+                                        }
+                                    }
+                                    if (embeddingMigrated && !reindexing) {
+                                        item(key = "embedding-migrated") {
+                                            Ui106LibraryAction(
+                                                label = stringResource(R.string.knowledge_reindex),
+                                                detail = stringResource(R.string.knowledge_embedding_migrated),
+                                                icon = MuseIcons.refresh,
+                                                onClick = { startReindex(KnowledgeIndexTarget.AllLibraries) },
+                                                modifier = Modifier.fillMaxWidth().padding(top = MuseSpacing.md),
+                                            )
+                                        }
+                                    }
+                                }
+                                when {
+                                    docsLoadError != null || searchFailed -> item(key = "load-error") {
                                         MuseErrorStateBox(
-                                            message = docsLoadError.orEmpty(),
+                                            message = stringResource(R.string.common_load_failed),
                                             onRetry = {
                                                 docsLoadError = null
                                                 docsRetryKey++
                                             },
                                         )
                                     }
-                                }
-                                1 -> {
-                                    // v1.0.62: 首次加载中显示转圈指示器
-                                    Column(
-                                        modifier = Modifier.fillMaxSize(),
-                                        verticalArrangement = Arrangement.Center,
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        MuseSpinner()
+                                    searching && searchQuery.isBlank() -> Unit
+                                    docs == null || observedLibraries == null || searchLoading -> item(key = "loading") {
+                                        Box(Modifier.fillMaxWidth().padding(MuseSpacing.xl), contentAlignment = Alignment.Center) { MuseSpinner() }
                                     }
-                                }
-                                else -> {
-                                    // v0.43: 隐藏开发文档(isInternal=true 的内部文档只供 LLM 通过 knowledge_search 查询,不向用户展示)
-                                    // v1.133: 改用 isInternal 字段判断(替代原 fileType="devdoc" 硬编码,与 MIGRATION_38_39 标记一致)
-                                    // v1.66: 按 sortMode 排序(DAO 仅 updated_at DESC,其余维度在 UI 排序)
-                                    // M-Kn1: 用 remember 缓存 filter+sort 结果,避免每次重组都重算
-                                    val searching = searchQuery.isNotBlank()
-                                    val visibleDocs = remember(docsList, sortMode, searching, searchHitByDocument) {
-                                        val visible = docsList.orEmpty().filterNot { it.isInternal }
-                                        if (searching) {
-                                            val byId = visible.associateBy { it.id }
-                                            searchHitByDocument.keys.mapNotNull(byId::get)
-                                        } else visible.sortedWith(sortMode.comparator)
-                                    }
-                                    val selectedKb = browsingKbId
-                                    val kbDocs = remember(visibleDocs, selectedKb) {
-                                        if (selectedKb == null) emptyList() else visibleDocs.filter { it.kbId == selectedKb }
-                                    }
-                                    val childFolders = remember(kbDocs, currentFolderPath, searching, explicitFolders) {
-                                        if (selectedKb == null || searching) {
-                                            emptyList()
-                                        } else {
-                                            // v2.4.6: 合并"从文档推导的子文件夹"与"显式文件夹表里的空文件夹",
-                                            // 使没有文档的文件夹也能显示。
-                                            val fromDocs = KnowledgeFolderBrowser.childFolders(kbDocs, currentFolderPath)
-                                            val parentPrefix =
-                                                if (currentFolderPath.isEmpty()) "" else "$currentFolderPath/"
-                                            val explicitChildren = explicitFolders.mapNotNull { f ->
-                                                val p = KnowledgeFolderBrowser.normalize(f.path)
-                                                if (p.isEmpty() || p == currentFolderPath) return@mapNotNull null
-                                                if (!p.startsWith(parentPrefix)) return@mapNotNull null
-                                                val childName = p.removePrefix(parentPrefix).substringBefore('/')
-                                                if (childName.isBlank()) return@mapNotNull null
-                                                val childPath =
-                                                    if (currentFolderPath.isEmpty()) childName else "$currentFolderPath/$childName"
-                                                KnowledgeFolderBrowser.Folder(name = childName, path = childPath, documentCount = 0)
+                                    searching -> {
+                                        if (resultDocs.isEmpty()) {
+                                            item(key = "no-results") {
+                                                MuseEmptyState(icon = MuseIcons.search, title = stringResource(R.string.knowledge_no_match_title))
                                             }
-                                            (fromDocs + explicitChildren)
-                                                .distinctBy { it.path }
-                                                .sortedBy { it.name.lowercase() }
                                         }
                                     }
-                                    val folderFiles = remember(kbDocs, currentFolderPath, visibleDocs, searching) {
-                                        if (searching) {
-                                            visibleDocs
-                                        } else {
-                                            KnowledgeFolderBrowser.documentsInFolder(kbDocs, currentFolderPath)
-                                                .sortedWith(sortMode.comparator)
-                                        }
-                                    }
-                                    when {
-                                        searching && visibleDocs.isEmpty() -> MuseEmptyState(
-                                            icon = MuseIcons.fileText,
-                                            title = stringResource(R.string.knowledge_no_match_title),
-                                        )
-                                        !searching && selectedKb == null -> {
-                                            if (kbs.isEmpty()) {
-                                                MuseEmptyState(
-                                                    icon = MuseIcons.bookOpen,
-                                                    title = stringResource(R.string.knowledge_empty_title),
-                                                )
-                                            } else {
-                                                LazyColumn(
-                                                    verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp),
+                                    inOverview -> {
+                                        if (!showManagement) {
+                                            item(key = "shelf-heading") {
+                                                Row(
+                                                    Modifier.fillMaxWidth().padding(top = MuseSpacing.sm),
+                                                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                                                    verticalAlignment = Alignment.CenterVertically,
                                                 ) {
-                                                    // v2.4.6: 顶层 = 知识库列表(知识库即根、文件夹为子目录)
-                                                    items(kbs, key = { it.id }) { kb ->
-                                                        Box(museAnimateItem()) {
-                                                            KbRow(
-                                                                kb = kb,
-                                                                indexRunning = reindexing,
-                                                                actions = KbRowActions(
-                                                                    onOpen = {
-                                                                        browsingKbId = kb.id
-                                                                        currentFolderPath = ""
-                                                                    },
-                                                                    onEdit = { editingKb = KnowledgeLibraryEdit(kb.id, kb.name, kb.description) },
-                                                                    onDelete = { deletingKb = LibraryDeleteRequest(kb.id, kb.name) },
-                                                                    onReindex = {
-                                                                        if (reindexing) reindexDialogVisible = true else reindexConfirmKb = kb
-                                                                    },
-                                                                    onAddDocument = { launchImportPicker(kb.id) },
-                                                                ),
-                                                            )
-                                                        }
+                                                    if (recentDocs.isNotEmpty()) {
+                                                        Ui106LibraryHeading(stringResource(R.string.ui106_library_my_libraries), Modifier.weight(1f))
+                                                    } else {
+                                                        Spacer(Modifier.weight(1f))
+                                                    }
+                                                    Ui106LibraryLayoutSelector(shelfMode) { useShelf ->
+                                                        shelfMode = useShelf
+                                                        historyPreferences.edit().putBoolean("shelf_mode", useShelf).apply()
                                                     }
                                                 }
                                             }
                                         }
-                                        else -> {
-                                            LazyColumn(
-                                                state = documentListState,
-                                                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 80.dp),
-                                            ) {
-                                                if (!searching && selectedKb != null) {
-                                                    item(key = "folder-path") {
-                                                        val kbName = kbs.firstOrNull { it.id == selectedKb }?.name ?: selectedKb
-                                                        val displayPath = listOf(kbName, currentFolderPath)
-                                                            .filter { it.isNotBlank() }
-                                                            .joinToString(" / ")
-                                                        Text(
-                                                            displayPath,
-                                                            modifier = Modifier.padding(vertical = MusePaddings.tightGap),
-                                                            style = MaterialTheme.typography.titleSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                    item(key = "folder-help") {
-                                                        Text(
-                                                            text = stringResource(R.string.knowledge_folder_browser_hint),
-                                                            modifier = Modifier.padding(vertical = MusePaddings.tightGap),
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        )
-                                                    }
-                                                    items(childFolders, key = { "folder:${it.path}" }) { folder ->
-                                                        Box(museAnimateItem()) {
-                                                            KnowledgeFolderCard(
-                                                                title = folder.name,
-                                                                detail = stringResource(R.string.knowledge_folder_item_files, folder.documentCount),
-                                                                onClick = { currentFolderPath = folder.path },
-                                                                // v2.4.6: 重命名 = 改路径末段;删除 = 含子路径递归删
-                                                                onRename = { folderRequest = KnowledgeFolderRequest(KnowledgeFolderAction.Rename, selectedKb, folder.path) },
-                                                                onDelete = { folderRequest = KnowledgeFolderRequest(KnowledgeFolderAction.Delete, selectedKb, folder.path) },
+                                        item(key = "create-library") {
+                                            Ui106LibraryAction(
+                                                label = stringResource(R.string.kb_manage_create),
+                                                icon = MuseIcons.plus,
+                                                onClick = { editingKb = KnowledgeLibraryEdit() },
+                                                modifier = Modifier.fillMaxWidth().padding(bottom = MuseSpacing.sm),
+                                            )
+                                        }
+                                        if (kbs.isEmpty()) {
+                                            item(key = "no-libraries") {
+                                                MuseEmptyState(icon = MuseIcons.bookOpen, title = stringResource(R.string.knowledge_empty_title))
+                                            }
+                                        } else if (shelfMode && !showManagement) {
+                                            items(libraryRows, key = { "shelf:${it.first().id}" }) { row ->
+                                                Row(
+                                                    Modifier.fillMaxWidth().padding(bottom = MuseSpacing.xs),
+                                                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                                                ) {
+                                                    row.forEach { kb ->
+                                                        key(kb.id) {
+                                                            Ui106LibraryShelfTile(
+                                                                kb,
+                                                                rowActions(kb),
+                                                                reindexing,
+                                                                Modifier.weight(1f),
                                                             )
                                                         }
                                                     }
-                                                    // v2.4.6: 新建文件夹入口(放在子文件夹之后)
-                                                    item(key = "new-folder") {
-                                                        NewFolderRow(onClick = {
-                                                            folderRequest = KnowledgeFolderRequest(KnowledgeFolderAction.Create, selectedKb, currentFolderPath)
-                                                        })
-                                                    }
-                                                    if (childFolders.isEmpty() && folderFiles.isEmpty()) {
-                                                        item(key = "empty-folder") {
-                                                            MuseEmptyState(
-                                                                icon = MuseIcons.folder,
-                                                                title = stringResource(R.string.knowledge_empty_title),
-                                                            )
-                                                        }
-                                                    }
+                                                    if (row.size < shelfColumns) Spacer(Modifier.weight(1f))
                                                 }
-                                                items(folderFiles, key = { it.id }) { doc ->
-                                                    Box(museAnimateItem()) {
-                                                        Column {
-                                                            DocCard(
-                                                                doc = doc,
-                                                                sharedCover = selectedCover?.takeIf { it.first == doc.id }?.second,
-                                                                onClick = { cover ->
-                                                                    selectedSearchHit = searchHitByDocument[doc.id]
-                                                                    selectedCover = cover?.let { doc.id to it }
-                                                                    detailTarget = doc
-                                                                    detailDocumentId = doc.id
-                                                                },
-                                                                onDelete = {
-                                                                    // 等真删完再提示：删除失败时弹「已删除」会让用户以为清干净了,
-                                                                    // 文档其实还在列表里。
-                                                                    scope.launch {
-                                                                        resultOf { ragService.deleteDocument(doc.id) }
-                                                                            .onSuccess {
-                                                                                MuseToast.show(context.getString(R.string.knowledge_deleted))
-                                                                            }
-                                                                            .onError { message, error ->
-                                                                                Logger.w(
-                                                                                    "KnowledgeScreen",
-                                                                                    "删除文档失败: ${doc.id}: $message",
-                                                                                    error,
-                                                                                )
-                                                                                MuseToast.show(
-                                                                                    context.getString(
-                                                                                        R.string.knowledge_delete_failed_reason,
-                                                                                        message.take(80).ifBlank {
-                                                                                            context.getString(R.string.common_load_failed)
-                                                                                        },
-                                                                                    ),
-                                                                                )
-                                                                            }
-                                                                    }
-                                                                },
-                                                            )
-                                                            // 部分导入必须在列表上看得见:索引存在但内容不全,
-                                                            // 只靠导入时那一条 toast,过一会儿就没人记得了。
-                                                            searchHitByDocument[doc.id]?.takeIf { searching }?.let { match ->
-                                                                Text(
-                                                                    match.snippet,
-                                                                    modifier = Modifier.padding(horizontal = MuseSpacing.lg),
-                                                                    style = MaterialTheme.typography.bodySmall,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                )
-                                                            }
-                                                            if (
-                                                                parseCoverageOf(doc.metadataJson) ==
-                                                                io.zer0.muse.knowledge.ingest.ParseCoverage.PARTIAL
-                                                            ) {
-                                                                Text(
-                                                                    text = stringResource(R.string.knowledge_doc_partial_badge),
-                                                                    modifier = Modifier.padding(
-                                                                        start = MuseSpacing.sm,
-                                                                        top = MuseSpacing.xs,
-                                                                    ),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    color = MaterialTheme.colorScheme.error,
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                            }
+                                        } else {
+                                            items(kbs, key = { "library:${it.id}" }) { kb ->
+                                                KbRow(kb, rowActions(kb), reindexing)
                                             }
                                         }
                                     }
+                                    folderId != null -> {
+                                        if (currentFolderPath.isNotEmpty()) {
+                                            item(key = "folder-context") {
+                                                val parent = currentFolderPath.substringBeforeLast('/', "")
+                                                LibraryLocationText(listOfNotNull(selectedLibrary?.name, parent.takeIf(String::isNotBlank)).joinToString(" / "))
+                                            }
+                                        } else {
+                                            selectedLibrary?.description?.takeIf(String::isNotBlank)?.let { description ->
+                                                item(key = "folder-context") {
+                                                    Text(description, style = MaterialTheme.typography.bodyMedium)
+                                                }
+                                            }
+                                        }
+                                        if (childFolders.isNotEmpty()) {
+                                            item(key = "folder-heading") {
+                                                Ui106LibraryHeading(stringResource(R.string.ui106_library_folders), Modifier.padding(vertical = MuseSpacing.sm))
+                                            }
+                                            items(childFolders, key = { "folder:${it.path}" }) { folder ->
+                                                Ui106LibraryFolderRow(
+                                                    title = folder.name,
+                                                    documentCount = folder.documentCount,
+                                                    onOpen = { currentFolderPath = folder.path },
+                                                    onRename = { folderRequest = KnowledgeFolderRequest(KnowledgeFolderAction.Rename, folderId, folder.path) },
+                                                    onDelete = { folderRequest = KnowledgeFolderRequest(KnowledgeFolderAction.Delete, folderId, folder.path) },
+                                                )
+                                            }
+                                        }
+                                        item(key = "new-folder") {
+                                            Ui106LibraryAction(
+                                                label = stringResource(R.string.knowledge_folder_new),
+                                                icon = MuseIcons.folderPlus,
+                                                onClick = { folderRequest = KnowledgeFolderRequest(KnowledgeFolderAction.Create, folderId, currentFolderPath) },
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = MuseSpacing.sm),
+                                            )
+                                        }
+                                        if (folderFiles.isNotEmpty() && childFolders.isNotEmpty()) {
+                                            item(key = "file-heading") {
+                                                Ui106LibraryHeading(stringResource(R.string.ui106_library_files), Modifier.padding(vertical = MuseSpacing.sm))
+                                            }
+                                        } else if (folderFiles.isEmpty() && childFolders.isEmpty()) {
+                                            item(key = "empty-folder") {
+                                                MuseEmptyState(
+                                                    icon = MuseIcons.folder,
+                                                    title = stringResource(R.string.ui106_library_folder_empty),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                val listingDocs = when {
+                                    docsLoadError != null || searchFailed || searchLoading || docs == null -> emptyList()
+                                    searching -> resultDocs
+                                    !inOverview -> folderFiles
+                                    else -> emptyList()
+                                }
+                                items(listingDocs, key = { "document:${it.id}" }) { doc ->
+                                    val coverage = remember(doc.metadataJson) { parseCoverageOf(doc.metadataJson) }
+                                    val brokenIndex = doc.embeddingModel == KnowledgeDocDao.INDEX_BROKEN_SENTINEL
+                                    val status = when {
+                                        coverage == ParseCoverage.PARTIAL -> R.string.knowledge_doc_partial_badge
+                                        coverage == ParseCoverage.NO_TEXT -> R.string.knowledge_status_needs_recognition
+                                        coverage == ParseCoverage.FAILED -> R.string.ux89_knowledge_parse_failed
+                                        doc.content.isBlank() && doc.chunkCount <= 0 -> R.string.ux89_knowledge_parse_pending
+                                        brokenIndex -> R.string.ui106_library_readable
+                                        doc.chunkCount > 0 -> R.string.ui110_reader_personal_search_available
+                                        else -> R.string.ui106_library_readable
+                                    }
+                                    Ui106LibraryDocumentRow(
+                                        document = doc,
+                                        sharedCover = selectedCover?.takeIf { it.first == doc.id }?.second,
+                                        statuses = listOfNotNull(
+                                            stringResource(status),
+                                            if (brokenIndex) stringResource(R.string.ux89_knowledge_index_failed) else null,
+                                        ),
+                                        problem = brokenIndex || coverage == ParseCoverage.FAILED || coverage == ParseCoverage.NO_TEXT,
+                                        resultLocation = if (searching) {
+                                            listOfNotNull(scopeChoices[doc.kbId]?.name, KnowledgeFolderBrowser.folderPath(doc).takeIf(String::isNotBlank))
+                                                .joinToString(" / ").takeIf(String::isNotBlank)
+                                        } else {
+                                            null
+                                        },
+                                        snippet = searchHitByDocument[doc.id]?.snippet?.takeIf { searching && it.isNotBlank() },
+                                        onOpen = { cover -> openDocument(doc, cover) },
+                                        onStatus = { statusDocumentId = doc.id },
+                                        onDelete = {
+                                            scope.launch {
+                                                resultOf { ragService.deleteDocument(doc.id) }
+                                                    .onSuccess { MuseToast.show(context.getString(R.string.knowledge_deleted)) }
+                                                    .onError { message, error ->
+                                                        Logger.w("KnowledgeScreen", "Could not delete knowledge document", error)
+                                                        MuseToast.show(
+                                                            context.getString(
+                                                                R.string.knowledge_delete_failed_reason,
+                                                                message.take(80).ifBlank { context.getString(R.string.common_load_failed) },
+                                                            ),
+                                                        )
+                                                    }
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -917,92 +1076,141 @@ internal fun KnowledgeScreen(
         reader = {
             detailTarget?.let { doc ->
                 val indexTarget = KnowledgeIndexTarget.Document(doc.id, doc.title)
-                val hasDocumentResult = (indexOperation?.target as? KnowledgeIndexTarget.Document)?.id == doc.id
+                val documentOperation = indexOperation?.takeIf { (it.target as? KnowledgeIndexTarget.Document)?.id == doc.id }
+                val runningForDocument = when (val target = (indexOperation as? KnowledgeIndexOperation.Running)?.target) {
+                    is KnowledgeIndexTarget.Document -> target.id == doc.id
+                    is KnowledgeIndexTarget.Library -> target.id == doc.kbId
+                    KnowledgeIndexTarget.AllLibraries -> true
+                    KnowledgeIndexTarget.KeywordRepair, null -> false
+                }
+                val bulkFailure = (indexOperation as? KnowledgeIndexOperation.Completed)
+                    ?.report?.failures?.any { it.documentId == doc.id } == true
+                val entrySearchQuery = if (doc.id == initialDocumentId) initialSearchQuery else detailSearchQuery
                 var openingOriginal by remember(doc.id, doc.filePath) { mutableStateOf(false) }
                 var originalError by remember(doc.id, doc.filePath) { mutableStateOf<Int?>(null) }
                 val citedPassage by produceState<io.zer0.muse.knowledge.integration.EvidenceSourceResolution?>(
-                    null, initialCitation, doc.id, doc.contentHash,
+                    null,
+                    initialCitation,
+                    doc.id,
+                    doc.contentHash,
+                    doc.updatedAt,
+                    initialStudyTopicId,
                 ) {
-                    value = initialCitation?.takeIf { it.docId == doc.id }?.let { citation ->
-                        resultOf { ragService.resolveCitationSource(citation) }
-                            .onError { _, error -> Logger.w("KnowledgeScreen", "Could not verify citation in reader", error) }
-                            .getOrNull()
-                    }
-                }
-                KnowledgeDocumentReader(
-                    doc = doc,
-                    citedPassage = citedPassage,
-                    searchPassage = selectedSearchHit?.takeIf { it.docId == doc.id },
-                    onReplaceSource = {
-                        replacementTarget = doc
-                        if (!replaceSource.launchSafely(arrayOf("*/*"), context)) replacementTarget = null
-                    },
-                    sharedCover = selectedCover?.takeIf { it.first == doc.id }?.second,
-                    onBack = closeReader,
-                    onReindex = {
-                        if (reindexing || hasDocumentResult) reindexDialogVisible = true else startReindex(indexTarget)
-                    },
-                    reindexLabel = when {
-                        reindexing -> R.string.knowledge_index_progress
-                        hasDocumentResult -> R.string.knowledge_index_result
-                        else -> R.string.knowledge_reindex
-                    },
-                    onOpenCoverManager = onOpenCoverManager?.let { open -> { open(KnowledgeCoverTarget(doc)) } },
-                    onGenerateCover = { coverConfirmation = doc },
-                    generatingCover = generatingCoverId == doc.id,
-                    canGenerateCover = generatingCoverId == null,
-                    onCancelCover = { coverJob?.cancel() },
-                    onRemoveCover = {
-                        val target = KnowledgeCoverTarget(doc)
-                        scope.launch {
-                            coverFeedback = null
-                            when (val result = resultOf { metadataEditor.applyCover(target, null) }) {
-                                is io.zer0.common.Result.Success -> {
-                                    val error = result.data.errorMessage()
-                                    if (error == null) MuseToast.show(context.getString(R.string.knowledge_cover_removed))
-                                    else coverFeedback = doc.id to error
-                                }
-                                is io.zer0.common.Result.Error -> {
-                                    Logger.w("KnowledgeCover", "Could not remove a document cover", result.throwable)
-                                    coverFeedback = doc.id to R.string.common_save_failed
-                                }
-                            }
+                    value = null
+                    val citation = initialCitation?.takeIf { it.docId == doc.id } ?: return@produceState
+                    value = resultOf {
+                        if (initialStudyTopicId == null) {
+                            ragService.resolveCitationSource(citation)
+                        } else {
+                            val source = StudyTopicStore(database).resolveCitation(initialStudyTopicId, citation)
+                            EvidenceSourceResolver.resolve(
+                                doc.id, doc.title, citation.revisionId, citation.locator, citation.snippet,
+                                docExists = true, revisionExists = source != null, hasRevisionInfo = true,
+                                sourceText = source?.excerpt, documentAvailable = source != null,
+                            )
                         }
-                    },
-                    coverMessage = coverFeedback?.takeIf { it.first == doc.id }?.second,
-                    // F-32: 重命名 / 编辑正文入口
-                    onRename = { renameTarget = doc },
-                    onEditContent = { editContentTarget = doc },
-                    openingOriginal = openingOriginal,
-                    originalError = originalError,
-                    onOpenOriginal = if (doc.originalFileUri(context) != null) {
-                        {
-                            if (!openingOriginal) {
-                                openingOriginal = true
-                                originalError = null
-                                val generation = ProcessWriteGate.generation
-                                scope.launch {
-                                    try {
-                                        val result = openKnowledgeOriginal(context, doc, isCurrent = {
-                                            detailDocumentId == doc.id && detailTarget?.filePath == doc.filePath &&
-                                                generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring
-                                        })
-                                        originalError = when (result) {
-                                            OriginalFileResult.Opened, OriginalFileResult.Dismissed -> null
-                                            OriginalFileResult.Unavailable -> R.string.knowledge_reindex_source_missing
-                                            OriginalFileResult.NoViewer -> R.string.knowledge_original_no_viewer
+                    }.onError { _, error ->
+                        Logger.w("KnowledgeScreen", "Could not verify citation in reader", error)
+                        MuseToast.show(context.getString(R.string.common_load_failed))
+                    }.getOrNull()
+                }
+                val passageKey = initialSearchPassageKey.takeIf { doc.id == initialDocumentId }
+                val entrySearchPassage = key(doc.id, doc.updatedAt, entrySearchQuery, passageKey) {
+                    produceState<KnowledgeSearchPassage?>(null) {
+                        if (entrySearchQuery.isNullOrBlank()) return@produceState
+                        value = resultOf {
+                            val passages = dao.observeSearchMatches(entrySearchQuery, documentId = doc.id)
+                                .first().singleOrNull()?.passages.orEmpty()
+                            if (passageKey == null) passages.firstOrNull() else passages.singleOrNull { it.jumpKey == passageKey }
+                        }.onError { _, error ->
+                            Logger.w("KnowledgeScreen", "Could not resolve the matching passage", error)
+                        }.getOrNull()
+                    }.value
+                }
+                val selectedSearchPassage = selectedSearchHit
+                    ?.takeIf { it.match.docId == doc.id && it.updatedAt == doc.updatedAt && it.match.snippet.isNotBlank() }
+                    ?.let { KnowledgeSearchPassage(it.match.snippet, locator = null) }
+                val documentStateKey = "${doc.id}:${doc.contentHash}"
+                readerScroll.SaveableStateProvider(documentStateKey) {
+                    KnowledgeDocumentReader(
+                        doc = doc,
+                        dao = dao,
+                        citedPassage = citedPassage?.takeIf { it.docId == doc.id },
+                        searchPassage = entrySearchPassage ?: selectedSearchPassage.takeIf { passageKey == null },
+                        entrySearchQuery = entrySearchQuery.takeIf { passageKey == null || entrySearchPassage != null },
+                        isExcerptSourceCurrent = { detailDocumentId == doc.id && detailTarget == doc },
+                        onReplaceSource = { replaceDocumentSource(doc) },
+                        sharedCover = selectedCover?.takeIf { it.first == doc.id }?.second,
+                        onBack = closeReader,
+                        onReindex = { if (!reindexing) startReindex(indexTarget) },
+                        onIndexInfo = if (documentOperation != null || runningForDocument || bulkFailure) {
+                            { reindexDialogVisible = true }
+                        } else {
+                            null
+                        },
+                        indexingDocument = runningForDocument,
+                        failedIndexAttempt = documentOperation is KnowledgeIndexOperation.Failed || bulkFailure,
+                        indexBusy = reindexing,
+                        onOpenCoverManager = onOpenCoverManager?.let { open -> { open(KnowledgeCoverTarget(doc)) } },
+                        onGenerateCover = { coverConfirmation = doc },
+                        generatingCover = generatingCoverId == doc.id,
+                        canGenerateCover = generatingCoverId == null,
+                        onCancelCover = { coverJob?.cancel() },
+                        onRemoveCover = {
+                            val target = KnowledgeCoverTarget(doc)
+                            scope.launch {
+                                coverFeedback = null
+                                when (val result = resultOf { metadataEditor.applyCover(target, null) }) {
+                                    is io.zer0.common.Result.Success -> {
+                                        val error = result.data.errorMessage()
+                                        if (error == null) {
+                                            MuseToast.show(context.getString(R.string.knowledge_cover_removed))
+                                        } else {
+                                            coverFeedback = doc.id to error
                                         }
-                                    } finally {
-                                        openingOriginal = false
+                                    }
+                                    is io.zer0.common.Result.Error -> {
+                                        Logger.w("KnowledgeCover", "Could not remove a document cover", result.throwable)
+                                        coverFeedback = doc.id to R.string.common_save_failed
                                     }
                                 }
                             }
-                        }
-                    } else {
-                        null
-                    },
-                    onMoveToFolder = { moveFolderTarget = doc },
-                )
+                        },
+                        coverMessage = coverFeedback?.takeIf { it.first == doc.id }?.second,
+                        // F-32: 重命名 / 编辑正文入口
+                        onRename = { renameTarget = doc },
+                        onEditContent = { editContentTarget = doc },
+                        openingOriginal = openingOriginal,
+                        originalError = originalError,
+                        onOpenOriginal = if (doc.originalFileUri(context) != null) {
+                            {
+                                if (!openingOriginal) {
+                                    openingOriginal = true
+                                    originalError = null
+                                    val generation = ProcessWriteGate.generation
+                                    scope.launch {
+                                        try {
+                                            val result = openKnowledgeOriginal(context, doc, isCurrent = {
+                                                detailDocumentId == doc.id && detailTarget?.filePath == doc.filePath &&
+                                                    generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring
+                                            })
+                                            originalError = when (result) {
+                                                OriginalFileResult.Opened, OriginalFileResult.Dismissed -> null
+                                                OriginalFileResult.Unavailable -> R.string.knowledge_reindex_source_missing
+                                                OriginalFileResult.NoViewer -> R.string.knowledge_original_no_viewer
+                                            }
+                                        } finally {
+                                            openingOriginal = false
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        onMoveToFolder = { moveFolderTarget = doc },
+                    )
+                }
             }
         },
     )
@@ -1063,6 +1271,7 @@ internal fun KnowledgeScreen(
                                     browsingKbId = doc.kbId
                                     currentFolderPath = targetPath
                                     searchQuery = ""
+                                    searching = false
                                     detailDocumentId = null
                                     moveFolderTarget = null
                                     MuseToast.show(context.getString(R.string.knowledge_move_success))
@@ -1209,73 +1418,116 @@ internal fun KnowledgeScreen(
         )
     }
 
-    // 取消要二次确认：导入几十上百个文件时，手指蹭到对话框外面就会把整批掐掉，
-    // 而已经写进去的那些行不会回滚 —— 用户看到「取消了」，却不知道有一部分其实进去了。
-
     if (showImportTasks) {
-        MuseDialog(
-            onDismissRequest = { showImportTasks = false },
-            title = stringResource(R.string.knowledge_import_tasks),
-            content = {
-                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-                    tasks.forEach { task ->
-                        val message = when (task.result) {
-                            KnowledgeImportResult.AVAILABLE -> R.string.knowledge_import_status_available
-                            KnowledgeImportResult.PARTIAL -> R.string.knowledge_import_status_partial
-                            KnowledgeImportResult.NEEDS_OCR -> R.string.knowledge_import_status_needs_ocr
-                            KnowledgeImportResult.FAILED -> R.string.knowledge_import_status_failed
-                            null -> when (task.state) {
-                                KnowledgeJobState.CANCELLED -> R.string.knowledge_import_cancelled
-                                KnowledgeJobState.CANCEL_REQUESTED -> R.string.knowledge_import_cancelling
-                                else -> R.string.knowledge_importing
-                            }
-                        }
-                        Text(task.title, style = MaterialTheme.typography.bodyMedium)
-                        Text(stringResource(message), style = MaterialTheme.typography.bodySmall)
-                        task.details?.let { details ->
-                            Text(
-                                stringResource(R.string.knowledge_import_archive_counts, details.available, details.partial, details.needsOcr, details.failed),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            details.problems.take(3).forEach { problem ->
-                                val problemStatus = when (problem.result) {
-                                    KnowledgeImportResult.NEEDS_OCR -> R.string.knowledge_import_status_needs_ocr
-                                    KnowledgeImportResult.PARTIAL -> R.string.knowledge_import_status_partial
-                                    KnowledgeImportResult.FAILED -> R.string.knowledge_import_status_failed
-                                    KnowledgeImportResult.AVAILABLE -> R.string.knowledge_import_status_available
-                                }
-                                Text(
-                                    stringResource(R.string.knowledge_import_archive_entry, problem.name, stringResource(problemStatus)),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                        when (task.state) {
-                            KnowledgeJobState.QUEUED, KnowledgeJobState.RUNNING, KnowledgeJobState.WAITING_FOR_INPUT ->
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.common_cancel),
-                                    onClick = { scope.launch { imports.cancel(task.id) } },
-                                    fillWidth = false,
-                                )
-                            KnowledgeJobState.FAILED, KnowledgeJobState.CANCELLED, KnowledgeJobState.SUCCEEDED_WITH_WARNINGS ->
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.common_retry),
-                                    onClick = { scope.launch { imports.retry(task.id) } },
-                                    fillWidth = false,
-                                )
-                            KnowledgeJobState.CANCEL_REQUESTED, KnowledgeJobState.SUCCEEDED -> Unit
-                        }
-                    }
+        Ui106LibraryImportHistory(
+            tasks, enqueueFailures, imports, scope,
+            libraryNames = scopeChoices.mapValues { it.value.name },
+            availableDocuments = docs.orEmpty().map { it.id }.toSet(),
+            onOpenDocument = { id ->
+                docs?.firstOrNull { it.id == id && it.kbId in scopeChoices }?.let {
+                    showImportTasks = false
+                    statusDocumentId = it.id
                 }
             },
-            onConfirm = null,
-            dismissText = stringResource(R.string.common_close),
-            onDismiss = { showImportTasks = false },
+            onReplaceSource = { id ->
+                val target = docs?.firstOrNull { it.id == id && it.kbId in scopeChoices }
+                if (target == null) {
+                    MuseToast.show(context.getString(R.string.knowledge_document_unavailable))
+                } else {
+                    showImportTasks = false
+                    replaceDocumentSource(target)
+                }
+            },
+            onChooseAgain = { id, folder ->
+                showImportTasks = false
+                launchImportPicker(id, folder)
+            },
+        ) { showImportTasks = false }
+    }
+
+    if (showLibraryStatus) {
+        LibraryStatusDialog(
+            documents = docs.orEmpty().filter { it.kbId in scopeChoices },
+            libraries = scopeChoices,
+            counts = libraryStatus,
+            onOpenDocument = {
+                showLibraryStatus = false
+                statusDocumentId = it.id
+            },
+            onOpenImports = {
+                showLibraryStatus = false
+                showImportTasks = true
+            },
+            onDismiss = { showLibraryStatus = false },
+        )
+    }
+    statusDocumentId?.let { id ->
+        val document = (docs?.firstOrNull { it.id == id } ?: detailTarget?.takeIf { it.id == id })
+            ?.takeIf { it.kbId in scopeChoices }
+        LibraryDocumentStatusDialog(
+            document = document,
+            indexBusy = reindexing,
+            onOpenDocument = {
+                statusDocumentId = null
+                openDocument(it, null)
+            },
+            onAsk = {
+                statusDocumentId = null
+                askTarget = LibraryAskTarget(it.kbId, it.title, documentId = it.id)
+            },
+            onReindex = {
+                statusDocumentId = null
+                startReindex(KnowledgeIndexTarget.Document(it.id, it.title))
+            },
+            onReplace = {
+                statusDocumentId = null
+                replaceDocumentSource(it)
+            },
+            onDismiss = { statusDocumentId = null },
+        )
+    }
+    bindingLibraryId?.let { id ->
+        scopeChoices[id]?.let { library ->
+            LibraryAssistantAccessDialog(library, onDismiss = { bindingLibraryId = null })
+        }
+    }
+    askTarget?.let { target ->
+        LibraryAskDialog(
+            target,
+            onOpenSource = { source ->
+                askTarget = null
+                openDocument(source, null)
+            },
+            onDismiss = { askTarget = null },
         )
     }
 
+    if (searching && showSearchScope) {
+        val choices = buildList {
+            add(Ui106LibraryOption(context.getString(R.string.ui106_library_all), searchLibraryId == null) {
+                searchLibraryId = null
+                searchFolderPath = null
+            })
+            selectedLibrary?.takeIf { currentFolderPath.isNotEmpty() }?.let { library ->
+                add(
+                    Ui106LibraryOption(
+                        context.getString(R.string.ui106_library_scope_folder, currentFolderPath),
+                        searchFolderPath == currentFolderPath && searchLibraryId == library.id,
+                    ) {
+                        searchLibraryId = library.id
+                        searchFolderPath = currentFolderPath
+                    },
+                )
+            }
+            kbs.forEach { library ->
+                add(Ui106LibraryOption(library.name, searchLibraryId == library.id && searchFolderPath == null) {
+                    searchLibraryId = library.id
+                    searchFolderPath = null
+                })
+            }
+        }
+        Ui106LibraryChoiceDialog(stringResource(R.string.ui106_library_scope_title), choices) { showSearchScope = false }
+    }
 
     indexOperation?.takeIf { reindexDialogVisible }?.let { operation ->
         key(operation.target) {
@@ -1283,11 +1535,21 @@ internal fun KnowledgeScreen(
                 operation = operation,
                 onDismiss = {
                     reindexDialogVisible = false
-                    indexOperations.clear(operation)
+                    if (operation is KnowledgeIndexOperation.Completed &&
+                        operation.report.failures.isEmpty() && operation.report.internalFailures == 0
+                    ) {
+                        indexOperations.clear(operation)
+                    }
                 },
-                onOpenDocument = { id ->
-                    reindexDialogVisible = false
-                    detailDocumentId = id
+                onOpenDocument = if (detailDocumentId == null) {
+                    { id ->
+                        reindexDialogVisible = false
+                        detailSearchQuery = null
+                        selectedSearchHit = null
+                        detailDocumentId = id
+                    }
+                } else {
+                    null
                 },
                 onRetry = { startReindex(operation.target) },
             )
@@ -1304,15 +1566,15 @@ internal fun KnowledgeScreen(
             ),
             libraries = kbs,
             onSelect = { library ->
-                val pending = pendingImportUris.toList()
-                pendingImportUris = arrayListOf()
                 libraryChoice = null
                 when (choice) {
-                    KnowledgeLibraryChoice.Import -> startImport(
-                        pending,
-                        library.id,
-                        KnowledgeFolderBrowser.importFolderPath(library.id, browsingKbId, currentFolderPath, searchQuery),
-                    )
+                    KnowledgeLibraryChoice.Import -> {
+                        confirmedImportLibrary = library.id
+                        importTargetFolderPath = KnowledgeFolderBrowser.importFolderPath(
+                            library.id, browsingKbId, currentFolderPath, searchQuery,
+                        )
+                        confirmImport = true
+                    }
                     KnowledgeLibraryChoice.Study -> onOpenStudyTopics?.invoke(library.id)
                 }
             },
@@ -1323,79 +1585,57 @@ internal fun KnowledgeScreen(
         )
     }
 
-    // 排序选择弹窗
-    if (showSortMenu) {
+    if (confirmImport) {
+        val destination = confirmedImportLibrary?.let(scopeChoices::get)
+        val archivesOnly = confirmedImportLibrary == null
+        val dismiss = {
+            confirmImport = false
+            confirmedImportLibrary = null
+            pendingImportUris = arrayListOf()
+            importTargetFolderPath = ""
+        }
         MuseDialog(
-            onDismissRequest = { showSortMenu = false },
-            title = stringResource(R.string.knowledge_sort),
+            title = stringResource(R.string.knowledge_import_target_title),
+            onDismissRequest = dismiss,
+            onDismiss = dismiss,
+            confirmText = stringResource(R.string.knowledge_import),
+            confirmEnabled = pendingImportUris.isNotEmpty() && !importing && (archivesOnly || destination != null),
             content = {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                ) {
-                    KnowledgeSortMode.entries.forEach { mode ->
-                        val selected = mode == sortMode
-                        Surface(
-                            onClick = {
-                                sortMode = mode
-                                showSortMenu = false
-                            },
-                            shape = MuseShapes.semiLarge,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(
-                                        horizontal = MusePaddings.iconPadding,
-                                        vertical = MusePaddings.inputPadding,
-                                    ),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(MusePaddings.iconPadding),
-                            ) {
-                                Icon(
-                                    imageVector = mode.icon,
-                                    contentDescription = null,
-                                    tint = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                )
-                                Text(
-                                    text = stringResource(mode.labelRes),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    ),
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                if (selected) {
-                                    Icon(
-                                        imageVector = MuseIcons.check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                                    )
-                                }
-                            }
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    Text(stringResource(R.string.ui107_library_import_count, pendingImportUris.size))
+                    if (destination != null) {
+                        Text(listOf(destination.name, importTargetFolderPath).filter(String::isNotBlank).joinToString(" / "))
                     }
+                    if (pendingImportUris.any { isArchiveUri(context, it) }) {
+                        Text(stringResource(R.string.ui107_library_archive_destination))
+                    }
+                    if (!archivesOnly && destination == null) Text(stringResource(R.string.ui107_library_scope_unavailable))
+                    SettingsSwitchRow(
+                        title = stringResource(R.string.ui107_allow_assistant_lookup),
+                        subtitle = stringResource(R.string.ui107_allow_assistant_lookup_detail),
+                        checked = importAssistantLookup,
+                        onCheckedChange = { importAssistantLookup = it },
+                    )
                 }
             },
-            dismissText = stringResource(R.string.common_cancel),
-            onDismiss = { showSortMenu = false },
+            onConfirm = {
+                val selection = pendingImportUris.toList()
+                val folder = importTargetFolderPath
+                dismiss()
+                if (ProcessWriteGate.restoring || ProcessWriteGate.generation != importSelectionGeneration) {
+                    MuseToast.show(context.getString(R.string.ui107_library_scope_changed))
+                } else if (archivesOnly || destination != null) {
+                    startImport(selection, destination?.id.orEmpty(), folder, importAssistantLookup)
+                }
+            },
         )
+    }
+
+    if (showSortMenu) {
+        val choices = KnowledgeSortMode.entries.map { mode ->
+            Ui106LibraryOption(stringResource(mode.labelRes), mode == sortMode) { sortMode = mode }
+        }
+        Ui106LibraryChoiceDialog(stringResource(R.string.knowledge_sort), choices) { showSortMenu = false }
     }
 
     KnowledgeLibraryDialogs(
@@ -1426,4 +1666,26 @@ internal fun KnowledgeScreen(
             }
         },
     )
+}
+
+private sealed interface Ui106LibrarySearchResult {
+    data object Loading : Ui106LibrarySearchResult
+    data object Failed : Ui106LibrarySearchResult
+    data class Found(val hits: Map<String, KeywordFallbackResult>) : Ui106LibrarySearchResult
+}
+
+private fun ui106ChildFolders(
+    libraryDocuments: List<KnowledgeDocEntity>,
+    explicitFolders: List<KnowledgeFolderEntity>,
+    parent: String,
+): List<KnowledgeFolderBrowser.Folder> {
+    val inferred = KnowledgeFolderBrowser.childFolders(libraryDocuments, parent)
+    val prefix = if (parent.isEmpty()) "" else "$parent/"
+    val explicit = explicitFolders.mapNotNull { folder ->
+        val path = KnowledgeFolderBrowser.normalize(folder.path)
+        if (path == parent || !path.startsWith(prefix)) return@mapNotNull null
+        val name = path.removePrefix(prefix).substringBefore('/').takeIf(String::isNotBlank) ?: return@mapNotNull null
+        KnowledgeFolderBrowser.Folder(name = name, path = prefix + name, documentCount = 0)
+    }
+    return (inferred + explicit).distinctBy { it.path }.sortedBy { it.name.lowercase() }
 }

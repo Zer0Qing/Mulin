@@ -35,4 +35,5 @@ data class BackupImportSummary(
     val skippedMiniPhoneSessions: Int = 0,
     val skippedMiniPhoneMessages: Int = 0,
     val quickTaskMaterials: Int = 0,
+    val scopedMemories: Int = 0,
 )

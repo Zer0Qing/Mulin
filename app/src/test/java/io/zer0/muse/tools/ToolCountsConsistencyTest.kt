@@ -67,11 +67,11 @@ class ToolCountsConsistencyTest {
             notDenied && selectedByTool && selectedByMcp
         }
 
-    private fun legacySkills(configuredSkillIds: Set<String>): List<SkillEntity> {
+    private fun expectedSkills(configuredSkillIds: Set<String>, denied: Set<String>): List<SkillEntity> {
         val localToolNames = registered.map { it.name }.toSet()
         return skills
             .distinctBy { it.id }
-            .filterNot { it.id in localToolNames || it.id.startsWith("channel_") }
+            .filterNot { it.id in localToolNames || it.id.startsWith("channel_") || it.id in denied }
             .filter { configuredSkillIds.isEmpty() || it.id in configuredSkillIds }
     }
 
@@ -90,14 +90,14 @@ class ToolCountsConsistencyTest {
     )
 
     @Test
-    fun `shared rules keep the pre-change filtering result item by item`() {
+    fun `skill and local selections both exclude denied entries without changing order`() {
         scenarios.forEach { criteria ->
             val expectedLocal =
                 legacyLocalDefs(criteria.configuredToolIds, criteria.mcpServerIds, criteria.deniedToolNames)
             val actualLocal = ToolSchemaRules.selectLocalTools(registered.map { aiDef(it.name) }, criteria)
             assertEquals("本地工具顺序与内容必须逐一相同", expectedLocal, actualLocal)
 
-            val expectedSkills = legacySkills(criteria.configuredSkillIds)
+            val expectedSkills = expectedSkills(criteria.configuredSkillIds, criteria.deniedToolNames)
             val actualSkills =
                 ToolSchemaRules.selectSkills(skills, registered.map { it.name }.toSet(), criteria)
             assertEquals("技能顺序与内容必须逐一相同", expectedSkills.map { it.id }, actualSkills.map { it.id })
@@ -121,7 +121,7 @@ class ToolCountsConsistencyTest {
             val outgoing =
                 RouteTable.snapshot(
                     legacyLocalDefs(criteria.configuredToolIds, criteria.mcpServerIds, criteria.deniedToolNames),
-                    legacySkills(criteria.configuredSkillIds),
+                    expectedSkills(criteria.configuredSkillIds, criteria.deniedToolNames),
                 ).definitions
             assertEquals("第一档必须等于实际下发的 schema 工具数", outgoing.size, counts.callableInSchema)
             assertEquals("第三档为本地注册总数", registered.size, counts.registeredTotal)

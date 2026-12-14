@@ -183,13 +183,7 @@ object TarGzExtractor {
         return MemberState(null, null, written)
     }
 
-    private fun createSymbolicLink(
-        root: File,
-        target: File,
-        name: String,
-        link: String,
-        skippedLinks: MutableList<String>,
-    ) {
+    private fun createSymbolicLink(root: File, target: File, name: String, link: String, skippedLinks: MutableList<String>) {
         val linkTarget = resolveLinkTarget(root, target.parentFile, link)
             ?: throw IOException("符号链接目标越界: $link")
         target.parentFile?.mkdirs()
@@ -359,7 +353,6 @@ object TarGzExtractor {
         val inside = resolved.path == rootPath || resolved.path.startsWith(rootPath + File.separator)
         return if (inside) java.nio.file.Paths.get(link) else null
     }
-
 
     private const val HEADER_SIZE = 512
     private const val CHECKSUM_OFFSET = 148

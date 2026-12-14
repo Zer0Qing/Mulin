@@ -167,6 +167,7 @@ class MediaPlayerVoiceAudioPlayer : VoiceAudioPlayer {
 class VoicePlaybackController(
     private val appContext: Context? = null,
     private val onBeforePlay: (() -> Unit)? = null,
+    private val requestEarpiece: (() -> Boolean)? = null,
     private val playerFactory: () -> VoiceAudioPlayer = { MediaPlayerVoiceAudioPlayer() },
 ) {
     var state: VoicePlaybackState by mutableStateOf(VoicePlaybackState())
@@ -223,9 +224,10 @@ class VoicePlaybackController(
     fun toggleEarpiece(file: File?) {
         val nextEarpiece = !state.earpieceMode
         val activeUri = state.uri
-        val savedPos = state.positionMs
+        val savedPos = player?.positionMs()?.takeIf { it > 0L } ?: state.positionMs
         val wasPlaying = state.isPlaying
         val completion = activeCompletion
+        if (wasPlaying && file == null) return
         state = state.copy(earpieceMode = nextEarpiece)
         if (activeUri == null) return
         if (file != null && wasPlaying) {
@@ -260,7 +262,14 @@ class VoicePlaybackController(
 
     private fun play(uri: String, file: File, onCompleted: (() -> Unit)? = null, positionMs: Long = 0L) {
         onBeforePlay?.invoke()
-        if (!acquireOutput()) return
+        if (!acquireOutput()) {
+            if (state.earpieceMode) {
+                activeCompletion = onCompleted
+                state = state.copy(uri = uri, positionMs = positionMs, earpieceMode = false, isPlaying = false)
+                reportRouteFailure()
+            }
+            return
+        }
         activeCompletion = onCompleted
         val generation = playbackGeneration
         val engine = playerFactory()
@@ -314,7 +323,16 @@ class VoicePlaybackController(
             return
         }
         onBeforePlay?.invoke()
-        if (!acquireOutput()) return
+        if (!acquireOutput()) {
+            if (state.earpieceMode) {
+                state = state.copy(earpieceMode = false)
+                playbackGeneration++
+                engine.release()
+                player = null
+                reportRouteFailure()
+            }
+            return
+        }
         engine.setEarpieceMode(state.earpieceMode)
         val started = runCatching { engine.start() }.isSuccess
         if (!started) {
@@ -325,9 +343,13 @@ class VoicePlaybackController(
         startTicker()
     }
 
+    private fun reportRouteFailure() {
+        appContext?.let { io.zer0.muse.ui.common.feedback.MuseToast.show(it.getString(io.zer0.muse.R.string.audio_earpiece_failed)) }
+    }
+
     private fun acquireOutput(): Boolean {
         if (focus?.acquire(state.earpieceMode) { if (state.isPlaying) pause() } == false) return false
-        if (!state.earpieceMode || routeToEarpiece()) return true
+        if (!state.earpieceMode || (requestEarpiece?.invoke() ?: routeToEarpiece())) return true
         releaseOutput()
         return false
     }
@@ -364,6 +386,12 @@ class VoicePlaybackController(
                 manager.mode = AudioManager.MODE_IN_COMMUNICATION
                 manager.setCommunicationDevice(earpiece)
             } else {
+                if (manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).none {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    }
+                ) {
+                    return false
+                }
                 val previousSpeaker = manager.isSpeakerphoneOn
                 restoreRoute = {
                     try {

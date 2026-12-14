@@ -115,7 +115,12 @@ class GroupChatRagConvergenceTest {
             knowledgeFolderScopesJson = """["group-library::notes"]""",
         )
         val message = GroupChatMessageEntity(
-            "request", "review-group", "user", "local_user", "User", "Compare @notes and @other notes",
+            "request",
+            "review-group",
+            "user",
+            "local_user",
+            "User",
+            "Compare @notes and @other notes",
         )
         val base = RagConfig(enabled = false)
         val effectiveConfig = base.copy(enabled = true, topK = 2)

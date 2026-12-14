@@ -143,4 +143,26 @@ class ConversationTreeSnapshotStoreTest {
         val backToOriginal = rebuilt.selectUserVariant(rebuilt.userNodes.single().userId, 0)
         assertEquals(replies[1].id, backToOriginal.displayMessages.last().id)
     }
+
+    @Test
+    fun longStraightSnapshotCanPageWithoutLosingTheFullRestorePath() = runBlocking {
+        val store = ConversationTreeSnapshotStore(context)
+        val messages = (1..100).flatMap { i ->
+            val question = user("question", "q$i", 0, 1, i * 2L)
+            listOf(question, assistant("answer", "a$i", question.id.toString(), 0, 1, i * 2L + 1))
+        }
+        val straight = ConversationTree.build(messages)
+        val id = Uuid.random().toString()
+        store.save(id, straight)
+        assertEquals(200, straight.displayMessages.size)
+        assertEquals(null, store.loadForWindow(id, 50))
+        assertEquals(200, requireNotNull(store.load(id)).snapshotVisibleIds.size)
+
+        val retry = assistant("retry", "a1", messages.first().id.toString(), 1, 2, 300)
+        val branched = ConversationTree.build(messages + retry, straight)
+        store.save(id, branched)
+        val saved = requireNotNull(store.loadForWindow(id, 50))
+        val restored = ConversationTree.build(messages + retry, saved)
+        assertEquals(branched.displayMessages.map { it.id }, restored.displayMessages.map { it.id })
+    }
 }

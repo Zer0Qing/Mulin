@@ -29,6 +29,8 @@ class PluginCapabilityAudit(private val now: () -> Long = System::currentTimeMil
         }
     }
 
+    fun clear(pluginId: String) = synchronized(events) { events.removeAll { it.pluginId == pluginId } }
+
     fun recent(limit: Int = 50): List<Event> = synchronized(events) { events.takeLast(limit).toList() }
 
     private companion object {

@@ -7,14 +7,15 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import java.io.Reader
+import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
-import java.io.File
+import java.io.Reader
 import java.security.MessageDigest
 import java.util.Base64
 
-internal const val PORTABLE_BACKUP_VERSION = 7
+private const val FIRST_DIGESTED_PORTABLE_VERSION = 7
+internal const val PORTABLE_BACKUP_VERSION = 8
 internal const val PORTABLE_TRAILER = "end"
 internal const val PERSONA_BACKUP_RECORD = "user_persona_library.json"
 internal const val MAX_PORTABLE_BYTES = 4L * 1024 * 1024 * 1024
@@ -132,7 +133,8 @@ private val v4Counts = setOf(
 )
 private val v6Counts = setOf("agentWatchers", "agentGoals", "remoteComputeNodes", "mediaGenTasks", "mediaGenAssets", "knowledgeV2Portable")
 private val retiredRecords = setOf("moment", "momentComment", "momentLike", "diary")
-private val bufferedRecords = setOf("summary", "contextCheckpoint", "dailyState", "compiledSection", "scopedCompiledSection", "fact", "scopedFact", "settings", "fileStore", "binaryFile")
+private val bufferedRecords =
+    setOf("summary", "contextCheckpoint", "dailyState", "compiledSection", "scopedCompiledSection", "fact", "scopedFact", "settings", "fileStore", "binaryFile")
 internal fun isBufferedBackupRecord(type: String): Boolean = type in bufferedRecords
 
 internal fun readPortableManifest(meta: JsonObject): PortableBackupManifest {
@@ -142,16 +144,22 @@ internal fun readPortableManifest(meta: JsonObject): PortableBackupManifest {
     val required = portableRequiredCounts(version)
     val counts = backupDeclaredCounts(meta, ndjsonTypeToMetaKey.values.toSet())
     require(counts.keys.containsAll(required)) { "备份清单缺少必需计数：${(required - counts.keys).sorted().joinToString()}" }
+    if (isSelectiveBackupVersion(version)) require(counts.keys == required) { "Unexpected scoped backup counts" }
     return PortableBackupManifest(version, counts)
 }
 
 internal fun portableRequiredCounts(version: Int): Set<String> = when (version) {
-        3 -> coreCounts
-        4 -> coreCounts + v4Counts
-        5 -> coreCounts + v4Counts + v5Counts + "knowledgeFolders"
-        6 -> coreCounts + v4Counts + v5Counts + v6Counts + "knowledgeFolders"
-        PORTABLE_BACKUP_VERSION -> ndjsonTypeToMetaKey.values.toSet()
-        else -> error("不支持的便携备份版本")
+    3 -> coreCounts
+    4 -> coreCounts + v4Counts
+    5 -> coreCounts + v4Counts + v5Counts + "knowledgeFolders"
+    6 -> coreCounts + v4Counts + v5Counts + v6Counts + "knowledgeFolders"
+    FIRST_DIGESTED_PORTABLE_VERSION -> ndjsonTypeToMetaKey.values.toSet() - "scheduledTaskCreations"
+    PORTABLE_BACKUP_VERSION -> ndjsonTypeToMetaKey.values.toSet()
+    SELECTIVE_BACKUP_VERSION -> setOf("sessions", "messages", "quickNotes")
+    SCOPED_CONTENT_BACKUP_VERSION -> SelectiveBackupCategory.entries.flatMap { category ->
+        category.recordTypes.map(ndjsonTypeToMetaKey::getValue)
+    }.toSet()
+    else -> error("不支持的便携备份版本")
 }
 
 internal fun validatePortableRecords(
@@ -176,16 +184,22 @@ internal fun validatePortableRecords(
         val record = decodeBackupRecord(line)
         val type = record.requiredText("type")
         if (type == PORTABLE_TRAILER) {
-            require(manifest.version == PORTABLE_BACKUP_VERSION && record.requiredText("sha256") == digest.finish()) {
+            require(manifest.version >= FIRST_DIGESTED_PORTABLE_VERSION && record.requiredText("sha256") == digest.finish()) {
                 "备份内容完整性校验失败"
             }
             trailerSeen = true
             copyLine(line)
             continue
         }
-        if (manifest.version == PORTABLE_BACKUP_VERSION) digest.add(line)
+        if (isSelectiveBackupVersion(manifest.version)) {
+            require(ndjsonTypeToMetaKey[type] in manifest.counts) { "Unexpected scoped backup record" }
+        }
+        if (manifest.version >= FIRST_DIGESTED_PORTABLE_VERSION) digest.add(line)
         binaryFiles.read(type, record)
         val key = ndjsonTypeToMetaKey[type]
+        require(type != "scheduledTaskCreation" || manifest.version >= PORTABLE_BACKUP_VERSION) {
+            "The schedule creation record requires the current portable backup format"
+        }
         when (type) {
             "fileStore" -> {
                 val name = record.requiredText("name")
@@ -206,7 +220,9 @@ internal fun validatePortableRecords(
                 validatePortableRecordData(type, facts)
             }
             else -> {
-                require(key != null || (manifest.version < PORTABLE_BACKUP_VERSION && type in retiredRecords)) { "不支持的备份记录类型：$type" }
+                require(
+                    key != null || (manifest.version < FIRST_DIGESTED_PORTABLE_VERSION && type in retiredRecords),
+                ) { "不支持的备份记录类型：$type" }
                 val data = record["data"]
                 require(data != null && data != JsonNull && (data is JsonObject || data is JsonArray)) { "备份记录缺少有效数据：$type" }
                 if (key != null) validatePortableRecordData(type, data)
@@ -225,7 +241,7 @@ internal fun validatePortableRecords(
         copyLine(line)
     }
     binaryFiles.requireComplete()
-    check(manifest.version != PORTABLE_BACKUP_VERSION || trailerSeen) { "备份缺少完整性校验尾部" }
+    check(manifest.version < FIRST_DIGESTED_PORTABLE_VERSION || trailerSeen) { "备份缺少完整性校验尾部" }
     manifest.counts.forEach { (key, expected) ->
         check((actual[key] ?: 0) == expected) { "备份记录数与清单不一致：$key" }
     }

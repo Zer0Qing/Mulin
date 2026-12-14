@@ -43,6 +43,9 @@ class MemoryToolScopeTest {
 
         override suspend fun search(request: MemorySearchRequest): MemorySearchResult {
             searches += request
+            if (request.query == "shared only" && request.scope.assistantId == "default") {
+                return MemorySearchResult.Found(listOf(io.zer0.memory.fact.FactStore.Fact(id = 42, fact = "shared text")))
+            }
             return MemorySearchResult.Empty
         }
 
@@ -72,6 +75,19 @@ class MemoryToolScopeTest {
             factPins += scope to factId
             return FactPinResult.Changed(pinned = true)
         }
+    }
+
+    @Test
+    fun sharedHitsCannotSupplyALocalDeleteId() = runBlocking {
+        val cases = RecordingUseCases()
+        val ctx = context().copy(globalMemoryShared = true)
+        val output = SearchMemoryTool.executeWithUseCases(mapOf("query" to "shared only"), cases, ctx)
+        assertTrue(output.contains("shared text") && output.contains("read-only"))
+        assertTrue(!output.contains("42") && !output.contains("ID:"))
+        val rejected = deleteMemoryViaUseCases(cases, ctx, mapOf("id" to "shared:42", "match" to "shared only"))
+        assertTrue(rejected.startsWith("Error:"))
+        assertTrue(cases.deletes.isEmpty())
+        assertEquals(2, cases.searches.size)
     }
 
     private fun context(subagent: Boolean = false) = ToolExecutionContext(

@@ -2,8 +2,6 @@ package io.zer0.muse.backup
 
 import io.zer0.common.AppJson
 import io.zer0.common.Hashing
-import java.io.DataInputStream
-import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -14,9 +12,55 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.DataInputStream
+import java.io.File
 
 class DeviceBackupVaultTest {
     @get:Rule val files = TemporaryFolder()
+
+    @Test
+    fun onlyArchivedVersionsCanBeDeleted() {
+        assertTrue(CloudBackupService.isArchiveName("muse-backup-20261212-010203.json"))
+        assertFalse(CloudBackupService.isArchiveName("muse-backup-latest.json"))
+        assertFalse(CloudBackupService.isArchiveName("muse-backup-sub/other.json"))
+        assertFalse(CloudBackupService.isArchiveName("muse-device-backup-head.json"))
+        val s3 = CloudBackupConfig(type = "s3", s3Bucket = "a", s3KeyPrefix = "versions")
+        assertTrue(s3.destinationId() != s3.copy(s3Bucket = "b").destinationId())
+        assertTrue(s3.destinationId() != s3.copy(s3AccessKey = "other").destinationId())
+    }
+
+    @Test
+    fun recoveryPreviewDoesNotEnrollAndInvitationStillWorksAfterRestart() = runBlocking {
+        val storage = Store()
+        val owner = vault(storage, files.newFolder(), DeviceBackupIdentity.generateRecovery())
+        val guest = DeviceBackupIdentity.generateRecovery()
+        val directory = files.newFolder()
+        val kit = owner.newRecoveryKit()
+        val first = owner.prepareNewVault(kit) { it.write("preview".encodeToByteArray()) }
+        assertTrue(owner.pendingCollectionTime(first) > 0L)
+        assertTrue(owner.publishPending(first) is DeviceBackupPublishResult.Published)
+        assertEquals("preview", restore(vault(storage, directory, guest), kit))
+        val restarted = vault(storage, directory, guest)
+        assertNull(restarted.localView().manifest)
+        val change = DeviceBackupAccessChange.Authorize(guest.public, guest.public.fingerprint)
+        val grant = owner.prepareChange(change) { error("unexpected collection") }
+        assertEquals(0L, owner.pendingCollectionTime(grant))
+        assertTrue(owner.publishPending(grant) is DeviceBackupPublishResult.Published)
+        val invite = owner.createInvitation(guest.public.fingerprint)
+        restarted.acceptInvitation(invite, invite.manifestSha256)
+        assertEquals("preview", restore(restarted))
+    }
+
+    @Test
+    fun legacyDeviceStateIsBoundOnlyToOriginalDestination() {
+        val root = files.newFolder()
+        val legacy = File(root, "device-cloud-backup").apply { mkdirs() }
+        val first = CloudBackupConfig(type = "webdav", webdavUsername = "fixture", webdavUrl = "fixture")
+        assertEquals(legacy, deviceStateDirectory(root, first))
+        assertTrue(legacy != deviceStateDirectory(root, first.copy(webdavPath = "/other")))
+        assertTrue(legacy != deviceStateDirectory(root, first.copy(webdavUsername = "other")))
+        assertEquals(legacy, deviceStateDirectory(root, first.copy(autoSync = true)))
+    }
 
     @Test
     fun grantAndRevokeRotateTheArchiveKeyAndRejectReplayedHeadsAfterRestart() = runBlocking {
@@ -139,7 +183,11 @@ class DeviceBackupVaultTest {
         assertTrue(vault.publishPending(initial) is DeviceBackupPublishResult.Published)
         val checkpoint = vault.refresh()
         val initialBytes = store.head()
-        store.replay(initialBytes.copyOf().apply { this[size - 4] = if (this[size - 4] == 'A'.code.toByte()) 'B'.code.toByte() else 'A'.code.toByte() })
+        store.replay(
+            initialBytes.copyOf().apply {
+                this[size - 4] = if (this[size - 4] == 'A'.code.toByte()) 'B'.code.toByte() else 'A'.code.toByte()
+            },
+        )
         assertTrue(runCatching { vault.refresh() }.isFailure)
         store.replay(initialBytes)
         val wrong = DeviceBackupAccessChange.Authorize(outsider.public, "0".repeat(64))
@@ -147,8 +195,17 @@ class DeviceBackupVaultTest {
         assertNull(vault.pendingDigest())
         val forged = DeviceBackupBlob(java.util.UUID.randomUUID(), 100, "0".repeat(64))
         val rejected = DeviceBackupDataKey.create().use { key ->
-            runCatching { DeviceBackupVerifiedHead.create(canonicalBackupUuid(kit.vaultId), checkpoint, forged,
-                outsider, listOf(outsider.public), kit.keys.public, key) }.isFailure
+            runCatching {
+                DeviceBackupVerifiedHead.create(
+                    canonicalBackupUuid(kit.vaultId),
+                    checkpoint,
+                    forged,
+                    outsider,
+                    listOf(outsider.public),
+                    kit.keys.public,
+                    key,
+                )
+            }.isFailure
         }
         assertTrue(rejected)
         assertFalse(founder.public.fingerprint == outsider.public.fingerprint)
@@ -189,7 +246,10 @@ class DeviceBackupVaultTest {
         assertEquals(listOf(owner.public), restarted.refresh().manifest.devices.map { it.identity })
     }
 
-    private fun vault(store: Store, path: File, keys: DeviceBackupIdentity) = DeviceBackupVault(path, DeviceBackupPublication(store)) { keys }
+    private fun vault(store: Store, path: File, keys: DeviceBackupIdentity) = DeviceBackupVault(
+        path,
+        DeviceBackupPublication(store),
+    ) { keys }
 
     private suspend fun restore(vault: DeviceBackupVault, kit: DeviceBackupRecoveryKit? = null): String {
         val destination = files.newFile()
@@ -213,7 +273,9 @@ class DeviceBackupVaultTest {
         private var failHeadRead = false
 
         fun head(): ByteArray = requireNotNull(files[DeviceBackupPublication.HEAD_NAME]).copyOf()
-        fun replay(bytes: ByteArray) { files[DeviceBackupPublication.HEAD_NAME] = bytes.copyOf() }
+        fun replay(bytes: ByteArray) {
+            files[DeviceBackupPublication.HEAD_NAME] = bytes.copyOf()
+        }
         fun snapshot(blob: DeviceBackupBlob) = requireNotNull(files[blob.name]).copyOf()
 
         override suspend fun readHead(name: String): BackupHeadRead {
@@ -254,5 +316,4 @@ class DeviceBackupVaultTest {
 
         private fun revision(bytes: ByteArray) = BackupObjectRevision.Stored("\"${Hashing.sha256Hex(bytes)}\"")
     }
-
 }

@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.form.MuseChoiceRow
-import io.zer0.muse.ui.common.form.MuseTextAction
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
@@ -31,10 +29,10 @@ import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentBotRepository
 import io.zer0.muse.data.agentbot.BotRoutineEntity
 import io.zer0.muse.data.agentbot.BotTaskEntity
+import io.zer0.muse.data.agentbot.ROUTINE_WORKFLOW_STEP_PREFIX
 import io.zer0.muse.data.agentbot.RoutineDryRun
 import io.zer0.muse.data.agentbot.RoutineEventMatch
 import io.zer0.muse.data.agentbot.RoutineTriggerPreview
-import io.zer0.muse.data.agentbot.ROUTINE_WORKFLOW_STEP_PREFIX
 import io.zer0.muse.data.agentbot.RoutineWorkflowDecision
 import io.zer0.muse.data.agentbot.RoutineWorkflowIntervention
 import io.zer0.muse.data.agentbot.RoutineWorkflowPlan
@@ -43,21 +41,23 @@ import io.zer0.muse.data.agentbot.RoutineWorkflowStatus
 import io.zer0.muse.data.agentbot.isScopedSkillRoutine
 import io.zer0.muse.data.agentbot.triggerSettings
 import io.zer0.muse.quicktask.QuickTaskStore
+import io.zer0.muse.tools.ToolDataPrivacy
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.tools.ToolDataPrivacy
-import java.util.Date
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.util.Date
 
 @Composable
 internal fun RoutineWorkflowStartDialog(
@@ -92,14 +92,19 @@ internal fun RoutineWorkflowStartDialog(
                 } else {
                     val label = stringResource(routineTriggerLabel(trigger.type))
                     Text(
-                        if (trigger.expression.isBlank()) label
-                        else stringResource(R.string.routine_trigger_run_detail, label, trigger.expression),
+                        if (trigger.expression.isBlank()) {
+                            label
+                        } else {
+                            stringResource(R.string.routine_trigger_run_detail, label, trigger.expression)
+                        },
                         style = MaterialTheme.typography.labelLarge,
                     )
                 }
                 Text(routine.goalPrompt)
-                if (!previewOnly) steps.take(RoutineWorkflowPlan.MAX_STEPS).forEachIndexed { index, step ->
-                    Text(stringResource(R.string.workflow_recovery_step, index + 1, step))
+                if (!previewOnly) {
+                    steps.take(RoutineWorkflowPlan.MAX_STEPS).forEachIndexed { index, step ->
+                        Text(stringResource(R.string.workflow_recovery_step, index + 1, step))
+                    }
                 }
                 if (supportsInput) {
                     MuseTextField(
@@ -144,8 +149,10 @@ internal fun RoutineWorkflowStartDialog(
             }
         },
         confirmText = stringResource(if (previewOnly) R.string.routine_trigger_check else R.string.agent_hub_routines_run_now),
-        confirmEnabled = !checking && (previewOnly || routine.enabled && routine.goalPrompt.isNotBlank() &&
-            (!routine.runStepByStep || RoutineWorkflowPlan.isValid(steps))),
+        confirmEnabled = !checking && (
+            previewOnly || routine.enabled && routine.goalPrompt.isNotBlank() &&
+                (!routine.runStepByStep || RoutineWorkflowPlan.isValid(steps))
+            ),
         onConfirm = {
             if (!previewOnly) {
                 onRun(input)
@@ -174,7 +181,8 @@ private fun RoutineDryRunResult(preview: RoutineDryRun) {
     val result = when (val trigger = preview.trigger) {
         RoutineTriggerPreview.Manual -> stringResource(R.string.agent_routine_trigger_manual)
         is RoutineTriggerPreview.Scheduled -> stringResource(
-            R.string.routine_trigger_next_at, MuseDateFormats.dateTimeShort().format(Date(trigger.nextAt)),
+            R.string.routine_trigger_next_at,
+            MuseDateFormats.dateTimeShort().format(Date(trigger.nextAt)),
         )
         RoutineTriggerPreview.NeedsSample -> stringResource(R.string.routine_trigger_sample_needed)
         RoutineTriggerPreview.AnyEvent -> stringResource(R.string.routine_trigger_any_event)
@@ -250,7 +258,8 @@ internal fun RoutineWorkflowNotificationDialog(
                     RoutineResultState.Loading -> MuseSpinner()
                     RoutineResultState.Missing -> Text(stringResource(R.string.routine_workflow_result_unavailable))
                     RoutineResultState.Failed -> MuseErrorStateBox(
-                        message = stringResource(R.string.common_load_failed), onRetry = { retry++ },
+                        message = stringResource(R.string.common_load_failed),
+                        onRetry = { retry++ },
                     )
                     is RoutineResultState.Found -> Unit
                 }
@@ -348,14 +357,18 @@ private fun RoutineWorkflowDetailsDialog(
                         MuseTextAction(
                             text = stringResource(R.string.workflow_recovery_copy_run),
                             onClick = {
-                            val clipboard = context.getSystemService(ClipboardManager::class.java)
-                            clipboard?.setPrimaryClip(ClipData.newPlainText(runLabel, run.runId))
-                            if (clipboard != null) MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
-                        },
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard?.setPrimaryClip(ClipData.newPlainText(runLabel, run.runId))
+                                if (clipboard != null) MuseToast.show(localizedResources.getString(R.string.chat_copied_toast))
+                            },
                         )
                     }
                     if (viewModel != null && run.status == RoutineWorkflowStatus.NEEDS_REVIEW && plan != null) {
-                        MuseTextAction(text = stringResource(R.string.workflow_recovery_review_step), onClick = { showReview = true }, enabled = !saving)
+                        MuseTextAction(
+                            text = stringResource(R.string.workflow_recovery_review_step),
+                            onClick = { showReview = true },
+                            enabled = !saving,
+                        )
                     }
                     val canPause = run.status == RoutineWorkflowStatus.RUNNING
                     val canResume = run.status == RoutineWorkflowStatus.PAUSED || canPause && run.pauseRequested
@@ -367,7 +380,11 @@ private fun RoutineWorkflowDetailsDialog(
                         )
                     }
                     if (viewModel != null && run.status in setOf(RoutineWorkflowStatus.RUNNING, RoutineWorkflowStatus.PAUSED, RoutineWorkflowStatus.NEEDS_REVIEW)) {
-                        MuseTextAction(text = stringResource(R.string.routine_workflow_stop), onClick = { showStop = true }, enabled = !saving)
+                        MuseTextAction(
+                            text = stringResource(R.string.routine_workflow_stop),
+                            onClick = { showStop = true },
+                            enabled = !saving,
+                        )
                     }
                 }
                 if (failed) Text(stringResource(R.string.routine_workflow_update_failed), color = MaterialTheme.colorScheme.error)

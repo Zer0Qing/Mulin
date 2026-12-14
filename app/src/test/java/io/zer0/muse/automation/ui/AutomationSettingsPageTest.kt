@@ -2,6 +2,12 @@ package io.zer0.muse.automation.ui
 
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -11,19 +17,23 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.zer0.muse.R
 import io.zer0.muse.automation.AutomationInitializationState
+import io.zer0.muse.automation.AutomationRuntime
 import io.zer0.muse.automation.capability.AutomationReadiness
 import io.zer0.muse.automation.capability.readiness
 import io.zer0.muse.automation.capability.virtualDisplayReadiness
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.ScreenInfo
 import io.zer0.muse.automation.core.UiNode
+import io.zer0.muse.automation.vdisplay.VirtualDisplayHandoffRegistry
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentModelRouter
+import io.zer0.muse.permission.PermissionCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,6 +73,36 @@ class AutomationSettingsPageTest {
 
     @After
     fun stopModelRouting() = stopKoin()
+
+    @Test
+    fun secondDisplayRowSelectsThatRecordWithoutReleasingTheFirst() {
+        val now = System.currentTimeMillis()
+        val first = VirtualDisplayHandoffRegistry.Handoff(1, "one", now, now + 30_000)
+        val second = first.copy(displayId = 2, packageName = "two")
+        var selected: VirtualDisplayHandoffRegistry.Handoff? = null
+        AutomationRuntime.install(
+            screenshot = { null },
+            tap = { _, _, _ -> false },
+            destroy = { error("Selecting a screen must not close another one") },
+        )
+        try {
+            composeTestRule.setContent {
+                MaterialTheme {
+                    VirtualDisplayHandoffSection(
+                        handoffs = listOf(first, second),
+                        selected = null,
+                        onExpand = { selected = it },
+                        onClose = { error("Unexpected close") },
+                    )
+                }
+            }
+            val label = context.getString(R.string.automation_vdisplay_title_with_pkg, 2, "two")
+            composeTestRule.onNodeWithText(label).performClick()
+            assertEquals(second, selected)
+        } finally {
+            AutomationRuntime.resetForTests()
+        }
+    }
 
     @Test
     fun initializationFailureExposesRetryAndRetainsBack() {
@@ -160,6 +200,60 @@ class AutomationSettingsPageTest {
     }
 
     @Test
+    fun connectedLandingShowsTheMasterSwitchAndKeepsTaskerAndTheSelfTestReachable() {
+        val settings = settingsMock(automationEnabled = true)
+        composeTestRule.setContent {
+            MaterialTheme {
+                AutomationSettingsPage(
+                    manager = managerMock(accessibilityEnabled = true),
+                    onBack = {},
+                    settings = settings,
+                )
+            }
+        }
+
+        val switchRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+        val master = composeTestRule.onNode(hasText(context.getString(R.string.automation_master_title)) and switchRole)
+        master.assertIsDisplayed().assertIsOn()
+        composeTestRule.onNodeWithText(context.getString(R.string.automation_readiness_title)).assertIsDisplayed()
+        master.performClick()
+        composeTestRule.runOnIdle { coVerify { settings.saveAutomationEnabled(false) } }
+
+        val scrollContainer = composeTestRule.onNodeWithTag("settings-scroll-container")
+        val taskerTitle = context.getString(R.string.automation_tasker_title)
+        scrollContainer.performScrollToNode(hasText(taskerTitle))
+        composeTestRule.onNode(
+            hasText(taskerTitle) and hasText(context.getString(R.string.automation_tasker_desc)) and switchRole,
+        ).assertHasClickAction()
+
+        val orchestration = context.getString(R.string.automation_sub_orchestration)
+        scrollContainer.performScrollToNode(hasText(orchestration))
+        composeTestRule.onNodeWithText(orchestration).performClick()
+        val selfTest = context.getString(R.string.automation_selftest_action)
+        scrollContainer.performScrollToNode(hasText(selfTest))
+        composeTestRule.onNodeWithText(selfTest).assertHasClickAction()
+    }
+
+    @Test
+    fun authorizedButStoppedServiceShowsTheRecoveryAction() {
+        val manager = managerMock(accessibilityEnabled = true)
+        every { manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY) } returns true
+        val coordinator = mockk<PermissionCoordinator>()
+        every { coordinator.snapshot } returns MutableStateFlow(
+            PermissionCoordinator.PermissionSnapshot(accessibilityEnabled = true, accessibilityServiceDead = true),
+        )
+        composeTestRule.setContent {
+            MaterialTheme {
+                AutomationSettingsPage(manager = manager, onBack = {}, permissionCoordinator = coordinator)
+            }
+        }
+
+        composeTestRule.onNodeWithText(context.getString(R.string.automation_a11y_dead_banner)).assertIsDisplayed()
+        composeTestRule.onNodeWithText(context.getString(R.string.automation_a11y_off_action)).performClick()
+        verify(exactly = 1) { manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY) }
+    }
+
+    @Test
     fun `master switch off shows the disabled banner`() {
         composeTestRule.setContent {
             MaterialTheme {
@@ -245,6 +339,8 @@ class AutomationSettingsPageTest {
     @Test
     fun `a11y off banner action opens system accessibility settings`() {
         val manager = managerMock(accessibilityEnabled = false)
+        every { manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY) } returns false
+        io.zer0.muse.ui.common.feedback.MuseToast.clear()
         composeTestRule.setContent {
             MaterialTheme {
                 AutomationSettingsPage(manager = manager, onBack = {})
@@ -256,5 +352,10 @@ class AutomationSettingsPageTest {
         verify {
             manager.openSystemSettings(AutomationManager.SystemSettingsTarget.ACCESSIBILITY)
         }
+        assertEquals(
+            context.getString(R.string.automation_guard_settings_failed),
+            io.zer0.muse.ui.common.feedback.MuseToast.message.value?.text,
+        )
+        io.zer0.muse.ui.common.feedback.MuseToast.clear()
     }
 }

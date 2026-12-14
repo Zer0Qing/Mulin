@@ -105,24 +105,28 @@ internal class ChannelWorkflowService(
         val requester = ChannelWorkflowOrigin.from(inbound, config)?.takeUnless { it.isGroup } ?: return null
         if (requester.platform == ChannelPlatform.FEISHU &&
             (!isFeishuWorkflowOpenId(requester.from) || inbound.feishuWorkflowSender != requester.from)
-        ) return null
+        ) {
+            return null
+        }
         val ticket = ownedTicket(command.requestId, requester, inbound.feishuWorkflowSender)
             ?.takeIf { it.approved && it.fileResultsApproved } ?: return null
         if (ChannelContactMetaStore.isAiPaused(requester.replyScope, requester.from) ||
             ChannelContactMetaStore.isAiPaused(ticket.origin.replyScope, ticket.origin.from)
-        ) return null
-        val source = repository.readRoutineWorkflowShareSource(ticket.id, command.fileName, ticket.access) as? RoutineWorkflowShareSource.File
+        ) {
+            return null
+        }
+        val source = repository.readRoutineWorkflowShareSource(
+            ticket.id,
+            command.fileName,
+            ticket.access,
+        ) as? RoutineWorkflowShareSource.File
         return source?.takeIf {
             it.contentHash.isNotBlank() && it.fileName == command.fileName &&
                 ProcessWriteGate.generation == generation && isActive(requester) && isActive(ticket.origin)
         }
     }
 
-    suspend fun maySendPreparedResult(
-        inbound: ChannelInbox.Inbound,
-        config: ChannelConfig,
-        grant: ChannelWorkflowResultGrant?,
-    ): Boolean {
+    suspend fun maySendPreparedResult(inbound: ChannelInbox.Inbound, config: ChannelConfig, grant: ChannelWorkflowResultGrant?): Boolean {
         if (grant == null) return true
         val origin = ChannelWorkflowOrigin.from(inbound, config) ?: return false
         if (origin.isGroup) return false
@@ -170,12 +174,11 @@ internal class ChannelWorkflowService(
     suspend fun deny(ticket: ChannelWorkflowTicket): Boolean =
         tickets.move(ticket, ChannelWorkflowTicketState.DENIED, ProcessWriteGate.generation) != null
 
-    suspend fun localRun(ticket: ChannelWorkflowTicket): String? =
-        if (ticket.approved && isActive(ticket.origin)) {
-            repository.getRemoteRoutineWorkflow(ticket.id, ticket.access)?.originSessionId
-        } else {
-            null
-        }
+    suspend fun localRun(ticket: ChannelWorkflowTicket): String? = if (ticket.approved && isActive(ticket.origin)) {
+        repository.getRemoteRoutineWorkflow(ticket.id, ticket.access)?.originSessionId
+    } else {
+        null
+    }
 
     private suspend fun submit(
         origin: ChannelWorkflowOrigin,
@@ -194,12 +197,9 @@ internal class ChannelWorkflowService(
         return describe(ticket)
     }
 
-    private suspend fun ownedTicket(
-        id: String,
-        origin: ChannelWorkflowOrigin,
-        verifiedDirectSender: String,
-    ): ChannelWorkflowTicket? = tickets.getOwned(id, origin, verifiedDirectSender)
-        ?.takeIf { isActive(origin) && isActive(it.origin) }
+    private suspend fun ownedTicket(id: String, origin: ChannelWorkflowOrigin, verifiedDirectSender: String): ChannelWorkflowTicket? =
+        tickets.getOwned(id, origin, verifiedDirectSender)
+            ?.takeIf { isActive(origin) && isActive(it.origin) }
 
     private suspend fun cancel(ticket: ChannelWorkflowTicket, caller: ChannelWorkflowOrigin, generation: Long): ChannelWorkflowResponse {
         val run = repository.getRemoteRoutineWorkflow(ticket.id, ticket.access)
@@ -229,7 +229,11 @@ internal class ChannelWorkflowService(
         return state.copy(text = context.getString(R.string.channel_workflow_status_reply, ticket.id, state.text))
     }
 
-    private suspend fun describeRun(ticket: ChannelWorkflowTicket, run: RoutineWorkflowRun, includeResult: Boolean): ChannelWorkflowResponse {
+    private suspend fun describeRun(
+        ticket: ChannelWorkflowTicket,
+        run: RoutineWorkflowRun,
+        includeResult: Boolean,
+    ): ChannelWorkflowResponse {
         val state = when {
             RoutineWorkflowStatus.hasSummary(run.status) -> {
                 if (run.summaryPending) return response(R.string.channel_workflow_result_pending)
@@ -244,10 +248,14 @@ internal class ChannelWorkflowService(
                     }
                 }
                 val summary = approvedSummary(ticket)?.text?.takeIf(String::isNotBlank)
-                return if (summary == null) status else ChannelWorkflowResponse(
-                    "${status.text}\n\n$summary",
-                    ChannelWorkflowResultGrant(ticket.id, channelWorkflowSummaryDigest(summary)),
-                )
+                return if (summary == null) {
+                    status
+                } else {
+                    ChannelWorkflowResponse(
+                        "${status.text}\n\n$summary",
+                        ChannelWorkflowResultGrant(ticket.id, channelWorkflowSummaryDigest(summary)),
+                    )
+                }
             }
             run.status == RoutineWorkflowStatus.CANCELLED -> R.string.channel_workflow_canceled
             run.status == RoutineWorkflowStatus.STOPPING -> R.string.channel_workflow_stopping
@@ -263,13 +271,12 @@ internal class ChannelWorkflowService(
         return response(state)
     }
 
-    private suspend fun approvedSummary(ticket: ChannelWorkflowTicket): RoutineWorkflowShareSource.Summary? =
-        if (ticket.approved) {
-            repository.readRoutineWorkflowShareSource(ticket.id, fileName = null, expectedAccess = ticket.access)
-                as? RoutineWorkflowShareSource.Summary
-        } else {
-            null
-        }
+    private suspend fun approvedSummary(ticket: ChannelWorkflowTicket): RoutineWorkflowShareSource.Summary? = if (ticket.approved) {
+        repository.readRoutineWorkflowShareSource(ticket.id, fileName = null, expectedAccess = ticket.access)
+            as? RoutineWorkflowShareSource.Summary
+    } else {
+        null
+    }
 
     private fun unstartedStatus(ticket: ChannelWorkflowTicket): Int = when (ticket.state) {
         ChannelWorkflowTicketState.PENDING ->
@@ -285,11 +292,10 @@ internal class ChannelWorkflowService(
         ChannelWorkflowTicketState.STARTED, ChannelWorkflowTicketState.FAILED -> R.string.channel_workflow_not_started
     }
 
-    private suspend fun availableRoutine(id: String, assistantId: String): BotRoutineEntity? =
-        repository.getRoutine(id)?.takeIf {
-            it.botId == assistantId && it.enabled && it.runStepByStep && !it.isSkillBacked && !it.isScopedSkillRoutine &&
-                RoutineWorkflowPlan.isValid(RoutineWorkflowPlan.stepsFrom(it.stepsSummary))
-        }
+    private suspend fun availableRoutine(id: String, assistantId: String): BotRoutineEntity? = repository.getRoutine(id)?.takeIf {
+        it.botId == assistantId && it.enabled && it.runStepByStep && !it.isSkillBacked && !it.isScopedSkillRoutine &&
+            RoutineWorkflowPlan.isValid(RoutineWorkflowPlan.stepsFrom(it.stepsSummary))
+    }
 
     private fun isActive(origin: ChannelWorkflowOrigin): Boolean =
         FeatureFlags.AGENT_BOT && !ProcessWriteGate.restoring && channels.channels.value.any(origin::allows)

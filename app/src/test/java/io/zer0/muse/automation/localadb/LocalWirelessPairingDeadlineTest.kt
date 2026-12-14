@@ -1,12 +1,6 @@
 package io.zer0.muse.automation.localadb
 
 import io.zer0.muse.automation.localadb.LocalWirelessDebugging.SetupResult
-import java.io.IOException
-import java.net.ConnectException
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.SocketTimeoutException
-import javax.net.ssl.SSLException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -16,6 +10,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.net.ConnectException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 
 class LocalWirelessPairingDeadlineTest {
     @Test

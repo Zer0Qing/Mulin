@@ -57,11 +57,11 @@ internal fun ChatAssistantPicker(
                             Text(
                                 assistant.name.ifBlank { unnamed },
                                 color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
                         },
-                        supportingContent = if (assistant.summary.isBlank()) null else {
+                        supportingContent = if (assistant.summary.isBlank()) {
+                            null
+                        } else {
                             { Text(assistant.summary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         },
                         trailingContent = if (isCurrent) {

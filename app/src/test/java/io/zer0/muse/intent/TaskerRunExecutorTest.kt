@@ -99,7 +99,12 @@ class TaskerRunExecutorTest {
         f.executor().execute(first.id)
         elapsed += 60_000
         val duplicate = TaskerRunStore(f.file).accept(
-            UUID.randomUUID().toString(), "request-1", "synthetic prompt", "grant-a", ProcessWriteGate.generation, elapsed,
+            UUID.randomUUID().toString(),
+            "request-1",
+            "synthetic prompt",
+            "grant-a",
+            ProcessWriteGate.generation,
+            elapsed,
         )
         assertEquals("duplicate", duplicate.status)
         assertEquals(first.id, duplicate.run?.id)
@@ -158,7 +163,10 @@ class TaskerRunExecutorTest {
     @Test fun `revocation while model is running discards its result`() = runTest {
         val f = Fixture()
         val run = requireNotNull(f.accept().run)
-        f.fakeModel = { f.grant = null; "stale synthetic reply" }
+        f.fakeModel = {
+            f.grant = null
+            "stale synthetic reply"
+        }
         f.executor().execute(run.id)
         assertEquals(TaskerRunState.REVOKED, f.store.receipt(run.id)?.state)
         assertTrue(f.saved.isEmpty())
@@ -168,7 +176,10 @@ class TaskerRunExecutorTest {
         val f = Fixture()
         val run = requireNotNull(f.accept().run)
         val dispatched = CompletableDeferred<Unit>()
-        f.fakeModel = { dispatched.complete(Unit); awaitCancellation() }
+        f.fakeModel = {
+            dispatched.complete(Unit)
+            awaitCancellation()
+        }
         val first = launch { f.executor().execute(run.id) }
         dispatched.await()
         first.cancelAndJoin()
@@ -181,7 +192,10 @@ class TaskerRunExecutorTest {
         val f = Fixture()
         val run = requireNotNull(f.accept().run)
         val posting = CompletableDeferred<Unit>()
-        f.fakeNotification = { posting.complete(Unit); awaitCancellation() }
+        f.fakeNotification = {
+            posting.complete(Unit)
+            awaitCancellation()
+        }
         val first = launch { f.executor().execute(run.id) }
         posting.await()
         first.cancelAndJoin()

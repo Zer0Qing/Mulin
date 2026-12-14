@@ -80,8 +80,11 @@ internal class RoutineWorkflowDelivery(
                             runId = run.runId,
                             target = routineWorkflowNotificationTarget(run),
                             title = context.getString(
-                                if (run.status == RoutineWorkflowStatus.PARTIAL) R.string.routine_workflow_notice_partial
-                                else R.string.routine_workflow_notice_complete,
+                                if (run.status == RoutineWorkflowStatus.PARTIAL) {
+                                    R.string.routine_workflow_notice_partial
+                                } else {
+                                    R.string.routine_workflow_notice_complete
+                                },
                             ),
                         )
                     },
@@ -100,6 +103,8 @@ internal class RoutineWorkflowDelivery(
     }
 }
 
-internal fun routineWorkflowNotificationTarget(run: RoutineWorkflowRun): MuseNotificationTarget =
-    if (run.remoteAccess == null) MuseNotificationTarget.RoutineWorkflowResult(run.originSessionId, run.runId)
-    else MuseNotificationTarget.Session(run.originSessionId)
+internal fun routineWorkflowNotificationTarget(run: RoutineWorkflowRun): MuseNotificationTarget = if (run.remoteAccess == null) {
+    MuseNotificationTarget.RoutineWorkflowResult(run.originSessionId, run.runId)
+} else {
+    MuseNotificationTarget.Session(run.originSessionId)
+}

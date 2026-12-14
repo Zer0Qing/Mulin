@@ -55,8 +55,8 @@ import io.zer0.muse.data.schedule.ScheduledTaskDao
 import io.zer0.muse.data.schedule.ScheduledTaskEntity
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionDao
 import io.zer0.muse.data.schedule.ScheduledTaskExecutionEntity
-import io.zer0.muse.data.skill.SkillDao
 import io.zer0.muse.data.skill.ScopedSkillDao
+import io.zer0.muse.data.skill.SkillDao
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.stats.AutoBackupLogDao
 import io.zer0.muse.data.stats.AutoBackupLogEntity
@@ -141,6 +141,7 @@ import java.io.File
         SkillEntity::class,
         FolderEntity::class,
         ScheduledTaskEntity::class,
+        io.zer0.muse.data.schedule.ScheduledTaskCreationEntity::class,
         KnowledgeDocEntity::class,
         io.zer0.muse.data.knowledge.KnowledgeStudyTopicEntity::class,
         io.zer0.muse.data.assistant.AssistantRoleRevision::class,
@@ -231,6 +232,12 @@ import java.io.File
         io.zer0.muse.data.agentbot.ApprovalRequestEntity::class,
         io.zer0.muse.data.agentbot.PublicationOutboxEntity::class,
         io.zer0.muse.data.agentbot.BotBindingEntity::class,
+        io.zer0.muse.data.agentbot.BotLiveState::class,
+        io.zer0.muse.data.agentbot.BotLiveReceipt::class,
+        io.zer0.muse.data.agentbot.BotLiveInput::class,
+        io.zer0.muse.data.agentbot.BotLiveCommand::class,
+        io.zer0.muse.data.agentbot.BotLiveActionReceipt::class,
+        io.zer0.muse.data.agentbot.BotLiveProgressEvent::class,
         // Bot 标注：表情 / 贴纸 / 引用定位。与 messages.reaction（用户反应）分开。
         io.zer0.muse.data.agentbot.BotAnnotationEntity::class,
         // 对话流动态交互卡片与可复用惯例。
@@ -374,6 +381,8 @@ abstract class MuseDb : RoomDatabase() {
     /** 任务账本：用户交代的一件事。 */
     abstract fun botTaskDao(): io.zer0.muse.data.agentbot.BotTaskDao
 
+    internal abstract fun botLiveLedgerDao(): io.zer0.muse.data.agentbot.BotLiveLedgerDao
+
     /** 执行轮次：一次 Task 可以有多轮 attempt。 */
     abstract fun taskRunDao(): io.zer0.muse.data.agentbot.TaskRunDao
 
@@ -418,7 +427,7 @@ abstract class MuseDb : RoomDatabase() {
 
     companion object {
         /** Single schema-version source; must match the latest exported JSON. */
-        const val LATEST_SCHEMA_VERSION = 158
+        const val LATEST_SCHEMA_VERSION = 161
 
         @Volatile
         private var dbInstance: MuseDb? = null
@@ -757,6 +766,9 @@ abstract class MuseDb : RoomDatabase() {
             MuseDbMigrations.MIGRATION_155_156,
             MuseDbMigrations.MIGRATION_156_157,
             MuseDbMigrations.MIGRATION_157_158,
+            MuseDbMigrations.MIGRATION_158_159,
+            MuseDbMigrations.MIGRATION_159_160,
+            MuseDbMigrations.MIGRATION_160_161,
         )
 
         // SpreadOperator:展开 126 个已包装的迁移对象。这里必须用 vararg 形式交给 Room 的
@@ -769,7 +781,7 @@ abstract class MuseDb : RoomDatabase() {
                     context.applicationContext,
                     MuseDb::class.java,
                     "muse.db",
-                )
+                ).openHelperFactory(io.zer0.memory.db.SnapshotOpenHelperFactory)
                     // S3:每一步都过一层旁路观察(进度发布 + 上次结果落盘)。
                     // 包装层原样调用被包装的迁移、异常原样抛出 —— 观察不许影响迁移本身。
                     .addMigrations(

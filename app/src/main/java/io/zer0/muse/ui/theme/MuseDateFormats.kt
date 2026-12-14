@@ -131,7 +131,8 @@ object MuseDateFormats {
     private const val SKELETON_DATE_SHORT = "MMMd"
 
     /** 列表项时间显示最常用的一档：月-日 + 时:分。 */
-    fun dateTimeShort(): SimpleDateFormat = SimpleDateFormat(bestPattern(SKELETON_DATE_TIME_SHORT), Locale.getDefault())
+    fun dateTimeShort(locale: Locale = Locale.getDefault()): SimpleDateFormat =
+        SimpleDateFormat(bestPattern(SKELETON_DATE_TIME_SHORT, locale), locale)
 
     /** 只要月-日的一档。 */
     fun dateShort(): SimpleDateFormat = SimpleDateFormat(bestPattern(SKELETON_DATE_SHORT), Locale.getDefault())
@@ -142,7 +143,7 @@ object MuseDateFormats {
      * 系统调用在个别 ROM 上可能给不出结果，此时退回原来那串美式写法：
      * 退回后至少还能显示时间，不至于整页空白。
      */
-    private fun bestPattern(skeleton: String): String = runCatching {
-        DateFormat.getBestDateTimePattern(Locale.getDefault(), skeleton)
+    private fun bestPattern(skeleton: String, locale: Locale = Locale.getDefault()): String = runCatching {
+        DateFormat.getBestDateTimePattern(locale, skeleton)
     }.getOrDefault(if (skeleton == SKELETON_DATE_SHORT) "MM-dd" else "MM-dd HH:mm")
 }

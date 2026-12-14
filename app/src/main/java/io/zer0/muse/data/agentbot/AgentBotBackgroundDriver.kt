@@ -7,9 +7,11 @@ import io.zer0.muse.channel.ChannelWorkflowNoticeDelivery
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.MuseNotificationTarget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -38,9 +40,11 @@ internal class AgentBotBackgroundDriver(
     private val settings: SettingsRepository,
     private val workflowDelivery: RoutineWorkflowDelivery? = null,
     private val channelWorkflowNotices: ChannelWorkflowNoticeDelivery? = null,
+    private val liveProgress: BotLiveProgressDelivery? = null,
 ) {
 
     private var job: Job? = null
+    private var progressJob: Job? = null
 
     /** 启动后台消费循环。幂等：重复调用不会起第二个循环。 */
     fun start(scope: CoroutineScope, intervalMs: Long = DEFAULT_INTERVAL_MS) {
@@ -52,11 +56,18 @@ internal class AgentBotBackgroundDriver(
                 delay(intervalMs)
             }
         }
+        progressJob = liveProgress?.let { delivery ->
+            scope.launch {
+                delivery.observeWakeups().collect { drainLiveProgress(delivery) }
+            }
+        }
     }
 
     fun stop() {
         job?.cancel()
         job = null
+        progressJob?.cancel()
+        progressJob = null
     }
 
     internal suspend fun tick() {
@@ -85,13 +96,29 @@ internal class AgentBotBackgroundDriver(
         for (event in repository.pendingUnboundExplicitPublications()) {
             if (publishTaskEvent(event, event.botId, event.originSessionId)) repository.markConsumed(event.eventId)
         }
+        repository.liveLedger?.let { ledger ->
+            deliverBotLiveWakeReceipts(ledger, io.zer0.common.ProcessWriteGate.generation) { receipt, work ->
+                botLiveReceiptText(context, receipt, work)
+            }
+        }
+        liveProgress?.let { drainLiveProgress(it) }
+    }
+
+    private suspend fun drainLiveProgress(delivery: BotLiveProgressDelivery) {
+        try {
+            delivery.drain()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(LOG_TAG, "Live task updates remain queued for retry", error)
+        }
     }
 
     private suspend fun publishTaskEvent(event: BotEventEntity, botId: String, sessionId: String): Boolean =
         when (results.dispatch(event, botId, sessionId)) {
             AgentBotResultPublisher.Outcome.PUBLISHED -> {
                 val task = repository.getTask(event.taskId)
-                if (event.kind != BotEventKind.REVIEW_READY && task != null && !task.isRoutineWorkflowStep &&
+                if (event.kind != BotEventKind.REVIEW_READY && task != null && !task.nativeLive && !task.isRoutineWorkflowStep &&
                     task.botId == botId && task.originSessionId == event.originSessionId &&
                     event.originSessionId.isNotBlank() && event.runId.isNotBlank()
                 ) {
@@ -129,5 +156,19 @@ internal class AgentBotBackgroundDriver(
 
         /** 轮询间隔。与调度器同量级：结果晚几秒出现用户感知不到，空转开销要低。 */
         const val DEFAULT_INTERVAL_MS = 5_000L
+    }
+}
+
+internal suspend fun deliverBotLiveWakeReceipts(
+    ledger: BotLiveLedger,
+    generation: Long,
+    format: (BotLiveReceipt, BotLiveWakeWork?) -> String,
+) {
+    for (receipt in ledger.pendingWakeReceipts(generation)) {
+        if (receipt.stage in setOf(BotLiveReceiptStage.CONSUMED, BotLiveReceiptStage.REVIEW) &&
+            !BotLiveForegroundReceipts.isBusy(receipt.binding.botId) && ledger.deliverWakeReceipt(receipt, format)
+        ) {
+            BotLiveTerminalObservations.remove(receipt)
+        }
     }
 }

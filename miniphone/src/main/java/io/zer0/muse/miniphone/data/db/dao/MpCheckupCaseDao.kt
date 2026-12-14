@@ -25,6 +25,9 @@ interface MpCheckupCaseDao {
     @Query("UPDATE mp_checkup_case SET status = :status, summary = :summary, finishedAt = :finishedAt WHERE id = :id")
     suspend fun finish(id: String, status: String, summary: String, finishedAt: Long)
 
+    @Query("UPDATE mp_checkup_case SET status = 'failed', finishedAt = :finishedAt WHERE id = :id AND status = 'running'")
+    suspend fun failInterrupted(id: String, finishedAt: Long)
+
     @Query("DELETE FROM mp_checkup_case WHERE id = :id")
     suspend fun delete(id: String)
 }

@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
@@ -55,29 +57,41 @@ internal fun RuntimeStartupUpdate(enabled: Boolean, navController: NavHostContro
         if (enabled && resumed) manager.resumeInterruptedUpdate()
     }
     LaunchedEffect(enabled, atHome, resumed, busy) {
-        if (!enabled || !atHome) {
+        if (!enabled || !atHome || busy) {
             offer = null
             return@LaunchedEffect
         }
         if (!resumed || busy || checked) return@LaunchedEffect
         delay(HOME_SETTLING_MILLIS)
         val update = manager.checkForUpdate()
-        checked = true
+        if (update == null) checked = !RuntimeInstallStatus.serviceActive.value
         if (update != null && !RuntimeInstallStatus.serviceActive.value && lifecycle.currentState == Lifecycle.State.RESUMED) {
             val key = "${update.manifest.abi}/${update.manifest.revision}"
             val firstOffer = withContext(Dispatchers.IO) {
-                synchronized(prefs) { !prefs.getBoolean(key, false) && prefs.edit().putBoolean(key, true).commit() }
+                !prefs.getBoolean(key, false)
             }
+            if (!firstOffer) checked = true
             if (firstOffer && !RuntimeInstallStatus.serviceActive.value && lifecycle.currentState == Lifecycle.State.RESUMED) {
                 offer = update
             }
         }
     }
-    offer?.let { RuntimeUpdateDialog(manager, it, onClose = { offer = null }) }
+    if (enabled && atHome && resumed && !busy) {
+        offer?.let { update ->
+            RuntimeUpdateDialog(manager, update, onClose = { offer = null }, onShown = {
+                if (!checked && lifecycle.currentState == Lifecycle.State.RESUMED &&
+                    navController.currentDestination?.hasRoute<HomeRoute>() == true && !RuntimeInstallStatus.serviceActive.value
+                ) {
+                    checked = true
+                    prefs.edit().putBoolean(update.manifest.abi + "/" + update.manifest.revision, true).apply()
+                }
+            })
+        }
+    }
 }
 
 @Composable
-internal fun RuntimeUpdateDialog(manager: RuntimeManager, update: RuntimeUpdate, onClose: () -> Unit) {
+internal fun RuntimeUpdateDialog(manager: RuntimeManager, update: RuntimeUpdate, onClose: () -> Unit, onShown: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val failed = stringResource(R.string.runtime_update_start_failed)
@@ -86,7 +100,14 @@ internal fun RuntimeUpdateDialog(manager: RuntimeManager, update: RuntimeUpdate,
         title = stringResource(R.string.runtime_update_title),
         content = {
             Text(
-                text = stringResource(
+                modifier = Modifier.onGloballyPositioned { if (it.isAttached && it.size.height > 0) onShown() },
+                text = update.manifest.revision + " · " + stringResource(
+                    if (update.manifest.upstream["python"].isNullOrBlank()) {
+                        R.string.runtime_package_node
+                    } else {
+                        R.string.runtime_package_python
+                    },
+                ) + "\n" + stringResource(
                     R.string.runtime_version_download_size,
                     Formatter.formatFileSize(context, update.manifest.archive.sizeBytes),
                 ),

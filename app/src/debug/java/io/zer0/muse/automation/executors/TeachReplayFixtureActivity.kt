@@ -1,7 +1,7 @@
 package io.zer0.muse.automation.executors
 
-import android.app.Activity
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
@@ -35,15 +35,17 @@ class TeachReplayFixtureActivity : Activity() {
             gravity = Gravity.CENTER
         }
         fun addOpen() {
-            layout.addView(Button(this).apply {
-                id = R.id.test_teach_open
-                text = "Open checklist"
-                setOnClickListener {
-                    openCount++
-                    page = 1
-                    render()
-                }
-            })
+            layout.addView(
+                Button(this).apply {
+                    id = R.id.test_teach_open
+                    text = "Open checklist"
+                    setOnClickListener {
+                        openCount++
+                        page = 1
+                        render()
+                    }
+                },
+            )
         }
         when (page) {
             0 -> {
@@ -53,15 +55,17 @@ class TeachReplayFixtureActivity : Activity() {
             1 -> if (missingFinish) {
                 layout.addView(TextView(this).apply { text = "Checklist is unavailable" })
             } else {
-                layout.addView(Button(this).apply {
-                    id = R.id.test_teach_finish
-                    text = "Finish checklist"
-                    setOnClickListener {
-                        finishCount++
-                        page = 2
-                        render()
-                    }
-                })
+                layout.addView(
+                    Button(this).apply {
+                        id = R.id.test_teach_finish
+                        text = "Finish checklist"
+                        setOnClickListener {
+                            finishCount++
+                            page = 2
+                            render()
+                        }
+                    },
+                )
             }
             else -> layout.addView(TextView(this).apply { text = "Checklist finished" })
         }

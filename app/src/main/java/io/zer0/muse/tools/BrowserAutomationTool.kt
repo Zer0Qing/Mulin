@@ -170,11 +170,18 @@ object BrowserAutomationTool {
      * @return JSON 字符串,包含 success 字段(true/false)与 data/error 字段
      */
     fun executeFromArgs(toolName: String, args: Map<String, String>, browserManager: BrowserManager): String = runBlocking {
-        try {
+        browserManager.browserSettings.withAutomationAccess(
+            onDenied = { buildResult(success = false, error = it) },
+            action = { executeAuthorized(toolName, args, browserManager) },
+        )
+    }
+
+    private suspend fun executeAuthorized(toolName: String, args: Map<String, String>, browserManager: BrowserManager): String {
+        return try {
             when (toolName) {
                 TOOL_NAVIGATE -> {
                     val url = args["url"]?.takeIf { it.isNotBlank() }
-                        ?: return@runBlocking buildResult(success = false, error = "参数 url 缺失或为空")
+                        ?: return buildResult(success = false, error = "参数 url 缺失或为空")
                     browserManager.navigate(url).fold(
                         onSuccess = { buildResult(success = true, data = "已导航到: $url") },
                         onFailure = { e -> buildResult(success = false, error = e.message ?: "导航失败") },
@@ -224,7 +231,7 @@ object BrowserAutomationTool {
                 TOOL_TYPE -> {
                     val numberId = args["numberId"]?.trim()?.toIntOrNull()
                     val selector = args["selector"]?.takeIf { it.isNotBlank() }
-                    val text = args["text"] ?: return@runBlocking buildResult(success = false, error = "参数 text 缺失")
+                    val text = args["text"] ?: return buildResult(success = false, error = "参数 text 缺失")
                     when {
                         numberId != null -> browserManager.evaluateJs(buildNumberedTypeJs(numberId, text)).fold(
                             onSuccess = { raw ->
@@ -268,7 +275,7 @@ object BrowserAutomationTool {
                 }
                 TOOL_EXTRACT -> {
                     val selector = args["selector"]?.takeIf { it.isNotBlank() }
-                        ?: return@runBlocking buildResult(success = false, error = "参数 selector 缺失或为空")
+                        ?: return buildResult(success = false, error = "参数 selector 缺失或为空")
                     browserManager.extractText(selector).fold(
                         onSuccess = { text ->
                             buildResult(
@@ -300,16 +307,19 @@ object BrowserAutomationTool {
                     )
                 }
                 TOOL_GET_HTML -> {
-                    val html = browserManager.currentHtml.value
-                    // 快照头：正文是某一刻抓的，不标时间模型会把它当"当前页面"
-                    buildResult(
-                        success = true,
-                        data = io.zer0.muse.web.WebSnapshotContract.render(
-                            url = browserManager.currentUrl.value,
-                            fetchedAtMillis = System.currentTimeMillis(),
-                            body = html,
-                        ),
-                        verified = true,
+                    browserManager.readCurrentPage().fold(
+                        onSuccess = { page ->
+                            buildResult(
+                                success = true,
+                                data = io.zer0.muse.web.WebSnapshotContract.render(
+                                    url = page.url,
+                                    fetchedAtMillis = System.currentTimeMillis(),
+                                    body = page.html,
+                                ),
+                                verified = true,
+                            )
+                        },
+                        onFailure = { buildResult(success = false, error = it.message ?: "页面尚未就绪") },
                     )
                 }
                 TOOL_SCREENSHOT -> {
@@ -333,6 +343,8 @@ object BrowserAutomationTool {
                 }
                 else -> buildResult(success = false, error = "未知工具: $toolName")
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Logger.e(TAG, "executeFromArgs 异常: toolName=$toolName, msg=${e.message}", e)
             buildResult(success = false, error = e.message ?: "执行异常")

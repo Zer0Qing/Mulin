@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.form.MuseTextAction
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,16 +19,17 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import io.zer0.muse.R
+import io.zer0.muse.automation.core.AutomationExecutionState
 import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.agentbot.ApprovalStatus
 import io.zer0.muse.data.agentbot.TaskHistoryEvent
 import io.zer0.muse.data.agentbot.TaskHistorySource
 import io.zer0.muse.data.agentbot.TaskHistoryStepStatus
-import io.zer0.muse.automation.core.AutomationExecutionState
 import io.zer0.muse.data.agentbot.TaskOutputRequest
 import io.zer0.muse.data.agentbot.TaskRunModelUsage
 import io.zer0.muse.data.agentbot.TaskRunStatus
 import io.zer0.muse.tools.ToolDataPrivacy
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.formatToolDuration
 import io.zer0.muse.ui.common.surface.CardGroup
@@ -37,30 +37,37 @@ import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseSpacing
 
 @Composable
-internal fun AgentTaskHistory(details: AgentBotUiState.TaskDetails, output: TaskOutputRequest?, onOpenOutput: (String) -> Unit) {
-    AgentTeamReceipts(details)
-    if (details.outputRefs.isNotEmpty()) {
-        CardGroup(title = { Text(stringResource(R.string.agent_history_outputs)) }) {
-            for (target in details.outputRefs) {
-                val request = output?.takeIf { it.reference == target }
-                navigationItem(
-                    key = target,
-                    title = taskOutputName(target),
-                    subtitle = if (request?.loading == true) stringResource(R.string.agent_history_output_opening) else null,
-                    enabled = request?.loading != true,
-                    onClick = { onOpenOutput(target) },
-                )
-            }
-        }
-        if (output?.loading == false && output.reference in details.outputRefs) {
-            Text(
-                stringResource(R.string.agent_history_output_unavailable),
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+internal fun AgentTaskOutputs(
+    references: List<String>,
+    output: TaskOutputRequest?,
+    onOpenOutput: (String) -> Unit,
+) {
+    if (references.isEmpty()) return
+
+    CardGroup(title = { Text(stringResource(R.string.agent_history_outputs)) }) {
+        for (target in references) {
+            val request = output?.takeIf { it.reference == target }
+            navigationItem(
+                key = target,
+                title = taskOutputName(target),
+                subtitle = if (request?.loading == true) stringResource(R.string.agent_history_output_opening) else null,
+                enabled = request?.loading != true,
+                onClick = { onOpenOutput(target) },
             )
         }
     }
+    if (output?.loading == false && output.reference in references) {
+        Text(
+            stringResource(R.string.agent_history_output_unavailable),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+        )
+    }
+}
+
+@Composable
+internal fun AgentTaskHistory(details: AgentBotUiState.TaskDetails) {
     if (details.history.isEmpty()) return
 
     var query by remember(details.taskId) { mutableStateOf("") }
@@ -71,12 +78,15 @@ internal fun AgentTaskHistory(details: AgentBotUiState.TaskDetails, output: Task
         TaskHistoryLine(historyTitle(entry.event), historyDetails(entry.event), time)
     }
     val term = query.trim()
-    val matches = if (term.isEmpty()) rows else rows.filter { row ->
-        row.title.contains(term, ignoreCase = true) || row.details.any { it.contains(term, ignoreCase = true) } ||
-            row.time.contains(term, ignoreCase = true)
+    val matches = if (term.isEmpty()) {
+        rows
+    } else {
+        rows.filter { row ->
+            row.title.contains(term, ignoreCase = true) || row.details.any { it.contains(term, ignoreCase = true) } ||
+                row.time.contains(term, ignoreCase = true)
+        }
     }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-        Text(stringResource(R.string.agent_history_title), style = MaterialTheme.typography.titleSmall)
         if (rows.size > 1) {
             MuseTextField(
                 value = query,
@@ -137,7 +147,8 @@ private fun historyDetails(event: TaskHistoryEvent): List<String> = buildList {
             addAll(usageDetails(event.usage))
         }
         TaskHistoryEvent.Planned, TaskHistoryEvent.InstructionsUpdated,
-        TaskHistoryEvent.InstructionSubmissionRecorded, TaskHistoryEvent.InstructionsReceived, is TaskHistoryEvent.Review -> Unit
+        TaskHistoryEvent.InstructionSubmissionRecorded, TaskHistoryEvent.InstructionsReceived, is TaskHistoryEvent.Review,
+        -> Unit
     }
 }
 

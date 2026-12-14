@@ -20,9 +20,9 @@ import io.zer0.muse.R
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.TokenEstimator
-import java.text.NumberFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.text.NumberFormat
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

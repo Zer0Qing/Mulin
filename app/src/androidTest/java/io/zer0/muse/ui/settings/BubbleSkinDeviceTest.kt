@@ -9,10 +9,12 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -20,7 +22,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.common.AppJson
@@ -32,12 +38,9 @@ import io.zer0.muse.ui.theme.BubbleRole
 import io.zer0.muse.ui.theme.BubbleRoleStyle
 import io.zer0.muse.ui.theme.BubbleSkin
 import io.zer0.muse.ui.theme.BubbleSkinCatalog
+import io.zer0.muse.ui.theme.BubbleSkinLibrary
 import io.zer0.muse.ui.theme.BubbleSkinStore
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.io.RandomAccessFile
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -47,11 +50,45 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.io.RandomAccessFile
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class BubbleSkinDeviceTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context = ApplicationProvider.getApplicationContext<Context>()
+
+    @Test
+    fun skinNamesShowTheirDistinctSuffixesOnANarrowPage() {
+        val prefix = "Shared skin name ".repeat(6)
+        val style = BubbleRoleStyle(surfaceArgb = 0xFF1B2A38L, contentArgb = 0xFFF2F7FBL)
+        val first = BubbleSkin(
+            id = "skin-first", name = prefix + "First", author = "Same author", light = mapOf(BubbleRole.USER to style),
+        )
+        val second = first.copy(id = "skin-second", name = prefix + "Second")
+        val store = BubbleSkinStore(context)
+        compose.setContent {
+            MuseTheme(darkTheme = false) {
+                Column(Modifier.width(240.dp).verticalScroll(rememberScrollState())) {
+                    BubbleSkinSection(
+                        ChatPreferences(), defaultDark = false, store = store,
+                        library = BubbleSkinLibrary(customSkins = listOf(first, second)),
+                    )
+                }
+            }
+        }
+
+        listOf(first.name, second.name).forEach { name ->
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(name, useUnmergedTree = true).performScrollTo()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { read -> read(layouts) }
+            val layout = layouts.single()
+            assertFalse(layout.hasVisualOverflow)
+            assertEquals(name.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        }
+    }
 
     @Test
     fun previewCancelSaveAndApplyUseSeparateChoicesAndPreserveTheOriginal() {
@@ -76,7 +113,8 @@ class BubbleSkinDeviceTest {
                     CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
                         Box {
                             Column(Modifier.verticalScroll(rememberScrollState())) {
-                                BubbleSkinSection(ChatPreferences(), defaultDark = false)
+                                val library = store.libraryFlow.collectAsStateWithLifecycle(initialValue = BubbleSkinLibrary())
+                                BubbleSkinSection(ChatPreferences(), defaultDark = false, store = store, library = library.value)
                             }
                             MuseToastHost()
                         }

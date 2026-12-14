@@ -74,7 +74,7 @@ class UiAutomationRedesignTest {
     }
 
     @Test
-    fun `autonomous accessibility gate respects INPUT permission toggle`() = runBlocking {
+    fun `autonomous accessibility never promotes INPUT regardless of legacy toggle`() = runBlocking {
         val msg = "打开 com.example.app 输入账号"
         val grant = AutonomousAccessibilityGrant(
             sessionId = "s1",
@@ -104,7 +104,13 @@ class UiAutomationRedesignTest {
             pending = ToolApprovalState.Pending,
             snapshot = snapshotWithInput,
         )
-        assertSame(ToolApprovalState.Auto, allowed.approval)
+        assertSame(ToolApprovalState.Pending, allowed.approval)
+        val denied = ToolApprovalState.Denied("explicit")
+        assertSame(denied, AutonomousAccessibilityGate.resolve("s1", "screen_input", denied, snapshotWithInput).approval)
+        assertSame(
+            ToolApprovalState.Auto,
+            AutonomousAccessibilityGate.resolve("s1", "screen_read", ToolApprovalState.Pending, snapshotWithInput).approval,
+        )
 
         val snapshotWithoutInput = snapshotWithInput.copy(
             window = snapshotWithInput.window.copy(allowedActions = setOf(AutomationAction.READ_SCREEN, AutomationAction.CLICK)),

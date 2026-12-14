@@ -55,8 +55,8 @@ class ComputeNodeEventBridge(
                     handleEvent(event)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: java.io.IOException) {
-                    Logger.w(TAG, "处理云端电脑事件失败: ${e.message}", e)
+                } catch (e: Exception) {
+                    Logger.w(TAG, "处理云端电脑事件失败: " + e.javaClass.simpleName)
                 }
             }
         }
@@ -115,20 +115,27 @@ class ComputeNodeEventBridge(
 
     private suspend fun handleOutboxReceived(event: ComputeNodeEvent.OutboxReceived) {
         if (event.events.isEmpty()) return
-        val nodeName = runCatching { nodeDao.getById(event.nodeId)?.name.orEmpty() }
-            .onFailure { Logger.w(TAG, "读取云端电脑名称失败(${event.nodeId}): ${it.message}", it) }
-            .getOrDefault("")
-            .ifBlank { event.nodeId }
+        val nodeName = try {
+            nodeDao.getById(event.nodeId)?.name.orEmpty().ifBlank { event.nodeId }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "读取云端电脑名称失败，使用节点标识: " + e.javaClass.simpleName)
+            event.nodeId
+        }
         val bindings = repository.enabledBindings().filter { it.canonicalAgentSessionId.isNotBlank() }
-        event.events.forEach { item -> handleOutboxItem(event.nodeId, nodeName, bindings, item) }
+        for (item in event.events) {
+            try {
+                handleOutboxItem(event.nodeId, nodeName, bindings, item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "离机事件留待下一轮处理: " + e.javaClass.simpleName)
+            }
+        }
     }
 
-    private suspend fun handleOutboxItem(
-        nodeId: String,
-        nodeName: String,
-        bindings: List<BotBindingEntity>,
-        item: OutboxEvent,
-    ) {
+    private suspend fun handleOutboxItem(nodeId: String, nodeName: String, bindings: List<BotBindingEntity>, item: OutboxEvent) {
         val owner = resolveOutboxOwner(nodeId, item) ?: return
         val deliver: suspend () -> Boolean = delivery@{
             val binding = bindings.singleOrNull {
@@ -143,12 +150,16 @@ class ComputeNodeEventBridge(
             }
             result.committed > 0
         }
-        val acknowledged = if (owner.workspaceToken == null) deliver() else when (
-            val result = workspaceBindings.withUnrestrictedOutput(owner.originSessionId, owner.workspaceToken, deliver)
-        ) {
-            is WorkspaceOutput.Delivered -> result.value
-            WorkspaceOutput.Revoked -> true
-            WorkspaceOutput.Unavailable -> false
+        val acknowledged = if (owner.workspaceToken == null) {
+            deliver()
+        } else {
+            when (
+                val result = workspaceBindings.withUnrestrictedOutput(owner.originSessionId, owner.workspaceToken, deliver)
+            ) {
+                is WorkspaceOutput.Delivered -> result.value
+                WorkspaceOutput.Revoked -> true
+                WorkspaceOutput.Unavailable -> false
+            }
         }
         if (!acknowledged) return
         val ackId = item.eventId.takeIf(String::isNotBlank) ?: return
@@ -159,7 +170,7 @@ class ComputeNodeEventBridge(
         outboxOwnerResolver(nodeId, item)
     } catch (e: CancellationException) {
         throw e
-    } catch (e: java.io.IOException) {
+    } catch (e: Exception) {
         Logger.w(TAG, "解析离机事件归属失败(${item.eventId}): ${e.message}", e)
         null
     }
@@ -191,8 +202,8 @@ class ComputeNodeEventBridge(
             if (removed > 0) outboxOwnerAcknowledged(nodeId, item)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: java.io.IOException) {
-            Logger.w(TAG, "确认云端电脑出箱事件失败($nodeId/$ackId): ${e.message}", e)
+        } catch (e: Exception) {
+            Logger.w(TAG, "离机回执未确认，等待重投: " + e.javaClass.simpleName)
         }
     }
 

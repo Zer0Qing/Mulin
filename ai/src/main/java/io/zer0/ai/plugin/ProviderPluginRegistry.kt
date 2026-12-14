@@ -79,6 +79,7 @@ class ProviderPluginRegistry(
      * 注册插件。同 id 覆盖。
      * 若 [storageDir] 非空,同步把插件 JSON 写入 ${id}.json(覆盖式)。
      */
+    @Synchronized
     fun register(plugin: ProviderPlugin) {
         plugins[plugin.id] = plugin
         persist(plugin)
@@ -89,10 +90,11 @@ class ProviderPluginRegistry(
      * 注销插件。不存在时静默忽略。
      * 若 [storageDir] 非空,同步删除对应 ${id}.json 文件。
      */
+    @Synchronized
     fun unregister(pluginId: String) {
-        val removed = plugins.remove(pluginId)
-        if (removed != null) {
+        if (pluginId in plugins) {
             removePersistedFile(pluginId)
+            plugins.remove(pluginId)
             Logger.i(TAG, "插件已注销: $pluginId")
         }
     }
@@ -230,12 +232,8 @@ class ProviderPluginRegistry(
     /** v1.134 P1-3: 删除 storageDir/${id}.json(若存在)。 */
     private fun removePersistedFile(pluginId: String) {
         val dir = storageDir ?: return
-        runCatching {
-            val file = File(dir, "$pluginId.json")
-            if (file.exists()) file.delete()
-        }.onFailure { e ->
-            Logger.e(TAG, "删除插件文件失败: $pluginId", e)
-        }
+        val file = File(dir, "$pluginId.json")
+        check(!file.exists() || (file.isFile && file.delete())) { "无法删除供应商插件文件" }
     }
 
     companion object {

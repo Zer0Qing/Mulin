@@ -117,3 +117,30 @@ private fun compressJpeg(bmp: Bitmap, quality: Int): ByteArray {
 }
 
 private fun estimateBase64Length(byteCount: Int): Int = ((byteCount + 2) / 3) * 4
+
+private const val REFERENCE_DRAFT_AGE = 7L * 24 * 60 * 60 * 1000
+private val stagedName = Regex("[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}[.]jpg")
+
+internal fun cleanReferenceDrafts(
+    context: Context,
+    released: String? = null,
+    now: Long = System.currentTimeMillis(),
+    retained: Set<String> = emptySet(),
+) {
+    runCatching {
+        val root = File(context.cacheDir, "media-reference-drafts").canonicalFile
+        if (root.parentFile != context.cacheDir.canonicalFile) return
+        val files = if (released == null) {
+            root.listFiles().orEmpty().asList()
+        } else {
+            val staged = io.zer0.muse.data.managedFileFromUri(root, released) ?: return
+            listOf(staged)
+        }
+        for (file in files) {
+            if (!stagedName.matches(file.name) || file.canonicalFile.parentFile != root || !file.isFile) continue
+            if (Uri.fromFile(file).toString() in retained) continue
+            if (released == null && file.lastModified() >= now - REFERENCE_DRAFT_AGE) continue
+            if (!file.delete()) io.zer0.common.Logger.w("MediaStudio", "Could not remove unused image draft")
+        }
+    }.onFailure { io.zer0.common.Logger.w("MediaStudio", "Image draft cleanup deferred", it) }
+}

@@ -14,8 +14,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import io.zer0.muse.R
+import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.groupchat.groupMemberLabel
+import io.zer0.muse.data.groupchat.groupMention
+import io.zer0.muse.ui.chat.ComposerDraftActions
 import io.zer0.muse.ui.chat.ComposerHostOptions
+import io.zer0.muse.ui.chat.ComposerVoiceInput
 import io.zer0.muse.ui.chat.InputBar
 import io.zer0.muse.ui.chat.InputBarCallbacks
 import io.zer0.muse.ui.chat.MuseInputState
@@ -45,6 +50,8 @@ internal fun GroupChatInputBar(
     onStop: () -> Unit,
     onOpenTools: () -> Unit,
     meetingSheet: @Composable (onDismiss: () -> Unit) -> Unit,
+    draftActions: ComposerDraftActions? = null,
+    voice: ComposerVoiceInput? = null,
 ): Unit = key(chatId) {
     var showMeetingSheet by rememberSaveable { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -72,11 +79,16 @@ internal fun GroupChatInputBar(
     val canUseTools = enabled && !sending
     val glassConfig = LocalLiquidGlass.current
     InputBar(
+        voiceAmplitudes = voice?.amplitudes,
         state = MuseInputState(
             text = text,
             isStreaming = generating,
             isQueueSaving = sending,
-            showMic = false,
+            reasoningSessionId = chatId,
+            showMic = voice != null,
+            isRecording = voice?.recording == true,
+            asrStatus = voice?.status ?: ASRStatus.Idle,
+            asrErrorMessage = voice?.error,
             autoFocus = false,
             pasteAsFileEnabled = false,
             glassConfig = glassConfig,
@@ -86,6 +98,10 @@ internal fun GroupChatInputBar(
             onTextChanged = onTextChange,
             onSend = onSend,
             onStop = onStop,
+            draftActions = draftActions,
+            onStartRecording = { voice?.start?.invoke() == true },
+            onStopRecording = { voice?.stop?.invoke() },
+            onCancelRecording = { voice?.cancel?.invoke() },
         ),
         host = ComposerHostOptions(
             onOpenTools = onOpenTools,
@@ -105,11 +121,11 @@ internal fun GroupChatInputBar(
                     matchingMembers.forEach { member ->
                         MuseListItem(
                             onClick = {
-                                onTextChange(text.substringBeforeLast('@') + "@${member.name} ")
+                                onTextChange(text.substringBeforeLast('@') + groupMention(member, members) + " ")
                                 caretTick++
                                 showMentionMenu = false
                             },
-                            headlineContent = { Text(member.name) },
+                            headlineContent = { Text(groupMemberLabel(member, members)) },
                             leadingContent = { GroupMentionAvatar(member) },
                         )
                     }

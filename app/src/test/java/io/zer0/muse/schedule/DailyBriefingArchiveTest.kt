@@ -1,6 +1,11 @@
 package io.zer0.muse.schedule
 
+import io.zer0.muse.data.BriefingFilter
+import io.zer0.muse.data.BriefingImageRef
+import io.zer0.muse.data.BriefingPlacement
+import io.zer0.muse.data.BriefingSource
 import io.zer0.muse.data.DailyBriefingRecord
+import io.zer0.muse.data.briefingDayOrder
 import io.zer0.muse.data.briefingOrder
 import io.zer0.muse.data.legacyBriefing
 import org.junit.Assert.assertEquals
@@ -32,5 +37,26 @@ class DailyBriefingArchiveTest {
         assertEquals(sessionId, entry.copy(read = true).continuationId("bot-a"))
         assertNotEquals(sessionId, entry.continuationId("bot-b"))
         assertNotEquals(sessionId, entry.copy(slotKey = "2026-12-10#0900").continuationId("bot-a"))
+    }
+
+    @Test
+    fun sourcesAndPicturesLeadContentAndFollowUpsStayTogether() {
+        val first = DailyBriefingRecord("2026-12-10", "", "2026-12-10#0900")
+        val sourced = first.copy(slotKey = "2026-12-10#1200", source = BriefingSource("s", "m", "default", "body"))
+        val pictured = sourced.copy(slotKey = "2026-12-10#1500", image = BriefingImageRef(0, "image"))
+        val todo = sourced.copy(slotKey = "2026-12-10#2100", followUpId = "follow-up")
+        assertEquals(listOf(pictured, sourced, first, todo), listOf(todo, first, sourced, pictured).briefingDayOrder())
+    }
+
+    @Test
+    fun newlyViewedItemStaysInTheOpenUnreadListUntilTheFilterChanges() {
+        val entry = DailyBriefingRecord("2026-12-10", "content", read = true)
+        val archived = entry.copy(placement = BriefingPlacement.ARCHIVED)
+        val hidden = entry.copy(placement = BriefingPlacement.HIDDEN)
+        assertTrue(BriefingFilter.UNREAD.includes(entry, setOf(entry.id)))
+        assertTrue(!BriefingFilter.UNREAD.includes(entry, emptySet()))
+        assertTrue(!BriefingFilter.UNREAD.includes(archived, setOf(entry.id)))
+        assertTrue(BriefingFilter.ARCHIVE.includes(archived, emptySet()))
+        assertTrue(BriefingFilter.HIDDEN.includes(hidden, emptySet()))
     }
 }

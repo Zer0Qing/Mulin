@@ -146,11 +146,7 @@ class A2aHandler(
     }
 
     @Suppress("ReturnCount", "TooGenericExceptionCaught")
-    private suspend fun dispatchMessage(
-        params: MessageSendParams,
-        owner: String,
-        onAccepted: ((A2aTask) -> Unit)?,
-    ): A2aTask {
+    private suspend fun dispatchMessage(params: MessageSendParams, owner: String, onAccepted: ((A2aTask) -> Unit)?): A2aTask {
         val text = params.message.parts.mapNotNull { it.text }.joinToString("\n").trim()
         val taskId = params.taskId?.takeIf { it.isNotBlank() }
             ?: params.message.messageId?.takeIf { it.isNotBlank() }
@@ -407,8 +403,7 @@ class A2aHandler(
 
     private fun failure(taskId: String, error: String) = A2aTask(id = taskId, state = A2aTaskState.FAILED, error = error)
 
-    private fun A2aTask.failed(error: String): A2aTask =
-        copy(state = A2aTaskState.FAILED, error = error, artifacts = emptyList())
+    private fun A2aTask.failed(error: String): A2aTask = copy(state = A2aTaskState.FAILED, error = error, artifacts = emptyList())
 
     companion object {
         const val MAX_MESSAGE_CHARS = 16_000

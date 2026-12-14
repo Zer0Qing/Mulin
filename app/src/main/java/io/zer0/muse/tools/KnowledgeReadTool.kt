@@ -54,38 +54,39 @@ object KnowledgeReadTool {
 
         val doc = docDao.getById(docId)?.takeIf(access::allows)
         return when {
-                doc == null -> "Error: 未找到文档 $docId。可用 knowledge_list_docs 查看文档清单。"
-                doc.content.isBlank() -> "文档 ${doc.title}（$docId）正文为空。"
-                else -> {
-                    val revision = revisionContent(doc.id)?.takeIf {
-                        io.zer0.muse.rag.RagService.computeContentHash(it) == doc.contentHash
-                    }
-                    val content = revision ?: doc.content
-                    val complete = revision != null || doc.hasCompleteStoredBody()
-                    val total = content.length
-                    if (offset >= total) {
-                        "已超出文档末尾（总长 $total 字符，请求 offset=$offset）。"
-                    } else {
-                        val end = minOf(offset + MAX_CHARS_PER_READ, total)
-                        val chunk = content.substring(offset, end)
-                        val remaining = total - end
-                        val header = buildString {
-                            appendLine("「${doc.title}」（$docId）— 第 ${offset + 1}-$end / $total 字符")
-                            if (remaining > 0) {
-                                appendLine("[还有 $remaining 字符，用 offset=$end 继续读取]")
-                            } else {
-                                appendLine(if (complete) "[全文完]" else "[已读完可用预览。可用 knowledge_search 搜索已索引段落。]")
-                            }
-                            appendLine("---")
+            doc == null -> "Error: 未找到文档 $docId。可用 knowledge_list_docs 查看文档清单。"
+            doc.content.isBlank() -> "文档 ${doc.title}（$docId）正文为空。"
+            else -> {
+                val revision = revisionContent(doc.id)?.takeIf {
+                    io.zer0.muse.rag.RagService.computeContentHash(it) == doc.contentHash
+                }
+                if (docDao.getById(docId)?.takeIf(access::allows) != doc) return "Error: Document is no longer available."
+                val content = revision ?: doc.content
+                val complete = revision != null || doc.hasCompleteStoredBody()
+                val total = content.length
+                if (offset >= total) {
+                    "已超出文档末尾（总长 $total 字符，请求 offset=$offset）。"
+                } else {
+                    val end = minOf(offset + MAX_CHARS_PER_READ, total)
+                    val chunk = content.substring(offset, end)
+                    val remaining = total - end
+                    val header = buildString {
+                        appendLine("「${doc.title}」（$docId）— 第 ${offset + 1}-$end / $total 字符")
+                        if (remaining > 0) {
+                            appendLine("[还有 $remaining 字符，用 offset=$end 继续读取]")
+                        } else {
+                            appendLine(if (complete) "[全文完]" else "[已读完可用预览。可用 knowledge_search 搜索已索引段落。]")
                         }
-                        val preview = chunk.take(200)
-                        val marked = evidence?.format(documentBodyCitation(doc, content, offset, end, 0f, "tool_read")) {
-                            "When using this document, cite the exact $it marker.\n$header$preview"
-                        }
-                        if (marked == null) "$header$chunk" else marked + chunk.drop(preview.length)
+                        appendLine("---")
                     }
+                    val preview = chunk.take(200)
+                    val marked = evidence?.format(documentBodyCitation(doc, content, offset, end, 0f, "tool_read")) {
+                        "When using this document, cite the exact $it marker.\n$header$preview"
+                    }
+                    if (marked == null) "$header$chunk" else marked + chunk.drop(preview.length)
                 }
             }
+        }
     }
 }
 

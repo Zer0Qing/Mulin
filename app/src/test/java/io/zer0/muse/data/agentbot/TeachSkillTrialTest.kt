@@ -64,12 +64,19 @@ class TeachSkillTrialTest {
         val recorder = AgentTeachRecorder()
         recorder.start("bot", "示范")
         recorder.recordStructuredStep(
-            action = "查看 A; B", targetPackage = version.packageName, actionKind = "click",
-            resourceIdHint = "search", contentDesc = "A; B [最近]", appVersion = version, selectorMatchCount = 1,
+            action = "查看 A; B",
+            targetPackage = version.packageName,
+            actionKind = "click",
+            resourceIdHint = "search",
+            contentDesc = "A; B [最近]",
+            appVersion = version,
+            selectorMatchCount = 1,
         )
         recorder.recordStructuredStep(
-            action = "查看详情", targetPackage = otherVersion.packageName,
-            actionKind = "click", appVersion = otherVersion,
+            action = "查看详情",
+            targetPackage = otherVersion.packageName,
+            actionKind = "click",
+            appVersion = otherVersion,
         )
         val compiler = TeachSkillCompiler()
         val compiled = compiler.compileDetailed(requireNotNull(recorder.finish()))
@@ -91,13 +98,17 @@ class TeachSkillTrialTest {
         assertTrue(TeachSkillCompatibility.trialSteps(edited).isEmpty())
     }
 
-    private fun trial(
-        steps: List<TeachSkillCompiler.CompiledStep>,
-        reader: TeachAppVersionReader = installed,
-    ): Map<Int, Outcome> = TeachSkillTrial.run(TeachSkillTrial.fromCompiled(steps), reader)
+    private fun trial(steps: List<TeachSkillCompiler.CompiledStep>, reader: TeachAppVersionReader = installed): Map<Int, Outcome> =
+        TeachSkillTrial.run(TeachSkillTrial.fromCompiled(steps), reader)
 
     private fun click(index: Int, matches: Int?) = TeachSkillCompiler.CompiledStep(
-        index = index, action = "查看", targetApp = "示例应用", targetPackage = version.packageName,
-        resourceIdHint = "search", actionKind = "click", appVersion = version, selectorMatchCount = matches,
+        index = index,
+        action = "查看",
+        targetApp = "示例应用",
+        targetPackage = version.packageName,
+        resourceIdHint = "search",
+        actionKind = "click",
+        appVersion = version,
+        selectorMatchCount = matches,
     )
 }

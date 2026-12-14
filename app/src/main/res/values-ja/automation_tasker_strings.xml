@@ -2,4 +2,6 @@
 <resources>
     <string name="automation_tasker_title">Tasker / 外部自動化トリガー</string>
     <string name="automation_tasker_desc">他のアプリからテキスト補完リクエストを1回受け付けます。ツール権限は付与されませんが、モデルの使用量を消費する場合があります。</string>
+    <string name="automation_master_title">画面の自動操作を許可</string>
+    <string name="automation_master_desc">Mulin に画面の読み取りと端末の操作を許可します。オフにすると、画面の読み取り、タップ、入力、複数ステップのタスクのリクエストをすぐにブロックします。</string>
 </resources>

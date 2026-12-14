@@ -21,7 +21,13 @@ internal object MediaSender {
                     ?: return Result.failure(IllegalArgumentException("Could not read attachment"))
                 WeClawClient.sendNativeMedia(
                     config,
-                    ChannelOutgoingFile(destination.target, payload.fileName, payload.bytes, destination.actionId, destination.replyContext),
+                    ChannelOutgoingFile(
+                        destination.target,
+                        payload.fileName,
+                        payload.bytes,
+                        destination.actionId,
+                        destination.replyContext,
+                    ),
                     media.kind,
                     canSend,
                 )

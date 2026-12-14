@@ -140,7 +140,11 @@ class DefaultMemoryUseCases(
         while (true) {
             val facts = when {
                 request.tags.isNotEmpty() -> store.searchByTagsScoped(
-                    request.tags, normalized.scope, normalized.spaceId, request.dateRange, window,
+                    request.tags,
+                    normalized.scope,
+                    normalized.spaceId,
+                    request.dateRange,
+                    window,
                 )
                 unbounded -> store.getByScopeAndSpace(normalized.scope, normalized.spaceId, includeSuppressed = true)
                 else -> store.searchFullTextScopedTwoStage(checkNotNull(request.query), normalized.scope, normalized.spaceId, window)

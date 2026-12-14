@@ -1,7 +1,7 @@
 package io.zer0.muse.data.session
 
-import androidx.room.Dao
 import androidx.room.ColumnInfo
+import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -43,8 +43,12 @@ data class GenerationCheckpointEntity(
     val updatedAt: Long,
     @ColumnInfo(defaultValue = "") val pendingToolCallId: String = "",
     @ColumnInfo(defaultValue = "") val toolResultsJson: String = "",
+    /** Reply-version recovery also owns empty checkpoints whose reply row was never written or was rolled back. */
     @ColumnInfo(defaultValue = "0") val isRegeneratedReply: Boolean = false,
 )
+
+internal fun GenerationCheckpointEntity.hasNoReplyProgress(): Boolean =
+    content.isBlank() && pendingToolCallId.isBlank() && toolResultsJson.isBlank()
 
 @Dao
 interface GenerationCheckpointDao {

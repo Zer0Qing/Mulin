@@ -23,13 +23,13 @@ import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.request.ReadRecordsRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import io.zer0.common.Logger
-import kotlin.coroutines.resume
-import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.math.roundToLong
 
 internal val deviceHealthPermissions = mapOf(
     HealthField.STEPS to HealthPermission.getReadPermission(StepsRecord::class),
@@ -54,13 +54,9 @@ internal class AndroidDeviceContextConsent(private val preferences: SharedPrefer
 internal const val DEVICE_CONTEXT_PREFERENCES = "device_context_consent"
 private const val COARSE_LOCATION_RESERVED = "coarse_location_reserved"
 
-internal fun reserveLocationForCity(context: Context) {
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) !=
-        PackageManager.PERMISSION_GRANTED
-    ) {
-        context.getSharedPreferences(DEVICE_CONTEXT_PREFERENCES, Context.MODE_PRIVATE)
-            .edit().putBoolean(COARSE_LOCATION_RESERVED, true).apply()
-    }
+internal fun setLocationReservedForCity(context: Context, reserved: Boolean) {
+    context.getSharedPreferences(DEVICE_CONTEXT_PREFERENCES, Context.MODE_PRIVATE)
+        .edit().putBoolean(COARSE_LOCATION_RESERVED, reserved).apply()
 }
 
 internal fun isLocationReservedForCity(context: Context): Boolean =
@@ -77,9 +73,8 @@ internal suspend fun markDeviceContextReply(context: Context, messageId: String)
 }
 
 internal class AndroidDeviceContextSource(private val context: Context) : DeviceContextSource {
-    override fun canUseLocation(): Boolean =
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
+    override fun canUseLocation(): Boolean = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
 
     override suspend fun locateCity(): String? = withTimeoutOrNull(12_000) {
         readSafely("Approximate city lookup unavailable") {
@@ -88,15 +83,20 @@ internal class AndroidDeviceContextSource(private val context: Context) : Device
             val geocoder = Geocoder(context)
             if (Build.VERSION.SDK_INT >= 33) {
                 suspendCancellableCoroutine { continuation ->
-                    geocoder.getFromLocation(location.latitude, location.longitude, 1, object : Geocoder.GeocodeListener {
-                        override fun onGeocode(addresses: MutableList<android.location.Address>) {
-                            continuation.resume(addresses.firstNotNullOfOrNull { it.locality?.let(::cityName) })
-                        }
+                    geocoder.getFromLocation(
+                        location.latitude,
+                        location.longitude,
+                        1,
+                        object : Geocoder.GeocodeListener {
+                            override fun onGeocode(addresses: MutableList<android.location.Address>) {
+                                continuation.resume(addresses.firstNotNullOfOrNull { it.locality?.let(::cityName) })
+                            }
 
-                        override fun onError(errorMessage: String?) {
-                            continuation.resume(null)
-                        }
-                    })
+                            override fun onError(errorMessage: String?) {
+                                continuation.resume(null)
+                            }
+                        },
+                    )
                 }
             } else {
                 withContext(Dispatchers.IO) {
@@ -118,7 +118,10 @@ internal class AndroidDeviceContextSource(private val context: Context) : Device
             val signal = CancellationSignal()
             continuation.invokeOnCancellation { signal.cancel() }
             LocationManagerCompat.getCurrentLocation(
-                manager, provider, signal, ContextCompat.getMainExecutor(context),
+                manager,
+                provider,
+                signal,
+                ContextCompat.getMainExecutor(context),
             ) { continuation.resume(it) }
         }
     }
@@ -129,10 +132,7 @@ internal class AndroidDeviceContextSource(private val context: Context) : Device
         HealthAccess(true, deviceHealthPermissions.filterValues { it in granted }.keys)
     } ?: HealthAccess(false)
 
-    override suspend fun readHealth(
-        day: LocalHealthDay,
-        fields: Set<HealthField>,
-    ): Map<HealthField, HealthValue> {
+    override suspend fun readHealth(day: LocalHealthDay, fields: Set<HealthField>): Map<HealthField, HealthValue> {
         val client = readSafely("Health Connect service unavailable") { healthClient() } ?: return emptyMap()
         val range = TimeRangeFilter.between(day.start, day.end)
         return buildMap {
@@ -161,12 +161,11 @@ internal class AndroidDeviceContextSource(private val context: Context) : Device
         }
     }
 
-    private fun healthClient(): HealthConnectClient? =
-        if (HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE) {
-            HealthConnectClient.getOrCreate(context)
-        } else {
-            null
-        }
+    private fun healthClient(): HealthConnectClient? = if (HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE) {
+        HealthConnectClient.getOrCreate(context)
+    } else {
+        null
+    }
 
     private suspend fun <T : Any> HealthConnectClient.total(
         range: TimeRangeFilter,

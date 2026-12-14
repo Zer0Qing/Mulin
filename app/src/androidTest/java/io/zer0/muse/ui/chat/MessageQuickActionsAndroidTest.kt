@@ -18,7 +18,6 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -26,7 +25,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -75,11 +73,17 @@ class MessageQuickActionsAndroidTest {
         val original = runBlocking { settings.getChatPreferences() }
         try {
             runBlocking {
-                settings.updateChatPreferences { it.copy(
-                    quickActionOrderCustomized = true,
-                    quickActionOrder = listOf(QuickAction.COPY.id, QuickAction.TRANSLATE.id),
-                ) }
+                settings.updateChatPreferences {
+                    it.copy(
+                        quickActionOrderCustomized = true,
+                        quickActionOrder = listOf(QuickAction.COPY.id, "reasoning", QuickAction.TRANSLATE.id),
+                    )
+                }
             }
+            assertEquals(
+                listOf(QuickAction.COPY.id, QuickAction.TRANSLATE.id),
+                runBlocking { settings.getChatPreferences().quickActionOrder },
+            )
             var showing by mutableStateOf(true)
             compose.setContent { MuseTheme { if (showing) QuickActionsSettingsPage(onBack = {}) } }
 
@@ -116,16 +120,17 @@ class MessageQuickActionsAndroidTest {
             compose.onNodeWithText(context.getString(R.string.agent_directives_move_down)).assertIsDisplayed()
         } finally {
             runBlocking {
-                settings.updateChatPreferences { prefs -> prefs.copy(
-                    quickActionOrderCustomized = original.quickActionOrderCustomized,
-                    quickActionOrder = original.quickActionOrder,
-                    quickActionCopy = original.quickActionCopy,
-                    quickActionReasoning = original.quickActionReasoning,
-                    quickActionTranslate = original.quickActionTranslate,
-                    quickActionShare = original.quickActionShare,
-                    quickActionRegenerate = original.quickActionRegenerate,
-                    quickActionDelete = original.quickActionDelete,
-                ) }
+                settings.updateChatPreferences { prefs ->
+                    prefs.copy(
+                        quickActionOrderCustomized = original.quickActionOrderCustomized,
+                        quickActionOrder = original.quickActionOrder,
+                        quickActionCopy = original.quickActionCopy,
+                        quickActionTranslate = original.quickActionTranslate,
+                        quickActionShare = original.quickActionShare,
+                        quickActionRegenerate = original.quickActionRegenerate,
+                        quickActionDelete = original.quickActionDelete,
+                    )
+                }
             }
         }
     }
@@ -136,11 +141,13 @@ class MessageQuickActionsAndroidTest {
         val reply = UIMessage(role = MessageRole.ASSISTANT, content = "Assistant reply fixture", reasoning = reasoning)
         val question = UIMessage(role = MessageRole.USER, content = "User message fixture")
         var message by mutableStateOf(reply)
-        var prefs by mutableStateOf(ChatPreferences(
-            quickActionOrder = QuickAction.entries.map { it.id },
-            quickActionOrderCustomized = true,
-            showModelName = true,
-        ))
+        var prefs by mutableStateOf(
+            ChatPreferences(
+                quickActionOrder = QuickAction.entries.map { it.id },
+                quickActionOrderCustomized = true,
+                showModelName = true,
+            ),
+        )
         var copied = ""
         var edited = 0
         compose.setContent {
@@ -168,8 +175,8 @@ class MessageQuickActionsAndroidTest {
         val copy = compose.onNodeWithContentDescription(context.getString(R.string.common_copy)).assertIsDisplayed()
         val more = compose.onNodeWithContentDescription(context.getString(R.string.action_more)).assertIsDisplayed()
         assertTrue(more.fetchSemanticsNode().boundsInRoot.top > copy.fetchSemanticsNode().boundsInRoot.top)
-        compose.onNodeWithContentDescription(context.getString(R.string.message_quick_copy_reasoning)).performClick()
-        assertEquals(reasoning, copied)
+        copy.performClick()
+        assertEquals(reply.content, copied)
 
         compose.runOnIdle { prefs = prefs.copy(quickActionOrder = emptyList()) }
         copy.assertDoesNotExist()
@@ -179,9 +186,8 @@ class MessageQuickActionsAndroidTest {
 
         compose.runOnIdle { message = question }
         compose.onNodeWithContentDescription(context.getString(R.string.common_edit)).assertDoesNotExist()
-        compose.onNodeWithText(question.content).performTouchInput { longClick() }
-        compose.onNodeWithContentDescription(context.getString(R.string.action_more)).performClick()
-        compose.onNodeWithText(context.getString(R.string.chat_delete_message)).performScrollTo().assertIsDisplayed().performClick()
+        compose.doubleTapMessageBody(question.content)
+        compose.tapChatSheetAction(context.getString(R.string.chat_delete_message))
         compose.onNodeWithText(context.getString(R.string.chat_delete_message_confirm)).assertIsDisplayed()
         tapMenu(R.string.common_cancel)
 
@@ -247,14 +253,10 @@ class MessageQuickActionsAndroidTest {
                     viewModel.messages.value.any { it.id == message.id }
             }
 
-            fun longPressReply() {
-                compose.onNodeWithText("Trip fixture", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
-            }
-
             val saveShortcut = compose.onNodeWithText(context.getString(R.string.artifact_checklist_save_reply))
             saveShortcut.assertDoesNotExist()
-            longPressReply()
-            saveShortcut.assertIsDisplayed().performClick()
+            compose.doubleTapMessageBody("Trip fixture", substring = true)
+            compose.tapChatSheetAction(context.getString(R.string.artifact_checklist_save_reply))
             val title = hasSetTextAction() and hasText(context.getString(R.string.artifact_type_checklist))
             val items = hasSetTextAction() and hasText("Pack charger", substring = true)
             compose.onNode(title).assertIsDisplayed()
@@ -313,9 +315,8 @@ class MessageQuickActionsAndroidTest {
             compose.waitUntil(5_000) { viewModel.snapshot.selectedArtifact == null }
             compose.runOnIdle { viewModel.consumeTargetMessage() }
             compose.runOnIdle { prefs = prefs.removeQuickAction(QuickAction.CHECKLIST) }
-            longPressReply()
-            compose.onNodeWithContentDescription(context.getString(R.string.action_more)).performClick()
-            compose.onNodeWithText(context.getString(R.string.artifact_checklist_open)).performScrollTo().performClick()
+            compose.doubleTapMessageBody("Trip fixture", substring = true)
+            compose.tapChatSheetAction(context.getString(R.string.artifact_checklist_open))
             compose.waitUntil(5_000) { viewModel.snapshot.selectedArtifact?.id == artifactId }
             assertEquals(updated, runBlocking { repository.getById(artifactId) })
 
@@ -370,7 +371,14 @@ class MessageQuickActionsAndroidTest {
             val artifact = runBlocking {
                 database.sessionDao().insert(SessionEntity(sessionId, "Draft fixture", 1, 1))
                 database.messageDao().upsert(source)
-                requireNotNull(repository.createChecklist(source, "Packing list", ArtifactChecklist.initialItems(source.content), ProcessWriteGate.generation))
+                requireNotNull(
+                    repository.createChecklist(
+                        source,
+                        "Packing list",
+                        ArtifactChecklist.initialItems(source.content),
+                        ProcessWriteGate.generation,
+                    ),
+                )
             }
             compose.setContent {
                 MuseTheme {

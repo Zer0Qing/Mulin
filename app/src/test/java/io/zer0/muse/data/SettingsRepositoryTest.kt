@@ -2,9 +2,9 @@ package io.zer0.muse.data
 
 import android.app.Application
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.Preferences
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.ai.core.Model
@@ -32,6 +32,158 @@ class SettingsRepositoryTest {
     private fun newRepository(): SettingsRepository = SettingsRepository(context, mockk(relaxed = true))
 
     @Test
+    fun disablingQuickCaptureClearsCrossAppPermissionPreferenceAndIgnoresALateEnable() = runBlocking {
+        val repository = newRepository()
+        repository.saveQuickCaptureEnabled(true)
+        repository.saveQuickCaptureOverlayEnabled(true)
+        assertTrue(repository.quickCaptureOverlayEnabledFlow.first())
+
+        repository.saveQuickCaptureEnabled(false)
+        repository.saveQuickCaptureOverlayEnabled(true)
+        assertFalse(repository.quickCaptureEnabledFlow.first())
+        assertFalse(repository.quickCaptureOverlayEnabledFlow.first())
+
+        repository.saveQuickCaptureEnabled(true)
+        assertFalse(repository.quickCaptureOverlayEnabledFlow.first())
+        repository.saveQuickCaptureOverlayEnabled(true)
+        assertTrue(repository.quickCaptureOverlayEnabledFlow.first())
+    }
+
+    @Test
+    fun forkingKeepsSessionModelOverridesIsolatedAndDoesNotChangeTheGlobalRoute() = runBlocking {
+        val repository = newRepository()
+        val original = repository.defaultChatBindingFlow.first()
+        repository.saveSessionModelPair("origin", "example", "m1")
+        repository.copySessionSelectionForFork("origin", "fork")
+        repository.saveSessionModelPair("origin", "changed", "m2")
+        repository.copySessionSelectionForFork("origin", "fork")
+        repository.copySessionSelectionForFork("inherited", "other")
+        assertEquals("example", repository.sessionProviderOverridesFlow.first()["fork"])
+        assertEquals("m1", repository.sessionModelOverridesFlow.first()["fork"])
+        assertNull(repository.sessionModelOverridesFlow.first()["other"])
+        assertEquals(original, repository.defaultChatBindingFlow.first())
+    }
+
+    @Test
+    fun clearingTheNicknameKeepsAccountFallbackOutOfTheProfile() = runBlocking {
+        val repository = newRepository()
+        repository.saveUserProfile(UserProfile(userNickName = "Lin"))
+        repository.updateUserProfile { it.copy(userNickName = null) }
+        assertNull(newRepository().getUserProfile().userNickName)
+        assertEquals(context.getString(R.string.settings_repo_default_user_name), repository.accountStateFlow.first().userName)
+    }
+
+    @Test
+    fun lateAvatarMigrationCannotOverwriteNewerProfileOrLeakACopy() = runBlocking {
+        val repository = newRepository()
+        val old = java.io.File(context.cacheDir, "old.jpg").apply { writeText("old") }
+        val replacement = java.io.File(context.cacheDir, "new.jpg").apply { writeText("new") }
+        val first = requireNotNull(repository.replaceUserAvatar(old.path))
+        val chosen = requireNotNull(repository.replaceUserAvatar(replacement.path))
+        assertFalse(java.io.File(first).exists())
+        assertTrue(old.exists())
+        repository.updateUserProfile { it.copy(userNickName = "new name") }
+        val directory = java.io.File(context.filesDir, "avatar")
+        val before = directory.list().orEmpty().toSet()
+        assertNull(repository.replaceUserAvatar(old.path, expected = old.path))
+        assertEquals(before, directory.list().orEmpty().toSet())
+        val reopened = newRepository().getUserProfile()
+        assertEquals("new name", reopened.userNickName)
+        assertEquals(chosen, reopened.avatarUri)
+        assertEquals("new", java.io.File(chosen).readText())
+    }
+
+    @Test
+    fun changingSeparateFieldsPreservesTheLatestValueOfBoth() = runBlocking {
+        val repository = newRepository()
+        repository.saveShareTemplate(ShareTemplateConfig(includeTimestamp = false, includeMoodBlock = false))
+        repository.updateShareTemplate { it.copy(includeTimestamp = true) }
+        repository.updateShareTemplate { it.copy(includeMoodBlock = true) }
+        assertTrue(repository.shareTemplateFlow.first().let { it.includeTimestamp && it.includeMoodBlock })
+        repository.saveExperiments(ExperimentsConfig(debugMode = false, selfReflection = false))
+        repository.updateExperiments { it.copy(debugMode = true) }
+        repository.updateExperiments { it.copy(selfReflection = true) }
+        assertTrue(repository.experimentsFlow.first().let { it.debugMode && it.selfReflection })
+    }
+
+    @Test
+    fun backupRestoresModelPairsAndBriefingsWithoutScheduleHistory() = runBlocking {
+        val repo = newRepository()
+        val small = io.zer0.muse.data.routing.UtilityModelBinding("one", "same")
+        val large = io.zer0.muse.data.routing.UtilityModelBinding("two", "same")
+        repo.saveUtilityModelBinding(small)
+        repo.saveUtilityLargeModelBinding(large)
+        repo.saveTeamReviewModel(ModelReference("one", "same"))
+        repo.saveCurrentSpaceId("work")
+        val home = stringPreferencesKey("home_daily_summary_entry_example")
+        val continuation = stringPreferencesKey("daily_briefing_conversation_example")
+        val entries = androidx.datastore.preferences.core.stringSetPreferencesKey("daily_briefing_entries")
+        context.museSettingsDataStore.edit {
+            it[home] = "home"
+            it[continuation] = "briefing"
+            it[entries] = setOf("entry")
+        }
+        val snapshot = repo.exportSettingsSnapshot()
+        repo.saveUtilityModelBinding(null)
+        repo.saveUtilityLargeModelBinding(null)
+        repo.saveTeamReviewModel(ModelReference("two", "same"))
+        context.museSettingsDataStore.edit {
+            it.remove(home)
+            it.remove(continuation)
+            it.remove(entries)
+        }
+        repo.restoreSettingsSnapshot(snapshot)
+        val restored = context.museSettingsDataStore.data.first()
+        assertEquals("one", restored[stringPreferencesKey("multi_agent_review_provider")])
+        assertEquals(small, repo.utilityModelBindingFlow.first())
+        assertEquals(large, repo.utilityLargeModelBindingFlow.first())
+        assertEquals("work", snapshot["current_space_id"])
+        assertEquals("home", restored[home])
+        assertEquals("briefing", restored[continuation])
+        assertEquals(setOf("entry"), restored[entries])
+        repo.restoreSettingsSnapshot(mapOf("multi_agent_review_model" to "legacy"))
+        assertNull(context.museSettingsDataStore.data.first()[stringPreferencesKey("multi_agent_review_provider")])
+    }
+
+    @Test
+    fun delayedCloudReceiptPreservesScheduleAndCannotStampAnotherDestination() = runBlocking {
+        val repo = newRepository()
+        val original = CloudBackupConfig(type = "webdav", webdavUsername = "fixture", webdavUrl = "fixture", autoSync = true)
+        repo.saveCloudBackupConfig(original)
+        repo.updateCloudSchedule(original, enabled = false, hours = 72)
+        assertTrue(repo.recordCloudBackupTime(original, 101))
+        val saved = repo.cloudBackupConfigFlow.first()
+        assertFalse(saved.autoSync)
+        assertEquals(72, saved.autoSyncIntervalHours)
+        assertEquals(101L, saved.lastSyncAt)
+        repo.saveCloudBackupConfig(saved.copy(webdavPath = "/next"))
+        assertFalse(repo.recordCloudBackupTime(original, 102))
+        val changed = repo.cloudBackupConfigFlow.first()
+        assertEquals("/next", changed.webdavPath)
+        assertEquals(0L, changed.lastSyncAt)
+    }
+
+    @Test
+    fun cloudReceiptCannotStampChangedAccountOrEncryptionPolicy() = runBlocking {
+        val repo = newRepository()
+        val original = CloudBackupConfig(type = "webdav", webdavUsername = "fixture", webdavUrl = "fixture")
+        repo.saveCloudBackupConfig(original.copy(webdavUsername = "other-fixture"))
+        assertFalse(repo.recordCloudBackupTime(original, 101))
+        repo.saveCloudBackupConfig(original.copy(backupPasswordSet = true))
+        assertFalse(repo.recordCloudBackupTime(original, 102))
+        assertEquals(0L, repo.cloudBackupConfigFlow.first().lastSyncAt)
+    }
+
+    @Test
+    fun duplicateProviderImportKeepsTheLocallyEditedVersion() = runBlocking {
+        val repository = newRepository()
+        val provider = ProviderConfig(id = "same", displayName = "local")
+        assertTrue(repository.importProviderIfAbsent(provider))
+        assertFalse(repository.importProviderIfAbsent(provider.copy(displayName = "incoming")))
+        assertEquals("local", repository.providersFlow.first().single { it.id == provider.id }.displayName)
+    }
+
+    @Test
     fun avatarAndNameUpdatesPreserveTheOtherProfileFields() = runBlocking {
         val repository = newRepository()
         repository.enterGuestMode()
@@ -46,6 +198,39 @@ class SettingsRepositoryTest {
         assertEquals("Lin", reopened.accountStateFlow.first().profileName)
         assertEquals(avatar, reopened.accountStateFlow.first().avatarUri)
         assertEquals("Fixture City", reopened.getUserProfile().city)
+    }
+
+    @Test
+    fun migratingAvatarMergesNewNameAndDiscardsSupersededCopies() = runBlocking {
+        val repository = newRepository()
+        val original = "content://fixture/avatar"
+        repository.updateUserProfile { it.copy(avatarUri = original, userNickName = "Before") }
+        fun copy(): String {
+            val directory = context.filesDir.resolve("avatar").apply { mkdirs() }
+            return directory.resolve("avatar_${java.util.UUID.randomUUID()}.jpg").apply { writeText("fixture") }.absolutePath
+        }
+        val first = copy()
+        assertEquals(
+            first,
+            repository.saveAccountAvatar(original, migration = true) { _, _ ->
+                repository.updateUserProfile { it.copy(userNickName = "After") }
+                first
+            },
+        )
+        assertEquals("After", repository.getUserProfile().userNickName)
+        val stale = copy()
+        val latest = copy()
+        assertNull(
+            repository.saveAccountAvatar(first, migration = true) { _, _ ->
+                repository.saveAccountAvatar("content://fixture/replacement") { _, _ -> latest }
+                stale
+            },
+        )
+        repository.saveUserProfile(repository.getUserProfile().copy(city = "Edited", avatarUri = first))
+        assertEquals(latest, repository.getUserProfile().avatarUri)
+        assertFalse(java.io.File(first).exists())
+        assertFalse(java.io.File(stale).exists())
+        assertTrue(java.io.File(latest).exists())
     }
 
     @Test

@@ -8,8 +8,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.datastore.preferences.core.MutablePreferences
@@ -79,7 +79,7 @@ class OnboardingThemeDeviceTest {
             assertEquals(mono.id, runBlocking { settings.themeIdFlow.first() })
 
             goBack()
-            awaitText(R.string.onboarding_model_provider_title)
+            awaitText(R.string.settings_paper_providers)
             goBack()
             awaitText(R.string.onboarding_paper_language)
             goBack()

@@ -36,11 +36,7 @@ internal class AgentReconnectService(
         }
     }
 
-    private suspend fun verifyNode(
-        card: BotMessageCardEntity,
-        generation: Long,
-        isCurrent: () -> Boolean,
-    ): Outcome {
+    private suspend fun verifyNode(card: BotMessageCardEntity, generation: Long, isCurrent: () -> Boolean): Outcome {
         val status = try {
             refreshNode(card.taskId)
         } catch (e: MuseNodeException) {

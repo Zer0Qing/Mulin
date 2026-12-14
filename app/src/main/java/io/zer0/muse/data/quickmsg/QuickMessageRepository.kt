@@ -6,10 +6,12 @@ import kotlinx.coroutines.flow.map
 
 private val templateVariable = Regex("""\{\{\s*(input|clipboard|date)\s*\}\}""")
 
-private fun String.hasTemplateVariable(name: String): Boolean =
-    templateVariable.findAll(this).any { it.groupValues[1] == name }
+private fun String.hasTemplateVariable(name: String): Boolean = templateVariable.findAll(this).any { it.groupValues[1] == name }
 
 internal fun quickMessageUsesClipboard(template: String): Boolean = template.hasTemplateVariable("clipboard")
+
+internal fun QuickMessageEntity.isInQuickMessageScope(assistantId: String, boundIds: Set<String>): Boolean =
+    scope == "global" || (scope == "assistant" && this.assistantId == assistantId && (boundIds.isEmpty() || id in boundIds))
 
 /**
  * QuickMessage 仓库 — Phase 8.5。
@@ -33,13 +35,7 @@ class QuickMessageRepository(
         val ids = boundIds.map(String::trim).filter(String::isNotBlank).toSet()
         return dao.observeAllEnabled()
             .map { messages ->
-                messages.filter { message ->
-                    message.scope == "global" ||
-                        (
-                            message.scope == "assistant" && message.assistantId == assistantId &&
-                                (ids.isEmpty() || message.id in ids)
-                            )
-                }
+                messages.filter { it.isInQuickMessageScope(assistantId, ids) }
             }
             .distinctUntilChanged()
     }
@@ -52,8 +48,7 @@ class QuickMessageRepository(
 
     internal suspend fun update(entity: QuickMessageEntity): Boolean = dao.update(entity) > 0
 
-    internal suspend fun setEnabled(id: String, enabled: Boolean): Boolean =
-        dao.setEnabled(id, enabled, System.currentTimeMillis()) > 0
+    internal suspend fun setEnabled(id: String, enabled: Boolean): Boolean = dao.setEnabled(id, enabled, System.currentTimeMillis()) > 0
 
     suspend fun delete(id: String) = dao.deleteById(id)
 

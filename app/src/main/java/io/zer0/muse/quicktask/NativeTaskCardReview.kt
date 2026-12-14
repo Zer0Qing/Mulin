@@ -27,19 +27,17 @@ internal data class NativeTaskCardReview(
         return receipt?.let { NativeTaskDestination.Receipt(it.id) }
     }
 
-    fun save(
-        library: QuickTaskLibrary,
-        seenRevision: String?,
-        now: Long,
-    ): Pair<QuickTaskLibrary, NativeTaskDestination> {
+    fun save(library: QuickTaskLibrary, seenRevision: String?, now: Long): Pair<QuickTaskLibrary, NativeTaskDestination> {
         savedDestination(library)?.let { return library to it }
         if (latestRevision(library) != seenRevision) throw NativeTaskCardChanged()
-        val material = checkNotNull(QuickTaskInboxMaterial.capture(
-            QuickTaskInput.Content(proposal.materialText),
-            now,
-            chatSessionId = sessionId,
-            card = origin,
-        ))
+        val material = checkNotNull(
+            QuickTaskInboxMaterial.capture(
+                QuickTaskInput.Content(proposal.materialText),
+                now,
+                chatSessionId = sessionId,
+                card = origin,
+            ),
+        )
         val next = library.receiveMaterial(material)
         val action = proposal.kind.action ?: return next to NativeTaskDestination.Material(material.id)
         val lead = library.calendarLead?.takeIf { action == QuickTaskAction.CALENDAR && it in QuickTaskDrafts.reminderOptions }

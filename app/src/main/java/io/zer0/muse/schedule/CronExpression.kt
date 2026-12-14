@@ -1,6 +1,7 @@
 package io.zer0.muse.schedule
 
 import java.util.Calendar
+import java.util.TimeZone
 
 /**
  * 轻量级 5 字段 Cron 表达式解析器(不依赖外部库)。
@@ -44,8 +45,8 @@ class CronExpression internal constructor(
      * ScheduledTaskRunner 的领取哨兵恰为 [Long.MAX_VALUE](B-12 CLAIM_NEXT_RUN_SENTINEL),
      * 两值混用会让"cron 无匹配"被误判为"已被领取",任务永不再跑且诊断混淆。
      */
-    fun nextRunAfter(timestamp: Long): Long {
-        val cal = Calendar.getInstance()
+    fun nextRunAfter(timestamp: Long, timeZone: TimeZone = TimeZone.getDefault()): Long {
+        val cal = Calendar.getInstance(timeZone)
         // 对齐到当前分钟起点,再 +1 分钟,确保结果严格在 timestamp 之后(不含)
         cal.timeInMillis = timestamp
         cal.set(Calendar.SECOND, 0)

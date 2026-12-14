@@ -3,11 +3,11 @@ package io.zer0.muse.asr.local
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.nio.FloatBuffer
 import kotlin.math.sqrt
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 internal class RecordingSpeakerModel(file: File) : AutoCloseable {
     private val environment = OrtEnvironment.getEnvironment()

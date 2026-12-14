@@ -1,12 +1,12 @@
 package io.zer0.muse.data.agentbot
 
-import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class GitHubPullRequestWatcherTest {
     @Test
@@ -30,7 +30,10 @@ class GitHubPullRequestWatcherTest {
         assertEquals(old, GitHubPullRequestWatcher.parseSnapshot(response(title = "untrusted body"), 17))
         val current = GitHubPullRequestWatcher.parseSnapshot(response(state = "closed", merged = true), 17)
         val message = GitHubPullRequestWatcher.summarize(
-            "https://github.com/project/repo/pull/17", old, current, "en",
+            "https://github.com/project/repo/pull/17",
+            old,
+            current,
+            "en",
         )
         assertTrue(message.contains("State: merged"))
         assertFalse(message.contains("untrusted"))

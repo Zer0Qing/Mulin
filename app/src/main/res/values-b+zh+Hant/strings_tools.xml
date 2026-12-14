@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="toolpkg_overlay_title">跨應用程式浮動視窗</string>
+    <string name="toolpkg_overlay_request">允許%1$s在其他應用程式上方顯示視窗？你可隨時在外掛程式頁面關閉此權限。</string>
+    <string name="toolpkg_widget_title">外掛程式小工具</string>
+    <string name="toolpkg_widget_unavailable">沒有可顯示的外掛程式小工具。</string>
+    <string name="toolpkg_widget_choice">%1$s · %2$s</string>
+    <string name="toolpkg_overlay_revoke">關閉跨應用程式浮動視窗</string>
+    <string name="toolpkg_chat_cap_manage">管理已確認的對話</string>
+    <string name="toolpkg_chat_cap_send">確認後傳送對話訊息</string>
+    <string name="toolpkg_chat_create">新增對話</string>
+    <string name="toolpkg_chat_create_open">新增並開啟對話</string>
+    <string name="toolpkg_chat_open">開啟對話</string>
+    <string name="toolpkg_chat_rename">重新命名對話</string>
+    <string name="toolpkg_chat_delete">刪除對話</string>
+    <string name="toolpkg_chat_send">傳送訊息</string>
+    <string name="toolpkg_chat_preview">產生暫時回覆</string>
+    <string name="toolpkg_chat_sending">正在處理對話請求</string>
+    <string name="toolpkg_chat_cancel">取消傳送</string>
+    <string name="toolpkg_chat_source">來源對話 %1$s</string>
+    <string name="toolpkg_chat_target">操作目標 %1$s</string>
+
+    <string name="toolpkg_cap_bluetooth">連線到你選擇的藍牙裝置並收發資料</string>
+    <string name="toolpkg_bluetooth_choose">已配對裝置</string>
+    <string name="toolpkg_bluetooth_choose_for">為「%1$s」選擇一部裝置。關閉此頁面後會中斷連線。</string>
+    <string name="toolpkg_bluetooth_permission">鄰近裝置權限</string>
+    <string name="toolpkg_bluetooth_permission_for">「%1$s」需要這項權限才能使用你選擇的藍牙裝置。</string>
+    <string name="toolpkg_bluetooth_enable">開啟藍牙</string>
+    <string name="toolpkg_bluetooth_enable_for">「%1$s」需要藍牙才能連線到裝置。</string>
+    <string name="toolpkg_bluetooth_continue">繼續</string>
+    <string name="toolpkg_bluetooth_empty">請先在系統設定中配對藍牙裝置。</string>
+    <string name="toolpkg_cap_terminal">在外掛頁面使用外掛終端機，開啟工作階段和執行指令前需確認</string>
+    <string name="toolpkg_terminal_title">外掛終端機</string>
+    <string name="toolpkg_terminal_open_body">%1$s 要求開啟「%2$s」。這個工作階段有專用暫存工作區，5 分鐘後關閉。</string>
+    <string name="toolpkg_terminal_run_body">%1$s 要求在「%3$s」執行 %2$s。</string>
+    <string name="toolpkg_terminal_open">開啟工作階段</string>
+    <string name="toolpkg_terminal_run">執行指令</string>
+    <string name="toolpkg_terminal_close">關閉「%1$s」</string>
+    <string name="toolpkg_terminal_foreground">請在外掛頁面點選對應的操作後再試一次。</string>
+    <string name="toolpkg_terminal_permission">請在外掛權限中啟用外掛終端機後再試一次。</string>
+    <string name="toolpkg_terminal_closed">終端機工作階段已關閉，請重新開啟。</string>
+    <string name="toolpkg_terminal_manual">此操作超出外掛終端機的範圍。如需手動操作，請在設定中搜尋「終端機」。</string>
+    <string name="toolpkg_terminal_invalid">終端機工作階段名稱或參數無效。</string>
+    <string name="toolpkg_terminal_busy">請完成目前的確認或關閉一個終端機工作階段後再試一次。</string>
+    <string name="toolpkg_terminal_expired">確認已逾時，請再試一次。</string>
+    <string name="toolpkg_terminal_cancel_job">取消「%1$s」的作業</string>
+    <string name="toolpkg_terminal_not_installed">外掛已解除安裝，請安裝後再試一次。</string>
+    <string name="toolpkg_terminal_not_ready">終端機工作區暫時無法使用，或目前沒有等待輸入的作業。</string>
+    <string name="toolpkg_terminal_input_body">%1$s 要求向「%3$s」傳送「%2$s」。</string>
+    <string name="toolpkg_terminal_send_input">傳送輸入</string>
+
+    <string name="toolpkg_upload_title">上傳這些檔案？</string>
+    <string name="toolpkg_upload_action">上傳檔案</string>
+    <string name="toolpkg_browser_tab">分頁 %1$d</string>
+    <string name="agent_hub_teach_finish_failed">暫時無法核對步驟。錄製內容已保留，請再次點選結束。</string>
+
+    <string name="tools_detail_technical_details">技術詳細資料</string>
+    <string name="tools_detail_copy_id">複製工具 ID</string>
+    <string name="tools_detail_javascript_summary">執行 JavaScript 指令碼並傳回結果。指令碼可傳送網路請求，無法讀取本機檔案或切換頁面。</string>
+    <string name="tools_detail_javascript_implementation">指令碼在獨立的 WebView 中執行。fetch 和 XMLHttpRequest 的 HTTP 請求由應用程式送出。預設逾時為 10 秒。</string>
+
+    <string name="groupchat_list_empty_title">還沒有群組聊天</string>
+
+    <string name="quick_capture_settings_in_app_entry">應用程式內側邊捷徑</string>
+    <string name="quick_capture_settings_cross_app">跨應用程式快速記錄</string>
+    <string name="quick_capture_settings_overlay_needed">需要允許 Mulin 顯示在其他應用程式上方。</string>
+    <string name="quick_capture_settings_open_overlay_permission">開啟浮動視窗權限設定</string>
+    <string name="artifact_center_save_help">如何儲存產物</string>
+    <string name="artifact_center_save_from_chat_help">可從對話儲存圖片、檔案和長文字，內容卡片可用「儲存到產物庫」。</string>
+    <string name="runtime_package_node">Node.js（未標示是否包含 Python）</string>
+    <string name="runtime_package_python">Node.js 和 Python 3</string>
+    <string name="runtime_local_node">已安裝 Node.js，未找到 Python 3。</string>
+    <string name="runtime_local_python">已安裝 Node.js 和 Python 3。</string>
+</resources>

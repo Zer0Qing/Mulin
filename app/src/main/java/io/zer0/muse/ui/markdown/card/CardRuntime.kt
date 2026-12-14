@@ -18,6 +18,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
@@ -48,6 +50,14 @@ import kotlinx.coroutines.withContext
  */
 @Composable
 internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Modifier) {
+    // JS 接口仅在创建 WebView 时注册。身份或写入权限变化时旧页面不能再使用原桥。
+    androidx.compose.runtime.key(host.cardId, host.onAction != null, host.onSaveState != null, host.onChecklistChange != null) {
+        CardRuntimePage(spec, host, modifier)
+    }
+}
+
+@Composable
+private fun CardRuntimePage(spec: CardSpec, host: CardHost, modifier: Modifier) {
     var contentHeightPx by remember(spec.code) { mutableIntStateOf(0) }
 
     val sink = remember { CardHeightSink() }
@@ -61,7 +71,8 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
     val coroutineScope = rememberCoroutineScope()
     var webViewRef by remember { mutableStateOf<android.webkit.WebView?>(null) }
 
-    val bridge = remember(host.onAction, host.onSilentAsk, host.onSaveState, host.readData, host.cardId) {
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val bridge = remember(resources, host.onAction, host.onSilentAsk, host.onSaveState, host.readData, host.cardId) {
         val canAttach = host.onAction != null || host.onSilentAsk != null || host.onSaveState != null || host.readData != null
         if (!canAttach) {
             null
@@ -85,6 +96,14 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
                     }
                 },
                 onSaveState = host.onSaveState,
+                onStateFailure = { tooLong ->
+                    val message = if (tooLong) {
+                        io.zer0.muse.R.string.interactive_card_too_long
+                    } else {
+                        io.zer0.muse.R.string.interactive_card_state_failed
+                    }
+                    io.zer0.muse.ui.common.feedback.MuseToast.show(resources.getString(message))
+                },
             )
         }
     }
@@ -139,7 +158,19 @@ internal fun CardRuntime(spec: CardSpec, host: CardHost, modifier: Modifier = Mo
         view.evaluateJavascript(CardScript.DATA_EVENT_JS, null)
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    DisposableEffect(focusController, cardId) {
+        onDispose {
+            if (cardId != null && focusController.isFocused(cardId)) focusController.clearFocus()
+        }
+    }
+    if (focused) {
+        androidx.activity.compose.BackHandler { focusController.clearFocus() }
+    }
+    Box(
+        modifier = modifier.fillMaxWidth().onGloballyPositioned {
+            if (cardId != null) focusController.updateBounds(cardId, it.boundsInWindow())
+        },
+    ) {
         LifecycleAwareWebViewContainer(
             htmlContent = html,
             baseUrl = null,

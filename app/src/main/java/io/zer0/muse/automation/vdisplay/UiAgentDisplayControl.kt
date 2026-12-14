@@ -34,11 +34,7 @@ class UiAgentDisplayControl internal constructor(displayId: Int) {
         action()
     }
 
-    suspend fun <T> captureForAssistant(
-        display: State,
-        displayIdOf: (T) -> Int?,
-        capture: suspend () -> T,
-    ): T? = runForAssistant(display) {
+    suspend fun <T> captureForAssistant(display: State, displayIdOf: (T) -> Int?, capture: suspend () -> T): T? = runForAssistant(display) {
         val result = capture()
         val nextDisplayId = displayIdOf(result)
         if (nextDisplayId != null && nextDisplayId != display.displayId) {

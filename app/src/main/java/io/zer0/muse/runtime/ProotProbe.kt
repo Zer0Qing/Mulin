@@ -12,107 +12,108 @@ internal class ProotProbe(private val context: Context) {
 
     suspend fun nodeVersion(rootfsDir: File): String? = healthCheck(rootfsDir).nodeVersion
 
-    suspend fun healthCheck(
-        rootfsDir: File,
-        revision: String? = null,
-        requiresPython: Boolean = false,
-    ): RuntimeHealthCheck = withContext(Dispatchers.IO) {
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
-        val missingNative = RuntimeStore.missingNativeFiles(nativeDir)
-        if (missingNative.isNotEmpty()) {
-            return@withContext RuntimeHealthCheck(
-                revision = revision,
-                healthy = false,
-                missingPaths = missingNative,
-                stderrTail = "缺少 native runtime 文件: ${missingNative.joinToString()}",
-                failureKind = RuntimeFailureKind.ABI,
-            )
-        }
-
-        val requiredRootfsPaths = listOf(
-            "usr/local/bin/node",
-            "usr/local/lib/node_modules/npm/bin/npm-cli.js",
-            "usr/bin",
-            "tmp",
-        )
-        val missingRootfs = requiredRootfsPaths
-            .map { File(rootfsDir, it) }
-            .filterNot(File::exists)
-            .map { it.relativeTo(rootfsDir).invariantSeparatorsPath }
-        if (missingRootfs.isNotEmpty()) {
-            return@withContext RuntimeHealthCheck(
-                revision = revision,
-                healthy = false,
-                missingPaths = missingRootfs,
-                stderrTail = "rootfs 缺少关键路径: ${missingRootfs.joinToString()}",
-                failureKind = RuntimeFailureKind.BROKEN,
-            )
-        }
-
-        val node = runProbe(
-            rootfsDir,
-            nativeDir,
-            listOf("/usr/local/bin/node", "-p", "require('node:crypto').createHash('sha256').digest().length === 32 && process.version"),
-        )
-        if (node.timedOut) {
-            return@withContext RuntimeHealthCheck(
-                revision = revision,
-                healthy = false,
-                stderrTail = tail(node.stderr),
-                failureKind = RuntimeFailureKind.STALLED,
-            )
-        }
-        val nodeVersion = node.stdout.trim()
-        if (node.exitCode != 0 || !nodeVersion.startsWith("v")) {
-            return@withContext RuntimeHealthCheck(
-                revision = revision,
-                healthy = false,
-                stderrTail = tail(node.stderr),
-                failureKind = RuntimeFailureKind.SELF_CHECK,
-            )
-        }
-
-        val npm = runProbe(
-            rootfsDir,
-            nativeDir,
-            listOf("/usr/local/bin/node", "/usr/local/lib/node_modules/npm/bin/npm-cli.js", "--version"),
-        )
-        if (npm.timedOut || npm.exitCode != 0 || npm.stdout.trim().isEmpty()) {
-            return@withContext RuntimeHealthCheck(
-                revision = revision,
-                healthy = false,
-                nodeVersion = nodeVersion,
-                stderrTail = tail(npm.stderr),
-                failureKind = if (npm.timedOut) RuntimeFailureKind.STALLED else RuntimeFailureKind.SELF_CHECK,
-            )
-        }
-        if (requiresPython) {
-            if (!PythonRuntime.hasPythonEntrypoint(rootfsDir)) {
+    suspend fun healthCheck(rootfsDir: File, revision: String? = null, requiresPython: Boolean = false): RuntimeHealthCheck =
+        withContext(Dispatchers.IO) {
+            val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+            val missingNative = RuntimeStore.missingNativeFiles(nativeDir)
+            if (missingNative.isNotEmpty()) {
                 return@withContext RuntimeHealthCheck(
                     revision = revision,
                     healthy = false,
-                    missingPaths = listOf(PythonRuntime.PYTHON_BIN),
-                    stderrTail = "清单声明支持 Python，归档中的 Python 3 入口缺失或链接无效",
+                    missingPaths = missingNative,
+                    stderrTail = "缺少 native runtime 文件: ${missingNative.joinToString()}",
+                    failureKind = RuntimeFailureKind.ABI,
+                )
+            }
+
+            val requiredRootfsPaths = listOf(
+                "usr/local/bin/node",
+                "usr/local/lib/node_modules/npm/bin/npm-cli.js",
+                "usr/bin",
+                "tmp",
+            )
+            val missingRootfs = requiredRootfsPaths
+                .map { File(rootfsDir, it) }
+                .filterNot(File::exists)
+                .map { it.relativeTo(rootfsDir).invariantSeparatorsPath }
+            if (missingRootfs.isNotEmpty()) {
+                return@withContext RuntimeHealthCheck(
+                    revision = revision,
+                    healthy = false,
+                    missingPaths = missingRootfs,
+                    stderrTail = "rootfs 缺少关键路径: ${missingRootfs.joinToString()}",
                     failureKind = RuntimeFailureKind.BROKEN,
                 )
             }
-            val python = runProbe(rootfsDir, nativeDir, listOf(PythonRuntime.PYTHON_BIN, "-c", PythonRuntime.PROBE_SCRIPT))
-            if (python.timedOut || python.exitCode != 0 || python.stdout.trim() != PythonRuntime.PROBE_MARKER) {
+
+            val node = runProbe(
+                rootfsDir,
+                nativeDir,
+                listOf(
+                    "/usr/local/bin/node",
+                    "-p",
+                    "require('node:crypto').createHash('sha256').digest().length === 32 && process.version",
+                ),
+            )
+            if (node.timedOut) {
                 return@withContext RuntimeHealthCheck(
                     revision = revision,
                     healthy = false,
-                    stderrTail = "Python 3 自检未通过（exit=${python.exitCode}） ${tail(python.stderr)}",
-                    failureKind = if (python.timedOut) RuntimeFailureKind.STALLED else RuntimeFailureKind.SELF_CHECK,
+                    stderrTail = tail(node.stderr),
+                    failureKind = RuntimeFailureKind.STALLED,
                 )
             }
+            val nodeVersion = node.stdout.trim()
+            if (node.exitCode != 0 || !nodeVersion.startsWith("v")) {
+                return@withContext RuntimeHealthCheck(
+                    revision = revision,
+                    healthy = false,
+                    stderrTail = tail(node.stderr),
+                    failureKind = RuntimeFailureKind.SELF_CHECK,
+                )
+            }
+
+            val npm = runProbe(
+                rootfsDir,
+                nativeDir,
+                listOf("/usr/local/bin/node", "/usr/local/lib/node_modules/npm/bin/npm-cli.js", "--version"),
+            )
+            if (npm.timedOut || npm.exitCode != 0 || npm.stdout.trim().isEmpty()) {
+                return@withContext RuntimeHealthCheck(
+                    revision = revision,
+                    healthy = false,
+                    nodeVersion = nodeVersion,
+                    stderrTail = tail(npm.stderr),
+                    failureKind = if (npm.timedOut) RuntimeFailureKind.STALLED else RuntimeFailureKind.SELF_CHECK,
+                )
+            }
+            if (requiresPython) {
+                if (!PythonRuntime.hasPythonEntrypoint(rootfsDir)) {
+                    return@withContext RuntimeHealthCheck(
+                        revision = revision,
+                        healthy = false,
+                        missingPaths = listOf(PythonRuntime.PYTHON_BIN),
+                        stderrTail = "清单声明支持 Python，归档中的 Python 3 入口缺失或链接无效",
+                        failureKind = RuntimeFailureKind.BROKEN,
+                    )
+                }
+                val python = runProbe(rootfsDir, nativeDir, listOf(PythonRuntime.PYTHON_BIN, "-c", PythonRuntime.PROBE_SCRIPT))
+                if (python.timedOut || python.exitCode != 0 || python.stdout.trim() != PythonRuntime.PROBE_MARKER) {
+                    return@withContext RuntimeHealthCheck(
+                        revision = revision,
+                        healthy = false,
+                        stderrTail = "Python 3 自检未通过（exit=${python.exitCode}） ${tail(python.stderr)}",
+                        failureKind = if (python.timedOut) RuntimeFailureKind.STALLED else RuntimeFailureKind.SELF_CHECK,
+                    )
+                }
+            }
+            RuntimeHealthCheck(
+                revision = revision,
+                healthy = true,
+                nodeVersion = nodeVersion,
+                npmVersion = npm.stdout.trim(),
+            )
         }
-        RuntimeHealthCheck(
-            revision = revision,
-            healthy = true,
-            nodeVersion = nodeVersion,
-            npmVersion = npm.stdout.trim(),
-        )
-    }
 
     private suspend fun runProbe(rootfsDir: File, nativeDir: File, argv: List<String>): ProbeResult = runInterruptible {
         val proot = File(nativeDir, "libmuse_proot.so")
@@ -137,18 +138,28 @@ internal class ProotProbe(private val context: Context) {
             }.start()
             val stdout = StringBuilder()
             val stderr = StringBuilder()
-            val stdoutThread = Thread {
-                process.inputStream.bufferedReader().use { stdout.append(it.readText()) }
-            }.apply {
-                isDaemon = true
-                name = "runtime-probe-stdout"
-            }
-            val stderrThread = Thread {
-                process.errorStream.bufferedReader().use { stderr.append(it.readText()) }
-            }.apply {
-                isDaemon = true
-                name = "runtime-probe-stderr"
-            }
+            val failed = java.util.concurrent.atomic.AtomicBoolean()
+            fun reader(input: java.io.InputStream, target: StringBuilder) = Thread {
+                try {
+                    input.bufferedReader().use { stream ->
+                        val buffer = CharArray(4096)
+                        while (true) {
+                            val count = stream.read(buffer)
+                            if (count < 0) break
+                            target.append(buffer, 0, count)
+                            if (target.length > 8192) {
+                                failed.set(true)
+                                target.delete(0, target.length - 8192)
+                            }
+                        }
+                    }
+                } catch (error: java.io.IOException) {
+                    failed.set(true)
+                    Logger.w(TAG, "运行环境自检输出中断", error)
+                }
+            }.apply { isDaemon = true }
+            val stdoutThread = reader(process.inputStream, stdout)
+            val stderrThread = reader(process.errorStream, stderr)
             stdoutThread.start()
             stderrThread.start()
             try {
@@ -159,8 +170,9 @@ internal class ProotProbe(private val context: Context) {
                 }
                 stdoutThread.join(PROCESS_CLEANUP_MS)
                 stderrThread.join(PROCESS_CLEANUP_MS)
+                if (stdoutThread.isAlive || stderrThread.isAlive) throw java.io.IOException("运行环境自检输出未结束")
                 ProbeResult(
-                    exitCode = if (finished) process.exitValue() else -1,
+                    exitCode = if (finished && !failed.get()) process.exitValue() else -1,
                     stdout = stdout.toString(),
                     stderr = stderr.toString(),
                     timedOut = !finished,

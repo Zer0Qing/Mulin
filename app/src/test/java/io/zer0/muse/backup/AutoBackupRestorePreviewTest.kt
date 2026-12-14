@@ -16,6 +16,18 @@ class AutoBackupRestorePreviewTest {
     val folder = TemporaryFolder()
 
     @Test
+    fun snapshotFilesSurviveOlderLogAndCloudEntriesNeverBecomeLocal() {
+        val old = folder.newFile("muse_backup_01.db").apply { writeText("sqlite") }
+        val recent = snapshot("muse_backup_02.zip", AutoBackupHelper.ENTITY_MUSE_DB to "sqlite")
+        val logs = List(12) { io.zer0.muse.data.stats.AutoBackupLogEntity(backupPath = "cloud") } +
+            io.zer0.muse.data.stats.AutoBackupLogEntity(backupPath = "expired.db")
+        val history = localSnapshotHistory(folder.root, logs)
+        assertTrue(history.map { it.backupPath }.toSet() == setOf(old.absolutePath, recent.absolutePath))
+        assertTrue(old.delete())
+        assertTrue(localSnapshotHistory(folder.root, logs).single().backupPath == recent.absolutePath)
+    }
+
+    @Test
     fun `legacy snapshots list only the stores they contain`() {
         val standalone = folder.newFile("legacy.db").apply { writeText("sqlite") }
         val standalonePreview = inspectAutoBackup(standalone)
@@ -63,14 +75,13 @@ class AutoBackupRestorePreviewTest {
         assertThrows(IllegalStateException::class.java) { inspectAutoBackup(bundle) }
     }
 
-    private fun snapshot(name: String, vararg entries: Pair<String, String>): File =
-        folder.newFile(name).also { file ->
-            ZipOutputStream(file.outputStream()).use { zip ->
-                entries.forEach { (entry, body) ->
-                    zip.putNextEntry(ZipEntry(entry))
-                    zip.write(body.encodeToByteArray())
-                    zip.closeEntry()
-                }
+    private fun snapshot(name: String, vararg entries: Pair<String, String>): File = folder.newFile(name).also { file ->
+        ZipOutputStream(file.outputStream()).use { zip ->
+            entries.forEach { (entry, body) ->
+                zip.putNextEntry(ZipEntry(entry))
+                zip.write(body.encodeToByteArray())
+                zip.closeEntry()
             }
         }
+    }
 }

@@ -5,15 +5,15 @@ import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.data.SecureKeyCipher
 import io.zer0.muse.data.SecureKeyStore
-import java.io.File
-import java.io.IOException
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 @Serializable
 internal data class HomeSceneReceipt(
@@ -51,28 +51,29 @@ internal class HomeAssistantScenes(
 
     suspend fun connection(): HomeSceneConnection? = mutex.withLock { load()?.visible() }
 
-    suspend fun save(
-        expectedRevision: String?,
-        address: String,
-        token: String,
-        allowActivation: Boolean,
-    ): HomeSceneConnection = mutex.withLock {
-        val generation = captureGeneration()
-        val endpoint = HomeAssistantEndpoint.parse(address).url.toString()
-        val current = load()
-        if (current?.revision != expectedRevision) throw HomeSceneException(HomeSceneProblem.CHANGED)
-        val entered = token.trim()
-        val sameAddress = current?.address == endpoint
-        val bearer = entered.ifBlank { if (sameAddress) current?.token.orEmpty() else "" }
-        if (bearer.length !in 1..4_096 || bearer.any { it.code !in 33..126 }) {
-            throw HomeSceneException(HomeSceneProblem.TOKEN)
+    suspend fun save(expectedRevision: String?, address: String, token: String, allowActivation: Boolean): HomeSceneConnection =
+        mutex.withLock {
+            val generation = captureGeneration()
+            val endpoint = HomeAssistantEndpoint.parse(address).url.toString()
+            val current = load()
+            if (current?.revision != expectedRevision) throw HomeSceneException(HomeSceneProblem.CHANGED)
+            val entered = token.trim()
+            val sameAddress = current?.address == endpoint
+            val bearer = entered.ifBlank { if (sameAddress) current?.token.orEmpty() else "" }
+            if (bearer.length !in 1..4_096 || bearer.any { it.code !in 33..126 }) {
+                throw HomeSceneException(HomeSceneProblem.TOKEN)
+            }
+            val record = Stored(
+                endpoint,
+                bearer,
+                UUID.randomUUID().toString(),
+                allowActivation,
+                current?.receipt?.takeIf { sameAddress },
+            )
+            persist(record, generation)
+            forgetList()
+            record.visible()
         }
-        val record = Stored(endpoint, bearer, UUID.randomUUID().toString(), allowActivation,
-            current?.receipt?.takeIf { sameAddress })
-        persist(record, generation)
-        forgetList()
-        record.visible()
-    }
 
     suspend fun disconnect(expectedRevision: String?) = mutex.withLock {
         val generation = captureGeneration()
@@ -105,7 +106,9 @@ internal class HomeAssistantScenes(
         if (current.receipt?.needsReview == true) throw HomeSceneException(HomeSceneProblem.REVIEW_PENDING)
         if (listed !== snapshot || current.revision != snapshot.connection.revision ||
             !current.allowActivation || !scene.available || scene !in snapshot.scenes
-        ) throw HomeSceneException(HomeSceneProblem.CHANGED)
+        ) {
+            throw HomeSceneException(HomeSceneProblem.CHANGED)
+        }
         HomeSceneApproval(current.revision, UUID.randomUUID().toString(), scene).also { offered = it }
     }
 

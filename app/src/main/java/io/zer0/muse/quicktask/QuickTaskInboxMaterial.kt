@@ -1,10 +1,10 @@
 package io.zer0.muse.quicktask
 
-import java.security.MessageDigest
-import io.zer0.muse.doc.OfficePreviewFormat
 import io.zer0.muse.doc.DocumentSourceExcerpt
 import io.zer0.muse.doc.DocumentSourceLocation
+import io.zer0.muse.doc.OfficePreviewFormat
 import kotlinx.serialization.Serializable
+import java.security.MessageDigest
 
 internal class QuickTaskInboxFull : IllegalStateException("Inbox capacity reached")
 
@@ -43,8 +43,10 @@ internal data class QuickTaskInboxFile(
         const val MAX_FILES_PER_MATERIAL = 5
         const val STORAGE_BYTES = 16 * 1024 * 1024L
         const val DIRECTORY = "quick_task_materials"
-        val TYPES = setOf("application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif",
-            "text/plain", "text/csv", "text/markdown") + OfficePreviewFormat.entries.map(OfficePreviewFormat::mimeType)
+        val TYPES = setOf(
+            "application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif",
+            "text/plain", "text/csv", "text/markdown",
+        ) + OfficePreviewFormat.entries.map(OfficePreviewFormat::mimeType)
         private val HASH = Regex("^[a-f0-9]{64}$")
 
         fun acceptsFileName(name: String): Boolean = HASH.matches(name)
@@ -85,10 +87,9 @@ internal data class QuickTaskInboxMaterial(
     val label: String
         get() = files.firstOrNull()?.title ?: text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().take(120)
 
-    fun matches(query: String): Boolean =
-        query.isBlank() || query.trim().split(WORDS).all { word ->
-            text.contains(word, ignoreCase = true) || files.any { it.title.contains(word, ignoreCase = true) }
-        }
+    fun matches(query: String): Boolean = query.isBlank() || query.trim().split(WORDS).all { word ->
+        text.contains(word, ignoreCase = true) || files.any { it.title.contains(word, ignoreCase = true) }
+    }
 
     fun matchesSource(source: String): Boolean = text == normalized(source)
 
@@ -131,9 +132,8 @@ internal data class QuickTaskInboxMaterial(
             )
         }
 
-        private fun normalized(text: String): String =
-            text.replace("\r\n", "\n").replace('\r', '\n').replace("\u0000", "").trim()
-                .take(QuickTaskDrafts.SOURCE_LIMIT).trimEnd()
+        private fun normalized(text: String): String = text.replace("\r\n", "\n").replace('\r', '\n').replace("\u0000", "").trim()
+            .take(QuickTaskDrafts.SOURCE_LIMIT).trimEnd()
 
         private fun identity(
             text: String,
@@ -184,7 +184,9 @@ internal fun mergeMaterialEvidence(saved: QuickTaskInboxMaterial, incoming: Quic
                 (newer.excerpts.isNotEmpty() || (original.excerpts.isEmpty() && newer.excerptsIndexed))
             ) {
                 original.withSourceIndex(newer)
-            } else original
+            } else {
+                original
+            }
         },
     )
 }
@@ -196,10 +198,7 @@ internal fun QuickTaskInboxFile.withSourceIndex(indexed: QuickTaskInboxFile): Qu
     excerptsIndexed = indexed.excerptsIndexed,
 )
 
-internal fun QuickTaskLibrary.openOrAddMaterialReceipt(
-    receipt: QuickTaskReceipt,
-    materialId: String,
-): Pair<QuickTaskLibrary, String> {
+internal fun QuickTaskLibrary.openOrAddMaterialReceipt(receipt: QuickTaskReceipt, materialId: String): Pair<QuickTaskLibrary, String> {
     val material = requireNotNull(materials.firstOrNull { it.id == materialId })
     require(material.matchesSource(receipt.source))
     val existing = receiptForMaterial(material, receipt.action)
@@ -241,5 +240,25 @@ internal fun QuickTaskLibrary.remapMaterialSessions(resolve: (String) -> String?
     return copy(
         materials = reassigned.values.distinctBy(QuickTaskInboxMaterial::id),
         receipts = receipts.map { receipt -> receipt.copy(materialId = receipt.materialId?.let { reassigned[it]?.id }) },
+    )
+}
+
+internal fun completeMissingMaterial(
+    source: String,
+    missing: Int,
+    prior: QuickTaskInboxMaterial?,
+    picked: QuickTaskInboxMaterial,
+): QuickTaskInboxMaterial {
+    require(missing > 0 && picked.text.isNotBlank())
+    val text = listOf(source, picked.text).filter(String::isNotBlank).joinToString("\n")
+    require(text.length <= QuickTaskDrafts.SOURCE_LIMIT)
+    val originals = (prior?.files.orEmpty() + picked.files).distinctBy { it.hash }
+    require(originals.size <= QuickTaskInboxFile.MAX_FILES_PER_MATERIAL)
+    return requireNotNull(
+        QuickTaskInboxMaterial.capture(
+            QuickTaskInput.Content(text, missing - 1, fromFile = true),
+            picked.receivedAt,
+            files = originals,
+        ),
     )
 }

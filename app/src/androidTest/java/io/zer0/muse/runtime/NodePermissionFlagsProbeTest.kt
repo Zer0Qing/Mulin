@@ -8,7 +8,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
-import java.util.concurrent.TimeUnit
 
 /**
  * P0-7-3 的**前置探针**：先量清"加了 `--permission` 的 Node 在这台设备上还起不起得来"，
@@ -28,71 +27,76 @@ class NodePermissionFlagsProbeTest {
     @Test
     fun probeNodePermissionFlags() = runBlockingUnit {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        MuseRuntime.ensureData(context).getOrThrow()
-        val node = MuseRuntime.nodeBinary(context)
-        val work = File(context.filesDir, "probe-permissions").apply { mkdirs() }
+        val external = RuntimeBridge.isReady(context)
+        if (!external) MuseRuntime.ensureData(context).getOrThrow()
+        val nodeDir = if (external) "/usr/local/bin" else requireNotNull(MuseRuntime.nodeBinary(context).parent)
+        val work = File(context.filesDir, "probe-permissions-" + java.util.UUID.randomUUID()).apply { check(mkdir()) }
+        val target = File.createTempFile("permission-target", ".txt", context.filesDir)
+        try {
+            probe(context, work, target, nodeDir, external)
+        } finally {
+            target.delete()
+            work.deleteRecursively()
+        }
+    }
 
+    private suspend fun probe(context: Context, work: File, target: File, nodeDir: String, external: Boolean) {
+        fun guest(file: File) = if (external) RuntimeBridge.toGuestPath(context, file.absolutePath) else file.absolutePath
+        File(work, "sibling.txt").writeText("fixture")
         val script = File(work, "probe.js").apply {
             writeText(
                 """
                 const fs = require('fs');
                 let denied = 'ALLOWED';
                 try {
-                  fs.readFileSync('${probeTargetPath(context)}');
+                  fs.readFileSync(process.argv[2]);
                 } catch (e) { denied = String(e.code || e.message).toUpperCase(); }
                 let selfRead = 'OK';
                 try { selfRead = fs.readFileSync(process.argv[1]).length > 0 ? 'OK' : 'EMPTY'; }
                 catch (e) { selfRead = String(e.code || e.message); }
+                let sibling;
+                try { sibling = fs.readFileSync(require('path').join(__dirname, 'sibling.txt'), 'utf8'); }
+                catch (e) { sibling = String(e.code || e.message); }
                 let net = 'PRESENT';
                 try { net = typeof fetch; } catch (e) { net = 'THROW'; }
-                process.stdout.write(JSON.stringify({ denied: denied, selfRead: selfRead, fetchType: net }) + '\n');
+                process.stdout.write(JSON.stringify({ denied: denied, selfRead: selfRead, sibling: sibling, fetchType: net }) + '\n');
                 """.trimIndent(),
             )
         }
 
         val probes = listOf(
-            Probe("无旗标基线", listOf(script.absolutePath)),
+            Probe("无旗标基线", listOf(script.absolutePath, target.absolutePath)),
             Probe(
                 "--permission + 放行脚本目录",
-                listOf("--permission", "--allow-fs-read=${work.absolutePath}", script.absolutePath),
+                listOf("--permission", "--allow-fs-read=${guest(work)}", script.absolutePath, target.absolutePath),
             ),
             Probe(
                 "--permission + 只放行 node 二进制目录",
-                listOf("--permission", "--allow-fs-read=${node.parentFile.absolutePath}", script.absolutePath),
+                listOf("--permission", "--allow-fs-read=$nodeDir", script.absolutePath, target.absolutePath),
             ),
         )
 
-        val report = probes.joinToString("\n") { probe ->
-            val output = runNode(node, probe.args, context)
-            "  [${probe.label}] -> $output"
+        val results = probes.map { probe ->
+            val output = MuseRuntime.execNode(context, probe.args, timeoutMs = 20_000, workdir = work)
+            Log.i(TAG, "[${probe.label}] exit=${output.exitCode} stdout=${output.stdout.take(300)} stderr=${output.stderr.take(300)}")
+            output
         }
-        Log.i(TAG, "PROBE RESULT\n$report")
-
-        // 基线必须能跑，否则这台设备/node 本身有问题，后面的判断都不成立
-        assertTrue("基线没跑起来，无法判断旗标影响", report.contains("\"denied\""))
+        val baseline = results[0]
+        assertTrue("基线未成功读取测试文件", baseline.exitCode == 0 && baseline.stdout.contains("\"denied\":\"ALLOWED\""))
+        val restricted = results[1]
+        assertTrue("脚本应能读取自己的目录", restricted.exitCode == 0 && restricted.stdout.contains("\"selfRead\":\"OK\""))
+        assertTrue("只读授权不应扩到脚本目录之外", restricted.stdout.contains("\"denied\":\"ERR_ACCESS_DENIED\""))
+        assertTrue("放行工作目录后应能读取目录内的文件", restricted.stdout.contains("\"sibling\":\"fixture\""))
+        // Node can grant the entry point itself. A sibling is a separate read and
+        // must still be denied if only the runtime directory was granted.
+        val runtimeOnly = results[2]
+        if (runtimeOnly.exitCode == 0) {
+            assertTrue("只放行 Node 目录时不能读取脚本同级文件", runtimeOnly.stdout.contains("\"sibling\":\"ERR_ACCESS_DENIED\""))
+            assertTrue("只放行 Node 目录时不能读取外部文件", runtimeOnly.stdout.contains("\"denied\":\"ERR_ACCESS_DENIED\""))
+        } else {
+            assertTrue("入口被拒应返回权限错误", runtimeOnly.stderr.contains("ERR_ACCESS_DENIED"))
+        }
     }
-
-    private fun probeTargetPath(context: Context): String {
-        val target = File(context.filesDir, "plugin_configs.json")
-        if (!target.exists()) target.writeText("{}")
-        return target.absolutePath.replace("\\", "\\\\")
-    }
-
-    private fun runNode(node: File, args: List<String>, context: Context): String = runCatching {
-        val builder = ProcessBuilder(listOf(node.absolutePath) + args).apply {
-            environment().clear()
-            environment().putAll(MuseRuntime.buildEnv(context))
-            redirectErrorStream(true)
-        }
-        val process = builder.start()
-        val output = process.inputStream.bufferedReader().readText()
-        val finished = process.waitFor(20, TimeUnit.SECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            return@runCatching "TIMEOUT output=${output.take(300)}"
-        }
-        "exit=${process.exitValue()} out=${output.trim().take(400)}"
-    }.getOrElse { "LAUNCH-FAIL ${it.message}" }
 
     private fun runBlockingUnit(block: suspend () -> Unit) = kotlinx.coroutines.runBlocking { block() }
 

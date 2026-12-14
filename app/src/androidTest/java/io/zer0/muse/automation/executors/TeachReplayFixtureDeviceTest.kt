@@ -15,13 +15,13 @@ import io.zer0.muse.data.agentbot.TeachReplayStop
 import io.zer0.muse.data.agentbot.TeachSkillCompiler
 import io.zer0.muse.data.agentbot.TeachSkillTrial
 import io.zer0.muse.tools.WorkflowJournal
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class TeachReplayFixtureDeviceTest {
@@ -101,14 +101,14 @@ class TeachReplayFixtureDeviceTest {
         }
     }
 
-    private fun checkTarget(
-        automation: UiAutomation,
-        activity: String,
-        step: TeachSkillTrial.Step,
-        click: Boolean,
-    ): TeachReplayCheck = TeachReplayTarget.check(
-        step, click, { automation.rootInActiveWindow }, { _, _ -> activity }, { true },
-    )
+    private fun checkTarget(automation: UiAutomation, activity: String, step: TeachSkillTrial.Step, click: Boolean): TeachReplayCheck =
+        TeachReplayTarget.check(
+            step,
+            click,
+            { automation.rootInActiveWindow },
+            { _, _ -> activity },
+            { true },
+        )
 
     private fun capture(
         automation: UiAutomation,

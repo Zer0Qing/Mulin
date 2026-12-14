@@ -8,10 +8,9 @@ internal data class WatcherActionScope(
     val restoreGeneration: Long,
     val createdAt: Long,
 ) {
-    fun matches(watcher: AgentWatcherEntity): Boolean =
-        !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration &&
-            (watcher.botId.isBlank() || watcher.botId == botId) &&
-            watcher.originSessionId == sessionId && watcher.createdAt == createdAt
+    fun matches(watcher: AgentWatcherEntity): Boolean = !ProcessWriteGate.restoring && ProcessWriteGate.generation == restoreGeneration &&
+        (watcher.botId.isBlank() || watcher.botId == botId) &&
+        watcher.originSessionId == sessionId && watcher.createdAt == createdAt
 }
 
 internal enum class WatcherChangeOutcome { SAVED, REMOTE_PENDING, UNAVAILABLE }

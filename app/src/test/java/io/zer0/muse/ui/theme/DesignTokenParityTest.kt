@@ -695,7 +695,16 @@ class DesignTokenParityTest {
         assertKeySet("component.borderWidth", setOf("hairline", "thin", "medium", "thick"))
         assertKeySet(
             "component.bubble",
-            setOf("maxWidthRatio", "userConversationWidth", "assistantConversationWidth", "radius", "tailRadius", "innerPaddingX", "innerPaddingY", "gap"),
+            setOf(
+                "maxWidthRatio",
+                "userConversationWidth",
+                "assistantConversationWidth",
+                "radius",
+                "tailRadius",
+                "innerPaddingX",
+                "innerPaddingY",
+                "gap",
+            ),
         )
         assertKeySet(
             "component.inputBar",

@@ -4,13 +4,15 @@ import io.zer0.common.AppJson
 import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.serialization.Serializable
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.Serializable
 
 internal class MediaAssetDeletionStore(private val mediaRoot: File, private val pendingRoot: File) {
     @Serializable
@@ -38,8 +40,7 @@ internal class MediaAssetDeletionStore(private val mediaRoot: File, private val 
         return Deletion(directory, record)
     }
 
-    fun isPending(assetId: String): Boolean =
-        !Files.notExists(pendingRoot.toPath().resolve(directoryName(assetId)), NOFOLLOW_LINKS)
+    fun isPending(assetId: String): Boolean = !Files.notExists(pendingRoot.toPath().resolve(directoryName(assetId)), NOFOLLOW_LINKS)
 
     fun stage(deletion: Deletion) {
         val root = checkedRoot(mediaRoot.toPath())
@@ -52,7 +53,7 @@ internal class MediaAssetDeletionStore(private val mediaRoot: File, private val 
         }
     }
 
-    fun finish(deletion: Deletion, restore: Boolean) {
+    suspend fun finish(deletion: Deletion, restore: Boolean) {
         deletion.record.relativeFiles.forEachIndexed { index, relative ->
             val staged = stagedFile(deletion, index)
             if (Files.notExists(staged, NOFOLLOW_LINKS)) return@forEachIndexed
@@ -66,10 +67,27 @@ internal class MediaAssetDeletionStore(private val mediaRoot: File, private val 
                 Files.delete(staged)
             }
         }
-        val manifest = deletion.directory.resolve(RECORD)
-        check(Files.newDirectoryStream(deletion.directory).use { entries -> entries.all { it == manifest } })
-        Files.delete(manifest)
-        Files.delete(deletion.directory)
+        removeSettledJournal(deletion.directory)
+    }
+
+    // Some filesystems briefly keep a just-moved entry open. Retry only final
+    // metadata cleanup, never an asset move or a database delete.
+    private suspend fun removeSettledJournal(directory: Path) {
+        val manifest = directory.resolve(RECORD)
+        for (attempt in 0..3) {
+            if (Files.notExists(directory, NOFOLLOW_LINKS)) return
+            try {
+                check(checkedRoot(directory) == directory)
+                check(Files.newDirectoryStream(directory).use { entries -> entries.all { it == manifest } })
+                Files.deleteIfExists(manifest)
+                Files.deleteIfExists(directory)
+                if (Files.notExists(directory, NOFOLLOW_LINKS)) return
+                throw IOException("Deletion journal still in use")
+            } catch (failure: IOException) {
+                if (attempt == 3) throw failure
+                delay(20L shl attempt)
+            }
+        }
     }
 
     fun originalPaths(deletion: Deletion): List<String> {
@@ -87,7 +105,7 @@ internal class MediaAssetDeletionStore(private val mediaRoot: File, private val 
                 if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || directory.toRealPath() != directory) continue
                 val manifest = directory.resolve(RECORD)
                 if (Files.notExists(manifest, NOFOLLOW_LINKS)) {
-                    if (Files.newDirectoryStream(directory).use { !it.iterator().hasNext() }) Files.delete(directory)
+                    if (Files.newDirectoryStream(directory).use { !it.iterator().hasNext() }) removeSettledJournal(directory)
                     continue
                 }
                 checkOwnedFile(manifest)

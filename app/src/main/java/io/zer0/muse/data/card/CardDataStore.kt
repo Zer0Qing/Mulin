@@ -60,6 +60,9 @@ class CardDataStore(context: Context) {
 
     @Volatile
     private var restoreFinished = false
+    private val restoreReady = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    internal suspend fun awaitRestore() = restoreReady.await()
 
     /** cardId → JSON 文本(最新)。 */
     val data: StateFlow<Map<String, String>> = _data.asStateFlow()
@@ -78,7 +81,10 @@ class CardDataStore(context: Context) {
                 isDaemon = true
                 start()
             }
-        }.onFailure { e -> Logger.w(TAG, "卡片数据恢复线程启动失败: ${e.message}") }
+        }.onFailure { e ->
+            restoreReady.completeExceptionally(e)
+            Logger.w(TAG, "卡片数据恢复线程启动失败: ${e.message}")
+        }
     }
 
     private fun restoreInBackground() {
@@ -101,18 +107,16 @@ class CardDataStore(context: Context) {
             restoreFinished = true
             removedDuringRestore.clear()
         }
+        restoreReady.complete(Unit)
     }
 
-    /** 写入/更新一条卡片数据(JSON 文本;超长截断,超出条数上限时淘汰最旧)。 */
+    /** 截取 JSON 会破坏结构，超限时保留原分片。 */
     @Synchronized
-    fun put(cardId: String, jsonText: String) {
-        if (cardId.isBlank()) return
-        val trimmed = jsonText.trim().take(MAX_DATA_LENGTH)
-        putLocked(cardId, trimmed)
-    }
+    fun put(cardId: String, jsonText: String): Boolean = cardId.isNotBlank() && putLocked(cardId, jsonText.trim())
 
     private fun putLocked(cardId: String, trimmed: String): Boolean {
-        val merged = _data.value + (cardId to trimmed)
+        if (trimmed.length > MAX_DATA_LENGTH) return false
+        val merged = (_data.value - cardId) + (cardId to trimmed)
         val bounded = if (merged.size <= MAX_ITEMS) {
             merged
         } else {
@@ -138,7 +142,7 @@ class CardDataStore(context: Context) {
     @Synchronized
     fun compareAndPut(cardId: String, expectedRevision: Long, jsonText: String): Long? {
         if (cardId.isBlank() || (revisions[cardId] ?: 0L) != expectedRevision) return null
-        if (!putLocked(cardId, jsonText.trim().take(MAX_DATA_LENGTH))) return null
+        if (!putLocked(cardId, jsonText.trim())) return null
         return revisions[cardId]
     }
 

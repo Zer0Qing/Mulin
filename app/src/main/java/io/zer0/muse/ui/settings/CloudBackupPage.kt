@@ -20,28 +20,34 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.zer0.common.FileSizeFormatter
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.R
-import io.zer0.muse.backup.BackupImportMode
+import io.zer0.muse.backup.SelectiveBackupCategory
 import io.zer0.muse.backup.BackupService
 import io.zer0.muse.backup.CloudBackupConfig
 import io.zer0.muse.backup.CloudBackupService
 import io.zer0.muse.backup.RemoteBackup
+import io.zer0.muse.backup.operationConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
@@ -58,20 +64,22 @@ import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.actionItem
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
 
 internal class CloudBackupEditorState(initial: CloudBackupConfig = CloudBackupConfig()) : ViewModel() {
     var adopted by mutableStateOf(initial)
@@ -98,21 +106,19 @@ internal class CloudBackupEditorState(initial: CloudBackupConfig = CloudBackupCo
  *  - 密码 / 密钥 / 口令输入统一用 [MuseSecretTextField](自带显隐切换)。
  */
 @Composable
-fun CloudBackupPage(
-    includeSecrets: Boolean = false,
-    onBack: () -> Unit,
-    onOpenDeviceBackups: (() -> Unit)? = null,
-) {
+fun CloudBackupPage(includeSecrets: Boolean = false, onBack: () -> Unit, onOpenDeviceBackups: (() -> Unit)? = null) {
     val settings: SettingsRepository = koinInject()
     val backupService: BackupService = koinInject()
     val cloudBackupService: CloudBackupService = koinInject()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localizedResources by rememberUpdatedState(LocalResources.current)
     val navigationEditor = if (onOpenDeviceBackups != null) viewModel<CloudBackupEditorState>() else null
 
-    val cloudConfig by settings.cloudBackupConfigFlow.collectAsStateWithLifecycle(
+    val cloudConfigState = settings.cloudBackupConfigFlow.collectAsStateWithLifecycle(
         initialValue = navigationEditor?.adopted ?: CloudBackupConfig(),
     )
+    val cloudConfig = cloudConfigState.value
     val editor = navigationEditor ?: remember { CloudBackupEditorState(cloudConfig) }
     var onboardingDeviceBackups by rememberSaveable { mutableStateOf(false) }
     val openDeviceBackups: () -> Unit = onOpenDeviceBackups ?: { onboardingDeviceBackups = true }
@@ -121,15 +127,17 @@ fun CloudBackupPage(
     // 无条件 remember(cloudConfig) 覆盖草稿会让后台写入(上传完成写 lastSyncAt、
     // 自动备份开关落盘)顺手把用户正在编辑的端点与密码回滚成已保存值;
     // 而完全不跟随,又会让页面首帧拿到的默认空配置永远盖不掉真实配置。
+    var savingDraft by remember { mutableStateOf(false) }
     var adopted by editor::adopted
     var draft by editor::draft
+    var passwordEdited by editor::passwordEdited
     LaunchedEffect(cloudConfig) {
-        if (!cloudBackupDraftDirty(draft, adopted)) draft = cloudConfig
+        if (!savingDraft && !ux89CloudDraftDirty(draft, adopted, passwordEdited)) {
+            draft = cloudConfig
+            passwordEdited = false
+        }
         adopted = cloudConfig
     }
-    // 用户是否主动编辑过备份密码字段 — 区分"显式清除密码"(清空后保存 → 复位
-    // backupPasswordSet)与"未触碰字段"(Keystore 失效读回为空 → 保留标志,守卫不丢)
-    var passwordEdited by editor::passwordEdited
 
     // 自动备份间隔(天):滑块的显示值与拖动写入必须是同一份状态。
     // 只读持久值会让拇指在拖动时纹丝不动 —— 落盘发生在松手之后,期间重组又把
@@ -140,32 +148,54 @@ fun CloudBackupPage(
 
     // 操作进度状态
     var testing by remember { mutableStateOf(false) }
+    var testedDraft by remember { mutableStateOf<CloudBackupConfig?>(null) }
+    var testResult by remember { mutableStateOf<Boolean?>(null) }
+    var showConnection by rememberSaveable { mutableStateOf(false) }
     var backingUp by remember { mutableStateOf(false) }
     var restoring by remember { mutableStateOf(false) }
     var cloudBackupDialogVisible by remember { mutableStateOf(false) }
-    var usesDeviceBackups by remember { mutableStateOf<Boolean?>(null) }
+    val target = cloudConfig.operationConfig()
+    var usesDeviceBackups by remember(target) { mutableStateOf<Boolean?>(null) }
+    var changingSchedule by remember { mutableStateOf(false) }
+    var confirmedPlainUpload by remember(target, usesDeviceBackups, includeSecrets) { mutableStateOf(false) }
+    var plaintextAction by remember(
+        target,
+        usesDeviceBackups,
+        includeSecrets,
+        draft.operationConfig(),
+        passwordEdited,
+        cloudConfig.autoSync,
+    ) {
+        mutableStateOf<CloudPlaintextAction?>(null)
+    }
+    var showPasswordEditor by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
 
-    var pendingRestore by remember { mutableStateOf<CloudRestoreSelection?>(null) }
-    var failedRestore by remember { mutableStateOf<CloudRestoreSelection?>(null) }
-    var confirmDeleteFile by remember { mutableStateOf<String?>(null) }
+    var pendingRestore by remember(target) { mutableStateOf<CloudRestoreSelection?>(null) }
+    var failedRestore by remember(target) { mutableStateOf<CloudRestoreSelection?>(null) }
+    var confirmDeleteFile by remember(target) { mutableStateOf<String?>(null) }
 
     // 远端备份列表
-    var remoteBackups by remember { mutableStateOf<List<RemoteBackup>>(emptyList()) }
-    var listLoading by remember { mutableStateOf(false) }
-    var listLoadFailed by remember { mutableStateOf(false) }
+    var remoteBackups by remember(target) { mutableStateOf<List<RemoteBackup>>(emptyList()) }
+    var listLoading by remember(target) { mutableStateOf(false) }
+    var listLoadFailed by remember(target) { mutableStateOf(false) }
 
     // 显式清空已设置的备份密码时,字段本身回到空串(与持久值相同),但 backupPasswordSet
     // 需要跟着复位 —— 这也是一次真实的待保存改动,否则用户清空后看不出还有东西没落盘。
     val clearingPassword = passwordEdited && draft.backupPassword.isEmpty() && cloudConfig.backupPasswordSet
-    val draftDirty = clearingPassword || cloudBackupDraftDirty(draft, cloudConfig)
+    val draftDirty = ux89CloudDraftDirty(draft, cloudConfig, passwordEdited)
+    val manualFile = ux89CloudBackupFile(cloudConfig, usesDeviceBackups, includeSecrets)
+    val autoFile = ux89CloudBackupFile(cloudConfig, usesDeviceBackups, includeSecrets = false)
+    val draftForSave = draft.ux89CloudDraftForSave(passwordEdited)
 
-    LaunchedEffect(cloudConfig.type, cloudConfig.isConfigured, onboardingDeviceBackups) {
-        usesDeviceBackups = backupService.usesDeviceBackups()
+    LaunchedEffect(target, onboardingDeviceBackups) {
+        usesDeviceBackups = resultOf { backupService.usesDeviceBackups(target) }
+            .onError { _, error -> Logger.w("CloudBackupPage", "Device state unavailable", error) }.getOrNull()
     }
 
     // 配置变化或保存后,自动刷新远端备份列表
-    LaunchedEffect(cloudConfig.type, cloudConfig.isConfigured) {
+    var refresh by remember(target) { mutableStateOf(0) }
+    LaunchedEffect(target, refresh) {
         if (cloudConfig.isConfigured) {
             listLoading = true
             listLoadFailed = false
@@ -184,21 +214,39 @@ fun CloudBackupPage(
     // (Keystore 失效读回为空时守卫不丢)。
     // 写的是整份配置,但自动备份开关、间隔与上次同步时间由即时操作/后台任务维护,
     // 草稿里这几项可能已经过期 —— 一律透传持久值,否则保存表单会顺手把它们改回去。
-    var savingDraft by remember { mutableStateOf(false) }
-    val canOpenDeviceBackups = !testing && !savingDraft && !backingUp && !restoring
-    val canUseBackupActions = when (usesDeviceBackups) {
-        true -> canOpenDeviceBackups
-        false -> !backingUp && !restoring
-        null -> false
-    }
-    fun persistDraft() {
-        if (savingDraft) return
-        val withPasswordFlag = when {
-            draft.backupPassword.isNotEmpty() -> draft.copy(backupPasswordSet = true)
-            passwordEdited -> draft.copy(backupPasswordSet = false)
-            else -> draft
+    val canOpenDeviceBackups = !testing && !savingDraft && !changingSchedule && !backingUp && !restoring
+    val canUseBackupActions = canOpenDeviceBackups && usesDeviceBackups != null && deleting == null
+    fun ready(): Boolean {
+        val message = when {
+            draftDirty -> R.string.device_backup_save_config
+            !canUseBackupActions -> R.string.backup_action_busy
+            else -> return true
         }
-        val finalDraft = withPasswordFlag.copy(
+        MuseToast.show(context.getString(message))
+        return false
+    }
+    fun editBackupPassword(value: String) {
+        draft = draft.copy(backupPassword = value)
+        passwordEdited = true
+    }
+
+    fun persistDraft(acceptUnencryptedAuto: Boolean = false) {
+        if (savingDraft || changingSchedule) return
+        if (draftForSave != draft.ux89CloudDraftForSave(passwordEdited)) {
+            MuseToast.show(context.getString(R.string.ux89_cloud_config_changed))
+            return
+        }
+        if (passwordEdited && draft.backupPassword.isNotEmpty() && draft.backupPassword.isBlank()) {
+            MuseToast.show(context.getString(R.string.ux89_cloud_password_whitespace))
+            return
+        }
+        if (!acceptUnencryptedAuto && ux89CloudSaveNeedsAutoConsent(cloudConfig, draftForSave, usesDeviceBackups)) {
+            plaintextAction = CloudPlaintextAction.SAVE_WITH_AUTO
+            return
+        }
+        val submitted = draft
+        val submittedPasswordEdit = passwordEdited
+        val finalDraft = draftForSave.copy(
             autoSync = cloudConfig.autoSync,
             autoSyncIntervalHours = cloudConfig.autoSyncIntervalHours,
             lastSyncAt = cloudConfig.lastSyncAt,
@@ -206,20 +254,150 @@ fun CloudBackupPage(
         savingDraft = true
         scope.launch {
             try {
-                resultOf { settings.saveCloudBackupConfig(finalDraft) }
-                    .onSuccess {
+                resultOf {
+                    val current = settings.cloudBackupConfigFlow.first()
+                    check(
+                        current.operationConfig() == target && current.autoSync == cloudConfig.autoSync &&
+                            draft == submitted && passwordEdited == submittedPasswordEdit,
+                    )
+                    settings.saveCloudBackupConfig(finalDraft)
+                }.onSuccess {
+                    adopted = finalDraft
+                    if (draft == submitted && passwordEdited == submittedPasswordEdit) {
                         draft = finalDraft
                         passwordEdited = false
                         MuseToast.show(context.getString(R.string.cloud_backup_config_saved))
                     }
-                    .onError { _, t ->
-                        MuseToast.show(
-                            t?.message ?: context.getString(R.string.cloud_backup_config_save_failed),
-                            2500,
-                        )
-                    }
+                }.onError { _, _ ->
+                    MuseToast.show(context.getString(R.string.cloud_backup_config_save_failed))
+                }
             } finally {
                 savingDraft = false
+            }
+        }
+    }
+
+    var uploadScopeVisible by remember(target) { mutableStateOf(false) }
+    var pendingCloudScope by remember(target) { mutableStateOf(emptySet<SelectiveBackupCategory>()) }
+
+    fun startCloudUpload(
+        acceptUnencrypted: Boolean = false,
+        categories: Set<SelectiveBackupCategory> = emptySet(),
+    ) {
+        if (draftDirty) {
+            MuseToast.show(context.getString(R.string.device_backup_save_config))
+            return
+        }
+        val message = when (manualFile) {
+            Ux89CloudBackupFile.NOT_CONFIGURED -> R.string.settings_backup_configure_first
+            Ux89CloudBackupFile.PASSWORD_UNAVAILABLE -> R.string.settings_backup_password_unavailable
+            Ux89CloudBackupFile.CREDENTIALS_REQUIRE_PASSWORD -> R.string.cloud_backup_provider_secrets_require_password
+            Ux89CloudBackupFile.MODE_UNAVAILABLE -> R.string.ux89_cloud_mode_unavailable
+            Ux89CloudBackupFile.DEVICE_ENCRYPTED,
+            Ux89CloudBackupFile.ENCRYPTED,
+            Ux89CloudBackupFile.UNENCRYPTED,
+            -> null
+        }
+        if (message != null) {
+            MuseToast.show(context.getString(message))
+            return
+        }
+        if (!ready()) return
+        if (manualFile == Ux89CloudBackupFile.DEVICE_ENCRYPTED) {
+            openDeviceBackups()
+            return
+        }
+        if (manualFile == Ux89CloudBackupFile.UNENCRYPTED && !confirmedPlainUpload && !acceptUnencrypted) {
+            pendingCloudScope = categories
+            plaintextAction = CloudPlaintextAction.UPLOAD
+            return
+        }
+        backingUp = true
+        cloudBackupDialogVisible = true
+        scope.launch {
+            try {
+                val current = resultOf {
+                    val saved = settings.cloudBackupConfigFlow.first()
+                    if (saved.operationConfig() != target ||
+                        ux89CloudBackupFile(saved, backupService.usesDeviceBackups(saved), includeSecrets) != manualFile ||
+                        ux89CloudDraftDirty(draft, saved, passwordEdited)
+                    ) {
+                        null
+                    } else {
+                        saved
+                    }
+                }.onError { _, _ -> Logger.w("CloudBackupPage", "Could not check saved upload configuration") }.getOrNull()
+                if (current == null) {
+                    MuseToast.show(context.getString(R.string.ux89_cloud_config_changed))
+                    return@launch
+                }
+                val outcome = if (categories.isEmpty()) {
+                    backupService.exportToCloud(includeSecrets = includeSecrets, expected = current)
+                } else {
+                    resultOf { backupService.exportSelectiveCloudArchive(current, categories) }
+                        .onError { _, error -> Logger.w("CloudBackupPage", "Scoped cloud backup failed", error) }
+                        .getOrNull() ?: BackupService.CloudBackupOutcome.WRITE_FAILED
+                }
+                val outcomeText = when (outcome) {
+                    BackupService.CloudBackupOutcome.SUCCESS -> R.string.ux89_cloud_uploaded_verified
+                    BackupService.CloudBackupOutcome.VERIFY_FAILED -> R.string.ux89_cloud_upload_unverified
+                    BackupService.CloudBackupOutcome.PASSWORD_UNAVAILABLE ->
+                        if (includeSecrets && !current.backupPasswordSet) {
+                            R.string.cloud_backup_provider_secrets_require_password
+                        } else {
+                            R.string.settings_backup_password_unavailable
+                        }
+                    BackupService.CloudBackupOutcome.NOT_CONFIGURED -> R.string.settings_backup_configure_first
+                    BackupService.CloudBackupOutcome.WRITE_FAILED,
+                    BackupService.CloudBackupOutcome.DEVICE_CONFIRMATION_PENDING,
+                    -> R.string.cloud_backup_backup_failed
+                }
+                val verified = outcome == BackupService.CloudBackupOutcome.SUCCESS
+                confirmedPlainUpload = verified && manualFile == Ux89CloudBackupFile.UNENCRYPTED
+                if (verified) refresh++
+                MuseToast.show(context.getString(outcomeText))
+            } finally {
+                backingUp = false
+                cloudBackupDialogVisible = false
+            }
+        }
+    }
+
+    fun updateAutoBackup(enabled: Boolean, acceptUnencrypted: Boolean = false) {
+        if (enabled == cloudConfig.autoSync || changingSchedule || savingDraft) return
+        if (enabled) {
+            if (!cloudConfig.isConfigured) {
+                MuseToast.show(context.getString(R.string.settings_backup_configure_first))
+                return
+            }
+            if (!ready()) return
+            if (autoFile == Ux89CloudBackupFile.PASSWORD_UNAVAILABLE) {
+                MuseToast.show(context.getString(R.string.settings_backup_password_unavailable))
+                showPasswordEditor = true
+                return
+            }
+            if (autoFile == Ux89CloudBackupFile.UNENCRYPTED && !acceptUnencrypted) {
+                plaintextAction = CloudPlaintextAction.ENABLE_AUTO
+                return
+            }
+        }
+        changingSchedule = true
+        scope.launch {
+            try {
+                resultOf {
+                    val current = settings.cloudBackupConfigFlow.first()
+                    val sameMode = !enabled ||
+                        ux89CloudBackupFile(current, backupService.usesDeviceBackups(current), includeSecrets = false) == autoFile
+                    if (current.operationConfig() != target || !sameMode ||
+                        (enabled && ux89CloudDraftDirty(draft, current, passwordEdited))
+                    ) {
+                        MuseToast.show(context.getString(R.string.ux89_cloud_config_changed))
+                    } else {
+                        settings.updateCloudSchedule(current, enabled = enabled)
+                    }
+                }.onError { _, _ -> MuseToast.show(localizedResources.getString(R.string.cloud_backup_config_save_failed)) }
+            } finally {
+                changingSchedule = false
             }
         }
     }
@@ -229,26 +407,27 @@ fun CloudBackupPage(
         return
     }
 
-    SettingsFormScaffold(
-        title = stringResource(R.string.cloud_backup_page_title),
-        dirty = draftDirty,
-        saving = savingDraft,
-        onSave = { persistDraft() },
-        onDismiss = onBack,
-    ) {
-        // ── 顶部说明 ──
-        item(key = "cloud_backup_desc") {
-            Text(
-                text = stringResource(R.string.cloud_backup_page_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = MusePaddings.tightGap),
-            )
+    val displayedTest = testResult?.takeIf { testedDraft == draft }
+    val testFeedback = rememberSettingsFeedback(displayedTest)
+    val connectionEditor: @Composable () -> Unit = {
+        val setupTitle: (@Composable () -> Unit)? = if (cloudConfig.isConfigured) {
+            null
+        } else {
+            { Text(stringResource(R.string.cloud_backup_section_config)) }
         }
-
-        // ── 1. 云存储配置 ──
-        item(key = "cloud_backup_config_group") {
-            CardGroup(title = { Text(stringResource(R.string.cloud_backup_section_config)) }) {
+        CardGroup(title = setupTitle) {
+            if (cloudConfig.isConfigured) {
+                navigationItem(
+                    key = "cloud_connection_editor",
+                    title = stringResource(R.string.cloud_backup_section_config),
+                    icon = MuseIcons.server,
+                    expanded = showConnection,
+                    subtitle = cloudBackupTargetLabel(cloudConfig),
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = { showConnection = !showConnection },
+                )
+            }
+            if (showConnection || !cloudConfig.isConfigured) {
                 // 启用开关(切换 type 在 none / 之前类型之间)
                 switchItem(
                     key = "cloud_backup_enable",
@@ -300,9 +479,16 @@ fun CloudBackupPage(
                     content(key = "cloud_backup_encrypt_password") {
                         EncryptionPasswordField(
                             password = draft.backupPassword,
-                            onPasswordChange = {
-                                draft = draft.copy(backupPassword = it)
-                                passwordEdited = true
+                            onPasswordChange = ::editBackupPassword,
+                            status = when {
+                                clearingPassword -> stringResource(R.string.ux89_cloud_password_pending_clear)
+                                draft.backupPassword != cloudConfig.backupPassword ->
+                                    stringResource(R.string.ux89_cloud_password_pending_save)
+                                cloudConfig.backupPassword.isNotBlank() ->
+                                    stringResource(R.string.ux89_cloud_password_saved)
+                                cloudConfig.backupPasswordSet ->
+                                    stringResource(R.string.settings_backup_password_unavailable)
+                                else -> null
                             },
                         )
                     }
@@ -313,79 +499,99 @@ fun CloudBackupPage(
                     title = stringResource(R.string.cloud_backup_test_connection),
                     onClick = testConnection@{
                         // 配置不全时给出提示而不是静默无反应:禁用的行既点不动也不说明原因。
+                        testedDraft = draft
+                        testResult = null
                         if (!draft.isConfigured) {
-                            MuseToast.show(context.getString(R.string.cloud_backup_test_failed))
+                            testResult = false
                             return@testConnection
                         }
                         testing = true
                         scope.launch {
-                            val ok = withContext(Dispatchers.IO) { cloudBackupService.testConnection(draft) }
-                            testing = false
-                            MuseToast.show(
-                                context.getString(
-                                    if (ok) R.string.cloud_backup_test_success else R.string.cloud_backup_test_failed,
-                                ),
-                            )
+                            val tested = draft
+                            val ok = try {
+                                resultOf { withContext(Dispatchers.IO) { cloudBackupService.testConnection(tested) } }.getOrNull() == true
+                            } finally {
+                                testing = false
+                            }
+                            if (draft != tested) return@launch
+                            testResult = ok
                         }
                     },
                     enabled = !testing,
                     loading = testing,
+                    titleMaxLines = Int.MAX_VALUE,
                 )
+                if (displayedTest != null) {
+                    content(key = "cloud_backup_test_result") {
+                        val color = if (displayedTest) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
+                        Text(
+                            stringResource(if (displayedTest) R.string.cloud_backup_test_success else R.string.cloud_backup_test_failed),
+                            modifier = Modifier.settingsFeedback(testFeedback, color).padding(MusePaddings.cardInner)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = color,
+                        )
+                    }
+                }
             }
+        }
+    }
+
+    SettingsFormScaffold(
+        title = stringResource(R.string.cloud_backup_page_title),
+        dirty = draftDirty,
+        saving = savingDraft,
+        saveEnabled = !changingSchedule,
+        onSave = { persistDraft() },
+        onDismiss = onBack,
+    ) {
+        if (!cloudConfig.isConfigured) {
+            item(key = "cloud_backup_config_group") { connectionEditor() }
         }
 
         // ── 2. 操作分组 ──
         item(key = "cloud_backup_actions_group") {
             CardGroup(title = { Text(stringResource(R.string.cloud_backup_section_actions)) }) {
-                actionItem(
-                    key = "cloud_backup_devices",
-                    title = stringResource(R.string.device_backup_title),
-                    enabled = canOpenDeviceBackups,
-                    onClick = {
-                        when {
-                            !cloudConfig.isConfigured -> MuseToast.show(context.getString(R.string.settings_backup_configure_first))
-                            draftDirty -> MuseToast.show(context.getString(R.string.device_backup_save_config))
-                            else -> openDeviceBackups()
+                content(key = "cloud_backup_upload_plan") {
+                    CloudBackupUploadPlan(cloudConfig, manualFile, draftDirty, includeSecrets)
+                }
+                if (cloudConfig.lastSyncAt > 0L) {
+                    content(key = "cloud_backup_last_sync") {
+                        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+                        val formatted = remember(cloudConfig.lastSyncAt, locale) {
+                            java.text.DateFormat.getDateTimeInstance(
+                                java.text.DateFormat.MEDIUM,
+                                java.text.DateFormat.SHORT,
+                                locale,
+                            ).format(Date(cloudConfig.lastSyncAt))
                         }
-                    },
-                )
+                        Text(
+                            stringResource(R.string.ui106_safety_last_sync, formatted),
+                            modifier = Modifier.padding(MusePaddings.cardInner),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                if (manualFile == Ux89CloudBackupFile.PASSWORD_UNAVAILABLE ||
+                    manualFile == Ux89CloudBackupFile.CREDENTIALS_REQUIRE_PASSWORD
+                ) {
+                    actionItem(
+                        key = "cloud_backup_setup_password",
+                        title = stringResource(R.string.ux89_cloud_set_password),
+                        onClick = { showPasswordEditor = true },
+                        enabled = canOpenDeviceBackups,
+                    )
+                }
                 item(
                     key = "cloud_backup_now",
-                    onClick = backupNow@{
-                        if (!cloudConfig.isConfigured) {
-                            MuseToast.show(context.getString(R.string.settings_backup_configure_first))
-                            return@backupNow
-                        }
-                        if (!canUseBackupActions) return@backupNow
-                        if (usesDeviceBackups == true) {
-                            openDeviceBackups()
-                            return@backupNow
-                        }
-                        backingUp = true
-                        cloudBackupDialogVisible = true
-                        scope.launch {
-                            val outcome = backupService.exportToCloud(includeSecrets = includeSecrets)
-                            val ok = outcome == io.zer0.muse.backup.BackupService.CloudBackupOutcome.SUCCESS
-                            backingUp = false
-                            cloudBackupDialogVisible = false
-                            MuseToast.show(
-                                context.getString(
-                                    when {
-                                        ok -> R.string.cloud_backup_backup_success
-                                        outcome == io.zer0.muse.backup.BackupService.CloudBackupOutcome.PASSWORD_UNAVAILABLE ->
-                                            if (includeSecrets && !cloudConfig.backupPasswordSet) {
-                                                R.string.cloud_backup_provider_secrets_require_password
-                                            } else {
-                                                R.string.settings_backup_password_unavailable
-                                            }
-                                        else -> R.string.cloud_backup_backup_failed
-                                    },
-                                ),
-                            )
-                            // 上传成功后刷新远端列表
-                            if (ok) {
-                                val list = resultOf { cloudBackupService.listBackups(cloudConfig) }.getOrNull() ?: emptyList()
-                                remoteBackups = list
+                    onClick = if (backingUp) {
+                        null
+                    } else {
+                        {
+                            if (manualFile == Ux89CloudBackupFile.ENCRYPTED || manualFile == Ux89CloudBackupFile.UNENCRYPTED) {
+                                if (ready()) uploadScopeVisible = true
+                            } else {
+                                startCloudUpload()
                             }
                         }
                     },
@@ -398,27 +604,15 @@ fun CloudBackupPage(
                         )
                     },
                     headlineContent = { Text(stringResource(R.string.cloud_backup_backup_now)) },
-                    supportingContent = {
-                        Text(
-                            if (cloudConfig.isConfigured) {
-                                stringResource(R.string.settings_backup_upload_subtitle_configured)
-                            } else {
-                                stringResource(R.string.settings_backup_upload_subtitle_unconfigured)
-                            },
-                        )
-                        if (cloudConfig.isConfigured && includeSecrets) {
-                            Text(stringResource(R.string.settings_backup_include_secrets))
-                        }
-                    },
                 )
                 item(
                     key = "cloud_backup_restore_latest",
                     onClick = restoreLatest@{
                         if (!cloudConfig.isConfigured) {
-                            MuseToast.show(context.getString(R.string.settings_backup_configure_first))
+                            MuseToast.show(localizedResources.getString(R.string.settings_backup_configure_first))
                             return@restoreLatest
                         }
-                        if (!canUseBackupActions) return@restoreLatest
+                        if (!ready()) return@restoreLatest
                         if (usesDeviceBackups == true) {
                             openDeviceBackups()
                             return@restoreLatest
@@ -445,35 +639,40 @@ fun CloudBackupPage(
                         )
                     },
                 )
+                navigationItem(
+                    key = "cloud_backup_devices",
+                    title = stringResource(R.string.device_backup_title),
+                    icon = MuseIcons.shield,
+                    titleMaxLines = Int.MAX_VALUE,
+                    enabled = canOpenDeviceBackups,
+                    onClick = {
+                        when {
+                            !cloudConfig.isConfigured -> MuseToast.show(
+                                localizedResources.getString(R.string.settings_backup_configure_first),
+                            )
+                            draftDirty -> MuseToast.show(localizedResources.getString(R.string.device_backup_save_config))
+                            else -> openDeviceBackups()
+                        }
+                    },
+                )
             }
         }
 
         // ── 3. 远端备份列表 ──
         item(key = "cloud_backup_remote_group") {
-            // 刷新中的副标题用显式类型声明:列表加载态是唯一需要副标题的时刻,
-            // 显式标注可合成 lambda 类型,避免 `if` 分支的 lambda 被推断成普通函数类型。
-            val refreshSubtitle: (@Composable () -> Unit)? = if (listLoading) {
-                { Text(stringResource(R.string.cloud_backup_list_loading)) }
-            } else {
-                null
-            }
             CardGroup(title = { Text(stringResource(R.string.cloud_backup_section_remote)) }) {
-                // 刷新按钮(顶部独立行)
                 item(
                     key = "cloud_backup_refresh",
                     onClick = refreshList@{
+                        if (listLoading) return@refreshList
                         if (!cloudConfig.isConfigured) {
-                            MuseToast.show(context.getString(R.string.settings_backup_configure_first))
+                            MuseToast.show(localizedResources.getString(R.string.settings_backup_configure_first))
                             return@refreshList
                         }
-                        if (listLoading) return@refreshList
-                        listLoading = true
-                        listLoadFailed = false
-                        scope.launch {
-                            val result = resultOf { cloudBackupService.listBackups(cloudConfig) }
-                            result.onSuccess { remoteBackups = it }
-                                .onError { _, _ -> listLoadFailed = true }
-                            listLoading = false
+                        if (draftDirty) {
+                            MuseToast.show(localizedResources.getString(R.string.device_backup_save_config))
+                        } else {
+                            refresh++
                         }
                     },
                     leadingContent = {
@@ -485,7 +684,6 @@ fun CloudBackupPage(
                         )
                     },
                     headlineContent = { Text(stringResource(R.string.cloud_backup_refresh_list)) },
-                    supportingContent = refreshSubtitle,
                 )
                 when {
                     !cloudConfig.isConfigured -> content(key = "cloud_backup_list_unconfigured") {
@@ -497,16 +695,7 @@ fun CloudBackupPage(
                     listLoadFailed -> content(key = "cloud_backup_list_failed") {
                         MuseErrorStateBox(
                             message = stringResource(R.string.cloud_backup_list_load_failed),
-                            onRetry = {
-                                scope.launch {
-                                    listLoading = true
-                                    listLoadFailed = false
-                                    val result = resultOf { cloudBackupService.listBackups(cloudConfig) }
-                                    result.onSuccess { remoteBackups = it }
-                                        .onError { _, _ -> listLoadFailed = true }
-                                    listLoading = false
-                                }
-                            },
+                            onRetry = { refresh++ },
                         )
                     }
                     remoteBackups.isEmpty() -> content(key = "cloud_backup_list_empty") {
@@ -518,7 +707,7 @@ fun CloudBackupPage(
                                 backup = backup,
                                 // 上传 / 恢复 / 删除互斥:任一进行中都不接受另一项操作,
                                 // 否则同一份归档会被并发改写或删除。
-                                actionsEnabled = deleting == null && !restoring && !backingUp,
+                                actionsEnabled = canUseBackupActions && !draftDirty,
                                 onDelete = { confirmDeleteFile = backup.fileName },
                                 onRestore = { pendingRestore = CloudRestoreSelection(backup.fileName) },
                                 isDeleting = deleting == backup.fileName,
@@ -529,18 +718,28 @@ fun CloudBackupPage(
             }
         }
 
+        if (cloudConfig.isConfigured) {
+            item(key = "cloud_backup_config_group") { connectionEditor() }
+        }
+
         // ── 4. 自动备份 ──
         item(key = "cloud_backup_auto_group") {
             CardGroup(title = { Text(stringResource(R.string.cloud_backup_section_auto)) }) {
+                if (cloudConfig.isConfigured && (
+                        includeSecrets ||
+                            cloudConfig.autoSync || autoFile == Ux89CloudBackupFile.PASSWORD_UNAVAILABLE
+                        )
+                ) {
+                    content(key = "cloud_backup_auto_plan") {
+                        CloudBackupUploadPlan(cloudConfig, autoFile, showNoCredentials = includeSecrets)
+                    }
+                }
                 switchItem(
                     key = "cloud_backup_auto_enable",
                     title = stringResource(R.string.cloud_backup_auto_enable),
                     checked = cloudConfig.autoSync,
-                    onCheckedChange = { enabled ->
-                        scope.launch {
-                            settings.saveCloudBackupConfig(cloudConfig.copy(autoSync = enabled))
-                        }
-                    },
+                    enabled = !changingSchedule && !savingDraft,
+                    onCheckedChange = { updateAutoBackup(it) },
                     leadingContent = {
                         Icon(
                             imageVector = MuseIcons.calendarTime,
@@ -573,9 +772,11 @@ fun CloudBackupPage(
                                 val hours = days * DAY_HOURS
                                 if (hours != cloudConfig.autoSyncIntervalHours) {
                                     scope.launch {
-                                        settings.saveCloudBackupConfig(
-                                            cloudConfig.copy(autoSyncIntervalHours = hours),
-                                        )
+                                        resultOf { settings.updateCloudSchedule(cloudConfig, hours = hours) }
+                                            .onError { _, _ ->
+                                                intervalDays = intervalDaysOf(cloudConfig)
+                                                MuseToast.show(localizedResources.getString(R.string.cloud_backup_config_save_failed))
+                                            }
                                     }
                                 }
                             },
@@ -599,6 +800,48 @@ fun CloudBackupPage(
         }
     }
 
+    if (uploadScopeVisible) {
+        BackupExportScopeDialog(
+            service = backupService,
+            includeSecrets = includeSecrets,
+            localFile = false,
+            onDismiss = { uploadScopeVisible = false },
+            onConfirm = { request ->
+                uploadScopeVisible = false
+                startCloudUpload(categories = request.categories)
+            },
+        )
+    }
+
+    plaintextAction?.let { action ->
+        CloudPlaintextConfirmation(
+            action = action,
+            config = if (action == CloudPlaintextAction.SAVE_WITH_AUTO) draftForSave else cloudConfig,
+            onCancel = { plaintextAction = null },
+            onSetPassword = {
+                plaintextAction = null
+                showPasswordEditor = true
+            },
+            onConfirm = {
+                plaintextAction = null
+                when (action) {
+                    CloudPlaintextAction.UPLOAD -> startCloudUpload(acceptUnencrypted = true, categories = pendingCloudScope)
+                    CloudPlaintextAction.ENABLE_AUTO -> updateAutoBackup(enabled = true, acceptUnencrypted = true)
+                    CloudPlaintextAction.SAVE_WITH_AUTO -> persistDraft(acceptUnencryptedAuto = true)
+                }
+            },
+        )
+    }
+    if (showPasswordEditor) {
+        CloudBackupPasswordEditor(
+            onDismiss = { showPasswordEditor = false },
+            onApply = {
+                editBackupPassword(it)
+                showPasswordEditor = false
+            },
+        )
+    }
+
     // 操作进度对话框(测试连接不弹窗,只显示按钮内 spinner)
     if (cloudBackupDialogVisible) {
         MuseDialog(
@@ -612,27 +855,12 @@ fun CloudBackupPage(
                 stringResource(R.string.settings_backup_restoring)
             },
             content = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MuseSpinner()
-                    Spacer(modifier = Modifier.width(MuseSpacing.lg))
-                    // 取剩余宽度 + 居中 + 限行:大字号下文案不逐字换行,
-                    // 其他语言的超长文案也会省略而不是把行撑出卡片。
-                    Text(
-                        text = if (backingUp) {
-                            stringResource(R.string.settings_backup_uploading_cloud)
-                        } else {
-                            stringResource(R.string.settings_backup_restoring_cloud)
-                        },
-                        modifier = Modifier.weight(1f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                val message = if (backingUp) R.string.settings_backup_uploading_cloud else R.string.settings_backup_restoring_cloud
+                val feedback = rememberSettingsFeedback(message, onFirstDisplay = true)
+                SettingsProgressStatus(
+                    stringResource(message),
+                    modifier = Modifier.settingsFeedback(feedback, MaterialTheme.colorScheme.primary),
+                )
             },
             onConfirm = null,
             dismissText = null,
@@ -647,13 +875,18 @@ fun CloudBackupPage(
             consequence = stringResource(R.string.cloud_backup_delete_consequence),
             onConfirm = {
                 confirmDeleteFile = null
-                if (deleting == null && !restoring && !backingUp) {
+                if (ready()) {
                     deleting = pendingDeleteFile
                     scope.launch {
-                        val ok = cloudBackupService.deleteBackup(cloudConfig, pendingDeleteFile)
-                        deleting = null
+                        val ok = try {
+                            resultOf {
+                                backupService.deleteCloudArchive(target, pendingDeleteFile)
+                            }.getOrNull() == true
+                        } finally {
+                            deleting = null
+                        }
                         MuseToast.show(
-                            context.getString(
+                            localizedResources.getString(
                                 if (ok) {
                                     R.string.cloud_backup_delete_success
                                 } else {
@@ -661,11 +894,7 @@ fun CloudBackupPage(
                                 },
                             ),
                         )
-                        if (ok) {
-                            remoteBackups = resultOf {
-                                cloudBackupService.listBackups(cloudConfig)
-                            }.getOrNull() ?: emptyList()
-                        }
+                        if (ok) refresh++
                     }
                 }
             },
@@ -676,20 +905,31 @@ fun CloudBackupPage(
     pendingRestore?.let { selection ->
         CloudRestorePreviewDialog(
             fileName = selection.fileName,
+            target = target,
             backupService = backupService,
             onDismiss = { pendingRestore = null },
-            onRestore = { prepared ->
+            onRestore = { prepared, choice ->
                 pendingRestore = null
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         restoring = true
                         cloudBackupDialogVisible = true
-                        resultOf { backupService.importPrepared(context, prepared, BackupImportMode.OVERWRITE) }
+                        resultOf {
+                            check(settings.cloudBackupConfigFlow.first().operationConfig() == target)
+                            backupService.importPrepared(context, prepared, choice)
+                        }
                             .onSuccess { (sessions, messages) ->
-                                MuseToast.show(context.getString(R.string.cloud_backup_restore_success, sessions, messages))
+                                if (choice.selective != null) {
+                                    MuseToast.show(scopedBackupReceipt(localizedResources, backupService.lastImportSummary))
+                                } else {
+                                    MuseToast.show(localizedResources.getString(R.string.cloud_backup_restore_success, sessions, messages))
+                                }
                             }
                             .onError { _, error ->
                                 Logger.w("CloudBackupPage", "Cloud backup restore failed", error)
+                                if (error is io.zer0.muse.backup.BackupRestoreChanged) {
+                                    MuseToast.show(localizedResources.getString(R.string.ui107_backup_restore_changed))
+                                }
                                 failedRestore = selection
                             }
                     } finally {
@@ -812,27 +1052,6 @@ private fun CloudListLoading() {
 }
 
 /**
- * 表单草稿是否与已保存配置有差异。
- *
- * 只比较用户在本页真正能改的字段,所以先抹掉三类由系统维护的值再比:
- *  - [CloudBackupConfig.backupPasswordSet] 由保存逻辑按密码内容派生,不是用户输入;
- *  - [CloudBackupConfig.lastSyncAt] 由备份完成时后台写入,不属于表单内容;
- *  - [CloudBackupConfig.autoSync] / [CloudBackupConfig.autoSyncIntervalHours] 是即时生效项,
- *    改动立刻落盘,不该让顶栏「保存」亮起来。
- * 若直接比较整份 data class,一次成功的云上传就会让页面误以为用户改了东西,
- * 返回时还会弹"放弃修改"。
- */
-private fun CloudBackupConfig.normalizedForFormComparison(): CloudBackupConfig = copy(
-    autoSync = false,
-    autoSyncIntervalHours = 0,
-    lastSyncAt = 0,
-    backupPasswordSet = false,
-)
-
-private fun cloudBackupDraftDirty(draft: CloudBackupConfig, persisted: CloudBackupConfig): Boolean =
-    draft.normalizedForFormComparison() != persisted.normalizedForFormComparison()
-
-/**
  * WebDAV 字段表单(URL / 用户名 / 密码 / 远程目录)。
  *
  * 外层是单层 [Column](只加一份卡片内边距):字段直接铺在卡片里,
@@ -934,27 +1153,156 @@ private fun S3Fields(draft: CloudBackupConfig, onDraftChange: (CloudBackupConfig
     }
 }
 
-/**
- * 加密密码字段(通用,S3/WebDAV 均用)。
- *
- * 标题与提示合并到同一个输入框:label 是字段名,placeholder 才是"留空则明文上传"的说明,
- * 这样空态能看到后果说明,填了值之后又不会被长句挤占标题位置。
- */
 @Composable
-private fun EncryptionPasswordField(password: String, onPasswordChange: (String) -> Unit) {
+private fun EncryptionPasswordField(password: String, onPasswordChange: (String) -> Unit, status: String?) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(MusePaddings.cardInner),
+        modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
     ) {
         MuseSecretTextField(
             value = password,
             onValueChange = onPasswordChange,
             label = stringResource(R.string.settings_backup_encrypt_password),
-            placeholder = stringResource(R.string.settings_backup_encrypt_password_hint),
             modifier = Modifier.fillMaxWidth(),
         )
+        if (status != null) CloudBackupPlanText(status)
     }
+}
+
+private enum class CloudPlaintextAction { UPLOAD, ENABLE_AUTO, SAVE_WITH_AUTO }
+
+@Composable
+private fun CloudPlaintextConfirmation(
+    action: CloudPlaintextAction,
+    config: CloudBackupConfig,
+    onCancel: () -> Unit,
+    onSetPassword: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val title = when (action) {
+        CloudPlaintextAction.UPLOAD -> R.string.ux89_cloud_confirm_upload_title
+        CloudPlaintextAction.ENABLE_AUTO, CloudPlaintextAction.SAVE_WITH_AUTO -> R.string.ux89_cloud_confirm_auto_title
+    }
+    val confirm = when (action) {
+        CloudPlaintextAction.UPLOAD -> R.string.ux89_cloud_confirm_upload
+        CloudPlaintextAction.ENABLE_AUTO -> R.string.ux89_cloud_confirm_auto
+        CloudPlaintextAction.SAVE_WITH_AUTO -> R.string.ux89_cloud_confirm_save
+    }
+    MuseDialog(
+        onDismissRequest = onCancel,
+        title = stringResource(title),
+        confirmText = stringResource(confirm),
+        onConfirm = onConfirm,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                if (action == CloudPlaintextAction.SAVE_WITH_AUTO) {
+                    Text(stringResource(R.string.ux89_cloud_confirm_save_auto, cloudBackupTargetLabel(config), UX89_CLOUD_LATEST_COPY))
+                } else {
+                    Text(cloudBackupPlanText(config, Ux89CloudBackupFile.UNENCRYPTED))
+                }
+                MuseCapsuleButton(
+                    text = stringResource(R.string.ux89_cloud_set_password),
+                    onClick = onSetPassword,
+                    variant = IosCapsuleButtonVariant.Text,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun CloudBackupPasswordEditor(onDismiss: () -> Unit, onApply: (String) -> Unit) {
+    var password by remember { mutableStateOf("") }
+    MuseDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.ux89_cloud_set_password),
+        confirmText = stringResource(R.string.ux89_cloud_password_apply),
+        confirmEnabled = password.isNotBlank(),
+        onConfirm = { onApply(password) },
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                MuseSecretTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = stringResource(R.string.settings_backup_encrypt_password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                CloudBackupPlanText(stringResource(R.string.ux89_cloud_password_pending_save))
+            }
+        },
+    )
+}
+
+@Composable
+private fun CloudBackupUploadPlan(
+    config: CloudBackupConfig,
+    file: Ux89CloudBackupFile,
+    draftDirty: Boolean = false,
+    includeSecrets: Boolean = false,
+    showNoCredentials: Boolean = false,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+    ) {
+        CloudBackupPlanText(cloudBackupPlanText(config, file))
+        if (draftDirty) {
+            CloudBackupPlanText(
+                stringResource(
+                    if (config.isConfigured) R.string.ux89_cloud_using_saved else R.string.device_backup_save_config,
+                ),
+            )
+        }
+        if (includeSecrets && (file == Ux89CloudBackupFile.ENCRYPTED || file == Ux89CloudBackupFile.DEVICE_ENCRYPTED)) {
+            CloudBackupPlanText(stringResource(R.string.settings_backup_include_secrets))
+        }
+        if (showNoCredentials) CloudBackupPlanText(stringResource(R.string.ux89_cloud_auto_no_credentials))
+    }
+}
+
+@Composable
+private fun cloudBackupTargetLabel(config: CloudBackupConfig): String {
+    val service = when (config.type) {
+        "webdav" -> R.string.cloud_backup_type_webdav
+        "s3" -> R.string.cloud_backup_type_s3
+        else -> R.string.cloud_backup_type_none
+    }
+    return config.ux89CloudTargetLabel(stringResource(service))
+}
+
+@Composable
+private fun cloudBackupPlanText(config: CloudBackupConfig, file: Ux89CloudBackupFile): String {
+    val service = cloudBackupTargetLabel(config)
+    return when (file) {
+        Ux89CloudBackupFile.NOT_CONFIGURED -> stringResource(R.string.settings_backup_upload_subtitle_unconfigured)
+        Ux89CloudBackupFile.MODE_UNAVAILABLE -> stringResource(R.string.ux89_cloud_mode_for_target, service)
+        Ux89CloudBackupFile.DEVICE_ENCRYPTED -> stringResource(R.string.ux89_cloud_device_plan, service)
+        Ux89CloudBackupFile.PASSWORD_UNAVAILABLE ->
+            stringResource(R.string.ux89_cloud_blocked_plan, service, stringResource(R.string.settings_backup_password_unavailable))
+        Ux89CloudBackupFile.CREDENTIALS_REQUIRE_PASSWORD ->
+            stringResource(
+                R.string.ux89_cloud_blocked_plan,
+                service,
+                stringResource(R.string.cloud_backup_provider_secrets_require_password),
+            )
+        Ux89CloudBackupFile.ENCRYPTED, Ux89CloudBackupFile.UNENCRYPTED -> stringResource(
+            R.string.ux89_cloud_standard_plan,
+            service,
+            stringResource(
+                if (file == Ux89CloudBackupFile.ENCRYPTED) {
+                    R.string.ux89_cloud_file_encrypted
+                } else {
+                    R.string.ux89_cloud_file_unencrypted
+                },
+            ),
+            UX89_CLOUD_LATEST_COPY,
+        )
+    }
+}
+
+@Composable
+private fun CloudBackupPlanText(text: String) {
+    Text(text = text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /**
@@ -977,7 +1325,11 @@ private fun RemoteBackupRow(
             .padding(MusePaddings.cardInner),
     ) {
         Text(
-            text = backup.fileName,
+            text = if ("-selected-" in backup.fileName) {
+                stringResource(R.string.ui107_backup_cloud_selected)
+            } else {
+                backup.fileName
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
             // 远端文件名由时间戳拼成,可能很长;限两行并省略,避免单行撑高整张卡片。
@@ -1012,14 +1364,16 @@ private fun RemoteBackupRow(
                 enabled = actionsEnabled,
             )
             Spacer(Modifier.width(MusePaddings.contentGap))
-            MuseCapsuleButton(
-                text = stringResource(R.string.common_delete),
-                onClick = onDelete,
-                enabled = actionsEnabled && !isDeleting,
-                loading = isDeleting,
-                variant = IosCapsuleButtonVariant.Text,
-                fillWidth = false,
-            )
+            if (isDeleting) {
+                io.zer0.muse.ui.common.state.MuseSpinner(size = MuseIconSizes.iconMedium)
+            } else {
+                MuseTactileButton(
+                    icon = MuseIcons.trash,
+                    onClick = onDelete,
+                    contentDescription = stringResource(R.string.common_delete),
+                    enabled = actionsEnabled,
+                )
+            }
         }
     }
 }

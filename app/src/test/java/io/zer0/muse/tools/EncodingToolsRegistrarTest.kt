@@ -51,4 +51,15 @@ class EncodingToolsRegistrarTest {
         assertTrue(!outcome.isError)
         assertTrue(outcome.content.contains("ba7816bf8f01cfea"))
     }
+
+    @Test
+    fun randomNumberSupportsClosedIntRangeAndReversedBounds() = runBlocking {
+        val registry = ToolRegistry(context)
+        EncodingToolsRegistrar(context, registry)
+        for ((a, b) in listOf(Int.MAX_VALUE to Int.MAX_VALUE, Int.MAX_VALUE to Int.MIN_VALUE, Int.MIN_VALUE to Int.MAX_VALUE)) {
+            val result = registry.execute("random_number", mapOf("min" to a.toString(), "max" to b.toString()))
+            assertTrue(!result.isError)
+            if (a == b) assertTrue(result.content.contains(Int.MAX_VALUE.toString()))
+        }
+    }
 }

@@ -55,6 +55,19 @@ data class ToolCallInfo(
     val delegationReceipt: DelegationCallReceipt? = null,
     val delegationMembers: List<DelegationCallReceipt> = emptyList(),
     val budgetBlocked: Boolean = false,
+    val processEvidence: ToolProcessEvidence? = null,
+)
+
+@Immutable
+@Serializable
+data class ToolProcessEvidence(
+    val callId: String,
+    val generationId: String,
+    val status: String,
+    val startedAt: Long?,
+    val finishedAt: Long?,
+    val reasoning: String? = null,
+    val reasoningDurationMs: Long? = null,
 )
 
 /**
@@ -270,6 +283,8 @@ data class UIMessage(
      */
     val translations: Map<String, String> = emptyMap(),
     val callReceipt: CallReceipt? = null,
+    /** Ordered display slices of a single user turn. The provider uses the full message above. */
+    val userBubbles: List<UserBubblePart> = emptyList(),
 ) {
     /** 拼出用于显示的纯文本(不含推理过程)。 */
     fun toText(): String = content
@@ -283,6 +298,14 @@ data class UIMessage(
         reasoning?.takeIf { it.isNotBlank() }?.let { append("\n[reasoning]").append(it) }
     }
 }
+
+@Serializable
+data class UserBubblePart(
+    val content: String,
+    val imageCount: Int,
+    val attachmentCount: Int,
+    val replyToMessageId: String? = null,
+)
 
 /**
  * 工具依赖感知的上下文切分 — 返回 (窗口外, 窗口内) 两段。

@@ -57,8 +57,7 @@ class PromptInjectionRepository(
 
     internal suspend fun update(entity: PromptInjectionEntity): Boolean = dao.update(entity.normalizedPosition()) > 0
 
-    internal suspend fun setEnabled(id: String, enabled: Boolean): Boolean =
-        dao.setEnabled(id, enabled, System.currentTimeMillis()) > 0
+    internal suspend fun setEnabled(id: String, enabled: Boolean): Boolean = dao.setEnabled(id, enabled, System.currentTimeMillis()) > 0
 
     private fun PromptInjectionEntity.normalizedPosition(): PromptInjectionEntity =
         if (insertionPosition in PromptInjectionEntity.VALID_INSERTION_POSITIONS) {

@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.ui.theme.bodyMediumEmphasis
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -25,6 +24,7 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.bodyMediumEmphasis
 
 /**
  * v1.0.47 P6: Agent Mode 增强提示卡片。

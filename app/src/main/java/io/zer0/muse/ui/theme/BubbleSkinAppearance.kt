@@ -36,11 +36,7 @@ internal fun ChatPreferences.withBubbleColor(role: BubbleRole, argb: Int?): Chat
 }
 
 @Composable
-internal fun rememberBubbleColors(
-    preferences: ChatPreferences,
-    role: BubbleRole,
-    skin: BubbleRoleStyle? = null,
-): BubbleColors {
+internal fun rememberBubbleColors(preferences: ChatPreferences, role: BubbleRole, skin: BubbleRoleStyle? = null): BubbleColors {
     val scheme = MaterialTheme.colorScheme
     val user = role == BubbleRole.USER
     val themeSurface = if (user) scheme.primary else scheme.surface
@@ -60,8 +56,11 @@ internal fun resolveBubbleColors(
     highContrast: Boolean,
 ): BubbleColors {
     if (argb == null) {
-        return if (skin == null) BubbleColors(themeSurface, themeContent)
-        else BubbleColors(Color(skin.surfaceArgb), Color(skin.contentArgb))
+        return if (skin == null) {
+            BubbleColors(themeSurface, themeContent)
+        } else {
+            BubbleColors(Color(skin.surfaceArgb), Color(skin.contentArgb))
+        }
     }
     if (highContrast) return BubbleColors(themeSurface, themeContent)
     val surface = Color(argb).copy(alpha = 1f)

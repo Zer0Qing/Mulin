@@ -1,7 +1,9 @@
 package io.zer0.ai.core
 
+import io.zer0.common.ErrorCode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
@@ -9,7 +11,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
-import java.io.EOFException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -55,7 +56,7 @@ internal fun Model.firstEventTimeoutMs(defaultMs: Long = DEFAULT_FIRST_EVENT_TIM
  */
 fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
     timeoutMs: Long = DEFAULT_FIRST_EVENT_TIMEOUT_MS,
-    fallback: suspend () -> ChatCompletion,
+    fallback: (suspend () -> ChatCompletion)?,
     // 审计修复 (7.8): 可选取消检查 — 调用方传入"用户是否已停止"的判断,
     // fallback 触发前检查,避免用户停止后仍发一次计费请求。
     abortCheck: () -> Boolean = { false },
@@ -70,14 +71,21 @@ fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
             close(CancellationException("Chat stream cancelled"))
             return
         }
-        if (cancelUpstream) upstreamJob.cancel()
+        if (cancelUpstream) upstreamJob.cancelAndJoin()
         if (meaningfulEventReceived.get()) {
-            send(ChatStreamEvent.StreamInterrupted("响应在完成前关闭", EOFException("Missing stream terminal event")))
+            send(missingStreamTerminal())
+            close()
+            return
+        }
+        if (fallback == null) {
+            val failure = ErrorCode.INVALID_RESPONSE.toProviderException("empty_stream")
+            send(ChatStreamEvent.Error(failure.providerError.displayMessage, failure))
             close()
             return
         }
         send(ChatStreamEvent.FallbackNotice(notice))
         try {
+            if (abortCheck()) throw CancellationException("Chat stream cancelled")
             fallback().toEventSequence().forEach { send(it) }
         } catch (cancelled: CancellationException) {
             close(cancelled)
@@ -104,21 +112,16 @@ fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
                     is ChatStreamEvent.ImageDelta,
                     is ChatStreamEvent.ToolCallDelta,
                     is ChatStreamEvent.CitationDelta,
+                    // The provider has already changed request paths. The idle watchdog still bounds the new stream.
+                    is ChatStreamEvent.FallbackNotice,
                     -> true
                     is ChatStreamEvent.Done,
                     is ChatStreamEvent.Error,
                     is ChatStreamEvent.StreamInterrupted,
-                    is ChatStreamEvent.FallbackNotice,
                     is ChatStreamEvent.UsageDelta,
                     -> false
                 }
                 if (meaningful) meaningfulEventReceived.set(true)
-                if (event is ChatStreamEvent.Done && !meaningfulEventReceived.get() &&
-                    event.finishReason in setOf(null, "stop", "completed")
-                ) {
-                    finishWithoutTerminal("流式响应为空，正在切换请求方式", cancelUpstream = false)
-                    return@collect
-                }
                 val terminal = event is ChatStreamEvent.Done || event is ChatStreamEvent.Error ||
                     event is ChatStreamEvent.StreamInterrupted
                 if (terminal) {
@@ -130,7 +133,7 @@ fun Flow<ChatStreamEvent>.withFirstEventWatchdog(
                     send(event)
                 }
             }
-            finishWithoutTerminal("流式响应为空，正在切换请求方式", cancelUpstream = false)
+            finishWithoutTerminal("连接提前关闭，正在切换请求方式", cancelUpstream = false)
         } catch (cancelled: CancellationException) {
             if (finished.compareAndSet(false, true)) close(cancelled)
             throw cancelled

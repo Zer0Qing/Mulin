@@ -2,20 +2,20 @@ package io.zer0.muse.data.provider
 
 import android.app.Activity
 import android.content.Context
-import io.mockk.every
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatStreamEvent
+import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.OAuthConfig
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.ProviderType
-import io.zer0.ai.core.hasProviderCredentials
-import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.UIMessage
-import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.hasProviderCredentials
 import io.zer0.muse.auth.OAuthManager
 import io.zer0.muse.auth.SecureCredentialStore
 import io.zer0.muse.auth.TokenBundle
@@ -152,7 +152,10 @@ class ProviderWorkflowTest {
             true
         }
         coEvery { credentials.getOAuthToken(any()) } coAnswers { bundles[firstArg<String>()] }
-        coEvery { credentials.deleteOAuthToken(any()) } coAnswers { bundles.remove(firstArg<String>()); Unit }
+        coEvery { credentials.deleteOAuthToken(any()) } coAnswers {
+            bundles.remove(firstArg<String>())
+            Unit
+        }
         OAuthManager.init(credentials)
         MockWebServer().use { server ->
             val config = provider("linked", server, "").copy(
@@ -164,7 +167,11 @@ class ProviderWorkflowTest {
                 ),
             )
             val verification = server.url("/verify")
-            server.enqueue(json("""{"device_code":"fixture-device","user_code":"TEST","verification_uri":"$verification","interval":1,"expires_in":60}"""))
+            server.enqueue(
+                json(
+                    """{"device_code":"fixture-device","user_code":"TEST","verification_uri":"$verification","interval":1,"expires_in":60}""",
+                ),
+            )
             server.enqueue(json("""{"access_token":"fixture-oauth-initial","refresh_token":"fixture-refresh","expires_in":1}"""))
             val binding = authorizeProvider(config, null, "fixture-credential")
             val linked = config.copy(oauthBinding = binding)
@@ -174,6 +181,10 @@ class ProviderWorkflowTest {
             assertEquals(2, server.requestCount)
             val restored = repo.providersFlow.first().first { it.id == config.id }
             assertEquals(binding, restored.oauthBinding)
+            val oldCopy = restored.copy(id = "old-linked-copy")
+            repo.addProvider(oldCopy)
+            repo.deleteProvider(oldCopy.id)
+            assertTrue(bundles.containsKey(binding.credentialId))
             assertEquals("", restored.apiKey)
 
             server.enqueue(json("""{"access_token":"fixture-oauth-refreshed","expires_in":3600}"""))
@@ -185,6 +196,8 @@ class ProviderWorkflowTest {
             assertEquals("Bearer fixture-oauth-refreshed", server.request().getHeader("Authorization"))
             assertFalse(repo.exportSettingsSnapshot(includeSecrets = true).values.any { it.contains("fixture-credential") })
             assertEquals(null, ProviderBackupPolicy.redact(restored).oauthBinding)
+            val request = io.zer0.muse.ui.settings.balanceRequest(restored.copy(balanceApiPath = "balance"))
+            assertEquals("Bearer fixture-oauth-refreshed", request.header("Authorization"))
             repo.disconnectProvider(restored)
             assertTrue(bundles.isEmpty())
             assertTrue(runCatching { sendUserMessage() }.isFailure)
@@ -201,7 +214,10 @@ class ProviderWorkflowTest {
             true
         }
         coEvery { credentialStore.getOAuthToken(any()) } coAnswers { tokens[firstArg<String>()] }
-        coEvery { credentialStore.deleteOAuthToken(any()) } coAnswers { tokens.remove(firstArg<String>()); Unit }
+        coEvery { credentialStore.deleteOAuthToken(any()) } coAnswers {
+            tokens.remove(firstArg<String>())
+            Unit
+        }
         OAuthManager.init(credentialStore)
         val activity = mockk<Activity>()
         var callbackState = ""
@@ -277,7 +293,7 @@ class ProviderWorkflowTest {
                         kotlinx.serialization.builtins.ListSerializer(ProviderConfig.serializer()),
                         listOf(provider.copy(baseUrl = replacement.url("/v1").toString(), apiKey = "")),
                     )
-                )
+                    )
                 repo.restoreSettingsSnapshot(oldSnapshot, includeSecrets = false)
                 val restored = repo.providersFlow.first().first { it.id == provider.id }
                 assertEquals("", restored.apiKey)
@@ -297,11 +313,10 @@ class ProviderWorkflowTest {
         models = listOf(Model(id = "shared-text", providerId = id)),
     )
 
-    private suspend fun sendUserMessage(model: Model? = null): String =
-        ChatService(repo).streamChat(
-            messages = listOf(UIMessage(role = MessageRole.USER, content = "hello")),
-            model = model,
-        ).toList().filterIsInstance<ChatStreamEvent.ContentDelta>().joinToString("") { it.delta }
+    private suspend fun sendUserMessage(model: Model? = null): String = ChatService(repo).streamChat(
+        messages = listOf(UIMessage(role = MessageRole.USER, content = "hello")),
+        model = model,
+    ).toList().filterIsInstance<ChatStreamEvent.ContentDelta>().joinToString("") { it.delta }
 
     private fun MockWebServer.request(): RecordedRequest = checkNotNull(takeRequest(2, TimeUnit.SECONDS))
 

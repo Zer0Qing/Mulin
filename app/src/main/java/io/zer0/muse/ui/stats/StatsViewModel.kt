@@ -5,7 +5,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Logger
-import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
@@ -24,13 +23,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.CoroutineContext
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
+import kotlin.coroutines.CoroutineContext
 
 /**
  * v1.104 U8: 统计页时间范围筛选枚举。
@@ -242,41 +241,34 @@ class StatsViewModel(
         )
 
         val io = withContext(Dispatchers.IO) {
-            val userTs = resultOf { messageDao.getAllUserMessageTimestamps() }.getOrNull() ?: emptyList()
-            val assistantTs = resultOf { messageDao.getAllAssistantMessageTimestamps() }.getOrNull() ?: emptyList()
-            val allTs = resultOf { messageDao.getAllMessageTimestamps() }.getOrNull() ?: emptyList()
-            val sessions = resultOf { sessionDao.count() }.getOrNull() ?: 0
+            val userTs = messageDao.getAllUserMessageTimestamps()
+            val assistantTs = messageDao.getAllAssistantMessageTimestamps()
+            val allTs = messageDao.getAllMessageTimestamps()
+            val sessions = sessionDao.count()
             val raw = RawStats(userTs, assistantTs, allTs, sessions)
 
             // v0.47: 拉取 4 个新统计维度(保持全量,不响应 timeRange — 图表卡片用)
-            val modelCounts = resultOf { messageDao.countByModel() }.getOrNull() ?: emptyList()
-            val assistantCounts = resultOf { messageDao.countByAssistant() }.getOrNull() ?: emptyList()
-            val hourCounts = resultOf { messageDao.countByHour() }.getOrNull() ?: emptyList()
-            val topSessions = resultOf { messageDao.topSessionsByMessageCount(10) }.getOrNull() ?: emptyList()
-            val totalAssistantChars = resultOf { messageDao.sumAssistantContentLength() }.getOrNull() ?: 0L
+            val modelCounts = messageDao.countByModel()
+            val assistantCounts = messageDao.countByAssistant()
+            val hourCounts = messageDao.countByHour()
+            val topSessions = messageDao.topSessionsByMessageCount(10)
+            val totalAssistantChars = messageDao.sumAssistantContentLength()
             val ext = RawExtendedStats(modelCounts, assistantCounts, hourCounts, topSessions, totalAssistantChars)
 
             // 反查名称用:providers(含 model 列表)+ 助手名映射
-            val providers = resultOf { settingsRepository.providersFlow.first() }.getOrNull() ?: emptyList()
-            val assistantNames = (
-                resultOf { assistantRepository.getAll() }
-                    .getOrNull() ?: emptyList()
-                )
-                .associate { it.id to it.name }
+            val providers = settingsRepository.providersFlow.first()
+            val assistantNames = assistantRepository.getAll().associate { it.id to it.name }
 
             // 反查 Top 会话标题(sessionDao.getById 是 suspend,在 IO 内顺序调用,最多 10 次无 N+1 顾虑)
             val sessionTitles = ext.topSessions.associate { it.sessionId to (sessionDao.getById(it.sessionId)?.title ?: "") }
 
-            // DAO 走全局容器获取，避免为一个只读旁路改动构造链；取不到时各维度降级为空。
-            val usageDao = runCatching {
-                org.koin.core.context.GlobalContext.get()
-                    .get<io.zer0.muse.data.session.MuseDb>()
-                    .usageRecordDao()
-            }.getOrNull()
-            val usageTotals = usageDao?.let { runCatching { it.totalsSince(0L) }.getOrNull() }
-            val usageBySource = usageDao?.let { runCatching { it.bySourceSince(0L) }.getOrDefault(emptyList()) } ?: emptyList()
-            val usageTopModels = usageDao?.let { runCatching { it.topModelsSince(0L, 8) }.getOrDefault(emptyList()) } ?: emptyList()
-            val usageByDay = usageDao?.let { runCatching { it.byDaySince(0L) }.getOrDefault(emptyList()) } ?: emptyList()
+            val usageDao = org.koin.core.context.GlobalContext.get()
+                .get<io.zer0.muse.data.session.MuseDb>()
+                .usageRecordDao()
+            val usageTotals = usageDao.totalsSince(0L)
+            val usageBySource = usageDao.bySourceSince(0L)
+            val usageTopModels = usageDao.topModelsSince(0L, 8)
+            val usageByDay = usageDao.byDaySince(0L)
 
             IoResult(raw, ext, providers, assistantNames, sessionTitles, usageTotals, usageBySource, usageTopModels, usageByDay)
         }
@@ -404,11 +396,7 @@ class StatsViewModel(
     private fun Map<LocalDate, Int>.countFrom(start: LocalDate?): Int =
         entries.sumOf { (date, count) -> if (start == null || date >= start) count else 0 }
 
-    private fun dailyCounts(
-        timestamps: List<Long>,
-        zone: ZoneId,
-        coroutineContext: CoroutineContext,
-    ): Map<LocalDate, Int> = buildMap {
+    private fun dailyCounts(timestamps: List<Long>, zone: ZoneId, coroutineContext: CoroutineContext): Map<LocalDate, Int> = buildMap {
         timestamps.forEachIndexed { index, value ->
             if (index % 512 == 0) coroutineContext.ensureActive()
             val date = Instant.ofEpochMilli(value).atZone(zone).toLocalDate()

@@ -23,6 +23,11 @@ import java.io.File
 class NotificationHistoryPrivacyTest {
     @Test
     fun revokingPackageAccessHidesPreviouslyCapturedRecord() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val component = ComponentName(context, MuseNotificationListenerService::class.java)
+        shadowOf(manager).setNotificationListenerAccessGranted(component, true)
+        MuseNotificationListenerService.initialize(context)
         val packageName = "com.eg.android.AlipayGphone"
         val record = NotificationRecord(packageName, "private title", "private content", 1L)
         MuseNotificationListenerService.setPackageUnlocked(packageName, true)
@@ -34,6 +39,53 @@ class NotificationHistoryPrivacyTest {
         assertFalse(visible.title.contains("private title"))
         assertFalse(visible.text.contains("private content"))
         assertEquals("private content", record.text)
+        shadowOf(manager).setNotificationListenerAccessGranted(component, false)
+        MuseNotificationListenerService.initialize(context)
+    }
+
+    @Test
+    fun deletionAndSourceRevocationAlsoCoverExportsAndPendingAppends() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val manager = requireNotNull(context.getSystemService(NotificationManager::class.java))
+        val component = ComponentName(context, MuseNotificationListenerService::class.java)
+        shadowOf(manager).setNotificationListenerAccessGranted(component, true)
+        val controller = Robolectric.buildService(MuseNotificationListenerService::class.java).create()
+        val listener = MuseNotificationListenerService
+        val pkg = "com.eg.android.AlipayGphone"
+        val now = System.currentTimeMillis()
+        fun post(id: Int, title: String, at: Long) {
+            val item = Notification.Builder(context, "test").setContentTitle(title).setContentText("body $id").build()
+            controller.get().onNotificationPosted(
+                StatusBarNotification(pkg, pkg, id, null, 1000, 0, 0, item, Process.myUserHandle(), at),
+            )
+        }
+        try {
+            assertEquals(true, listener.setPackageUnlocked(pkg, true))
+            post(1, "old", now - 100)
+            post(2, "other", now - 90)
+            val record = listener.recentNotifications.value.single { it.title == "old" }
+            val selected = setOf(listener.postId(record))
+            assertFalse(listener.exportJson(selected).contains("other"))
+            assertEquals(true, listener.delete(record))
+            post(1, "old", now - 100)
+            assertEquals("[]", listener.exportJson(selected))
+            assertEquals(1, listener.recentNotifications.value.size)
+            assertEquals(true, listener.setPackageUnlocked(pkg, false))
+            assertFalse(listener.exportJson().contains("other"))
+            assertFalse(listener.readAuthorizedHistory(context, 10).orEmpty().any { it.text.contains("body") })
+            assertEquals(true, listener.clearAll())
+            post(2, "other", now - 90)
+            assertEquals("[]", listener.exportJson())
+            post(1, "fresh", System.currentTimeMillis() + 10)
+            assertEquals(1, listener.recentNotifications.value.size)
+            shadowOf(manager).setNotificationListenerAccessGranted(component, false)
+            assertEquals("[]", listener.exportJson())
+            assertEquals(null, listener.readAuthorizedHistory(context, 10))
+            assertEquals(emptySet<String>(), listener.unlockedPackagesFlow.value)
+        } finally {
+            controller.destroy()
+            shadowOf(manager).setNotificationListenerAccessGranted(component, false)
+        }
     }
 
     @Test

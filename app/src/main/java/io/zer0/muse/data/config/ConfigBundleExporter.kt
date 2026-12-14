@@ -56,18 +56,17 @@ object ConfigBundleExporter {
         )
     }
 
-    suspend fun export(context: Context, bundle: MuseConfigBundle, outputUri: Uri): Result<Unit> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = ConfigBundleCodec.encode(bundle).toByteArray(Charsets.UTF_8)
-                context.contentResolver.openOutputStream(outputUri)?.use { output ->
-                    output.write(bytes)
-                    output.flush()
-                } ?: error("无法写入配置包目标 URI")
-            }.onFailure { error ->
-                Logger.w(TAG, "export failed: " + error.message)
-            }
+    suspend fun export(context: Context, bundle: MuseConfigBundle, outputUri: Uri): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = ConfigBundleCodec.encode(bundle).toByteArray(Charsets.UTF_8)
+            context.contentResolver.openOutputStream(outputUri)?.use { output ->
+                output.write(bytes)
+                output.flush()
+            } ?: error("无法写入配置包目标 URI")
+        }.onFailure { error ->
+            Logger.w(TAG, "export failed: " + error.message)
         }
+    }
 
     /** 只读取和校验，不写数据库；供导入预览入口使用。 */
     suspend fun read(context: Context, inputUri: Uri): ConfigBundleParse = withContext(Dispatchers.IO) {

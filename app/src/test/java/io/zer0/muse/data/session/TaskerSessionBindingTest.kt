@@ -58,10 +58,7 @@ class TaskerSessionBindingTest {
         }
     }
 
-    private suspend fun withFixture(
-        createFts: Boolean = true,
-        test: suspend (MuseDb, SessionRepository) -> Unit,
-    ) {
+    private suspend fun withFixture(createFts: Boolean = true, test: suspend (MuseDb, SessionRepository) -> Unit) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val previousFtsMode = MessageFtsRuntime.useFts5
         MessageFtsRuntime.useFts5 = false
@@ -78,7 +75,10 @@ class TaskerSessionBindingTest {
             .allowMainThreadQueries()
             .build()
         try {
-            test(database, SessionRepository(database.sessionDao(), database.messageDao(), database, context, MessageImageStore(context.cacheDir)))
+            test(
+                database,
+                SessionRepository(database.sessionDao(), database.messageDao(), database, context, MessageImageStore(context.cacheDir)),
+            )
         } finally {
             database.close()
             MessageFtsRuntime.useFts5 = previousFtsMode

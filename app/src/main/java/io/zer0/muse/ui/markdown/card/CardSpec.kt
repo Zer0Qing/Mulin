@@ -103,7 +103,7 @@ internal data class CardHost(
     /** 卡内静默 AI 请求处理器（不进聊天流，返回 JSON）。 */
     val onSilentAsk: (suspend (cardId: String?, payloadJson: String) -> String)? = null,
     /** 卡内状态静默落盘处理器。 */
-    val onSaveState: ((cardId: String, stateJson: String) -> Unit)? = null,
+    val onSaveState: ((cardId: String, stateJson: String) -> Boolean)? = null,
     /** Only attached to app-owned checklist markup; saves one user action per call. */
     val onChecklistChange: ((itemId: String, checked: Boolean) -> Boolean)? = null,
 )

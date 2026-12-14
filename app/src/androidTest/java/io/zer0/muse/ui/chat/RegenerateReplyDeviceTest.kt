@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
@@ -21,13 +22,14 @@ import io.zer0.ai.core.ProviderType
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.data.chat.ConversationTree
+import io.zer0.muse.data.chat.ConversationTreeSnapshotStore
 import io.zer0.muse.data.session.MessageEntity
+import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.schedule.ChatGenerationManager
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -40,6 +42,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class RegenerateReplyDeviceTest {
@@ -58,21 +61,42 @@ class RegenerateReplyDeviceTest {
         val retryId = UUID.randomUUID().toString()
         val original = "Original reply far before the window"
         val retry = "Latest reply version after the window"
-        val gap = List(60) { index ->
-            val seq = index + 3L
-            MessageEntity(UUID.randomUUID().toString(), sessionId, "USER", "History page fixture $index", createdAt = seq, seq = seq)
+        val snapshots = koin.get<ConversationTreeSnapshotStore>()
+        val repository = koin.get<SessionRepository>()
+        val gap = buildList<MessageEntity> {
+            repeat(60) { index ->
+                val seq = index + 3L
+                add(
+                    MessageEntity(
+                        UUID.randomUUID().toString(),
+                        sessionId,
+                        "USER",
+                        "History page fixture $index",
+                        createdAt = seq,
+                        seq = seq,
+                        parentMessageId = lastOrNull()?.id ?: originalId,
+                    ),
+                )
+            }
         }
         val gapId = gap[4].id
         val showChat = mutableStateOf(false)
         try {
             runBlocking {
                 database.sessionDao().insert(SessionEntity(sessionId, "Cross-page reply versions", 1, 1))
-                database.messageDao().upsertAll(listOf(
-                    MessageEntity(questionId, sessionId, "USER", "Which two versions are visible?", createdAt = 1, seq = 1),
-                    MessageEntity(originalId, sessionId, "ASSISTANT", original, createdAt = 2, seq = 2, parentGroupId = questionId),
-                    MessageEntity(retryId, sessionId, "ASSISTANT", retry, createdAt = 63, seq = 63, variantGroupId = originalId,
-                        variantIndex = 1, parentGroupId = questionId),
-                ) + gap)
+                database.messageDao().upsertAll(
+                    listOf(
+                        MessageEntity(questionId, sessionId, "USER", "Which two versions are visible?", createdAt = 1, seq = 1),
+                        MessageEntity(originalId, sessionId, "ASSISTANT", original, createdAt = 2, seq = 2, parentGroupId = questionId),
+                        MessageEntity(
+                            retryId, sessionId, "ASSISTANT", retry, createdAt = 63, seq = 63, variantGroupId = originalId,
+                            variantIndex = 1, parentGroupId = questionId,
+                        ),
+                    ) + gap,
+                )
+                // The last visited path ends at the retry. Its sibling owns the earlier continuation.
+                val versions = listOf(questionId, originalId, retryId).map { requireNotNull(repository.getMessageAsUiMessage(it)) }
+                snapshots.save(sessionId, ConversationTree.build(versions).selectAssistantVariant(questionId, originalId, 1))
             }
             compose.setContent {
                 MuseTheme { if (showChat.value) ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) }
@@ -84,19 +108,30 @@ class RegenerateReplyDeviceTest {
             }
             val contents = viewModel.conversationTree.value.allFlatMessages.mapTo(HashSet()) { it.id.toString() }
             assertTrue(originalId in contents)
+            val selected = viewModel.messages.value.last()
+            assertEquals(retryId, selected.id.toString())
+            assertEquals(2, selected.variantCount)
+            assertEquals(1, selected.variantIndex)
             assertFalse(gapId in contents)
             assertTrue(viewModel.snapshot.hasMoreHistory)
 
             compose.runOnIdle { showChat.value = true }
             val history = compose.onNode(hasScrollToIndexAction())
             history.performScrollToNode(hasText(retry))
+            compose.onNodeWithText(retry).assertIsDisplayed()
             compose.onNodeWithContentDescription(context.getString(R.string.branch_previous)).performClick()
+            compose.waitUntil(8_000) { viewModel.messages.value.any { it.id.toString() == originalId } }
+            history.performScrollToIndex(0)
+            compose.waitUntil(20_000) {
+                !viewModel.snapshot.isLoadingMore && viewModel.messages.value.any { it.id.toString() == gapId }
+            }
+            history.performScrollToNode(hasText(original))
             compose.onNodeWithText(original).assertIsDisplayed()
-            compose.waitUntil(20_000) { viewModel.messages.value.any { it.id.toString() == gapId } }
             assertFalse(viewModel.snapshot.hasMoreHistory)
         } finally {
             compose.runOnIdle { previous?.let(viewModel::switchSession) }
             runBlocking {
+                snapshots.delete(sessionId)
                 database.messageDao().deleteBySession(sessionId)
                 database.sessionDao().deleteById(sessionId)
             }
@@ -123,14 +158,16 @@ class RegenerateReplyDeviceTest {
         try {
             ChatReplyTestServer(listOf(null, regenerated)).use { server ->
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        id = providerId,
-                        displayName = "Regenerate reply fixture",
-                        type = ProviderType.OPENAI,
-                        baseUrl = server.baseUrl,
-                        apiKey = "fixture",
-                        models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Regenerate reply fixture",
+                            type = ProviderType.OPENAI,
+                            baseUrl = server.baseUrl,
+                            apiKey = "fixture",
+                            models = listOf(model),
+                        ),
+                    )
                     settings.saveSessionProviderOverride(sessionId, providerId)
                     settings.saveSessionModelOverride(sessionId, model.id)
                     database.sessionDao().insert(SessionEntity(sessionId, "Regenerate reply fixture", 1, 1))
@@ -147,7 +184,10 @@ class RegenerateReplyDeviceTest {
                         viewModel.messages.value.lastOrNull()?.id == original.id
                 }
                 val regenerate = compose.onNodeWithContentDescription(context.getString(R.string.chat_regenerate_cd))
-                regenerate.assertIsDisplayed().performTouchInput { click(); click() }
+                regenerate.assertIsDisplayed().performTouchInput {
+                    click()
+                    click()
+                }
                 compose.waitUntil(15_000) {
                     server.requests.size == 1 && sessionId !in manager.activeGenerations.value &&
                         viewModel.messages.value.lastOrNull()?.id == original.id

@@ -170,14 +170,16 @@ class McpClientSessionRecoveryTest {
         }
         server.executor = executor
         server.start()
-        val client = McpClient(McpServerConfig(
-            id = "side-effect-test",
-            name = "Side Effect Test",
-            transportType = McpTransportType.STREAMABLE_HTTP,
-            url = "http://127.0.0.1:${server.address.port}/mcp",
-            autoReconnect = false,
-            requestTimeoutMs = 10_000L,
-        ))
+        val client = McpClient(
+            McpServerConfig(
+                id = "side-effect-test",
+                name = "Side Effect Test",
+                transportType = McpTransportType.STREAMABLE_HTTP,
+                url = "http://127.0.0.1:${server.address.port}/mcp",
+                autoReconnect = false,
+                requestTimeoutMs = 10_000L,
+            ),
+        )
         try {
             client.start()
             withTimeout(5_000L) { client.state.first { it == McpConnectionState.CONNECTED } }

@@ -2,8 +2,8 @@ package io.zer0.muse.miniphone.data.moment
 
 import android.net.Uri
 import androidx.room.withTransaction
-import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.api.MpCharacter
+import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.MpMomentSource
 import io.zer0.muse.miniphone.data.db.dao.MpMomentCommentDao
@@ -40,8 +40,7 @@ class MpMomentsRepository(
     private val likeDao: MpMomentLikeDao,
     private val commentDao: MpMomentCommentDao,
     private val imageStore: MpImageStore,
-    /** 触发事件账本;为 null 时不做事件去重(只用于不关心调度的测试替身)。 */
-    private val database: MiniPhoneDb? = null,
+    private val database: MiniPhoneDb,
     private val now: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -62,7 +61,7 @@ class MpMomentsRepository(
      */
     suspend fun pageFor(viewerId: String, limit: Int, offset: Int): List<MpMomentEntity> {
         val viewer = viewerId.trim()
-        if (viewer.isEmpty()) return emptyList()
+        if (viewer.isEmpty() || ',' in viewer) return emptyList()
         if (viewer == MP_LOCAL_ACTOR_ID) return page(limit, offset)
         return momentDao.pageTimelineForViewer(viewer, limit, offset)
     }
@@ -96,8 +95,7 @@ class MpMomentsRepository(
     /**
      * 发一条自己的动态。
      *
-     * 选中的图先复制进模块私有目录,库里只存本地路径;某张读不到就跳过这一张,
-     * 不让一张坏图带走整条动态。文字与图片都空时不落库,返回 null。
+     * 选中的图先复制进模块私有目录,库里只存本地路径;任一图片读取失败则不发布，保留完整草稿供重试。文字与图片都空时不落库,返回 null。
      *
      * [audience] 默认公开;「仅自己」写本机用户 id,「指定角色」写角色 id 列表。
      * 发布时间线与作者自己的完整时间线仍会显示这条,角色侧由 [pageFor] 按范围过滤。
@@ -109,7 +107,9 @@ class MpMomentsRepository(
         audience: MpMomentAudience = MpMomentAudience.Public,
     ): MpMomentEntity? {
         val text = content.trim()
-        val images = imageUris.take(MOMENT_MAX_IMAGES).mapNotNull { uri -> imageStore.import(uri) }
+        if (imageUris.size > MOMENT_MAX_IMAGES) return null
+        if (audience is MpMomentAudience.Selected && audience.characterIds.any { ',' in it }) return null
+        val images = imageUris.map { uri -> imageStore.import(uri) ?: return null }
         if (text.isEmpty() && images.isEmpty()) return null
         return insert(
             MpMomentEntity(
@@ -156,7 +156,7 @@ class MpMomentsRepository(
         if (dedupeKey == null) return insert(moment)
         val eventKey = dedupeKey.trim()
         if (eventKey.isEmpty()) return null
-        val db = checkNotNull(database) { "Moment dispatch requires a database" }
+        val db = database
         val dispatch = db.momentDispatchDao()
         return db.withTransaction {
             val claimed = dispatch.insertIgnore(
@@ -181,22 +181,24 @@ class MpMomentsRepository(
      * 复合主键 `(momentId, likerType, likerId)` 保证同一个人对同一条动态只有一行,
      * 所以状态只看存在与否:在就删、不在就插,连点两次必然回到未赞。
      */
-    suspend fun toggleLike(momentId: String, likerType: MpActorType, likerId: String, likerName: String): Boolean {
-        if (likeDao.isLiked(momentId, likerType, likerId)) {
-            likeDao.delete(momentId, likerType, likerId)
-            return false
+    suspend fun toggleLike(momentId: String, likerType: MpActorType, likerId: String, likerName: String): Boolean =
+        database.withTransaction {
+            if (momentDao.getMoment(momentId) == null) return@withTransaction false
+            if (likeDao.isLiked(momentId, likerType, likerId)) {
+                likeDao.delete(momentId, likerType, likerId)
+                return@withTransaction false
+            }
+            likeDao.insert(
+                MpMomentLikeEntity(
+                    momentId = momentId,
+                    likerType = likerType,
+                    likerId = likerId,
+                    likerName = likerName.trim(),
+                    createdAt = now(),
+                ),
+            )
+            return@withTransaction true
         }
-        likeDao.insert(
-            MpMomentLikeEntity(
-                momentId = momentId,
-                likerType = likerType,
-                likerId = likerId,
-                likerName = likerName.trim(),
-                createdAt = now(),
-            ),
-        )
-        return true
-    }
 
     /**
      * 评论一条动态,或回复其中一条评论。
@@ -210,9 +212,11 @@ class MpMomentsRepository(
         senderId: String,
         senderName: String,
         content: String,
-    ): MpMomentCommentEntity? {
+    ): MpMomentCommentEntity? = database.withTransaction {
         val text = content.trim()
-        if (text.isEmpty()) return null
+        if (text.isEmpty()) return@withTransaction null
+        if (momentDao.getMoment(momentId) == null) return@withTransaction null
+        if (!parentId.isNullOrBlank() && commentDao.commentsOf(momentId).none { it.id == parentId }) return@withTransaction null
         val comment = MpMomentCommentEntity(
             id = newId(),
             momentId = momentId,
@@ -224,11 +228,11 @@ class MpMomentsRepository(
             createdAt = now(),
         )
         commentDao.insert(comment)
-        return comment
+        return@withTransaction comment
     }
 
     /** 删一条动态,连它的点赞与评论一起清掉。 */
-    suspend fun deleteMoment(momentId: String) {
+    suspend fun deleteMoment(momentId: String) = database.withTransaction {
         likeDao.deleteAllOf(momentId)
         commentDao.deleteAllOf(momentId)
         momentDao.delete(momentId)
@@ -240,10 +244,10 @@ class MpMomentsRepository(
      * 别人的评论在这里也会被拦下:界面不给入口,写入层再守一次 —— 调用方传错一个 id,
      * 不该能把别人说的话抹掉。
      */
-    suspend fun deleteComment(momentId: String, commentId: String) {
+    suspend fun deleteComment(momentId: String, commentId: String) = database.withTransaction {
         val comments = commentDao.commentsOf(momentId)
-        val target = comments.firstOrNull { comment -> comment.id == commentId } ?: return
-        if (target.senderType != MpActorType.USER || target.senderId != MP_LOCAL_ACTOR_ID) return
+        val target = comments.firstOrNull { comment -> comment.id == commentId } ?: return@withTransaction
+        if (target.senderType != MpActorType.USER || target.senderId != MP_LOCAL_ACTOR_ID) return@withTransaction
         commentDao.deleteByIds(commentSubtreeIds(commentId, comments))
     }
 

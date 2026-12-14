@@ -1,10 +1,16 @@
 package io.zer0.muse.ui.taskcard
 
 import android.app.Application
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
@@ -73,7 +79,9 @@ class TaskCardSurfacesDeviceTest {
         compose.onNodeWithText("小数").assertExists()
         compose.onNodeWithText("小美").assertExists()
         // 暂停中的节点必须把「等待确认」显示出来：这是用户唯一知道要动手的地方
-        compose.onNodeWithText(s(R.string.delegation_status_paused)).assertExists()
+        compose.onNode(
+            hasText("小美") and hasText(s(R.string.delegation_status_paused)) and hasClickAction(),
+        ).assertIsDisplayed()
     }
 
     @Test
@@ -130,6 +138,35 @@ class TaskCardSurfacesDeviceTest {
     }
 
     @Test
+    fun longApprovalBodyCanScrollToTheFinalDecision() {
+        val request = DelegationPauseManager.PauseRequest(
+            requestId = "long-approval",
+            taskId = "task",
+            taskTitle = "Approval",
+            taskDescription = "Review this step.\n".repeat(100),
+            targetType = "assistant",
+            targetName = "Assistant",
+            reason = "Wait for approval",
+            options = listOf(
+                DelegationPauseManager.PauseOption.APPROVE,
+                DelegationPauseManager.PauseOption.REJECT,
+                DelegationPauseManager.PauseOption.CANCEL,
+                DelegationPauseManager.PauseOption.MODIFY,
+            ),
+        )
+        compose.setContent { DelegationConfirmDialog(pauseRequest = request, onSubmit = {}) }
+
+        compose.onNodeWithText(DelegationPauseManager.PauseOption.MODIFY.label)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+
+        compose.onNodeWithText(s(R.string.delegation_option_approve))
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun nullPauseRequestRendersNothing() {
         compose.setContent {
             DelegationConfirmDialog(pauseRequest = null, onSubmit = { error("不该有提交") })
@@ -179,8 +216,43 @@ class TaskCardSurfacesDeviceTest {
         compose.onNodeWithText("把三份记录并成一份").assertExists()
 
         // 取消按钮点到哪条，回调就该收到哪条的 taskId
-        compose.onNodeWithContentDescription(s(R.string.subagent_task_cancel)).performClick()
-        assertEquals(listOf("task-1"), cancelled)
+        val cancel = compose.onNodeWithContentDescription(s(R.string.common_cancel))
+        val inDialog = hasAnyAncestor(isDialog())
+        cancel.assertIsDisplayed().performClick()
+        compose.onNode(hasText(tasks.single().taskSummary) and inDialog).assertIsDisplayed()
+        assertTrue(cancelled.isEmpty())
+        compose.onNode(hasText(s(R.string.common_cancel)) and inDialog and hasClickAction()).performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        assertTrue(cancelled.isEmpty())
+        cancel.performClick()
+        compose.onNode(hasText(s(R.string.agent_task_stop)) and inDialog and hasClickAction())
+            .assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(listOf("task-1"), cancelled) }
+    }
+
+    @Test
+    fun headerCountsBothAnIndependentThreadAndATaskWithoutAThread() {
+        val thread = SubagentThreadStore.ThreadEntry(
+            threadId = "independent-thread",
+            assistantId = "missing-fixture-assistant",
+            parentSessionId = "session",
+            createdAt = 1_700_000_000_000L,
+        )
+        val task = DeferredResultStore.DeferredTask(
+            taskId = "pending",
+            parentSessionId = "session",
+            threadId = null,
+            label = "Pending fixture",
+            taskSummary = "Pending summary",
+            status = DeferredResultStore.TaskStatus.PENDING,
+        )
+        compose.setContent {
+            SubagentTaskListCard(activeThreads = listOf(thread), pendingTasks = listOf(task), onCancel = {})
+        }
+        compose.onNodeWithText(s(R.string.subagent_task_list_title)).performClick()
+        compose.onNodeWithText(task.taskSummary).assertIsDisplayed()
+        compose.onNodeWithText(s(R.string.delegation_reply_member_unavailable)).assertIsDisplayed()
+        compose.onNodeWithText(s(R.string.subagent_task_list_count, 2)).assertIsDisplayed()
     }
 
     @Test

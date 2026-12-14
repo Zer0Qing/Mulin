@@ -35,27 +35,37 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.R
+import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.ui.taskcard.AgentPlan
 import io.zer0.muse.ui.taskcard.AgentPlanStep
 import io.zer0.muse.ui.taskcard.AgentPlanStepStatus
@@ -81,11 +91,81 @@ class ConversationComposerComposeTest {
 
     @Test fun cameraAndGalleryLeadTheSameSheetAsFeaturedToolsAndAttachments() = verifyToolSheet(false, 1f)
 
+    @Test
+    fun cameraTileStartsIdleEvenWithCameraPermission() = verifyCameraTile(direct = false)
+
+    @Test
+    fun groupCameraOpensCaptureOnlyOnExplicitTap() = verifyCameraTile(direct = true)
+
+    private fun verifyCameraTile(direct: Boolean) {
+        var captured = false
+        val application = compose.activity.application
+        shadowOf(application).grantPermissions(Manifest.permission.CAMERA)
+        try {
+            compose.setContent {
+                MuseTheme {
+                    MuseToolSheet(
+                        hapticFeedback = LocalHapticFeedback.current,
+                        onPickImage = {},
+                        onCapturePhoto = { captured = true },
+                        captureWithoutPreview = direct,
+                        entries = emptyList(),
+                        onDismiss = {},
+                    )
+                }
+            }
+
+            val tile = compose.onNodeWithText(label(R.string.chat_tool_camera)).assertIsDisplayed()
+            compose.runOnIdle { assertTrue(!captured) }
+            if (direct) {
+                tile.performClick()
+                compose.runOnIdle { assertTrue(captured) }
+            }
+        } finally {
+            shadowOf(application).denyPermissions(Manifest.permission.CAMERA)
+        }
+    }
+
     @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
-    @Test fun featuredToolsStayUsableAtLargeFontScale() = verifyToolSheet(true, 1.4f)
+    @Test
+    fun featuredToolsStayUsableAtLargeFontScale() = verifyToolSheet(true, 1.4f)
 
     @Config(qualifiers = "en-rUS-w320dp-h640dp-mdpi")
-    @Test fun featuredEnglishLabelsKeepWholeWordsAtLargeFontScale() = verifyToolSheet(true, 1.5f, "-en")
+    @Test
+    fun featuredEnglishLabelsKeepWholeWordsAtLargeFontScale() = verifyToolSheet(true, 1.5f, "-en")
+
+    @Test
+    fun voiceStatusReleasesTheComposerAndRestoresItsDraftAfterRecognition() {
+        val draft = "Keep this draft"
+        var status by mutableStateOf(ASRStatus.Idle)
+        compose.setContent {
+            MuseTheme {
+                InputBar(
+                    state = MuseInputState(
+                        text = draft,
+                        isRecording = status == ASRStatus.Listening,
+                        asrStatus = status,
+                        autoFocus = false,
+                    ),
+                )
+            }
+        }
+
+        val draftNode = compose.onNodeWithText(draft)
+        val send = compose.onNodeWithContentDescription(label(R.string.action_send))
+        draftNode.assertIsDisplayed()
+        send.assertIsDisplayed()
+        compose.runOnIdle { status = ASRStatus.Listening }
+        compose.onNodeWithText(label(R.string.chat_voice_hold_send)).assertIsDisplayed()
+        send.assertDoesNotExist()
+        compose.runOnIdle { status = ASRStatus.Stopping }
+        compose.onNodeWithText(label(R.string.voice_recognizing)).assertIsDisplayed()
+        send.assertDoesNotExist()
+        compose.runOnIdle { status = ASRStatus.Idle }
+        draftNode.assertIsDisplayed()
+        send.assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.voice_recognizing)).assertDoesNotExist()
+    }
 
     @Test fun closingComposerMovesTheEditorAndToolbarAndCanReverse() = verifyComposerMotion(reduced = false)
 
@@ -125,10 +205,12 @@ class ConversationComposerComposeTest {
                 assertEquals(compactField, closingField)
                 assertEquals(compactSend, closingSend)
             } else {
-                assertTrue("Editor width ${closingField.width} must be between ${compactField.width} and ${openField.width}",
+                assertTrue(
+                    "Editor width ${closingField.width} must be between ${compactField.width} and ${openField.width}",
                     closingField.width in (compactField.width + 1)..(openField.width - 1),
                 )
-                assertTrue("Toolbar position ${closingSend.top} must be between ${compactSend.top} and ${openSend.top}",
+                assertTrue(
+                    "Toolbar position ${closingSend.top} must be between ${compactSend.top} and ${openSend.top}",
                     closingSend.top > compactSend.top && closingSend.top < openSend.top,
                 )
             }
@@ -144,7 +226,8 @@ class ConversationComposerComposeTest {
     }
 
     @OptIn(ExperimentalLayoutApi::class)
-    @Test fun imeTargetStartsCloseWhileReversalKeepsFocus() {
+    @Test
+    fun imeTargetStartsCloseWhileReversalKeepsFocus() {
         val visible = WindowInsets(bottom = 240)
         val hidden = WindowInsets(bottom = 0)
         val current = MutableWindowInsets(hidden)
@@ -177,30 +260,58 @@ class ConversationComposerComposeTest {
         field.assertIsNotFocused()
     }
 
-    @Test fun planUsesOneDisclosureAndAnnouncesStepsWithTheirStatuses() {
-        val plan = AgentPlan("plan", "Organize files", listOf(
-            AgentPlanStep("one", "Read files", status = AgentPlanStepStatus.DONE, result = "Files read"),
-            AgentPlanStep("two", "Sort files", status = AgentPlanStepStatus.TIMED_OUT),
-        ))
+    @Test fun shortMultilineResultCanBeOpenedAndClosed() {
+        val result = "a\nb\nc\nd"
+        val step = AgentPlanStep("one", "Read files", status = AgentPlanStepStatus.DONE, result = result)
+        val plan = AgentPlan("plan", "Organize", listOf(step))
         compose.setContent { MuseTheme { PlanCard(plan) } }
-        val header = compose.onNodeWithText(plan.title)
-        val expectedStatus = "${compose.activity.getString(R.string.code_more_plan_steps, 1, 2)} · " +
-            compose.activity.getString(R.string.code_more_plan_failed, 1)
-        header.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, expectedStatus))
-        compose.onNodeWithText("Read files").assertDoesNotExist()
-        header.performClick()
-        compose.onNodeWithText("Files read").assertIsDisplayed()
-        compose.onNodeWithText("Sort files").assert(
-            SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label(R.string.task_plan_status_timed_out)),
-        )
-        header.performClick()
-        compose.onNodeWithText("Sort files").assertDoesNotExist()
+        compose.onNodeWithText(plan.title).performClick()
+        val output = compose.onNodeWithText(result)
+        output.assertDoesNotExist()
+        val viewResult = compose.onNodeWithText(label(R.string.ux91_planui_view_result))
+        viewResult.performClick()
+        compose.onNode(hasText(result) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.common_close)).performClick()
+        output.assertDoesNotExist()
+        viewResult.assertIsDisplayed()
     }
 
-    @Test fun recentGalleryKeepsSelectionOrderWhenPassingImagesToTheComposer() {
+    @Test fun planUsesOneDisclosureAndAnnouncesStepsWithTheirStatuses() {
+        val plan = AgentPlan(
+            "plan",
+            "Organize files",
+            listOf(
+                AgentPlanStep("one", "Read files", status = AgentPlanStepStatus.DONE, result = "Files read"),
+                AgentPlanStep("two", "Sort files", status = AgentPlanStepStatus.TIMED_OUT),
+            ),
+        )
+        compose.setContent { MuseTheme { PlanCard(plan) } }
+        val header = compose.onNodeWithText(plan.title)
+        val expectedStatus = listOf(
+            label(R.string.ux91_planui_ended),
+            compose.activity.getString(R.string.ux91_planui_completed_count, 1, 2),
+            compose.activity.getString(R.string.ux91_planui_timeout_count, 1),
+        ).joinToString(" · ")
+        compose.onNode(hasText(plan.title) and hasText(expectedStatus)).assertIsDisplayed()
+        compose.onNodeWithText("Read files").assertDoesNotExist()
+        header.performClick()
+        compose.onNode(hasText("Read files") and hasText(label(R.string.common_done))).assertIsDisplayed()
+        compose.onNodeWithText("Sort files").assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.task_plan_status_timed_out)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.ux91_planui_view_result)).performClick()
+        compose.onNode(hasText("Files read") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.common_close)).performClick()
+        header.performClick()
+        compose.onNodeWithText("Sort files").assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.task_plan_status_timed_out)).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [35])
+    fun recentGalleryKeepsSelectionOrderWhenPassingImagesToTheComposer() {
         val application = compose.activity.application
         val gallery = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val ids = listOf(82L, 64L)
+        val ids = List(13) { 82L - it }
         val thumbnail = File.createTempFile("gallery-thumbnail", ".png", application.cacheDir)
         try {
             Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).also { image ->
@@ -208,32 +319,38 @@ class ConversationComposerComposeTest {
                 thumbnail.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 image.recycle()
             }
-            shadowOf(application).grantPermissions(Manifest.permission.READ_MEDIA_IMAGES)
-            ShadowContentResolver.registerProviderInternal(MediaStore.AUTHORITY, object : ContentProvider() {
-                override fun onCreate() = true
-                override fun getType(uri: Uri) = "image/png"
-                override fun insert(uri: Uri, values: ContentValues?): Uri = error("Fixture is read-only")
-                override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = error("Fixture is read-only")
-                override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int =
-                    error("Fixture is read-only")
-                override fun query(
-                    uri: Uri,
-                    projection: Array<out String>?,
-                    selection: String?,
-                    selectionArgs: Array<out String>?,
-                    sortOrder: String?,
-                ): MatrixCursor = MatrixCursor(arrayOf(MediaStore.Images.Media._ID)).apply {
-                    if (uri == gallery) ids.forEach { addRow(arrayOf(it)) }
-                }
-                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
-                    ParcelFileDescriptor.open(thumbnail, ParcelFileDescriptor.MODE_READ_ONLY)
-            })
+            shadowOf(application).denyPermissions(Manifest.permission.READ_MEDIA_IMAGES)
+            shadowOf(application).grantPermissions(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+            ShadowContentResolver.registerProviderInternal(
+                MediaStore.AUTHORITY,
+                object : ContentProvider() {
+                    override fun onCreate() = true
+                    override fun getType(uri: Uri) = "image/png"
+                    override fun insert(uri: Uri, values: ContentValues?): Uri = error("Fixture is read-only")
+                    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int =
+                        error("Fixture is read-only")
+                    override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int =
+                        error("Fixture is read-only")
+                    override fun query(
+                        uri: Uri,
+                        projection: Array<out String>?,
+                        selection: String?,
+                        selectionArgs: Array<out String>?,
+                        sortOrder: String?,
+                    ): MatrixCursor = MatrixCursor(arrayOf(MediaStore.Images.Media._ID)).apply {
+                        if (uri == gallery) ids.forEach { addRow(arrayOf(it)) }
+                    }
+                    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
+                        ParcelFileDescriptor.open(thumbnail, ParcelFileDescriptor.MODE_READ_ONLY)
+                },
+            )
             var picked = emptyList<Uri>()
+            val systemGalleryRequests = mutableListOf<Boolean>()
             compose.setContent {
                 MuseTheme {
                     MuseToolSheet(
                         hapticFeedback = LocalHapticFeedback.current,
-                        onPickImage = {},
+                        onPickImage = { systemGalleryRequests += it },
                         onPickGalleryImages = { picked = it },
                         onCapturePhoto = {},
                         entries = emptyList(),
@@ -241,14 +358,46 @@ class ConversationComposerComposeTest {
                     )
                 }
             }
-            val images = compose.onAllNodesWithContentDescription(label(R.string.chat_gallery_image_cd))
-            compose.waitUntil { images.fetchSemanticsNodes().size == ids.size }
-            images[1].performClick().assertIsSelected()
-            images[0].performClick().assertIsSelected()
-            compose.onNodeWithText(application.getString(R.string.code_gap_gallery_selected, 2)).assertIsDisplayed()
+            val media = compose.onNodeWithTag(TOOL_SHEET_MEDIA_TAG)
+            fun imageLabel(position: Int) = application.getString(R.string.composer_gallery_image_position, position)
+            fun visitImage(position: Int): SemanticsNodeInteraction {
+                val name = imageLabel(position)
+                media.performScrollToNode(hasContentDescription(name))
+                return compose.onNodeWithContentDescription(name)
+                    .assertIsDisplayed()
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            }
+            fun selectionOrder(position: Int) = SemanticsMatcher.expectValue(
+                SemanticsProperties.StateDescription,
+                application.getString(R.string.composer_gallery_selection_order, position),
+            )
+
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasContentDescription(imageLabel(1))).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(label(R.string.chat_authorize_gallery)).assertDoesNotExist()
+            visitImage(2).assertIsOff().performClick().assertIsOn().assert(selectionOrder(1))
+            visitImage(1).assertIsOff().performClick().assertIsOn().assert(selectionOrder(2))
+            visitImage(13).assertIsOff().performClick().assertIsOn().assert(selectionOrder(3))
+            compose.onNodeWithText(application.getString(R.string.code_gap_gallery_selected, 3)).assertIsDisplayed()
+
+            visitImage(1).assertIsOn().performClick().assertIsOff()
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+            visitImage(2).assertIsOn().assert(selectionOrder(1))
             saveWindow("tool-sheet-gallery-selection.png")
-            compose.onNodeWithText(label(R.string.action_send)).performClick()
-            compose.runOnIdle { assertEquals(ids.reversed().map { ContentUris.withAppendedId(gallery, it) }, picked) }
+            visitImage(13).assertIsOn().assert(selectionOrder(2))
+            compose.onNodeWithText(application.getString(R.string.code_gap_gallery_selected, 2)).assertIsDisplayed()
+            media.performScrollToNode(hasText(label(R.string.native_chat_gallery)))
+            compose.onNodeWithText(label(R.string.native_chat_gallery)).performClick()
+            compose.runOnIdle {
+                assertEquals(listOf(false), systemGalleryRequests)
+                assertEquals(emptyList<Uri>(), picked)
+            }
+            compose.onNodeWithText(label(R.string.action_send)).assertDoesNotExist()
+            compose.onNodeWithText(label(R.string.settings_common_add)).performClick()
+            compose.runOnIdle {
+                assertEquals(listOf(ids[1], ids[12]).map { ContentUris.withAppendedId(gallery, it) }, picked)
+            }
         } finally {
             thumbnail.delete()
         }
@@ -288,14 +437,18 @@ class ConversationComposerComposeTest {
             }
         }
         compose.onNodeWithContentDescription(label(R.string.action_send)).assertIsDisplayed().performClick()
-        compose.onNodeWithContentDescription(label(R.string.chat_hold_to_record_cd)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(label(R.string.chat_hold_to_record_cd)).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performClick()
         compose.onNodeWithContentDescription(label(R.string.chat_hold_to_record_cd)).assertIsDisplayed()
         compose.runOnIdle { assertTrue(sendRequested) }
         saveWindow(if (dark) "chat-components-dark-large$captureSuffix.png" else "chat-components-light.png")
         compose.onNodeWithContentDescription(label(R.string.chat_tools_cd)).performClick()
-        val camera = compose.onNodeWithText(label(R.string.chat_tool_camera)).assertIsDisplayed()
-        compose.onNodeWithText(label(R.string.native_chat_gallery)).assertExists()
+        val toolPane = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, label(R.string.chat_tools_cd))
+        val mediaAction = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        compose.onNode(toolPane, useUnmergedTree = true).assertExists()
+        compose.onNodeWithText(label(R.string.native_chat_tool_caption)).assertDoesNotExist()
+        val camera = compose.onNodeWithText(label(R.string.chat_tool_camera)).assertIsDisplayed().assert(mediaAction)
+        compose.onNodeWithText(label(R.string.native_chat_gallery)).assert(mediaAction)
         val search = compose.onNodeWithText(label(R.string.chat_web_search_cd)).assertIsDisplayed()
         val thinking = compose.onNodeWithText(label(R.string.chat_deep_thinking_cd), substring = true).assertIsDisplayed()
         val attachment = compose.onNodeWithText(label(R.string.chat_tool_attachment)).assertIsDisplayed()
@@ -321,7 +474,10 @@ class ConversationComposerComposeTest {
         assertTrue("$label fits in two lines", !layout.hasVisualOverflow && layout.lineCount <= 2)
         if (layout.lineCount == 2 && ' ' in label) {
             val end = layout.getLineEnd(0)
-            assertTrue("$label wraps at a word boundary", label.getOrNull(end - 1)?.isWhitespace() == true || label.getOrNull(end)?.isWhitespace() == true)
+            assertTrue(
+                "$label wraps at a word boundary",
+                label.getOrNull(end - 1)?.isWhitespace() == true || label.getOrNull(end)?.isWhitespace() == true,
+            )
         }
     }
 

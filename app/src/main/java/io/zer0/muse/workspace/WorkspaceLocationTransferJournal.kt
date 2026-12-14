@@ -3,13 +3,13 @@ package io.zer0.muse.workspace
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
-import kotlinx.serialization.Serializable
 
 internal class WorkspaceLocationTransferJournal(private val file: File) {
     @Serializable
@@ -165,8 +165,7 @@ internal class WorkspaceLocationTransferJournal(private val file: File) {
         return path
     }
 
-    private fun isEmpty(directory: Path): Boolean =
-        Files.newDirectoryStream(directory).use { !it.iterator().hasNext() }
+    private fun isEmpty(directory: Path): Boolean = Files.newDirectoryStream(directory).use { !it.iterator().hasNext() }
 
     private companion object {
         const val TAG = "WorkspaceLocation"

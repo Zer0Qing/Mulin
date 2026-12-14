@@ -70,7 +70,8 @@ class RecordingSpeechSegmentsTest {
         val audioLine = oldTranscript.lines.single().copy(speaker = null, speakerGroup = 2)
         val automatic = RecordingTranscript(listOf(audioLine))
         val restored = AppJson.decodeFromString(
-            RecordingTranscript.serializer(), AppJson.encodeToString(RecordingTranscript.serializer(), automatic),
+            RecordingTranscript.serializer(),
+            AppJson.encodeToString(RecordingTranscript.serializer(), automatic),
         )
         assertEquals(2, restored.lines.single().speakerGroup)
         assertEquals(audioLine.copy(speaker = "Jane", speakerGroup = null), restored.withSpeaker(0, "Jane").lines.single())

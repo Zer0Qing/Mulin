@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Launcher 长按快捷方式:用户长按应用图标时弹出此菜单,直接进入对应功能。
-     参考 Android ShortcutManager 规范(静态快捷方式最多 4 个)。
+     静态快捷方式按声明顺序排列，展示数量由启动器决定。
      每个 <shortcut> 必须包含 shortcutId / icon / shortcutShortLabel,intent 必须有 action 和 targetClass。 -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
 

@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,6 +23,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.PendingTaskInstruction
 import io.zer0.muse.data.agentbot.TaskSteeringTarget
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.launch

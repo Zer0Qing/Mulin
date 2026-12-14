@@ -66,11 +66,7 @@ class ChannelInboxCapacityRecoveryTest {
         eventId = eventId,
     )
 
-    private fun localInbound(
-        platform: String,
-        summary: String,
-        dispatchId: String,
-    ) = ChannelInbox.Inbound(
+    private fun localInbound(platform: String, summary: String, dispatchId: String) = ChannelInbox.Inbound(
         platform = platform,
         from = "local-user",
         summary = summary,

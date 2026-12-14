@@ -2,6 +2,7 @@ package io.zer0.muse.ui.agentbot
 
 import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,15 +13,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -31,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -49,6 +53,7 @@ import io.zer0.muse.data.agentbot.ReconnectActionKind
 import io.zer0.muse.data.agentbot.ReconnectCardPayload
 import io.zer0.muse.data.agentbot.ReconnectTarget
 import io.zer0.muse.data.agentbot.acceptsTaskSteering
+import io.zer0.muse.tools.ToolDataPrivacy
 import io.zer0.muse.tools.WorkspaceTool
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -56,12 +61,14 @@ import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
@@ -204,7 +211,6 @@ fun AgentLiveMissionCard(
 
             AgentLiveMissionActions(
                 row = row,
-                isActive = isActive,
                 canSteer = canSteer,
                 isSucceeded = isSucceeded,
                 onToggleSteering = {
@@ -237,7 +243,14 @@ private fun AgentLiveMissionHeader(
     onOpenDetails: (String) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth()
+            .heightIn(min = MuseIconSizes.touchTarget)
+            .clip(MuseShapes.semiLarge)
+            .clickable(
+                onClickLabel = stringResource(R.string.agent_task_open_details_action),
+                role = Role.Button,
+                onClick = { onOpenDetails(row.taskId) },
+            ),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
     ) {
@@ -249,23 +262,25 @@ private fun AgentLiveMissionHeader(
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = row.goal,
+                text = row.goal.ifBlank { stringResource(R.string.agent_screen_task_details) },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = row.needsUser?.let { agentPromptLabel(it) } ?: agentStatusLabel(row.status),
+                text = agentTaskProgressSummary(row),
                 style = MaterialTheme.typography.labelSmall,
                 color = badgeColor,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        MuseTactileButton(
-            icon = MuseIcons.chevronRight,
-            contentDescription = stringResource(R.string.agent_screen_task_details),
-            onClick = { onOpenDetails(row.taskId) },
-            compact = true,
+        Icon(
+            imageVector = MuseIcons.chevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(MuseIconSizes.iconSmall),
         )
     }
 }
@@ -371,7 +386,6 @@ private fun AgentLiveMissionSteering(
 @Composable
 private fun AgentLiveMissionActions(
     row: AgentBotUiState.TaskRow,
-    isActive: Boolean,
     canSteer: Boolean,
     isSucceeded: Boolean,
     onToggleSteering: () -> Unit,
@@ -387,16 +401,6 @@ private fun AgentLiveMissionActions(
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
     ) {
-        if (isActive) {
-            MuseCapsuleButton(
-                text = stringResource(R.string.agent_hub_mission_view_computer),
-                onClick = { onOpenDetails(row.taskId) },
-                leadingIcon = MuseIcons.history,
-                variant = IosCapsuleButtonVariant.Secondary,
-                fillWidth = false,
-                size = MuseButtonSize.Compact,
-            )
-        }
         if (canSteer) {
             MuseCapsuleButton(
                 text = stringResource(R.string.agent_hub_mission_steer),
@@ -615,12 +619,7 @@ fun AgentInlineApprovalCard(
 }
 
 @Composable
-private fun AgentApprovalStatus(
-    expiresAt: Long,
-    now: Long,
-    expired: Boolean,
-    submission: AgentApprovalFeedback.Submission?,
-) {
+private fun AgentApprovalStatus(expiresAt: Long, now: Long, expired: Boolean, submission: AgentApprovalFeedback.Submission?) {
     val text = when {
         submission == AgentApprovalFeedback.Submission.RECORDED -> return
         submission == AgentApprovalFeedback.Submission.SAVING -> stringResource(R.string.agent_approval_saving_decision)
@@ -645,10 +644,27 @@ private fun AgentApprovalStatus(
 }
 
 @Composable
-fun AgentApprovalReceipt(
-    receipt: AgentApprovalFeedback.Receipt,
-    onDismiss: () -> Unit,
-) {
+internal fun rememberApprovalReceiptEmphasis(receipt: AgentApprovalFeedback.Receipt?): State<Float> {
+    val reducedMotion = MuseMotion.isReducedMotion()
+    val timing = MuseMotion.tween<Float>(MuseAnimation.FAST_MS, MuseAnimation.EaseOutCubic)
+    val emphasis = remember { Animatable(0f) }
+    var previous by remember { mutableStateOf(receipt) }
+    LaunchedEffect(receipt, reducedMotion) {
+        val animate = !reducedMotion && receipt != null && receipt != previous
+        previous = receipt
+        emphasis.snapTo(if (animate) 1f else 0f)
+        if (animate) emphasis.animateTo(0f, timing)
+    }
+    return emphasis.asState()
+}
+
+@Composable
+fun AgentApprovalReceipt(receipt: AgentApprovalFeedback.Receipt, onDismiss: () -> Unit) {
+    AgentApprovalReceipt(receipt, emphasis = null, onDismiss = onDismiss)
+}
+
+@Composable
+internal fun AgentApprovalReceipt(receipt: AgentApprovalFeedback.Receipt, emphasis: State<Float>?, onDismiss: () -> Unit) {
     val status = when (receipt.decision) {
         AgentApprovalFeedback.Decision.ALLOWED -> R.string.agent_history_approved
         AgentApprovalFeedback.Decision.DENIED -> R.string.agent_history_denied
@@ -663,8 +679,17 @@ fun AgentApprovalReceipt(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = MuseElevation.medium,
     ) {
+        val color = MaterialTheme.colorScheme.onSurface
+        val feedback = if (emphasis == null || MuseMotion.isReducedMotion()) {
+            Modifier
+        } else {
+            Modifier.drawBehind {
+                val strength = emphasis.value
+                if (strength > 0f) drawRect(color.copy(alpha = MuseAlpha.statusTint * strength))
+            }
+        }
         Row(
-            modifier = Modifier.padding(MusePaddings.contentGap),
+            modifier = feedback.padding(MusePaddings.contentGap),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
@@ -754,6 +779,7 @@ private fun AgentApprovalActions(enabled: Boolean, onApprove: () -> Unit, onDeny
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AgentForegroundMcpApprovalCard(
     request: AgentBotUiState.ForegroundMcpApproval,
@@ -763,10 +789,12 @@ fun AgentForegroundMcpApprovalCard(
     showExecutionDetails: Boolean = false,
 ) {
     val localClipboardRead = request.serverId == null && request.toolName == "clipboard_read"
+    val localDisplayChange = request.serverId == null && request.toolName == io.zer0.muse.tools.AppUiVisibilityTool.NAME
     val title = if (request.serverId != null) {
         R.string.agent_mcp_approval_title
     } else {
         when (request.toolName) {
+            io.zer0.muse.tools.AppUiVisibilityTool.NAME -> R.string.mu316_uitool_name
             "clipboard_read" -> R.string.tool_label_clipboard_read
             "clipboard_write" -> R.string.tool_label_clipboard_write
             "set_brightness" -> R.string.tool_label_set_brightness
@@ -811,7 +839,7 @@ fun AgentForegroundMcpApprovalCard(
                 )
             }
             val purpose = when {
-                request.serverId != null -> safeBotApprovalValue(request.purpose)
+                localDisplayChange || request.serverId != null -> safeBotApprovalValue(request.purpose)
                 localClipboardRead -> stringResource(R.string.tool_clipboard_approval_read)
                 request.toolName == "clipboard_write" -> stringResource(R.string.tool_clipboard_approval_write)
                 else -> ""
@@ -823,12 +851,16 @@ fun AgentForegroundMcpApprovalCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (request.serverId != null || !request.toolName.startsWith("clipboard_")) {
+            if (!localDisplayChange && (request.serverId != null || !request.toolName.startsWith("clipboard_"))) {
                 BotApprovalContext(request.toolName, request.argumentsJson, external = request.serverId != null)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+            ) {
                 MuseCapsuleButton(
                     text = stringResource(R.string.agent_mcp_approval_allow_once),
+                    labelMaxLines = 3,
                     onClick = onApprove,
                     leadingIcon = MuseIcons.check,
                     fillWidth = false,
@@ -836,6 +868,7 @@ fun AgentForegroundMcpApprovalCard(
                 )
                 MuseCapsuleButton(
                     text = stringResource(R.string.agent_mcp_approval_reject),
+                    labelMaxLines = 3,
                     onClick = onDeny,
                     variant = IosCapsuleButtonVariant.Secondary,
                     fillWidth = false,
@@ -1014,18 +1047,16 @@ fun AgentCueBriefingCard(
 fun AgentArtifactDeliveryCard(
     candidate: AgentBotUiState.CandidateRow,
     onOpen: (String) -> Unit,
-    onDiscard: (String) -> Unit,
+    onDiscard: suspend (String) -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     var confirmDiscard by remember(candidate.stagedId) { mutableStateOf(false) }
     if (confirmDiscard) {
-        ConfirmDeleteDialog(
+        WorkbenchDeleteDialog(
+            targetId = candidate.stagedId,
             title = stringResource(R.string.agent_bot_discard),
             itemName = candidate.targetRef,
-            onConfirm = {
-                confirmDiscard = false
-                onDiscard(candidate.stagedId)
-            },
+            delete = { onDiscard(candidate.stagedId) },
             onDismiss = { confirmDiscard = false },
         )
     }
@@ -1222,11 +1253,7 @@ private fun ReconnectCardStatus(state: AgentReconnectFeedback.CardState?) {
 }
 
 @Composable
-fun AgentReconnectReceipt(
-    receipt: AgentReconnectFeedback.Receipt,
-    onOpenTask: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
+fun AgentReconnectReceipt(receipt: AgentReconnectFeedback.Receipt, onOpenTask: (String) -> Unit, onDismiss: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MuseShapes.semiLarge,
@@ -1445,6 +1472,13 @@ private fun WatcherConfirmOptions(
             )
         }
     }
+}
+
+@Composable
+internal fun agentTaskProgressSummary(row: AgentBotUiState.TaskRow): String {
+    val status = row.needsUser?.let { agentPromptLabel(it) } ?: agentStatusLabel(row.status)
+    val note = remember(row.note) { ToolDataPrivacy.redactText(row.note).trim() }
+    return if (note.isBlank() || note == status) status else "$status · $note"
 }
 
 @Composable

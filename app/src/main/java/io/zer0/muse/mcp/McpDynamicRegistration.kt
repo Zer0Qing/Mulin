@@ -243,7 +243,6 @@ object McpDynamicRegistration {
     private fun safeResourceIdentifier(value: String): String = runCatching {
         value.toHttpUrl().newBuilder().username("").password("").query(null).fragment(null).build().toString()
     }.getOrDefault(value)
-
 }
 
 private object McpMetadataDiscovery {

@@ -4,13 +4,22 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
 import io.zer0.common.AppJson
+import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.data.ProactiveMessageConfig
+import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentCapabilityPromptBuilder
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.transformer.PromptTemplateLoader
+import io.zer0.muse.transformer.SystemPromptAssembler
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,29 +46,59 @@ class AssistantDefaultPromptMigrationTest {
 
     @Test
     fun updatesUntouchedDefaultPromptDuringNormalStartup() = runBlocking {
-        for (version in listOf("v5", "v6")) {
-            for (locale in listOf("zh", "en")) {
-                val oldPrompt = context.assets.open("prompt_templates/legacy/default_persona_${locale}_$version.prompt")
-                    .bufferedReader().use { it.readText() }
-                repository.upsert(AssistantEntity(id = "default", name = "Muse", systemPrompt = oldPrompt))
-                repository.ensureDefaultExists(preferredDefaultId = "default")
-                val current = repository.getById("default")?.systemPrompt
-                assertNotEquals(oldPrompt, current)
-                assertEquals(repository.loadDefaultPrompt(), current)
-            }
+        val dao = db.assistantDao()
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        every { settings.getLanguageSync() } returns "zh-Hans"
+        val repo = AssistantRepository(dao, context, settings, database = db)
+        val other = AssistantEntity(id = "other", name = "Other")
+        dao.upsert(other)
+        for ((template, oldPrompt) in listOf(DefaultPersonaTemplate.ZH to LEGACY_ZH, DefaultPersonaTemplate.EN to LEGACY_EN)) {
+            val previous = AssistantEntity(id = "default", name = "小聆", systemPrompt = oldPrompt, summary = "Synthetic profile")
+            dao.upsert(previous)
+
+            assertEquals("other", repo.ensureDefaultExists(preferredDefaultId = "other"))
+            assertEquals(previous.copy(systemPrompt = template.fallback), repo.getById("default"))
+            assertEquals("other", repo.ensureDefaultExists(preferredDefaultId = "other"))
+            assertEquals(previous.copy(systemPrompt = template.fallback), repo.getById("default"))
+            assertEquals(other, repo.getById("other"))
         }
     }
 
     @Test
-    fun keepsEditedDefaultPromptAndNewAssistantSettings() = runBlocking {
-        val oldPrompt = context.assets.open("prompt_templates/legacy/default_persona_zh_v6.prompt")
-            .bufferedReader().use { it.readText() }
-        val edited = oldPrompt + "\n请用粤语回答。"
-        repository.upsert(AssistantEntity(id = "default", name = "Muse", systemPrompt = edited))
-        repository.upsert(AssistantEntity(id = "other", name = "Other", systemPrompt = oldPrompt))
+    fun keepsEditedAndBlankDefaultPromptsAndOtherRoles() = runBlocking {
+        val other = AssistantEntity(id = "other", name = "Other", systemPrompt = LEGACY_ZH)
+        repository.upsert(other)
+        for (prompt in listOf(LEGACY_ZH + "请用粤语回答。", " $LEGACY_ZH", "", " \n ")) {
+            val edited = AssistantEntity(id = "default", name = "小聆", systemPrompt = prompt)
+            repository.upsert(edited)
+            repository.ensureDefaultExists(preferredDefaultId = "default")
+            assertEquals(edited, repository.getById("default"))
+            assertEquals(other, repository.getById("other"))
+        }
+    }
+
+    @Test
+    fun protectsAnOldPromptExplicitlyChosenAfterAnotherPrompt() = runBlocking {
+        val custom = AssistantEntity(id = "default", name = "小聆", systemPrompt = "Synthetic role")
+        repository.upsert(custom)
+        val edited = custom.copy(systemPrompt = LEGACY_EN)
+        repository.upsert(edited)
+        repository.reconcileAfterRestore("default")
         repository.ensureDefaultExists(preferredDefaultId = "default")
-        assertEquals(edited, repository.getById("default")?.systemPrompt)
-        assertEquals(oldPrompt, repository.getById("other")?.systemPrompt)
+        assertEquals(edited, repository.getById("default"))
+    }
+
+    @Test
+    fun postRestoreUpgradesKnownPromptAndCompareAndSetProtectsReplacementRows() = runBlocking {
+        val dao = db.assistantDao()
+        val restored = AssistantEntity(id = "default", name = "小聆", systemPrompt = LEGACY_EN, createdAt = 1L)
+        dao.upsert(restored)
+        assertEquals(0, dao.replaceDefaultPrompt(2L, LEGACY_EN, "stale upgrade"))
+        assertEquals(0, dao.replaceDefaultPrompt(1L, LEGACY_ZH, "stale upgrade"))
+        assertEquals(restored, dao.getById("default"))
+
+        repository.reconcileAfterRestore("other")
+        assertEquals(restored.copy(systemPrompt = DefaultPersonaTemplate.EN.fallback), dao.getById("default"))
     }
 
     @Test
@@ -72,6 +111,52 @@ class AssistantDefaultPromptMigrationTest {
         val builder = AgentCapabilityPromptBuilder()
         assertEquals("小聆", builder.build(assistant.name, "{{char}}", emptyList()).lineSequence().first())
         assertEquals("朋友", builder.build("朋友", "{{char}}", emptyList()).lineSequence().first())
+    }
+
+    @Test
+    fun freshSeedUsesConfiguredLanguageAndSurvivesLaterLocaleChanges() = runBlocking {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        val localized = AssistantRepository(db.assistantDao(), context, settings, database = db)
+        every { settings.getLanguageSync() } returns "en"
+        val id = localized.ensureDefaultExists()
+        assertEquals(DefaultPersonaTemplate.EN.fallback, localized.getById(id)?.systemPrompt)
+
+        every { settings.getLanguageSync() } returns "zh-Hant"
+        assertEquals(DefaultPersonaTemplate.ZH.fallback, localized.loadDefaultPrompt())
+        localized.ensureDefaultExists()
+        assertEquals(DefaultPersonaTemplate.EN.fallback, localized.getById(id)?.systemPrompt)
+    }
+
+    @Test
+    fun ordinarySnapshotKeepsTheFullStoredPersonaBeforeStyleAndMoodSections() = runBlocking {
+        val settings = mockk<SettingsRepository>(relaxed = true)
+        coEvery { settings.getChatPreferences() } returns ChatPreferences(responseStyle = "concise")
+        every { settings.proactiveMessageConfigFlow } returns flowOf(ProactiveMessageConfig())
+        val assembler = SystemPromptAssembler(
+            promptLoader = PromptTemplateLoader(context),
+            context = context,
+            settings = settings,
+            memoryTicker = mockk(relaxed = true),
+            toolRegistry = mockk(relaxed = true),
+            skillRepository = mockk(relaxed = true),
+        )
+        val repo = AssistantRepository(db.assistantDao(), context, settings, database = db)
+        for (template in DefaultPersonaTemplate.entries) {
+            every { settings.getLanguageSync() } returns template.language
+            db.assistantDao().deleteAll()
+            val assistant = checkNotNull(repo.getById(repo.ensureDefaultExists()))
+            val snapshot = assembler.buildStaticSnapshot(assistant, memoryEnabled = false, memorySpaceId = "fixture")
+            val personaIndex = snapshot.indexOf(template.fallback)
+            val styleIndex = snapshot.indexOf("输出风格约束")
+            val moodIndex = snapshot.indexOf("<mood>")
+            assertTrue(personaIndex >= 0)
+            assertTrue(personaIndex < styleIndex && styleIndex < moodIndex)
+        }
+    }
+
+    private companion object {
+        const val LEGACY_ZH = "你是 {{char}}，{{user_name}} 的灵感伙伴。\n"
+        const val LEGACY_EN = "You are {{char}}, {{user_name}}'s creative companion.\n"
     }
 
     @Test
@@ -146,7 +231,7 @@ class AssistantDefaultPromptMigrationTest {
         db.assistantDao().deleteAll()
         db.assistantDao().insertAll(listOf(restored))
 
-        repository.reconcileBuiltInDisplayName()
+        repository.reconcileAfterRestore("default")
 
         assertEquals(restored.copy(name = "小聆"), repository.getById("default"))
     }
@@ -157,4 +242,41 @@ class AssistantDefaultPromptMigrationTest {
         avatarImageUrl = "android.resource://${context.packageName}/drawable/default_assistant_avatar",
         systemPrompt = repository.loadDefaultPrompt(),
     )
+
+    @Test
+    fun deletingTheOnlyEnabledDefaultIsBlockedAndAFailedDeleteRestoresThePointer() = runBlocking {
+        val settings = io.zer0.muse.data.SettingsRepository(context, io.mockk.mockk(relaxed = true))
+        val repo = AssistantRepository(db.assistantDao(), context, settings, database = db)
+        repo.upsert(AssistantEntity("primary", "Primary"))
+        repo.upsert(AssistantEntity("other", "Other", enabled = false))
+        repo.selectDefault("primary")
+        org.junit.Assert.assertTrue(runCatching { repo.delete("primary") }.isFailure)
+        assertEquals("primary", settings.getDefaultAssistantId())
+        assertEquals(2, repo.count())
+        repo.setEnabled("other", true)
+        db.openHelper.writableDatabase.execSQL(
+            "CREATE TRIGGER reject_delete BEFORE DELETE ON assistants BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        )
+        org.junit.Assert.assertTrue(runCatching { repo.delete("primary") }.isFailure)
+        assertEquals("primary", settings.getDefaultAssistantId())
+        assertEquals(2, repo.count())
+        db.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_delete")
+        repo.delete("primary")
+        assertEquals("other", settings.getDefaultAssistantId())
+        assertEquals(listOf("other"), repo.getAll().map { it.id })
+    }
+
+    @Test
+    fun disablingTheDefaultChoosesAnEnabledSuccessorAndStartupRepairsMissingIds() = runBlocking {
+        val settings = io.zer0.muse.data.SettingsRepository(context, io.mockk.mockk(relaxed = true))
+        val repo = AssistantRepository(db.assistantDao(), context, settings, database = db)
+        repo.upsert(AssistantEntity("a", "A"))
+        repo.upsert(AssistantEntity("b", "B"))
+        repo.selectDefault("a")
+        repo.setEnabled("a", false)
+        assertEquals("b", settings.getDefaultAssistantId())
+        settings.saveDefaultAssistantId("gone")
+        assertEquals("b", repo.ensureDefaultExists("gone"))
+        assertEquals("b", settings.getDefaultAssistantId())
+    }
 }

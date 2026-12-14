@@ -134,11 +134,7 @@ class DelegationPauseManager {
     private data class ActiveTeamMember(val origin: DelegationOrigin, val job: Job)
     private val activeTeamMembers = mutableMapOf<String, ActiveTeamMember>()
 
-    internal suspend fun <T> runTeamMember(
-        requestId: String,
-        origin: DelegationOrigin,
-        block: suspend () -> T,
-    ): T = coroutineScope {
+    internal suspend fun <T> runTeamMember(requestId: String, origin: DelegationOrigin, block: suspend () -> T): T = coroutineScope {
         val execution = async(start = CoroutineStart.LAZY) { block() }
         val active = ActiveTeamMember(origin, execution)
         synchronized(stateLock) {
@@ -229,14 +225,13 @@ class DelegationPauseManager {
     }
 
     /** 用户提交决策。 */
-    fun submitDecision(requestId: String, response: PauseResponse, origin: DelegationOrigin? = null): Boolean =
-        synchronized(stateLock) {
-            val request = _activePauses.value[requestId] ?: return@synchronized false
-            if (request.origin != origin || request.options.none { it.decision == response.decision }) {
-                return@synchronized false
-            }
-            pendingResponses[requestId]?.complete(response) == true
+    fun submitDecision(requestId: String, response: PauseResponse, origin: DelegationOrigin? = null): Boolean = synchronized(stateLock) {
+        val request = _activePauses.value[requestId] ?: return@synchronized false
+        if (request.origin != origin || request.options.none { it.decision == response.decision }) {
+            return@synchronized false
         }
+        pendingResponses[requestId]?.complete(response) == true
+    }
 
     /**
      * 取消指定委派(用户主动取消)。
@@ -362,7 +357,8 @@ internal fun DelegationPauseManager.PauseResponse.delegationCallState(): Delegat
     DelegationPauseManager.PauseOutcome.CANCELLED -> DelegationCallState.CANCELLED
     DelegationPauseManager.PauseOutcome.DECIDED -> when (decision) {
         DelegationPauseManager.PauseDecision.APPROVE,
-        DelegationPauseManager.PauseDecision.MODIFY -> DelegationCallState.COMPLETED
+        DelegationPauseManager.PauseDecision.MODIFY,
+        -> DelegationCallState.COMPLETED
         DelegationPauseManager.PauseDecision.REJECT -> DelegationCallState.REJECTED
         DelegationPauseManager.PauseDecision.CANCEL -> DelegationCallState.CANCELLED
     }

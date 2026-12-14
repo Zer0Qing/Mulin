@@ -93,5 +93,4 @@ class ChannelAutoReplyConfigTest {
 
         assertNull(selectAutoReplyConfig(listOf(channel), inbound))
     }
-
 }

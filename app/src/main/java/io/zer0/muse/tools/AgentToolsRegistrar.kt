@@ -163,7 +163,9 @@ class AgentToolsRegistrar(
 
         // Phase 3B：经验工具
         toolRegistry.registerOutcomeWithContext(RecallExperienceTool.toolDef()) { args, executionContext ->
-            ToolOutcome.ok(memoryAccessBlockReason(executionContext) ?: RecallExperienceTool.execute(args, experienceRepository, executionContext))
+            ToolOutcome.ok(
+                memoryAccessBlockReason(executionContext) ?: RecallExperienceTool.execute(args, experienceRepository, executionContext),
+            )
         }
         toolRegistry.registerWithContext(RecordExperienceTool.toolDef()) { args, executionContext ->
             longTermMemoryWriteBlockReason(executionContext)
@@ -214,6 +216,7 @@ class AgentToolsRegistrar(
             toolRegistry,
             io.zer0.muse.workspace.WorkspaceLocation.resolve(context).apply { mkdirs() },
             workspaceBindings,
+            context = context,
         )
         // v2.2.1 Termux 通道:完整 Linux 环境命令执行(需用户安装 Termux 并授权;未就绪时返回配置引导)
         toolRegistry.registerOutcomeWithContext(TermuxExecTool.toolDef()) { args, executionContext ->
@@ -293,7 +296,9 @@ class AgentToolsRegistrar(
                     args["data"]
                 }
                 if (!initialData.isNullOrBlank()) {
-                    cardDataStore?.put(cardId, initialData)
+                    if (cardDataStore?.put(cardId, initialData) == false) {
+                        return@registerWithContext "Error: could not save initial card data."
+                    }
                 }
             }
             result
@@ -349,7 +354,9 @@ class AgentToolsRegistrar(
                         StructuredCard.supportedData(template, data, title)?.boundData(template)
                             ?: return@registerWithContext "Error: invalid ${template.toolName} update. The existing card was kept."
                     }
-                    cardDataStore.put(cardId, nextData)
+                    if (!cardDataStore.put(cardId, nextData)) {
+                        return@registerWithContext "Error: card update failed. The existing data was kept."
+                    }
                     if (previouslyBound || cardId == ctx.messageId) {
                         "Card '$cardId' data updated (${data.length} chars)."
                     } else {
@@ -483,6 +490,7 @@ internal suspend fun unpinMemoryViaUseCases(useCases: MemoryUseCases, context: T
 internal suspend fun deleteMemoryViaUseCases(useCases: MemoryUseCases, context: ToolExecutionContext, args: Map<String, String>): String {
     val scope = context.scopeKey()
     val idArg = args["id"]?.trim()?.toLongOrNull()
+    if (!args["id"].isNullOrBlank() && (idArg == null || idArg <= 0)) return "Error: invalid local memory ID."
     val targetId = if (idArg != null && idArg > 0) {
         idArg
     } else {

@@ -10,6 +10,7 @@ import io.zer0.muse.data.session.SearchResult
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.common.feedback.MuseToast
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -42,6 +43,7 @@ class ChatMiscCoordinator(
      */
     private var searchJob: kotlinx.coroutines.Job? = null
     private var messageSearchJob: kotlinx.coroutines.Job? = null
+    private var locationHighlightJob: kotlinx.coroutines.Job? = null
 
     /**
      * 搜索看门狗时长。
@@ -102,9 +104,9 @@ class ChatMiscCoordinator(
     }
 
     /** 执行搜索。空查询忽略。 */
-    fun search() {
+    fun search(): kotlinx.coroutines.Job? {
         val query = accessor.snapshot.searchQuery.trim()
-        if (query.isEmpty()) return
+        if (query.isEmpty()) return null
         searchJob?.cancel()
         accessor.update { it.copy(isSearching = true, searchError = null) }
         searchJob = accessor.coroutineScope.launch {
@@ -143,6 +145,7 @@ class ChatMiscCoordinator(
                 emptyList()
             }
             watchdog.cancel()
+            coroutineContext.ensureActive()
             accessor.update {
                 it.copy(
                     searchResults = results,
@@ -155,6 +158,7 @@ class ChatMiscCoordinator(
                 )
             }
         }
+        return searchJob
     }
 
     /** 清空搜索状态。 */
@@ -172,6 +176,7 @@ class ChatMiscCoordinator(
                 // v2.x: 同步清空消息内容搜索结果(切回会话 Tab 时也清空,避免残留)
                 messageResults = emptyList(),
                 isSearchingMessages = false,
+                messageSearchError = null,
                 searchError = null,
             )
         }
@@ -181,7 +186,7 @@ class ChatMiscCoordinator(
 
     /** v2.x: 切换搜索页 Tab(0=会话, 1=消息内容)。 */
     fun switchSearchTab(tab: Int) {
-        accessor.update { it.copy(searchTab = tab, searchError = null) }
+        accessor.update { it.copy(searchTab = tab) }
     }
 
     /**
@@ -191,13 +196,13 @@ class ChatMiscCoordinator(
      * 结果存入 [ChatUiState.messageResults],供 SearchScreen Tab=1 展示。
      * 空查询清空结果。
      */
-    fun searchMessageContent() {
+    fun searchMessageContent(): kotlinx.coroutines.Job? {
         val query = accessor.snapshot.searchQuery.trim()
         if (query.isEmpty()) {
-            accessor.update { it.copy(messageResults = emptyList(), isSearchingMessages = false, searchError = null) }
-            return
+            accessor.update { it.copy(messageResults = emptyList(), isSearchingMessages = false, messageSearchError = null) }
+            return null
         }
-        accessor.update { it.copy(isSearchingMessages = true, searchError = null) }
+        accessor.update { it.copy(isSearchingMessages = true, messageSearchError = null) }
         messageSearchJob?.cancel()
         messageSearchJob = accessor.coroutineScope.launch {
             val watchdog = launch {
@@ -208,7 +213,7 @@ class ChatMiscCoordinator(
                     } else {
                         st.copy(
                             isSearchingMessages = false,
-                            searchError = appContext.getString(
+                            messageSearchError = appContext.getString(
                                 R.string.err_chat_request_failed,
                                 appContext.getString(R.string.search_timeout_hint),
                             ),
@@ -234,11 +239,12 @@ class ChatMiscCoordinator(
                 emptyList()
             }
             watchdog.cancel()
+            coroutineContext.ensureActive()
             accessor.update {
                 it.copy(
                     messageResults = results,
                     isSearchingMessages = false,
-                    searchError = if (failed) {
+                    messageSearchError = if (failed) {
                         appContext.getString(R.string.err_chat_request_failed, detail ?: appContext.getString(R.string.err_chat_unknown))
                     } else {
                         null
@@ -246,35 +252,30 @@ class ChatMiscCoordinator(
                 )
             }
         }
+        return messageSearchJob
     }
 
-    /**
-     * v2.x: 设置目标消息(从搜索结果点击跳转用)。
-     *
-     * ChatScreen 进入会话后会读取 [ChatUiState.targetMessageId]
-     * 滚动到该消息,并依据 [ChatUiState.highlightedMessageId]
-     * 短暂高亮。滚动定位完成后由 [consumeTargetMessage] 清空 targetMessageId;
-     * 高亮持续约 2.5s 后由 [clearHighlightedMessage] 清空。
-     *
-     * @param messageId 目标消息 id(null = 清空状态)
-     * @param query 搜索关键词(用于 MessageBubble 内文本高亮,null = 不高亮文本)
-     */
     fun setTargetMessage(messageId: String?, query: String?) {
+        locationHighlightJob?.cancel()
         accessor.update {
             it.copy(
                 targetMessageId = messageId,
                 searchHighlightQuery = query,
-                highlightedMessageId = messageId,
+                highlightedMessageId = null,
             )
         }
     }
 
-    /** v2.x: 消费目标消息 id(滚动定位完成后调用,避免重复触发滚动)。 */
     fun consumeTargetMessage() {
-        accessor.update { it.copy(targetMessageId = null) }
+        if (accessor.snapshot.targetMessageId == null) return
+        accessor.update { it.copy(targetMessageId = null, highlightedMessageId = it.targetMessageId) }
+        // The expiry survives navigation so returning cannot scroll to the consumed target again.
+        locationHighlightJob = accessor.coroutineScope.launch {
+            delay(2500L)
+            clearHighlightedMessage()
+        }
     }
 
-    /** v2.x: 清空高亮消息 id(高亮窗口期结束后调用,停止高亮闪烁)。 */
     fun clearHighlightedMessage() {
         accessor.update {
             it.copy(
@@ -283,5 +284,4 @@ class ChatMiscCoordinator(
             )
         }
     }
-
 }

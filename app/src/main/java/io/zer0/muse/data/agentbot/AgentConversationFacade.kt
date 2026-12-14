@@ -1,6 +1,10 @@
 package io.zer0.muse.data.agentbot
 
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
+import io.zer0.muse.data.session.AgentTextDraftClaim
+import io.zer0.muse.ui.chat.asUserBubbleParts
+import io.zer0.muse.ui.chat.outgoingBody
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -41,7 +45,7 @@ class AgentConversationFacade(
      *
      * [eventId] 是唤醒 Coordinator 的凭据；[mergedCount] > 1 表示这批合并了几条。
      */
-    data class AcceptedBatch(
+    internal data class AcceptedBatch(
         val batchId: String,
         val botId: String,
         val originSessionId: String,
@@ -52,6 +56,9 @@ class AgentConversationFacade(
         val requestRevision: Long,
         val removedMessageIds: Set<String> = emptySet(),
         val explicitTaskId: String? = null,
+        val nativeCommand: BotLiveCommand? = null,
+        val nativeFrozenTaskIds: List<String> = emptyList(),
+        val nativeTask: BotLiveTaskAdmission? = null,
     ) {
         val mergedCount: Int get() = texts.size
     }
@@ -70,25 +77,52 @@ class AgentConversationFacade(
         messageId: String = UUID.randomUUID().toString(),
         sessions: io.zer0.muse.data.session.SessionRepository? = null,
         imageBase64List: List<String> = emptyList(),
+        attachments: List<io.zer0.ai.core.AttachmentRef> = emptyList(),
         replacedMessageId: String? = null,
         explicitDelegation: io.zer0.muse.tools.ExplicitDelegation? = null,
+        choice: AgentBotRepository.CardChoice? = null,
+        textDraftClaim: AgentTextDraftClaim? = null,
+        nativeLiveSpaceId: String? = null,
+        nativeLiveCommand: BotLiveInputCommand? = null,
+        nativeLiveGeneration: Long = ProcessWriteGate.generation,
+        nativeLiveFreezeBindings: List<BotLiveBinding> = emptyList(),
+        recordConversationFollowUp: Boolean = true,
+        nativeTaskRequest: BotLiveTaskRequest? = null,
+        readOnlyReply: Boolean = false,
+        beforeNativeControl: suspend () -> Boolean = { true },
     ): AcceptedBatch? = acceptLock.withLock {
+        if (choice != null && sessions == null) return@withLock null
+        if (nativeLiveSpaceId != null && (
+                sessions == null || ProcessWriteGate.restoring ||
+                    ProcessWriteGate.generation != nativeLiveGeneration
+                )
+        ) {
+            return@withLock null
+        }
         if (originSessionId.isBlank()) {
             // 缺归属不能兜底到"当前会话"：那会把 A 的输入写进 B。
             Logger.e("AgentConversationFacade", "拒绝接纳：缺少 originSessionId")
             return@withLock null
         }
         val trimmed = text.trim()
-        if (trimmed.isBlank() && imageBase64List.isEmpty()) return@withLock null
+        if (trimmed.isBlank() && imageBase64List.isEmpty() && attachments.isEmpty()) return@withLock null
+        if (textDraftClaim != null && (
+                sessions == null || textDraftClaim.botId != botId ||
+                    trimmed != textDraftClaim.items.outgoingBody() || imageBase64List.isNotEmpty() ||
+                    choice != null || explicitDelegation != null || replacedMessageId != null
+                )
+        ) {
+            return@withLock null
+        }
 
         val ts = now()
         val previous = lastBatch[botId]
-        val canMerge = mergeWindowMs > 0 &&
+        val canMerge = nativeLiveSpaceId == null && textDraftClaim == null && mergeWindowMs > 0 &&
             previous != null &&
             previous.originSessionId == originSessionId &&
             ts - previous.acceptedAt <= mergeWindowMs
 
-        val (event, removedMessageIds, explicitTaskId) = if (sessions != null) {
+        val committed = if (sessions != null) {
             repository.commitUserInput(
                 sessions = sessions,
                 botId = botId,
@@ -98,12 +132,23 @@ class AgentConversationFacade(
                     role = io.zer0.ai.core.MessageRole.USER,
                     content = trimmed,
                     imageBase64List = imageBase64List,
+                    attachments = attachments,
+                    userBubbles = textDraftClaim?.items?.asUserBubbleParts().orEmpty(),
                 ),
                 replacedMessageId = replacedMessageId,
                 payloadRef = trimmed.take(MAX_INPUT_CHARS).ifBlank {
                     if (imageBase64List.isNotEmpty()) "[image attachment]" else ""
                 },
                 explicitDelegation = explicitDelegation,
+                choice = choice,
+                textDraftClaim = textDraftClaim,
+                nativeLiveSpaceId = nativeLiveSpaceId,
+                nativeLiveCommand = nativeLiveCommand,
+                nativeLiveGeneration = nativeLiveGeneration,
+                nativeLiveFreezeBindings = nativeLiveFreezeBindings,
+                nativeTaskRequest = nativeTaskRequest,
+                readOnlyReply = readOnlyReply,
+                beforeNativeControl = beforeNativeControl,
             ) ?: return@withLock null
         } else {
             val event = repository.appendEvent(
@@ -120,8 +165,9 @@ class AgentConversationFacade(
             )
             AgentBotRepository.CommittedUserInput(event, emptySet())
         }
+        val (event, removedMessageIds, explicitTaskId) = committed
 
-        if (sessions != null) {
+        if (sessions != null && recordConversationFollowUp) {
             io.zer0.common.resultOf { onUserAccepted(originSessionId, messageId) }
                 .onError { _, error -> Logger.w("AgentInput", "Could not queue a conversational follow-up", error) }
         }
@@ -149,8 +195,11 @@ class AgentConversationFacade(
             requestRevision = event.sequence,
             removedMessageIds = removedMessageIds,
             explicitTaskId = explicitTaskId,
+            nativeCommand = committed.nativeCommand,
+            nativeFrozenTaskIds = committed.nativeFrozenTaskIds,
+            nativeTask = committed.nativeTask,
         )
-        lastBatch[botId] = batch
+        if (textDraftClaim == null && nativeLiveSpaceId == null) lastBatch[botId] = batch else lastBatch.remove(botId)
         batch
     }
 

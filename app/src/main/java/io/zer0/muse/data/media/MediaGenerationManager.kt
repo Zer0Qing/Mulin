@@ -2,6 +2,7 @@ package io.zer0.muse.data.media
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.image.ImageGenParams
 import io.zer0.ai.image.ImageModelCatalog
@@ -19,24 +20,27 @@ import io.zer0.muse.data.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -60,6 +64,18 @@ data class StudioImageRequest(
     val referenceImageUri: String? = null,
     val responseFormat: String = "url",
     val workflowRequestHash: String? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val requiresOriginalReference: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val receivedImageCount: Int? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val imageRequestInterrupted: Boolean = false,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val requireAvailableModel: Boolean = false,
 )
 
 /** Parameters captured for a video task submitted from Media Studio or Chat. */
@@ -77,6 +93,9 @@ data class StudioVideoRequest(
     val submissionPending: Boolean? = null,
     val requiresOriginalReferences: Boolean = false,
     val workflowRequestHash: String? = null,
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val requireAvailableModel: Boolean = false,
 )
 
 internal data class WorkflowMediaOwner(val sessionId: String, val taskId: String) {
@@ -85,7 +104,14 @@ internal data class WorkflowMediaOwner(val sessionId: String, val taskId: String
 }
 
 internal enum class MediaTaskRecovery {
-    RETRY, QUERY_VIDEO, DOWNLOAD_VIDEO, DOWNLOAD_VIDEO_WITH_REFRESH, SUBMISSION_UNCERTAIN, REFERENCES_REQUIRED,
+    RETRY,
+    QUERY_VIDEO,
+    DOWNLOAD_VIDEO,
+    DOWNLOAD_VIDEO_WITH_REFRESH,
+    DOWNLOAD_IMAGES,
+    IMAGE_LINK_UNAVAILABLE,
+    SUBMISSION_UNCERTAIN,
+    REFERENCES_REQUIRED,
 }
 
 internal data class ToolVideoResult(
@@ -97,11 +123,23 @@ internal data class ToolVideoResult(
     val error: String?,
 )
 
-internal fun mediaTaskRecovery(task: MediaGenTaskEntity): MediaTaskRecovery {
+internal fun mediaTaskRecovery(task: MediaGenTaskEntity): MediaTaskRecovery = mediaTaskRecovery(task, canDownloadImages = false)
+
+internal fun mediaTaskRecovery(task: MediaGenTaskEntity, canDownloadImages: Boolean): MediaTaskRecovery {
     val hasReference = task.referenceImagePath?.let(::File)?.let { it.isFile && it.canRead() && it.length() > 0 } == true
     if (task.kind != MediaGenTaskEntity.KIND_VIDEO) {
-        return if (task.referenceImagePath != null && !hasReference) MediaTaskRecovery.REFERENCES_REQUIRED
-        else MediaTaskRecovery.RETRY
+        val request = resultOf { AppJson.decodeFromString(StudioImageRequest.serializer(), task.paramsJson) }.getOrNull()
+        if (task.source == MediaGenTaskEntity.SOURCE_STUDIO) {
+            if (request?.receivedImageCount != null) {
+                return if (canDownloadImages) MediaTaskRecovery.DOWNLOAD_IMAGES else MediaTaskRecovery.IMAGE_LINK_UNAVAILABLE
+            }
+            if (request?.imageRequestInterrupted == true) return MediaTaskRecovery.SUBMISSION_UNCERTAIN
+        }
+        return if ((task.referenceImagePath != null || request?.requiresOriginalReference == true) && !hasReference) {
+            MediaTaskRecovery.REFERENCES_REQUIRED
+        } else {
+            MediaTaskRecovery.RETRY
+        }
     }
     val request = readVideoTaskRequest(task.paramsJson) ?: return MediaTaskRecovery.SUBMISSION_UNCERTAIN
     return when {
@@ -123,20 +161,20 @@ private fun readVideoTaskRequest(paramsJson: String): StudioVideoRequest? =
 internal fun isVideoSubmissionUncertain(task: MediaGenTaskEntity): Boolean =
     mediaTaskRecovery(task) == MediaTaskRecovery.SUBMISSION_UNCERTAIN
 
-internal fun mediaRemoteVideoId(task: MediaGenTaskEntity): String? =
-    task.takeIf { it.kind == MediaGenTaskEntity.KIND_VIDEO }
-        ?.let { readVideoTaskRequest(it.paramsJson)?.remoteTask?.taskId?.takeIf(String::isNotBlank) }
+internal fun mediaRemoteVideoId(task: MediaGenTaskEntity): String? = task.takeIf { it.kind == MediaGenTaskEntity.KIND_VIDEO }
+    ?.let { readVideoTaskRequest(it.paramsJson)?.remoteTask?.taskId?.takeIf(String::isNotBlank) }
 
-private fun remoteVideoUrl(source: String): String? =
-    source.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+private fun remoteVideoUrl(source: String): String? = source.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
 
 internal fun canResumeWorkflowMedia(task: MediaGenTaskEntity): Boolean =
     task.kind == MediaGenTaskEntity.KIND_VIDEO && task.status in setOf(MediaGenTaskEntity.STATUS_FAILED, MediaGenTaskEntity.STATUS_CANCELLED) &&
         mediaTaskRecovery(task) in setOf(MediaTaskRecovery.QUERY_VIDEO, MediaTaskRecovery.DOWNLOAD_VIDEO, MediaTaskRecovery.DOWNLOAD_VIDEO_WITH_REFRESH)
 
 private fun canContinueWorkflowMedia(task: MediaGenTaskEntity): Boolean = canResumeWorkflowMedia(task) ||
-    (task.kind == MediaGenTaskEntity.KIND_VIDEO && task.status == MediaGenTaskEntity.STATUS_FAILED &&
-        mediaTaskRecovery(task) in setOf(MediaTaskRecovery.RETRY, MediaTaskRecovery.REFERENCES_REQUIRED))
+    (
+        task.kind == MediaGenTaskEntity.KIND_VIDEO && task.status == MediaGenTaskEntity.STATUS_FAILED &&
+            mediaTaskRecovery(task) in setOf(MediaTaskRecovery.RETRY, MediaTaskRecovery.REFERENCES_REQUIRED)
+        )
 
 private fun workflowRequestHash(task: MediaGenTaskEntity): String? = when (task.kind) {
     MediaGenTaskEntity.KIND_IMAGE -> runCatching {
@@ -175,6 +213,53 @@ class MediaGenerationManager(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val lifecycleMutex = Mutex()
     private val assetDeleteMutex = Mutex()
+
+    private data class ImageDownloads(
+        val sources: List<String>,
+        val expiresAt: Long,
+        val saved: Int,
+        val writeGeneration: Long,
+    ) {
+        fun isCurrent() = !ProcessWriteGate.restoring && ProcessWriteGate.generation == writeGeneration
+    }
+
+    private val pendingImageDownloads = linkedMapOf<String, ImageDownloads>()
+    private val imageDownloadExpiry = mutableMapOf<String, Job>()
+    private val mutableImageDownloadTasks = MutableStateFlow<Set<String>>(emptySet())
+    internal val imageDownloadTasks = mutableImageDownloadTasks.asStateFlow()
+
+    @Synchronized
+    private fun imageDownloads(taskId: String): ImageDownloads? {
+        val pending = pendingImageDownloads[taskId] ?: return null
+        if (pending.isCurrent() && pending.expiresAt > SystemClock.elapsedRealtime()) return pending
+        discardImageDownloads(taskId)
+        return null
+    }
+
+    @Synchronized
+    private fun discardImageDownloads(taskId: String) {
+        imageDownloadExpiry.remove(taskId)?.cancel()
+        if (pendingImageDownloads.remove(taskId) != null) mutableImageDownloadTasks.value = pendingImageDownloads.keys.toSet()
+    }
+
+    @Synchronized
+    private fun retainImageDownloads(taskId: String, batch: ImageDownloads, sources: List<String>, saved: Int) {
+        if (sources.isEmpty() || !batch.isCurrent() || batch.expiresAt <= SystemClock.elapsedRealtime()) {
+            discardImageDownloads(taskId)
+            return
+        }
+        val previous = pendingImageDownloads.put(taskId, batch.copy(sources = sources, saved = saved))
+        if (pendingImageDownloads.size > MAX_IMAGE_RETRY_TASKS) {
+            discardImageDownloads(pendingImageDownloads.keys.first())
+        }
+        mutableImageDownloadTasks.value = pendingImageDownloads.keys.toSet()
+        if (previous == null) {
+            imageDownloadExpiry[taskId] = scope.launch {
+                delay((batch.expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                imageDownloads(taskId)
+            }
+        }
+    }
     private val assetDeletions by lazy {
         MediaAssetDeletionStore(
             File(context.filesDir, MediaAssetStorage.ROOT_FOLDER),
@@ -207,13 +292,30 @@ class MediaGenerationManager(
 
     fun observeAssets(): Flow<List<MediaGenAssetEntity>> = dao.observeAllAssets().onStart { startupRecovery.await() }
 
+    internal fun observeGallery(kind: String, favorites: Boolean, limit: Int) =
+        dao.observeGallery(kind, favorites, limit).onStart { startupRecovery.await() }
+
+    internal fun observeRecoverableTasks(kind: String, limit: Int) =
+        dao.observeRecoverableTasks(kind, limit).onStart { startupRecovery.await() }
+
+    internal fun observeStudioHistory(kind: String, limit: Int) =
+        dao.observeStudioHistory(kind, limit).onStart { startupRecovery.await() }
+
+    internal suspend fun reuseReference(taskId: String, required: Boolean): String? = withContext(Dispatchers.IO) {
+        val path = dao.getTaskById(taskId)?.referenceImagePath
+        if (path == null && !required) return@withContext null
+        if (path == null || !storage.hasReusableReference(path)) {
+            throw MediaReferenceUnavailableException(context.getString(R.string.media_studio_reference_unavailable))
+        }
+        Uri.fromFile(File(path)).toString()
+    }
+
     fun observeAssetsPage(query: String, limit: Int): Flow<List<MediaGenAssetEntity>> =
         dao.observeAssetPage(query, limit).onStart { startupRecovery.await() }
 
     fun observeAsset(id: String): Flow<MediaGenAssetEntity?> = dao.observeAsset(id).onStart { startupRecovery.await() }
 
-    fun observeTaskWithAssets(id: String): Flow<MediaTaskWithAssets?> =
-        dao.observeTaskWithAssets(id).onStart { startupRecovery.await() }
+    fun observeTaskWithAssets(id: String): Flow<MediaTaskWithAssets?> = dao.observeTaskWithAssets(id).onStart { startupRecovery.await() }
 
     internal fun observeTasksByNumber(query: String): Flow<List<MediaGenTaskEntity>> {
         val number = query.trim()
@@ -232,9 +334,17 @@ class MediaGenerationManager(
     /** Enqueue and run a background image generation task; returns immediately with the new task ID. */
     suspend fun submitImageTask(request: StudioImageRequest, source: String = MediaGenTaskEntity.SOURCE_STUDIO): String {
         startupRecovery.await()
+        val writeGeneration = ProcessWriteGate.generation
+        check(!ProcessWriteGate.restoring)
         val taskId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val sanitizedRequest = request.copy(referenceImageUri = null)
+        if (request.requiresOriginalReference && request.referenceImageUri.isNullOrBlank()) {
+            throw MediaReferenceUnavailableException(context.getString(R.string.media_studio_reference_unavailable))
+        }
+        val sanitizedRequest = request.copy(
+            referenceImageUri = null,
+            requiresOriginalReference = !request.referenceImageUri.isNullOrBlank(),
+        )
         val cachedRefPath = cacheTaskReference(request.referenceImageUri, taskId)
         val task = MediaGenTaskEntity(
             id = taskId,
@@ -251,8 +361,8 @@ class MediaGenerationManager(
             createdAt = now,
             updatedAt = now,
         )
-        startStudioTask(task) {
-            runImageJob(taskId, request, cachedRefPath)
+        startStudioTask(task, writeGeneration) {
+            runImageJob(taskId, request, cachedRefPath, retainStudioDownloads = source == MediaGenTaskEntity.SOURCE_STUDIO)
         }
         return taskId
     }
@@ -260,11 +370,19 @@ class MediaGenerationManager(
     /** Enqueue and run a background video generation task; returns immediately with the new task ID. */
     suspend fun submitVideoTask(request: StudioVideoRequest, source: String = MediaGenTaskEntity.SOURCE_STUDIO): String {
         startupRecovery.await()
+        val writeGeneration = ProcessWriteGate.generation
+        check(!ProcessWriteGate.restoring)
         val taskId = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
+        if (request.requiresOriginalReferences && request.referenceImageUri.isNullOrBlank()) {
+            throw MediaReferenceUnavailableException(context.getString(R.string.media_studio_reference_unavailable))
+        }
         val cachedRefPath = cacheTaskReference(request.referenceImageUri, taskId)
-        val sanitizedRequest = request.copy(referenceImageUri = null, submissionPending = false,
-            requiresOriginalReferences = request.requiresOriginalReferences || request.referenceImageUri != null)
+        val sanitizedRequest = request.copy(
+            referenceImageUri = null,
+            submissionPending = false,
+            requiresOriginalReferences = request.requiresOriginalReferences || request.referenceImageUri != null,
+        )
         val task = MediaGenTaskEntity(
             id = taskId,
             kind = MediaGenTaskEntity.KIND_VIDEO,
@@ -280,15 +398,16 @@ class MediaGenerationManager(
             createdAt = now,
             updatedAt = now,
         )
-        startStudioTask(task) {
+        startStudioTask(task, writeGeneration) {
             runVideoJob(taskId, sanitizedRequest.copy(referenceImageUri = request.referenceImageUri), cachedRefPath)
         }
         return taskId
     }
 
-    private suspend fun startStudioTask(task: MediaGenTaskEntity, runTask: suspend () -> Unit) {
+    private suspend fun startStudioTask(task: MediaGenTaskEntity, writeGeneration: Long, runTask: suspend () -> Unit) {
         lifecycleMutex.withLock {
             withContext(NonCancellable) {
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == writeGeneration)
                 val job = scope.launch(start = CoroutineStart.LAZY) { runTask() }
                 // The task needs a registered stop target as soon as Room shows the new row.
                 trackActiveJob(task.id, job)
@@ -305,11 +424,10 @@ class MediaGenerationManager(
         }
     }
 
-    private suspend fun cacheTaskReference(source: String?, taskId: String): String? =
-        source?.takeIf(String::isNotBlank)?.let {
-            storage.persistReferenceImage(it, taskId)
-                ?: throw MediaReferenceUnavailableException(context.getString(R.string.media_studio_reference_unavailable))
-        }
+    private suspend fun cacheTaskReference(source: String?, taskId: String): String? = source?.takeIf(String::isNotBlank)?.let {
+        storage.persistReferenceImage(it, taskId)
+            ?: throw MediaReferenceUnavailableException(context.getString(R.string.media_studio_reference_unavailable))
+    }
 
     private fun trackActiveJob(taskId: String, job: Job) {
         activeJobs[taskId] = job
@@ -320,7 +438,12 @@ class MediaGenerationManager(
         if (cachedPath == null || source?.startsWith("data:", ignoreCase = true) == true ||
             source?.startsWith("https://", ignoreCase = true) == true ||
             source?.startsWith("http://", ignoreCase = true) == true
-        ) return source
+        ) {
+            return source
+        }
+        if (!storage.hasReusableReference(cachedPath)) {
+            throw MediaReferenceUnavailableException(context.getString(R.string.media_studio_reference_unavailable))
+        }
         return storage.readFileAsDataUri(cachedPath)
             ?: throw MediaReferenceUnavailableException(context.getString(R.string.media_studio_reference_unavailable))
     }
@@ -336,10 +459,29 @@ class MediaGenerationManager(
         rawSources: List<String>,
         paramsJson: String = "{}",
         source: String = MediaGenTaskEntity.SOURCE_CHAT,
+        params: ImageGenParams? = null,
     ): List<String> {
         if (rawSources.isEmpty()) return emptyList()
         startupRecovery.await()
         val taskId = UUID.randomUUID().toString()
+        val reference = params?.referenceImageUri?.trim()?.takeIf { it.isNotEmpty() }
+        // 不为复用额外访问远端地址，也不把工具传入的字符串解释成本机路径。
+        val inline = when {
+            reference == null -> ""
+            reference.startsWith("data:image/", true) -> reference
+            reference.all { it.isLetterOrDigit() || it in "+/=\r\n" } -> "data:image/jpeg;base64,$reference"
+            else -> ""
+        }
+        val referencePath = inline.takeIf { it.isNotEmpty() }?.let { storage.persistReferenceImage(it, taskId) }
+        val storedParams = params?.let {
+            AppJson.encodeToString(
+                StudioImageRequest.serializer(),
+                StudioImageRequest(
+                    prompt = prompt, providerId = providerId, modelId = modelId, size = it.size, quality = it.quality,
+                    style = it.style, n = it.n, responseFormat = it.responseFormat, requiresOriginalReference = reference != null,
+                ),
+            )
+        } ?: paramsJson
         val now = System.currentTimeMillis()
         val attempts = mutableListOf<String>()
         val committedAssets = mutableSetOf<String>()
@@ -353,7 +495,8 @@ class MediaGenerationManager(
                     prompt = prompt,
                     providerId = providerId,
                     modelId = modelId,
-                    paramsJson = paramsJson,
+                    paramsJson = storedParams,
+                    referenceImagePath = referencePath,
                     source = source,
                     createdAt = now,
                     updatedAt = now,
@@ -374,17 +517,13 @@ class MediaGenerationManager(
                     prompt = prompt,
                     modelId = modelId,
                     providerId = providerId,
-                    paramsJson = paramsJson,
+                    paramsJson = storedParams,
                     createdAt = now,
                 )
                 "file://${stored.localPath}"
             }
             val finishedAt = System.currentTimeMillis()
-            if (assets.isEmpty()) {
-                dao.finishRunningTask(taskId, MediaGenTaskEntity.STATUS_FAILED, context.getString(R.string.err_image_gen_no_result), finishedAt)
-                return rawSources
-            }
-            val committed = publishAssets(taskId, assets, finishedAt, committedAssets)
+            val committed = publishAssets(taskId, assets, finishedAt, committedAssets, rawSources.size)
             return if (committed) resolvedUris else rawSources
         } catch (e: CancellationException) {
             finishExternalImageFailure(taskId, MediaGenTaskEntity.STATUS_CANCELLED, null)
@@ -448,8 +587,14 @@ class MediaGenerationManager(
         val serializer = StudioImageRequest.serializer()
         val hash = Hashing.sha256Hex(AppJson.encodeToString(serializer, request.copy(workflowRequestHash = null)))
         val persisted = request.copy(referenceImageUri = null, workflowRequestHash = hash)
-        val task = workflowMediaTask(owner, MediaGenTaskEntity.KIND_IMAGE, request.prompt, request.providerId, request.modelId,
-            AppJson.encodeToString(serializer, persisted))
+        val task = workflowMediaTask(
+            owner,
+            MediaGenTaskEntity.KIND_IMAGE,
+            request.prompt,
+            request.providerId,
+            request.modelId,
+            AppJson.encodeToString(serializer, persisted),
+        )
         return runWorkflowMedia(task, hash, canExecute) {
             runImageJob(task.id, request, cachedRefPath = null, workflowPermit = canExecute)
         }
@@ -472,16 +617,34 @@ class MediaGenerationManager(
             resolution = request.resolution, aspectRatio = request.aspectRatio, submissionPending = false,
             requiresOriginalReferences = request.referenceImages.isNotEmpty(), workflowRequestHash = hash,
         )
-        val task = workflowMediaTask(owner, MediaGenTaskEntity.KIND_VIDEO, request.prompt, provider.id, request.model,
-            AppJson.encodeToString(StudioVideoRequest.serializer(), persisted))
+        val task = workflowMediaTask(
+            owner,
+            MediaGenTaskEntity.KIND_VIDEO,
+            request.prompt,
+            provider.id,
+            request.model,
+            AppJson.encodeToString(StudioVideoRequest.serializer(), persisted),
+        )
         return runWorkflowMedia(task, hash, canExecute) { existing ->
             val video = existing?.let { requireNotNull(readVideoTaskRequest(it.paramsJson)) } ?: persisted
-            runVideoJob(task.id, video, cachedRefPath = null, selectedProvider = provider, submission = request, workflowPermit = canExecute)
+            runVideoJob(
+                task.id,
+                video,
+                cachedRefPath = null,
+                selectedProvider = provider,
+                submission = request,
+                workflowPermit = canExecute,
+            )
         }
     }
 
     private fun workflowMediaTask(
-        owner: WorkflowMediaOwner, kind: String, prompt: String, providerId: String, modelId: String, paramsJson: String,
+        owner: WorkflowMediaOwner,
+        kind: String,
+        prompt: String,
+        providerId: String,
+        modelId: String,
+        paramsJson: String,
     ): MediaGenTaskEntity {
         val now = System.currentTimeMillis()
         return MediaGenTaskEntity(
@@ -508,8 +671,11 @@ class MediaGenerationManager(
             val child = launch(start = CoroutineStart.LAZY) { generate(existing) }
             try {
                 withContext(NonCancellable) {
-                    if (existing == null) dao.upsertTask(task)
-                    else dao.updateTaskStatus(task.id, MediaGenTaskEntity.STATUS_RUNNING, null, System.currentTimeMillis())
+                    if (existing == null) {
+                        dao.upsertTask(task)
+                    } else {
+                        dao.updateTaskStatus(task.id, MediaGenTaskEntity.STATUS_RUNNING, null, System.currentTimeMillis())
+                    }
                     trackActiveJob(task.id, child)
                     if (!child.start()) {
                         dao.finishRunningTask(task.id, MediaGenTaskEntity.STATUS_CANCELLED, null, System.currentTimeMillis())
@@ -541,8 +707,12 @@ class MediaGenerationManager(
         val now = System.currentTimeMillis()
         val job = async(start = CoroutineStart.LAZY) {
             runVideoJob(
-                taskId, request, cachedRefPath = null, assetParamsJson = assetParamsJson,
-                selectedProvider = provider, submission = submission,
+                taskId,
+                request,
+                cachedRefPath = null,
+                assetParamsJson = assetParamsJson,
+                selectedProvider = provider,
+                submission = submission,
             )
         }
         val localUri = try {
@@ -606,24 +776,27 @@ class MediaGenerationManager(
         }
     }
 
-    suspend fun retryTask(
-        taskId: String,
-        refreshVideoLink: Boolean = false,
-        expectedUpdatedAt: Long? = null,
-    ): String? {
+    suspend fun retryTask(taskId: String, refreshVideoLink: Boolean = false, expectedUpdatedAt: Long? = null): String? {
         startupRecovery.await()
         val version = expectedUpdatedAt ?: dao.getTaskById(taskId)?.updatedAt ?: return null
         return lifecycleMutex.withLock {
+            if (ProcessWriteGate.restoring) return@withLock null
             val prev = dao.getTaskById(taskId) ?: return@withLock null
             if (prev.updatedAt != version || prev.hiddenFromRecent || activeJobs[taskId]?.isCompleted == false ||
                 (prev.status != MediaGenTaskEntity.STATUS_FAILED && prev.status != MediaGenTaskEntity.STATUS_CANCELLED)
-            ) return@withLock null
+            ) {
+                return@withLock null
+            }
 
-            val recovery = mediaTaskRecovery(prev)
+            val pending = imageDownloads(taskId)
+            val recovery = mediaTaskRecovery(prev, canDownloadImages = pending != null)
             if (recovery == MediaTaskRecovery.SUBMISSION_UNCERTAIN || recovery == MediaTaskRecovery.REFERENCES_REQUIRED ||
+                recovery == MediaTaskRecovery.IMAGE_LINK_UNAVAILABLE ||
                 (prev.source == MediaGenTaskEntity.SOURCE_WORKFLOW && !canResumeWorkflowMedia(prev)) ||
                 (refreshVideoLink && recovery != MediaTaskRecovery.DOWNLOAD_VIDEO_WITH_REFRESH)
-            ) return@withLock null
+            ) {
+                return@withLock null
+            }
 
             val job = when (prev.kind) {
                 MediaGenTaskEntity.KIND_IMAGE -> {
@@ -631,7 +804,16 @@ class MediaGenerationManager(
                         .onFailure { Logger.w(TAG, "重试使用任务保留的生图参数", it) }
                         .getOrDefault(StudioImageRequest(prev.prompt, prev.providerId, prev.modelId))
                     scope.launch(start = CoroutineStart.LAZY) {
-                        runImageJob(taskId, parsed.copy(referenceImageUri = null), prev.referenceImagePath)
+                        if (recovery == MediaTaskRecovery.DOWNLOAD_IMAGES) {
+                            runStudioImageDownloads(taskId, parsed, requireNotNull(pending))
+                        } else {
+                            runImageJob(
+                                taskId,
+                                parsed.copy(referenceImageUri = null),
+                                prev.referenceImagePath,
+                                retainStudioDownloads = prev.source == MediaGenTaskEntity.SOURCE_STUDIO,
+                            )
+                        }
                     }
                 }
                 MediaGenTaskEntity.KIND_VIDEO -> {
@@ -675,6 +857,7 @@ class MediaGenerationManager(
     suspend fun deleteTask(taskId: String) {
         lifecycleMutex.withLock {
             activeJobs.remove(taskId)?.cancel()
+            discardImageDownloads(taskId)
             val task = dao.getTaskById(taskId)
             if (task?.source == MediaGenTaskEntity.SOURCE_WORKFLOW) {
                 // Preserve the submission identity after the user dismisses the Studio entry.
@@ -686,8 +869,7 @@ class MediaGenerationManager(
     }
 
     suspend fun toggleFavorite(assetId: String) {
-        val asset = dao.getAssetById(assetId) ?: return
-        dao.setAssetFavorite(assetId, !asset.favorite)
+        dao.toggleAssetFavorite(assetId)
     }
 
     suspend fun deleteAsset(assetId: String): MediaAssetDeleteResult = withContext(Dispatchers.IO) {
@@ -767,10 +949,19 @@ class MediaGenerationManager(
         assets: List<MediaGenAssetEntity>,
         updatedAt: Long,
         committedAssets: MutableSet<String>,
+        received: Int = assets.size,
+        previouslySaved: Int = 0,
+        partialSaveMessage: Int = R.string.media_images_partial_save,
     ): Boolean {
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
-            dao.finishRunningTaskWithAssets(taskId, assets, updatedAt).also { committed ->
+            val saved = previouslySaved + assets.size
+            val saveError = if (received > saved) {
+                context.getString(partialSaveMessage, received, saved)
+            } else {
+                null
+            }
+            dao.finishRunningTaskWithAssets(taskId, assets, updatedAt, saveError).also { committed ->
                 if (committed) assets.mapTo(committedAssets) { it.id }
             }
         }
@@ -793,29 +984,112 @@ class MediaGenerationManager(
         }
     }
 
+    private suspend fun runStudioImageDownloads(taskId: String, request: StudioImageRequest, batch: ImageDownloads) {
+        val received = requireNotNull(request.receivedImageCount)
+        val attempts = mutableListOf<String>()
+        val committedAssets = mutableSetOf<String>()
+        try {
+            val missing = mutableListOf<String>()
+            val now = System.currentTimeMillis()
+            val assets = mutableListOf<MediaGenAssetEntity>()
+            val assetParams = AppJson.encodeToString(
+                StudioImageRequest.serializer(),
+                request.copy(receivedImageCount = null, imageRequestInterrupted = false),
+            )
+            for (source in batch.sources) {
+                currentCoroutineContext().ensureActive()
+                if (!batch.isCurrent()) return
+                if (batch.expiresAt <= SystemClock.elapsedRealtime()) break
+                val assetId = beginPublication(attempts)
+                when (val result = storage.persistStudioImage(source, assetId)) {
+                    StudioImageWrite.RetryDownload -> {
+                        if (missing.size < MAX_IMAGE_RETRY_LINKS && source.length <= MAX_IMAGE_RETRY_URL_LENGTH) missing += source
+                    }
+                    StudioImageWrite.Unavailable -> Unit
+                    is StudioImageWrite.Saved -> {
+                        val stored = result.file
+                        assets += MediaGenAssetEntity(
+                            id = assetId, taskId = taskId, kind = MediaGenTaskEntity.KIND_IMAGE,
+                            localPath = stored.localPath, remoteUrl = stored.remoteUrl, mimeType = stored.mimeType,
+                            width = stored.width, height = stored.height, prompt = request.prompt,
+                            modelId = request.modelId, providerId = request.providerId, paramsJson = assetParams, createdAt = now,
+                        )
+                    }
+                }
+            }
+            lifecycleMutex.withLock {
+                currentCoroutineContext().ensureActive()
+                if (!batch.isCurrent()) return@withLock
+                withContext(NonCancellable) {
+                    val committed = publishAssets(
+                        taskId,
+                        assets,
+                        now,
+                        committedAssets,
+                        received,
+                        previouslySaved = batch.saved,
+                        partialSaveMessage = R.string.media_studio_image_download_partial,
+                    )
+                    if (committed) retainImageDownloads(taskId, batch, missing, batch.saved + assets.size)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            if (batch.isCurrent()) {
+                withContext(NonCancellable) {
+                    dao.finishRunningTask(taskId, MediaGenTaskEntity.STATUS_CANCELLED, null, System.currentTimeMillis())
+                }
+            }
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w(TAG, "Studio image download failed: " + error.javaClass.simpleName)
+            if (batch.isCurrent()) {
+                dao.finishRunningTask(
+                    taskId,
+                    MediaGenTaskEntity.STATUS_FAILED,
+                    context.getString(R.string.media_studio_image_download_partial, received, batch.saved),
+                    System.currentTimeMillis(),
+                )
+            }
+        } finally {
+            settlePublications(attempts, committedAssets)
+        }
+    }
+
     private suspend fun runImageJob(
         taskId: String,
         request: StudioImageRequest,
         cachedRefPath: String?,
         workflowPermit: (suspend () -> Boolean)? = null,
+        retainStudioDownloads: Boolean = false,
     ) {
         val attempts = mutableListOf<String>()
         val committedAssets = mutableSetOf<String>()
         val assets = mutableListOf<MediaGenAssetEntity>()
         var callProviderId = request.providerId
         var callModelId = request.modelId
+        var imageCheckpoint: StudioImageRequest? = null
+        val writeGeneration = ProcessWriteGate.generation
         try {
             val provider = if (request.providerId.isBlank()) settings.get() else settings.getProviderById(request.providerId)
-            val route = when (val resolution = MediaGenerationRouting.resolveImage(
-                providers = listOfNotNull(provider),
-                activeProviderId = provider?.id,
-                providerId = request.providerId,
-                modelId = request.modelId,
-            )) {
+            val route = when (
+                val resolution = MediaGenerationRouting.resolveImage(
+                    providers = listOfNotNull(provider),
+                    activeProviderId = provider?.id,
+                    providerId = request.providerId,
+                    modelId = request.modelId,
+                )
+            ) {
                 is MediaGenerationRoute.Ready -> resolution
                 is MediaGenerationRoute.Unavailable -> error(context.getString(resolution.issue.messageRes))
             }
             val effectiveModel = route.modelId.ifBlank { imageService.defaultModelFor(route.provider).orEmpty() }
+            if (request.requireAvailableModel) {
+                val models = route.provider.models.filter { it.supportsImageOutput() }
+                check(
+                    models.any { it.id == effectiveModel } ||
+                        (models.isEmpty() && imageService.defaultModelFor(route.provider) == effectiveModel),
+                ) { context.getString(R.string.err_image_gen_model_no_output) }
+            }
             if (cachedRefPath != null || !request.referenceImageUri.isNullOrBlank()) {
                 check(ImageModelCatalog.resolveById(effectiveModel)?.supportsReferenceImage != false) {
                     context.getString(R.string.media_studio_reference_model_unsupported)
@@ -834,8 +1108,41 @@ class MediaGenerationManager(
                 referenceImageUri = refInput,
             )
             if (workflowPermit?.invoke() == false) throw CancellationException("Workflow image access withdrawn")
+            if (retainStudioDownloads) {
+                val checkpoint = request.copy(
+                    providerId = callProviderId,
+                    modelId = callModelId,
+                    referenceImageUri = null,
+                    requiresOriginalReference = refInput != null || request.requiresOriginalReference,
+                    imageRequestInterrupted = true,
+                )
+                if (!saveImageCheckpoint(taskId, checkpoint, writeGeneration)) return
+                imageCheckpoint = checkpoint
+            }
             val urls = imageService.generate(request.prompt, params, route.provider)
             if (urls.isEmpty()) error(context.getString(R.string.err_image_gen_no_result))
+            val submitted = imageCheckpoint
+            if (submitted != null) {
+                val checkpoint = submitted.copy(receivedImageCount = urls.size, imageRequestInterrupted = false)
+                imageCheckpoint = checkpoint
+                if (!saveImageCheckpoint(taskId, checkpoint, writeGeneration)) return
+                io.zer0.muse.data.routing.ModelCallHealthStore.recordSuccess(
+                    providerId = callProviderId,
+                    modelId = callModelId,
+                    role = io.zer0.muse.data.routing.ModelCallRole.IMAGE,
+                )
+                runStudioImageDownloads(
+                    taskId,
+                    checkpoint,
+                    ImageDownloads(
+                        urls,
+                        SystemClock.elapsedRealtime() + IMAGE_RETRY_WINDOW_MS,
+                        0,
+                        writeGeneration,
+                    ),
+                )
+                return
+            }
 
             val now = System.currentTimeMillis()
             for (raw in urls) {
@@ -857,15 +1164,17 @@ class MediaGenerationManager(
                     providerId = route.provider.id,
                     paramsJson = AppJson.encodeToString(
                         StudioImageRequest.serializer(),
-                        request.copy(providerId = route.provider.id, modelId = effectiveModel, referenceImageUri = null),
+                        request.copy(
+                            providerId = route.provider.id, modelId = effectiveModel, referenceImageUri = null,
+                            requiresOriginalReference = refInput != null || request.requiresOriginalReference,
+                        ),
                     ),
                     createdAt = now,
                 )
             }
-            if (assets.isEmpty()) error(context.getString(R.string.err_image_gen_no_result))
             if (workflowPermit?.invoke() == false) throw CancellationException("Workflow image access withdrawn")
-            val committed = publishAssets(taskId, assets, now, committedAssets)
-            if (committed) {
+            val committed = publishAssets(taskId, assets, now, committedAssets, urls.size)
+            if (committed && assets.isNotEmpty()) {
                 io.zer0.muse.data.routing.ModelCallHealthStore.recordSuccess(
                     providerId = callProviderId,
                     modelId = callModelId,
@@ -873,12 +1182,18 @@ class MediaGenerationManager(
                 )
             }
         } catch (e: CancellationException) {
-            withContext(NonCancellable) {
-                dao.finishRunningTask(taskId, MediaGenTaskEntity.STATUS_CANCELLED, null, System.currentTimeMillis())
+            if (!retainStudioDownloads || !ProcessWriteGate.restoring && ProcessWriteGate.generation == writeGeneration) {
+                withContext(NonCancellable) {
+                    dao.finishRunningTask(taskId, MediaGenTaskEntity.STATUS_CANCELLED, null, System.currentTimeMillis())
+                }
             }
             throw e
         } catch (e: Exception) {
             Logger.w(TAG, "runImageJob failed taskId=$taskId: ${e.message}")
+            if (retainStudioDownloads && (ProcessWriteGate.restoring || ProcessWriteGate.generation != writeGeneration)) return
+            imageCheckpoint?.takeIf { it.receivedImageCount == null && e !is java.io.IOException }?.let {
+                saveImageCheckpoint(taskId, it.copy(imageRequestInterrupted = false), writeGeneration)
+            }
             io.zer0.muse.data.routing.ModelCallHealthStore.recordFailure(
                 providerId = callProviderId,
                 modelId = callModelId,
@@ -896,6 +1211,14 @@ class MediaGenerationManager(
             settlePublications(attempts, committedAssets)
         }
     }
+
+    private suspend fun saveImageCheckpoint(taskId: String, request: StudioImageRequest, writeGeneration: Long): Boolean =
+        withContext(NonCancellable) {
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != writeGeneration) return@withContext false
+            dao.updateRunningTaskParams(
+                taskId, AppJson.encodeToString(StudioImageRequest.serializer(), request), System.currentTimeMillis(),
+            ) == 1
+        }
 
     private suspend fun runVideoJob(
         taskId: String,
@@ -918,7 +1241,17 @@ class MediaGenerationManager(
             } else {
                 null
             }
-            provider?.let { callProviderId = it.id }
+            provider?.let {
+                check(it.enabled) { context.getString(R.string.agent_route_provider_disabled) }
+                check(request.modelId !in it.hiddenModelIds) { context.getString(R.string.settings_video_gen_no_model) }
+                if (request.requireAvailableModel && request.remoteTask == null) {
+                    check(it.apiKey.isNotBlank()) { context.getString(R.string.agent_route_credentials_missing) }
+                    check(it.models.any { model -> model.id == request.modelId && model.supportsVideoOutput() }) {
+                        context.getString(R.string.settings_video_gen_no_model)
+                    }
+                }
+                callProviderId = it.id
+            }
             val refInput = if (request.resultUrl == null && request.remoteTask == null) {
                 referenceForProvider(request.referenceImageUri, cachedRefPath)
             } else {
@@ -961,7 +1294,9 @@ class MediaGenerationManager(
                     },
                 ).getOrThrow()
             }
-            check(request.workflowRequestHash == null || isWorkflowProviderMedia(videoUrl)) { "Video provider did not return external media" }
+            check(
+                request.workflowRequestHash == null || isWorkflowProviderMedia(videoUrl),
+            ) { "Video provider did not return external media" }
             val downloadUrl = remoteVideoUrl(videoUrl)
             persistedRequest = persistedRequest.copy(
                 resultUrl = downloadUrl,
@@ -1042,9 +1377,12 @@ class MediaGenerationManager(
 
     companion object {
         private const val TAG = "MediaGenerationManager"
+        private const val IMAGE_RETRY_WINDOW_MS = 15 * 60 * 1_000L
+        private const val MAX_IMAGE_RETRY_TASKS = 16
+        private const val MAX_IMAGE_RETRY_LINKS = 32
+        private const val MAX_IMAGE_RETRY_URL_LENGTH = 8_192
     }
 }
-
 
 private fun referencesMediaPath(value: String, original: File): Boolean {
     val localPath = when {

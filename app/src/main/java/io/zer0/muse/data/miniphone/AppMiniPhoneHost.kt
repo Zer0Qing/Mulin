@@ -459,12 +459,9 @@ class AppMiniPhoneHost(
 
     override suspend fun listStickers(): List<io.zer0.muse.miniphone.api.MpSticker> = libraryBridge?.listStickers() ?: emptyList()
 
-    override suspend fun synthesizeVoice(text: String, emotion: String?): Pair<String, Long>? =
-        synthesizeVoice(text, emotion, voice = null)
+    override suspend fun synthesizeVoice(text: String, emotion: String?): Pair<String, Long>? = synthesizeVoice(text, emotion, voice = null)
 
-    private suspend fun synthesizeVoice(
-        text: String, emotion: String?, voice: AssistantRoleSpeechVoice?,
-    ): Pair<String, Long>? {
+    private suspend fun synthesizeVoice(text: String, emotion: String?, voice: AssistantRoleSpeechVoice?): Pair<String, Long>? {
         if (text.isBlank()) return null
         val tempFile = File(cacheDir, "$VOICE_TEMP_PREFIX${UUID.randomUUID()}$VOICE_TEMP_EXTENSION")
         return try {
@@ -499,19 +496,28 @@ class AppMiniPhoneHost(
 
     /** 合成 → 落盘 → 探测时长。任一步失败返回 null。 */
     private suspend fun synthesizeToArchive(
-        text: String, emotion: String?, tempFile: File, voice: AssistantRoleSpeechVoice?,
+        text: String,
+        emotion: String?,
+        tempFile: File,
+        voice: AssistantRoleSpeechVoice?,
     ): Pair<String, Long>? {
         val outcome = resultOf {
-            if (voice == null) voiceSynthesizer.synthesizeTo(text, tempFile, emotion)
-            else voiceSynthesizer.synthesizeToWithVoice(text, tempFile, emotion, voice.voiceId, voice.engine)
+            if (voice == null) {
+                voiceSynthesizer.synthesizeTo(text, tempFile, emotion)
+            } else {
+                voiceSynthesizer.synthesizeToWithVoice(text, tempFile, emotion, voice.voiceId, voice.engine)
+            }
         }
             .onError { msg, t -> Logger.w(TAG, "语音合成失败: ${t?.message ?: msg}") }
             .getOrNull()
         // 回落系统音色也算合成出来了（音频可用），只有彻底失败才放弃
         if (outcome == null || outcome is TtsSynthResult.Failure) return null
         // key 稳定：同文本同情绪重复合成命中同一存档文件
-        val voiceKey = if (voice == null) "" else
+        val voiceKey = if (voice == null) {
+            ""
+        } else {
             VOICE_KEY_SEPARATOR + if (outcome is TtsSynthResult.SystemFallback) "system" else "${voice.engine}:${voice.voiceId}"
+        }
         val uri = voiceStore.persist(tempFile, text + VOICE_KEY_SEPARATOR + emotion.orEmpty() + voiceKey) ?: return null
         // 时长只给界面显示用，探测不出来（0）也照常返回
         return uri to voiceStore.probeDurationMs(tempFile)

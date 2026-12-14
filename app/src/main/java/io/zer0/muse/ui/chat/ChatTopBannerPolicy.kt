@@ -1,19 +1,20 @@
 package io.zer0.muse.ui.chat
 
+import io.zer0.ai.core.hasProviderCredentials
+
 /**
- * 聊天页顶部横幅（互斥显示，同一时刻只有一个）。
+ * 聊天页顶部状态。恢复操作可与回复失败原因同时显示，以便直接继续。
  *
  * 优先级（高 → 低）：
  *  1. [ERROR] —— 错误必须最先被看到。v2.6.8 起错误压在压缩之上：
  *     压缩只是运行反馈，错误需要用户决策/知情，被压缩 Banner 遮挡会让错误
  *     "在后台悄悄过期"（旧的 5 秒自动消失叠加压缩遮挡，错误可能一次都没出现）。
  *  2. [COMPRESSION] —— 压缩/记忆更新进度，运行反馈，仅次于错误。
- *  3. [PENDING_TOOLS] —— 断点续传（未完成工具调用），需要用户选择恢复或丢弃。
+ *  3. [PENDING_TOOLS] —— 等待处理的回复恢复记录。
  *  4. [NOT_CONFIGURED] —— 未配置模型服务的常驻轻提示。
  *  5. [NONE] —— 不显示任何横幅。
  *
- * 互斥由本函数决定，UI 侧只做 `topBanner == X` 的显隐判断；新增横幅时
- * 必须在这里补一档并同步注释，不要在 Composable 里另加互斥条件。
+ * 优先级用于抑制次要状态。恢复操作独立显示，避免一条错误长期挡住已保存的结果。
  */
 internal enum class ChatTopBanner {
     ERROR,
@@ -121,4 +122,14 @@ internal fun resolveErrorVisibility(
         visible -> ErrorVisibility.VISIBLE
         else -> ErrorVisibility.PENDING
     }
+}
+
+/** The current conversation can have a model even when the global default is unset. */
+internal fun ChatUiState.hasConfiguredChatRoute(): Boolean {
+    val chosenProvider = activeProviderId
+    val chosenModel = selectedModelId
+    if (chosenProvider == null || chosenModel == null) return isConfigured && usableProviderPresent(providers)
+    val provider = providers.firstOrNull { it.id == chosenProvider } ?: return false
+    return provider.enabled && provider.hasProviderCredentials(chosenModel) && chosenModel !in provider.hiddenModelIds &&
+        (provider.models.isEmpty() || provider.models.any { it.id == chosenModel && !it.catalogUnavailable })
 }

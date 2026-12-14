@@ -44,9 +44,11 @@ internal class WorkspaceScriptScope(
         const val REFUSED = "此会话的目录授权限制了脚本执行，请使用工作区工具处理已授权的文件。"
         const val EXTERNAL_OUTPUT_REFUSED = "会话目录授权限制了外部命令或结果返回。如命令已经发出，请核对原执行结果。"
 
-        suspend fun <T> execute(context: Context, sessionId: String?, block: suspend () -> T): T? =
-            if (sessionId.isNullOrBlank()) block()
-            else WorkspaceSessionBindingStore(context.applicationContext).withUnrestrictedScript(sessionId, block)
+        suspend fun <T> execute(context: Context, sessionId: String?, block: suspend () -> T): T? = if (sessionId.isNullOrBlank()) {
+            block()
+        } else {
+            WorkspaceSessionBindingStore(context.applicationContext).withUnrestrictedScript(sessionId, block)
+        }
 
         suspend fun <T> startExternal(launch: () -> T): WorkspaceOutput<T> {
             val scope = currentCoroutineContext()[Key] ?: return WorkspaceOutput.Delivered(launch())

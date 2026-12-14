@@ -4,6 +4,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import io.zer0.common.AppJson
 import io.zer0.common.Hashing
+import kotlinx.serialization.Serializable
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -23,7 +24,6 @@ import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PSource
-import kotlinx.serialization.Serializable
 
 @Serializable
 internal data class DeviceBackupPublicIdentity(val signingKey: String, val recipientKey: String) {
@@ -44,8 +44,10 @@ internal data class DeviceBackupPublicIdentity(val signingKey: String, val recip
 
     private fun signingPublicKey(): ECPublicKey {
         val key = decodePublicKey("EC", signingKey) as? ECPublicKey ?: error("Invalid backup signing public key")
-        require(key.params.curve == BACKUP_SIGNING_CURVE.curve && key.params.generator == BACKUP_SIGNING_CURVE.generator &&
-            key.params.order == BACKUP_SIGNING_CURVE.order && key.params.cofactor == BACKUP_SIGNING_CURVE.cofactor)
+        require(
+            key.params.curve == BACKUP_SIGNING_CURVE.curve && key.params.generator == BACKUP_SIGNING_CURVE.generator &&
+                key.params.order == BACKUP_SIGNING_CURVE.order && key.params.cofactor == BACKUP_SIGNING_CURVE.cofactor,
+        )
         return key
     }
 
@@ -125,13 +127,17 @@ internal object AndroidDeviceBackupIdentity {
     @Synchronized
     fun open(): DeviceBackupIdentity {
         val store = KeyStore.getInstance(STORE).apply { load(null) }
-        val signing = readOrCreate(store, KeyProperties.KEY_ALGORITHM_EC,
+        val signing = readOrCreate(
+            store,
+            KeyProperties.KEY_ALGORITHM_EC,
             KeyGenParameterSpec.Builder(SIGNING_ALIAS, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec(BACKUP_CURVE_NAME))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .build(),
         )
-        val recipient = readOrCreate(store, KeyProperties.KEY_ALGORITHM_RSA,
+        val recipient = readOrCreate(
+            store,
+            KeyProperties.KEY_ALGORITHM_RSA,
             KeyGenParameterSpec.Builder(RECIPIENT_ALIAS, KeyProperties.PURPOSE_DECRYPT)
                 .setKeySize(BACKUP_RSA_BITS)
                 .setDigests(KeyProperties.DIGEST_SHA256)

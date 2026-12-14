@@ -5,25 +5,28 @@ package io.zer0.muse.ui.debug
 //    因此列表本身不设 loading/error 分支;
 //  - 数据库完整性面板(DbIntegritySheet):数据源 IntegrityChecker.getLatestStatus() 为 Room 查询,
 //    会抛异常 → 该面板统一 MuseLoadingState + MuseErrorStateBox(失败可重试);
-//  - 导出失败:DebugLogStore.exportToFile() 返回 null 时 toast(debug_export_failed_no_logs),
+//  - 导出失败:DebugLogStore.exportToFile(filteredLogs) 返回 null 时 toast(debug_export_failed_no_logs),
 //    FileProvider.getUriForFile 失败也 toast(debug_export_failed_no_uri)。
 
-import io.zer0.muse.ui.theme.labelSmallEmphasis
-import io.zer0.muse.ui.theme.bodySmallStrong
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,11 +34,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -43,8 +48,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -66,33 +71,38 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseDropdown
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.destructiveItem
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseDateFormats
-import io.zer0.muse.ui.theme.MuseMonoFontFamily
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseStatusColors
+import io.zer0.muse.ui.theme.labelSmallEmphasis
 import io.zer0.muse.ui.theme.statusColors
 import io.zer0.muse.ui.theme.tiny
 import io.zer0.muse.util.ShareIntentHelper
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import org.koin.compose.koinInject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 
 /**
  * 调试日志页 — 支持查看、过滤、导出。
  *
  * 功能:
- *  - 顶部 MuseTopBar 标题"调试日志" + 返回按钮 + 操作区(暂停/继续、导出、清空)
+ *  - 顶部保留跟随控制，日志工具集中在更多面板
  *  - 过滤器行:等级下拉(ALL/ERROR/WARN/INFO/DEBUG) + Tag 搜索 + 关键字搜索
  *  - 主体 LazyColumn 展示日志,每条可展开查看完整消息 + stack trace
  *  - 自动滚动到底部(最新日志);新日志到达时若用户在底部则继续跟随,
@@ -103,36 +113,35 @@ import java.util.Locale
  * @param onBack 返回回调(由 NavHost 注入)
  */
 @Composable
-fun DebugScreen(onBack: () -> Unit) {
+fun DebugScreen(
+    onBack: () -> Unit,
+    onOpenDiagnostics: (() -> Unit)? = null,
+    onOpenProxy: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
+    val exportScope = rememberCoroutineScope()
     val localizedResources = LocalResources.current
 
     // ── 过滤器状态 ───────────────────────────────────────────────────────
     // 等级过滤:ALL 表示不过滤;其余值与 DebugLogStore.LEVELS 对齐
-    var levelFilter by remember { mutableStateOf("ALL") }
-    var tagQuery by remember { mutableStateOf("") }
-    var keywordQuery by remember { mutableStateOf("") }
+    var levelFilter by rememberSaveable { mutableStateOf("ALL") }
+    var tagQuery by rememberSaveable { mutableStateOf("") }
+    var keywordQuery by rememberSaveable { mutableStateOf("") }
 
-    // ── 滚动状态 ───────────────────────────────────────────────────────
-    // paused:用户主动暂停跟随;atBottom:用户当前是否在底部(用于判断是否自动跟随)
-    var paused by remember { mutableStateOf(false) }
+    var paused by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val atBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf true
-            info.index >= listState.layoutInfo.totalItemsCount - 1
-        }
-    }
+    var followTail by remember { mutableStateOf(true) }
 
-    // ── 日志数据(轮询 DebugLogStore) ──────────────────────────────────
-    var allLogs by remember { mutableStateOf<List<DebugLogEntry>>(emptyList()) }
+    var allLogs by remember { mutableStateOf(DebugLogStore.getAll()) }
     LaunchedEffect(Unit) {
-        // 首次立即拉一次,避免空白闪烁
-        allLogs = DebugLogStore.getAll()
-        // 之后每 500ms 轮询;Logger 是高频路径,500ms 在体验和性能间取平衡
         while (true) {
             delay(500)
-            allLogs = DebugLogStore.getAll()
+            val latest = DebugLogStore.getAll()
+            if (latest != allLogs) {
+                // Measure against the previous snapshot before the new entries extend the list.
+                followTail = !listState.canScrollForward
+                allLogs = latest
+            }
         }
     }
 
@@ -153,24 +162,9 @@ fun DebugScreen(onBack: () -> Unit) {
         }
     }
 
-    // ── 自动滚动逻辑 ───────────────────────────────────────────────────
-    // filteredLogs 变化时:若未暂停且用户在底部,滚动到最后一条
-    LaunchedEffect(filteredLogs.size) {
-        if (!paused && atBottom && filteredLogs.isNotEmpty()) {
-            // 用 scrollToItem 而非 animateScrollToItem,新日志高频到达时动画会卡顿
+    LaunchedEffect(filteredLogs.lastOrNull()?.id) {
+        if (!paused && followTail && filteredLogs.isNotEmpty()) {
             listState.scrollToItem(filteredLogs.lastIndex)
-        }
-    }
-    // 首次进入:滚动到底部展示最新日志
-    LaunchedEffect(Unit) {
-        if (allLogs.isNotEmpty()) {
-            listState.scrollToItem(allLogs.lastIndex)
-        }
-    }
-    // 监听 atBottom 变化:用户手动滚到底部时自动恢复跟随(等同取消暂停)
-    LaunchedEffect(Unit) {
-        snapshotFlow { atBottom }.collect { bottom ->
-            if (bottom && paused) paused = false
         }
     }
 
@@ -180,21 +174,21 @@ fun DebugScreen(onBack: () -> Unit) {
         MuseDialog(
             onDismissRequest = { showClearDialog = false },
             title = stringResource(R.string.debug_clear_logs_title),
-            content = { Text(stringResource(R.string.debug_clear_logs_confirm, DebugLogStore.size())) },
+            content = { Text(stringResource(R.string.settings_fix_debug_clear, DebugLogStore.size())) },
             confirmText = stringResource(R.string.common_clear),
             destructive = true, // ST-02: 清空日志为不可撤销操作,确认按钮用 error 红色
             onConfirm = {
                 DebugLogStore.clear()
                 allLogs = emptyList()
                 showClearDialog = false
-                MuseToast.show(localizedResources.getString(R.string.debug_cleared_toast))
+                MuseToast.show(localizedResources.getString(R.string.settings_fix_debug_cleared))
             },
             onDismiss = { showClearDialog = false },
         )
     }
 
     // ── 展开状态:记录当前展开的 entry(用 timestamp+tag+message 作 key,简单近似唯一) ──
-    var expandedKey by remember { mutableStateOf<String?>(null) }
+    var expandedKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     // ── 崩溃日志面板(P1-4:把 MuseCrashHandler 已有但未 UI 化的崩溃日志列表/导出能力透出)
     //  - 入口:MuseTopBar 上的 History 图标
@@ -228,7 +222,13 @@ fun DebugScreen(onBack: () -> Unit) {
         keywordQuery = keywordQuery,
         onKeywordChange = { keywordQuery = it },
         paused = paused,
-        onTogglePause = { paused = !paused },
+        onTogglePause = {
+            paused = !paused
+            if (!paused && filteredLogs.isNotEmpty()) {
+                val lastIndex = filteredLogs.lastIndex
+                exportScope.launch { listState.scrollToItem(lastIndex) }
+            }
+        },
         onClear = { showClearDialog = true },
         onShowCrashLogs = { showCrashSheet = true },
         onShowAnalytics = { showAnalyticsSheet = true },
@@ -244,46 +244,59 @@ fun DebugScreen(onBack: () -> Unit) {
                         append('\n')
                     }
                 }
-                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                    as android.content.ClipboardManager
-                clipboard.setPrimaryClip(
-                    android.content.ClipData.newPlainText("Mulin Debug Log", text),
+                val copied = runCatching {
+                    val clipboard = checkNotNull(context.getSystemService(android.content.ClipboardManager::class.java))
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Mulin Debug Log", text))
+                }.isSuccess
+                MuseToast.show(
+                    if (copied) {
+                        localizedResources.getString(R.string.debug_logs_copied_toast, filteredLogs.size)
+                    } else {
+                        localizedResources.getString(R.string.chat_copy_failed)
+                    },
                 )
-                MuseToast.show(localizedResources.getString(R.string.debug_logs_copied_toast, filteredLogs.size))
             }
         },
         onExport = {
-            val file = DebugLogStore.exportToFile()
-            if (file == null) {
-                MuseToast.show(localizedResources.getString(R.string.debug_export_failed_no_logs))
-            } else {
-                val uri = runCatching {
-                    FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        file,
-                    )
-                }.getOrNull()
-                if (uri == null) {
-                    MuseToast.show(localizedResources.getString(R.string.debug_export_failed_no_uri))
+            val snapshot = filteredLogs
+            exportScope.launch {
+                val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    DebugLogStore.exportToFile(snapshot)
+                }
+                if (file == null) {
+                    MuseToast.show(localizedResources.getString(R.string.debug_export_failed_no_logs))
                 } else {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val uri = runCatching {
+                        FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            file,
+                        )
+                    }.getOrNull()
+                    if (uri == null) {
+                        MuseToast.show(localizedResources.getString(R.string.debug_export_failed_no_uri))
+                    } else {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        ShareIntentHelper.startChooserSafely(
+                            context,
+                            intent,
+                            localizedResources.getString(R.string.debug_share_log_chooser),
+                        )
                     }
-                    ShareIntentHelper.startChooserSafely(
-                        context,
-                        intent,
-                        localizedResources.getString(R.string.debug_share_log_chooser),
-                    )
                 }
             }
         },
         logs = filteredLogs,
+        hasLogs = allLogs.isNotEmpty(),
         listState = listState,
         expandedKey = expandedKey,
         onToggleExpand = { key -> expandedKey = if (expandedKey == key) null else key },
+        onOpenDiagnostics = onOpenDiagnostics,
+        onOpenProxy = onOpenProxy,
         onBack = onBack,
     )
 }
@@ -310,224 +323,180 @@ private fun ScaffoldLayout(
     onCopy: () -> Unit,
     onExport: () -> Unit,
     logs: List<DebugLogEntry>,
+    hasLogs: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState,
     expandedKey: String?,
     onToggleExpand: (String) -> Unit,
+    onOpenDiagnostics: (() -> Unit)?,
+    onOpenProxy: (() -> Unit)?,
     onBack: () -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            MuseTopBar(
-                title = stringResource(R.string.debug_screen_title),
-                onBack = onBack,
-                actions = {
-                    // 暂停/继续跟随按钮
-                    MuseTactileButton(
-                        icon = if (paused) MuseIcons.play else MuseIcons.pause,
-                        onClick = onTogglePause,
-                        contentDescription = if (paused) {
-                            stringResource(R.string.debug_cd_resume_follow)
-                        } else {
-                            stringResource(R.string.debug_cd_pause_follow)
-                        },
-                        tint = if (paused) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    )
-                    // 崩溃日志入口(P1-4):展示 MuseCrashHandler 已落盘的崩溃日志列表 + 一键打包 ZIP 分享
-                    // 2026-11-20(P2-5):原来用 history(带箭头的时间/刷新感),看着像「刷新日志」,
-                    // 实际打开的是崩溃日志。换成警示三角,与「崩溃」语义对上。
-                    MuseTactileButton(
-                        icon = MuseIcons.alertTriangle,
-                        onClick = onShowCrashLogs,
-                        contentDescription = stringResource(R.string.debug_cd_crash_logs),
-                    )
-                    // 本地数据分析入口(P3-2):展示 LocalAnalyticsTracker 已采集的 DAU/MAU/留存/功能使用
-                    MuseTactileButton(
-                        icon = MuseIcons.chartLine,
-                        onClick = onShowAnalytics,
-                        contentDescription = stringResource(R.string.debug_cd_analytics),
-                    )
-                    // 数据库完整性入口(P3-3):展示 IntegrityChecker 最近一次 PRAGMA integrity_check 结果
-                    MuseTactileButton(
-                        icon = MuseIcons.shieldCheck,
-                        onClick = onShowDbIntegrity,
-                        contentDescription = stringResource(R.string.debug_cd_db_integrity),
-                    )
-                    // v1.0.4 (P3-7): 复制按钮 — 把当前过滤后的日志复制到剪贴板(纯文本)
-                    MuseTactileButton(
-                        icon = MuseIcons.copy,
-                        onClick = onCopy,
-                        contentDescription = stringResource(R.string.common_copy),
-                    )
-                    // 导出按钮
-                    MuseTactileButton(
-                        icon = MuseIcons.share,
-                        onClick = onExport,
-                        contentDescription = stringResource(R.string.debug_cd_export),
-                    )
-                    // 清空按钮
-                    MuseTactileButton(
-                        icon = MuseIcons.trash,
-                        onClick = onClear,
-                        contentDescription = stringResource(R.string.common_clear),
-                    )
-                },
-            )
+    var showFilters by rememberSaveable { mutableStateOf(false) }
+    var showActions by rememberSaveable { mutableStateOf(false) }
+    val moreLabel = stringResource(R.string.agent_screen_more_actions)
+    val filterLabel = stringResource(R.string.ui106_system_log_filters)
+    val filtered = levelFilter != "ALL" || tagQuery.isNotBlank() || keywordQuery.isNotBlank()
 
-            // 顶部栏与过滤器行之间的间距
-            Spacer(Modifier.height(MusePaddings.contentGap))
-
-            // ── 过滤器行 ───────────────────────────────────────────────
-            FilterRow(
-                levelFilter = levelFilter,
-                onLevelChange = onLevelChange,
-                tagQuery = tagQuery,
-                onTagChange = onTagChange,
-                keywordQuery = keywordQuery,
-                onKeywordChange = onKeywordChange,
-            )
-
-            // 过滤器行与日志计数之间的间距
-            Spacer(Modifier.height(MusePaddings.contentGap))
-
-            // ── 日志计数 ───────────────────────────────────────────────
+    Column(
+        modifier = Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        MuseTopBar(
+            title = stringResource(R.string.debug_screen_title),
+            onBack = onBack,
+            actions = {
+                MuseTactileButton(
+                    icon = if (paused) MuseIcons.play else MuseIcons.pause,
+                    onClick = onTogglePause,
+                    contentDescription = stringResource(
+                        if (paused) R.string.debug_cd_resume_follow else R.string.debug_cd_pause_follow,
+                    ),
+                )
+                MuseTactileButton(
+                    icon = MuseIcons.moreHorizontal,
+                    onClick = { showActions = true },
+                    contentDescription = moreLabel,
+                )
+            },
+        )
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                MuseTextField(
+                    value = keywordQuery,
+                    onValueChange = onKeywordChange,
+                    modifier = Modifier.weight(1f),
+                    label = { Text(stringResource(R.string.debug_keyword_label)) },
+                    leadingIcon = { Icon(MuseIcons.search, contentDescription = null) },
+                    singleLine = true,
+                )
+                MuseTactileButton(
+                    icon = MuseIcons.filter,
+                    onClick = { showFilters = true },
+                    contentDescription = filterLabel,
+                )
+            }
+            val countLabel = stringResource(R.string.debug_log_count, logs.size)
+            val status = buildList {
+                add(countLabel)
+                if (levelFilter != "ALL") add(levelFilter)
+                if (tagQuery.isNotBlank()) add(tagQuery)
+            }.joinToString(" · ")
             Text(
-                text = stringResource(R.string.debug_log_count, logs.size) +
-                    if (paused) stringResource(R.string.debug_log_count_paused_suffix) else "",
+                text = status + if (paused) stringResource(R.string.debug_log_count_paused_suffix) else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
+        }
 
-            // 计数与日志列表之间的间距(至少 8.dp,避免与 LazyColumn 贴合过紧)
-            Spacer(Modifier.height(MusePaddings.contentGap))
-
-            // ── 日志列表 ───────────────────────────────────────────────
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                horizontal = MusePaddings.screen,
+                vertical = MusePaddings.contentGap,
+            ),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+        ) {
             if (logs.isEmpty()) {
-                EmptyLogs()
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = MusePaddings.screen,
-                        vertical = MusePaddings.contentGap,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                ) {
-                    items(
-                        items = logs,
-                        // v1.0.28: 用全局自增 id 作为 key,避免同毫秒同内容日志
-                        // (如 MemoryFileWriter 并发触发)key 冲突导致 IllegalArgumentException 崩溃
-                        key = { entry -> entry.id },
-                    ) { entry ->
-                        val entryKey = entry.id.toString()
-                        LogEntryItem(
-                            entry = entry,
-                            expanded = expandedKey == entryKey,
-                            onClick = { onToggleExpand(entryKey) },
-                            // v1.0.4 (P3-7): 关键字高亮 — 用户在搜索框输入的关键字在消息中高亮显示
-                            highlight = keywordQuery.trim(),
+                item(key = "empty") {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = MusePaddings.sectionGap),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (filtered && hasLogs) R.string.ui106_system_log_no_match else R.string.debug_empty_title,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (filtered && hasLogs) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.quick_notes_clear_filters),
+                                onClick = {
+                                    onLevelChange("ALL")
+                                    onTagChange("")
+                                    onKeywordChange("")
+                                },
+                                fillWidth = false,
+                            )
+                        }
                     }
                 }
             }
+            items(logs, key = { it.id }) { entry ->
+                val entryKey = entry.id.toString()
+                LogEntryItem(
+                    entry = entry,
+                    expanded = expandedKey == entryKey,
+                    onClick = { onToggleExpand(entryKey) },
+                    highlight = keywordQuery.trim(),
+                    onOpenProxy = onOpenProxy?.takeIf { entry.tag == "ConnectionProbe" },
+                )
+            }
         }
     }
-}
 
-/**
- * 过滤器行:等级下拉 + Tag 搜索 + 关键字搜索(横向滚动避免窄屏挤压)。
- */
-@Composable
-private fun FilterRow(
-    levelFilter: String,
-    onLevelChange: (String) -> Unit,
-    tagQuery: String,
-    onTagChange: (String) -> Unit,
-    keywordQuery: String,
-    onKeywordChange: (String) -> Unit,
-) {
-    // ALL + 全部等级;MuseDropdown 期望 List<Pair<value, displayText>>
-    val levelOptions = buildList {
-        add("ALL" to "ALL")
-        DebugLogStore.LEVELS.forEach { add(it to it) }
+    if (showFilters) {
+        MuseSelectionSheet(title = filterLabel, onDismissRequest = { showFilters = false }) {
+            MuseDropdown(
+                value = levelFilter,
+                onValueChange = onLevelChange,
+                label = stringResource(R.string.debug_level_label),
+                options = listOf("ALL" to stringResource(R.string.common_all)) + DebugLogStore.LEVELS.map { it to it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            MuseTextField(
+                value = tagQuery,
+                onValueChange = onTagChange,
+                label = { Text(stringResource(R.string.ui106_system_log_tag)) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // 横向滚动起始留白(与屏幕水平边距对齐)
-        Spacer(Modifier.width(MusePaddings.screen))
-        // 等级下拉(固定宽度,避免横向滚动时占位过多)
-        MuseDropdown(
-            value = levelFilter,
-            onValueChange = onLevelChange,
-            label = stringResource(R.string.debug_level_label),
-            options = levelOptions,
-            modifier = Modifier.width(120.dp),
-        )
-        Spacer(Modifier.width(MusePaddings.contentGap))
-        MuseTextField(
-            value = tagQuery,
-            onValueChange = onTagChange,
-            label = { Text("Tag") },
-            singleLine = true,
-            modifier = Modifier.width(140.dp),
-        )
-        Spacer(Modifier.width(MusePaddings.contentGap))
-        MuseTextField(
-            value = keywordQuery,
-            onValueChange = onKeywordChange,
-            label = { Text(stringResource(R.string.debug_keyword_label)) },
-            singleLine = true,
-            leadingIcon = {
-                Icon(
-                    imageVector = MuseIcons.search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+
+    if (showActions) {
+        MuseSelectionSheet(title = moreLabel, onDismissRequest = { showActions = false }) {
+            val actions = listOfNotNull(
+                onOpenDiagnostics?.let { Triple(R.string.settings_screen_diagnostics, MuseIcons.activity, it) },
+                Triple(R.string.debug_cd_crash_logs, MuseIcons.alertTriangle, onShowCrashLogs),
+                Triple(R.string.debug_cd_db_integrity, MuseIcons.shieldCheck, onShowDbIntegrity),
+                Triple(R.string.debug_cd_analytics, MuseIcons.chartLine, onShowAnalytics),
+                Triple(R.string.common_copy, MuseIcons.copy, onCopy),
+                Triple(R.string.debug_cd_export, MuseIcons.share, onExport),
+            )
+            CardGroup {
+                actions.forEach { (label, icon, action) ->
+                    item(
+                        key = label,
+                        onClick = {
+                            showActions = false
+                            action()
+                        },
+                        leadingContent = { Icon(icon, contentDescription = null, modifier = Modifier.size(MuseIconSizes.iconMedium)) },
+                        headlineContent = { Text(stringResource(label)) },
+                    )
+                }
+            }
+            val clearLabel = stringResource(R.string.common_clear)
+            CardGroup {
+                destructiveItem(
+                    title = clearLabel,
+                    onClick = {
+                        showActions = false
+                        onClear()
+                    },
                 )
-            },
-            modifier = Modifier.width(180.dp),
-        )
-        // 横向滚动末尾留白,避免最后一个控件贴右边缘
-        Spacer(Modifier.width(MusePaddings.screen))
-    }
-}
-
-/**
- * 空状态:无日志或无匹配项时展示。
- */
-@Composable
-private fun EmptyLogs() {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(
-                imageVector = MuseIcons.bug,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(56.dp),
-            )
-            Spacer(Modifier.height(MusePaddings.contentGap))
-            Text(
-                text = stringResource(R.string.debug_empty_title),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(MusePaddings.tightGap))
-            Text(
-                text = stringResource(R.string.debug_empty_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            }
         }
     }
 }
@@ -538,6 +507,7 @@ private fun EmptyLogs() {
  * 展开后显示完整消息(无 maxLines)和 throwable stack trace(若有)。
  * 折叠时消息最多 2 行,末尾省略号。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LogEntryItem(
     entry: DebugLogEntry,
@@ -545,6 +515,7 @@ private fun LogEntryItem(
     onClick: () -> Unit,
     // v1.0.4 (P3-7): 关键字高亮 — 非空时在 message 中以黄色背景高亮所有匹配子串
     highlight: String = "",
+    onOpenProxy: (() -> Unit)? = null,
 ) {
     val timeStr = remember(entry.timestamp) {
         MuseDateFormats.format(MuseDateFormats.TIME_WITH_MILLIS, entry.timestamp, Locale.US)
@@ -563,10 +534,8 @@ private fun LogEntryItem(
             // 大小写不敏感查找:遍历所有匹配位置,用 yellow background + black text 高亮
             val text = entry.message
             var idx = 0
-            val lowerText = text.lowercase(Locale.US)
-            val lowerHl = highlight.lowercase(Locale.US)
             while (idx < text.length) {
-                val hit = lowerText.indexOf(lowerHl, idx)
+                val hit = text.indexOf(highlight, startIndex = idx, ignoreCase = true)
                 if (hit < 0) {
                     append(text.substring(idx))
                     break
@@ -586,46 +555,48 @@ private fun LogEntryItem(
     }
 
     Surface(
-        shape = MuseShapes.medium,
+        shape = MuseShapes.extraLarge,
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
+        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().heightIn(min = MusePaddings.touchTarget).clickable(
+            onClickLabel = stringResource(
+                if (expanded) R.string.common_close else R.string.ui106_system_log_detail,
+            ),
+            onClick = onClick,
+        ),
     ) {
-        Column(
-            modifier = Modifier.padding(MusePaddings.cardInner),
-        ) {
-            // 第一行:时间 + 等级标签 + Tag
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.padding(MusePaddings.cardInner)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = timeStr,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = MuseMonoFontFamily,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.width(MusePaddings.contentGap))
-                LevelChip(level = entry.level, color = levelColor)
-                Spacer(Modifier.width(MusePaddings.contentGap))
-                Text(
-                    text = entry.tag,
-                    style = MaterialTheme.typography.bodySmallStrong,
+                    text = messageAnnotated,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    maxLines = if (expanded) Int.MAX_VALUE else 2,
+                    overflow = if (expanded) TextOverflow.Visible else TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
+                )
+                Icon(
+                    imageVector = if (expanded) MuseIcons.chevronDown else MuseIcons.chevronRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(MuseIconSizes.iconSmall),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.height(MusePaddings.tightGap))
-            // 第二行:消息(折叠时 2 行省略,展开时全量)
-            // v1.0.4 (P3-7): 用 messageAnnotated 渲染,支持关键字高亮
-            Text(
-                text = messageAnnotated,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = if (expanded) Int.MAX_VALUE else 2,
-                overflow = if (expanded) TextOverflow.Visible else TextOverflow.Ellipsis,
-            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            ) {
+                LevelChip(level = entry.level, color = levelColor)
+                Text(timeStr, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(entry.tag, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (expanded && onOpenProxy != null) {
+                TextButton(onClick = onOpenProxy) { Text(stringResource(R.string.proxy_title)) }
+            }
             // 展开后:throwable stack trace(若有)
             AnimatedVisibility(
                 visible = expanded && !entry.throwable.isNullOrEmpty(),
@@ -639,15 +610,17 @@ private fun LogEntryItem(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = entry.throwable.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .padding(MusePaddings.contentGap)
-                                .horizontalScroll(rememberScrollState()),
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = entry.throwable.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(MusePaddings.contentGap)
+                                    .horizontalScroll(rememberScrollState()),
+                            )
+                        }
                     }
                 }
             }
@@ -656,7 +629,7 @@ private fun LogEntryItem(
 }
 
 /**
- * 等级标签胶囊(彩色背景 + 等级首字母)。
+ * 完整级别名称便于区分日志状态。
  *
  * 颜色约定:ERROR 红 / WARN 橙 / INFO 蓝 / DEBUG 灰。
  */
@@ -667,7 +640,7 @@ private fun LevelChip(level: String, color: Color) {
         color = color.copy(alpha = 0.18f),
     ) {
         Text(
-            text = level.take(1),
+            text = level,
             style = MaterialTheme.typography.labelSmallEmphasis,
             color = color,
             modifier = Modifier.padding(MusePaddings.tightGap),

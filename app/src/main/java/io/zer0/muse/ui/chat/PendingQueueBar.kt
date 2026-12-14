@@ -1,15 +1,16 @@
 package io.zer0.muse.ui.chat
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,16 +25,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextAction
+import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.launch
+import kotlin.uuid.Uuid
 
 @Composable
 internal fun PendingQueueBar(
@@ -41,145 +45,115 @@ internal fun PendingQueueBar(
     canSend: Boolean,
     canEdit: Boolean,
     saving: Boolean,
-    hasComposerDraft: () -> Boolean,
     onSend: (Uuid) -> Unit,
-    onEdit: suspend (Uuid, Boolean) -> Boolean,
+    onSendGroup: (List<Uuid>) -> Unit,
+    onEdit: suspend (Uuid, String) -> Boolean,
     onRemove: (Uuid) -> Unit,
     onClear: () -> Unit,
 ) {
-    var open by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var editId by remember { mutableStateOf<Uuid?>(null) }
     var removeId by remember { mutableStateOf<Uuid?>(null) }
-    val scope = rememberCoroutineScope()
-    val title = stringResource(R.string.chat_pending_queue_title)
 
     MuseSurface(
-        onClick = { open = true },
         shape = MuseShapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.sm),
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = MuseIcons.stack,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
-            Text(
-                title,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Surface(
-                shape = MuseShapes.pill,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+        Column(modifier = Modifier.padding(horizontal = MuseSpacing.sm)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    stringResource(R.string.chat_pending_count, queue.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
+                    stringResource(R.string.chat_draft_unsent),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.xs),
                 )
-            }
-            Icon(
-                imageVector = MuseIcons.chevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
-        }
-    }
-
-    if (open) {
-        MuseBottomSheet(
-            onDismissRequest = {
-                open = false
-                confirmClear = false
-                editId = null
-                removeId = null
-            },
-            headerContent = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                queue.forEach { item ->
-                    key(item.id) {
-                        PendingQueueItem(
-                            item = item,
-                            canSend = canSend && !saving,
-                            canEdit = canEdit && !saving,
-                            canRemove = !saving,
-                            onSend = { onSend(item.id) },
-                            onEdit = {
-                                if (hasComposerDraft()) {
-                                    editId = item.id
-                                } else {
-                                    scope.launch { if (onEdit(item.id, false)) open = false }
-                                }
-                            },
-                            onRemove = { removeId = item.id },
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MuseTextAction(
+                        text = stringResource(if (queue.size == 1) R.string.action_send else R.string.chat_draft_send_together),
+                        enabled = canSend && !saving && queue.all(PendingMessage::hasContent),
+                        onClick = { onSendGroup(queue.map(PendingMessage::id)) },
+                    )
+                    if (queue.size > 1) {
+                        MuseTactileButton(
+                            icon = MuseIcons.trash,
+                            iconSize = MuseIconSizes.iconSmall,
+                            contentDescription = stringResource(R.string.chat_draft_clear),
+                            enabled = !saving,
+                            onClick = { confirmClear = true },
                         )
                     }
                 }
             }
-            MuseTextAction(
-                text = stringResource(R.string.chat_pending_clear),
-                onClick = { confirmClear = true },
-                enabled = !saving,
-                destructive = true,
-            )
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = MusePaddings.maxMessageFieldHeight)
+                    .verticalScroll(rememberScrollState()).padding(bottom = MuseSpacing.xs),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+            ) {
+                queue.forEach { item ->
+                    key(item.id) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            DraftPreviewBubble(
+                                text = item.text,
+                                quote = item.replyOverride?.takeIf(String::isNotBlank) ?: item.replySource?.content,
+                                imageCount = item.images.size,
+                                documentNames = item.documents.map(PendingDocument::name),
+                                maxLines = 2,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            DraftItemMenu(
+                                canSend = canSend && item.hasContent && queue.size > 1,
+                                canEdit = canEdit,
+                                saving = saving,
+                                onSend = { onSend(item.id) },
+                                onEdit = { editId = item.id },
+                                onRemove = { removeId = item.id },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
-    if (open && confirmClear) {
+
+    if (confirmClear) {
         MuseDialog(
-            title = stringResource(R.string.chat_pending_clear_title),
-            content = { Text(stringResource(R.string.chat_pending_clear_confirm)) },
-            confirmText = stringResource(R.string.chat_pending_clear),
+            title = stringResource(R.string.chat_draft_clear_title),
+            content = {},
+            confirmText = stringResource(R.string.chat_draft_clear),
             confirmEnabled = !saving,
             onConfirm = {
                 confirmClear = false
-                open = false
                 onClear()
             },
             onDismissRequest = { confirmClear = false },
             destructive = true,
         )
     }
-    val pendingEditId = editId
-    if (open && pendingEditId != null && queue.any { it.id == pendingEditId }) {
-        MuseDialog(
-            title = stringResource(R.string.chat_pending_edit_title),
-            content = { Text(stringResource(R.string.chat_pending_edit_body)) },
-            confirmText = stringResource(R.string.chat_pending_edit_keep),
-            confirmEnabled = !saving,
-            onConfirm = {
-                editId = null
-                scope.launch { if (onEdit(pendingEditId, true)) open = false }
-            },
-            onDismissRequest = { editId = null },
-        )
+    queue.firstOrNull { it.id == editId }?.let { item ->
+        DraftEditDialog(item, saving, onEdit) { editId = null }
     }
-    val pendingRemoval = queue.firstOrNull { it.id == removeId }
-    if (open && pendingRemoval != null) {
+    queue.firstOrNull { it.id == removeId }?.let { item ->
         MuseDialog(
-            title = stringResource(R.string.chat_pending_remove_title),
-            content = { Column { PendingQueuePreview(pendingRemoval) } },
-            confirmText = stringResource(R.string.chat_pending_remove_cd),
+            title = stringResource(R.string.chat_draft_delete_title),
+            content = {
+                DraftPreviewBubble(
+                    item.text,
+                    item.replyOverride ?: item.replySource?.content,
+                    item.images.size,
+                    item.documents.map(PendingDocument::name),
+                    maxLines = 3,
+                )
+            },
+            confirmText = stringResource(R.string.common_delete),
             confirmEnabled = !saving,
             onConfirm = {
                 removeId = null
-                onRemove(pendingRemoval.id)
+                onRemove(item.id)
             },
             onDismissRequest = { removeId = null },
             destructive = true,
@@ -188,65 +162,127 @@ internal fun PendingQueueBar(
 }
 
 @Composable
-private fun PendingQueueItem(
-    item: PendingMessage,
+private fun DraftItemMenu(
     canSend: Boolean,
     canEdit: Boolean,
-    canRemove: Boolean,
+    saving: Boolean,
     onSend: () -> Unit,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    MuseSurface(
-        shape = MuseShapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(MuseSpacing.md),
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-        ) {
-            PendingQueuePreview(item)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
-                MuseTextAction(
-                    text = stringResource(R.string.chat_pending_send_cd),
-                    onClick = onSend,
-                    enabled = canSend && item.hasContent,
-                )
-                MuseTextAction(
-                    text = stringResource(R.string.common_edit),
-                    onClick = onEdit,
-                    enabled = canEdit,
-                )
-                MuseTextAction(
-                    text = stringResource(R.string.chat_pending_remove_cd),
-                    onClick = onRemove,
-                    enabled = canRemove,
-                    destructive = true,
+    var open by remember { mutableStateOf(false) }
+    Box {
+        MuseTactileButton(
+            icon = MuseIcons.moreHorizontal,
+            iconSize = MuseIconSizes.iconSmall,
+            contentDescription = stringResource(R.string.chat_draft_item_actions),
+            enabled = !saving,
+            onClick = { open = true },
+        )
+        MuseAnchoredMenu(expanded = open && !saving, onDismissRequest = { open = false }, alignEnd = true) {
+            if (canEdit) {
+                MuseListItem(
+                    headlineContent = { Text(stringResource(R.string.common_edit)) },
+                    onClick = {
+                        open = false
+                        onEdit()
+                    },
                 )
             }
+            if (canSend) {
+                MuseListItem(
+                    headlineContent = { Text(stringResource(R.string.chat_pending_send_cd)) },
+                    onClick = {
+                        open = false
+                        onSend()
+                    },
+                )
+            }
+            MuseListItem(
+                headlineContent = { Text(stringResource(R.string.common_delete)) },
+                onClick = {
+                    open = false
+                    onRemove()
+                },
+            )
         }
     }
 }
 
 @Composable
-private fun PendingQueuePreview(item: PendingMessage) {
-    val attachments = item.documents.map { it.name } +
-        listOfNotNull(stringResource(R.string.chat_pending_image_only).takeIf { item.images.isNotEmpty() })
-    Text(
-        text = item.text.ifBlank {
-            attachments.joinToString(" · ").ifBlank { item.replyOverride ?: item.replySource?.content.orEmpty() }
+private fun DraftEditDialog(item: PendingMessage, saving: Boolean, onEdit: suspend (Uuid, String) -> Boolean, onClose: () -> Unit) {
+    var text by remember(item.id) { mutableStateOf(item.text) }
+    var confirming by remember(item.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    MuseDialog(
+        title = stringResource(R.string.chat_draft_edit),
+        content = {
+            MuseTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text(stringResource(R.string.chat_draft_message)) },
+                enabled = !saving && !confirming,
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
-        style = MaterialTheme.typography.bodyMedium,
-        maxLines = 3,
-        overflow = TextOverflow.Ellipsis,
+        confirmText = stringResource(R.string.common_save),
+        confirmEnabled = !saving && !confirming &&
+            (text.isNotBlank() || item.images.isNotEmpty() || item.documents.isNotEmpty()),
+        onConfirm = {
+            confirming = true
+            scope.launch {
+                try {
+                    if (onEdit(item.id, text)) onClose()
+                } finally {
+                    confirming = false
+                }
+            }
+        },
+        onDismissRequest = { if (!confirming) onClose() },
     )
-    if (item.text.isNotBlank() && attachments.isNotEmpty()) {
-        Text(
-            text = attachments.joinToString(" · "),
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+}
+
+@Composable
+internal fun DraftPreviewBubble(
+    text: String,
+    quote: String?,
+    imageCount: Int,
+    documentNames: List<String>,
+    maxLines: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier,
+) {
+    MuseSurface(
+        shape = MuseShapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+        ) {
+            if (!quote.isNullOrBlank()) {
+                Text(
+                    stringResource(R.string.chat_draft_quote, quote),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (text.isNotBlank()) {
+                Text(text, maxLines = maxLines, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (imageCount > 0) {
+                Text(stringResource(R.string.chat_draft_image_count, imageCount), style = MaterialTheme.typography.bodySmall)
+            }
+            if (documentNames.isNotEmpty()) {
+                Text(
+                    documentNames.joinToString(" · "),
+                    maxLines = maxLines,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
     }
 }

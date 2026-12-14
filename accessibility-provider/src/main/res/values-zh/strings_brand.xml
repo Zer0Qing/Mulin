@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="a11y_provider_app_name">沐聆 无障碍 Provider</string>
-    <string name="a11y_provider_service_label">沐聆 UI 自动化(独立)</string>
+    <string name="a11y_provider_app_name">@string/standalone_accessibility_service_name</string>
+    <string name="a11y_provider_service_label">@string/standalone_accessibility_service_name</string>
 </resources>

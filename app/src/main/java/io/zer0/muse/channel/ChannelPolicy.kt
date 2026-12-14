@@ -27,6 +27,24 @@ object ChannelPolicy {
         else -> false
     }
 
+    internal fun updateContact(config: ChannelConfig, contact: String, allow: Boolean): ChannelConfig {
+        val group = contact.substringBefore("#topic:")
+        val targets = config.policyTargets
+        return when {
+            allow -> config.copy(
+                policyMode = MODE_ALLOWLIST,
+                policyTargets = if (config.policyMode == MODE_ALLOWLIST) (targets + contact).distinct() else listOf(contact),
+            )
+            config.policyMode == MODE_ALLOWLIST -> config.copy(
+                policyTargets = targets.filterNot { it == contact || it == group || it.substringBefore("#topic:") == contact },
+            )
+            else -> config.copy(
+                policyMode = MODE_DENYLIST,
+                policyTargets = if (config.policyMode == MODE_DENYLIST) (targets + contact).distinct() else listOf(contact),
+            )
+        }
+    }
+
     /** 给 UI/日志的可读拒绝原因(不写具体 id 之外信息,防把名单抄进日志)。 */
     fun blockReason(config: ChannelConfig, targetId: String): String = "渠道策略(${config.policyMode})不允许与「${targetId.take(16)}」对话"
 

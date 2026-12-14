@@ -6,8 +6,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -39,8 +39,12 @@ class OnboardingRuntimeDeviceTest {
         compose.setContent {
             MuseTheme {
                 OnboardingPaperPage(
-                    page = 4, enabled = true, error = null, onBack = {},
-                    primaryLabel = R.string.onboarding_button_open_home, onPrimary = {},
+                    page = 4,
+                    enabled = true,
+                    error = null,
+                    onBack = {},
+                    primaryLabel = R.string.onboarding_button_open_home,
+                    onPrimary = {},
                 ) { OnboardingLocalDownloads() }
             }
         }
@@ -54,7 +58,9 @@ class OnboardingRuntimeDeviceTest {
         assertFalse(RuntimeInstallStatus.serviceActive.value)
         assertEquals(startingSpeech, LocalModelDownloader.state.value)
         assertEquals(startingSpeakers, RecordingSpeakerResource.status.value.operation)
-        assertTrue(startingText == LocalTextModelStore.status.value || LocalTextModelStore.status.value is io.zer0.muse.localmodel.LocalTextModelStatus.Missing)
+        assertTrue(
+            startingText == LocalTextModelStore.status.value || LocalTextModelStore.status.value is io.zer0.muse.localmodel.LocalTextModelStatus.Missing,
+        )
     }
 
     @Test

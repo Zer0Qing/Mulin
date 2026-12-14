@@ -64,6 +64,24 @@ class MiniPhoneChatInputBarUiTest {
         androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
 
     @Test
+    fun failedInsertKeepsTextForRetry() {
+        val attempts = mutableListOf<String>()
+        compose.setContent {
+            MiniPhoneTheme(darkTheme = false) {
+                ChatInputBar(onSend = {}, onPickImages = {}, sendWithReceipt = { text, done ->
+                    attempts += text
+                    done(attempts.size == 2)
+                })
+            }
+        }
+        input().performTextInput("稿件")
+        compose.onNodeWithTag(MiniPhoneChatTags.SEND_BUTTON).performClick()
+        compose.onNodeWithTag(MiniPhoneChatTags.SEND_BUTTON).assertIsEnabled().performClick()
+        compose.onNodeWithTag(MiniPhoneChatTags.SEND_BUTTON).assertIsNotEnabled()
+        assertEquals(listOf("稿件", "稿件"), attempts)
+    }
+
+    @Test
     fun `空输入时发送键点不动`() {
         render()
 

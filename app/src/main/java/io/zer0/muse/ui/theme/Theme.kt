@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.core.view.WindowCompat
 import io.zer0.common.Logger
+import io.zer0.material3.LocalMuseDropdownWindowEffect
+import io.zer0.muse.ui.common.feedback.MuseOverlayWindowExit
 
 /**
  * v0.52: 从 Context 链中查找 Activity(用于操作 Window)。
@@ -252,6 +254,7 @@ fun MuseTheme(
             )
             val voiceBubbleColors = if (darkTheme) DarkVoiceBubbleColors else LightVoiceBubbleColors
             CompositionLocalProvider(
+                LocalMuseDropdownWindowEffect provides { MuseOverlayWindowExit() },
                 LocalMuseThemeId provides resolvedPalette.manualThemeId,
                 LocalMusePaletteSettings provides palette,
                 LocalMuseHighContrast provides highContrast,

@@ -28,6 +28,49 @@ class EmbeddingServiceCacheTest {
 
     private val client = OkHttpClient()
 
+    @get:org.junit.Rule
+    val temporary = org.junit.rules.TemporaryFolder()
+
+    @Test
+    fun testCannotPassOnFallbackAndDigestSeparatesProvidersAndVectors() = runBlocking {
+        val service = EmbeddingService(FakeProviderStore(emptyList()), client)
+        assertEquals(null, service.testConfiguredBackend(cloudConfig()))
+        val model = temporary.newFile("fixture.onnx")
+        val config = RagConfig(
+            embeddingSource = RagConfig.EmbeddingSource.LOCAL,
+            localModelPath = model.absolutePath,
+            localModelDigest = "first",
+        )
+        assertEquals(null, service.testConfiguredBackend(config))
+        temporary.newFile("vocab.txt")
+        service.invalidate()
+        val first = service.getProvider(config)
+        assertTrue(first is OnnxEmbeddingProvider)
+        service.rememberVector(config, "query", floatArrayOf(1f))
+        val replacement = config.copy(localModelDigest = "second")
+        assertNotSame(first, service.getProvider(replacement))
+        assertEquals(null, service.cachedVector(replacement, "query"))
+        assertTrue(service.cachedVector(config, "query")?.contentEquals(floatArrayOf(1f)) == true)
+    }
+
+    @Test
+    fun pairedInstallRejectsMissingVocabAndPreservesOldFilesOnFailure() = runBlocking {
+        val dir = temporary.newFolder()
+        val model = "a.onnx" to { "model".byteInputStream() }
+        val vocab = "vocab.txt" to { "words".byteInputStream() }
+        assertTrue(runCatching { installLocalEmbedding(dir, listOf(model)) { } }.isFailure)
+        val first = installLocalEmbedding(dir, listOf(vocab, model)) { assertEquals("model", it.readText()) }
+        val changed = installLocalEmbedding(dir, listOf(model, "a.vocab.txt" to { "other".byteInputStream() })) { }
+        assertTrue(first.digest != changed.digest && first.path != changed.path)
+        val interrupted = "a.onnx" to { throw java.io.IOException("interrupted") }
+        assertTrue(runCatching { installLocalEmbedding(dir, listOf(interrupted, vocab)) { } }.isFailure)
+        val rejected = runCatching { installLocalEmbedding(dir, listOf(model, vocab)) { error("bad model") } }
+        assertTrue(rejected.isFailure)
+        assertEquals("model", java.io.File(first.path).readText())
+        assertEquals("words", java.io.File(java.io.File(first.path).parentFile, "vocab.txt").readText())
+        assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".part") })
+    }
+
     @After
     fun tearDown() {
         Logger.sink = null
@@ -192,6 +235,7 @@ class EmbeddingServiceCacheTest {
 
         override suspend fun getAllProviders(): List<ProviderConfig> = providers
     }
+
     @Test
     fun privateMemoryCannotUseTheConfiguredCloudKnowledgeProvider() = runBlocking {
         val store = FakeProviderStore(listOf(openAiProvider()))
@@ -208,5 +252,4 @@ class EmbeddingServiceCacheTest {
         assertEquals(0, requests)
         assertSame(cloud, service.getProvider(config))
     }
-
 }

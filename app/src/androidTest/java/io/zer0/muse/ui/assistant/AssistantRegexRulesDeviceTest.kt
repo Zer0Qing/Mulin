@@ -37,7 +37,6 @@ import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.effectiveChatSessionId
 import io.zer0.muse.ui.settings.SETTINGS_SCROLL_CONTAINER_TAG
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -46,6 +45,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class AssistantRegexRulesDeviceTest {
@@ -113,7 +113,12 @@ class AssistantRegexRulesDeviceTest {
         val viewModel = koin.get<ChatViewModel>()
         val previous = viewModel.snapshot.currentSessionId
         val visual = AssistantRegex(findRegex = "raw regex fixture", replaceString = "visible regex fixture", visualOnly = true)
-        val active = AssistantEntity(UUID.randomUUID().toString(), "Regex active fixture", regexRulesJson = RegexTransformer.serializeRules(listOf(visual)))
+        val active =
+            AssistantEntity(
+                UUID.randomUUID().toString(),
+                "Regex active fixture",
+                regexRulesJson = RegexTransformer.serializeRules(listOf(visual)),
+            )
         val plain = AssistantEntity(UUID.randomUUID().toString(), "Regex plain fixture")
         val first = SessionEntity(UUID.randomUUID().toString(), "Regex display chat", 1, 1, assistantId = active.id)
         val second = SessionEntity(UUID.randomUUID().toString(), "Regex plain chat", 1, 1, assistantId = plain.id)
@@ -126,14 +131,25 @@ class AssistantRegexRulesDeviceTest {
             db.sessionDao().insert(first)
             db.sessionDao().insert(second)
             listOf(first, second).forEach { session ->
-                db.messageDao().upsert(MessageEntity(UUID.randomUUID().toString(), session.id, MessageRole.USER.name, "Regex fixture question", createdAt = 1, seq = 1))
+                db.messageDao().upsert(
+                    MessageEntity(
+                        UUID.randomUUID().toString(),
+                        session.id,
+                        MessageRole.USER.name,
+                        "Regex fixture question",
+                        createdAt = 1,
+                        seq = 1,
+                    ),
+                )
             }
             db.messageDao().upsert(firstMessage)
             db.messageDao().upsert(secondMessage)
         }
         fun open(session: SessionEntity) {
             compose.runOnIdle { viewModel.switchSession(session.id) }
-            compose.waitUntil(10_000) { effectiveChatSessionId(viewModel.snapshot) == session.id && viewModel.snapshot.currentAssistant?.id == session.assistantId }
+            compose.waitUntil(10_000) {
+                effectiveChatSessionId(viewModel.snapshot) == session.id && viewModel.snapshot.currentAssistant?.id == session.assistantId
+            }
         }
         try {
             compose.setContent { MuseTheme { ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) } }

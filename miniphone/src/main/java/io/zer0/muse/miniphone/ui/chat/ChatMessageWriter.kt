@@ -1,7 +1,9 @@
 package io.zer0.muse.miniphone.ui.chat
 
 import androidx.compose.runtime.Immutable
+import androidx.room.withTransaction
 import io.zer0.muse.miniphone.data.chat.MpOfflineQueueStore
+import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.MpMessageStatus
 import io.zer0.muse.miniphone.data.db.MpMessageType
@@ -27,6 +29,7 @@ import kotlinx.coroutines.sync.withLock
  */
 internal class ChatMessageWriter(
     private val threadId: String,
+    private val db: MiniPhoneDb,
     private val messageDao: MpMessageDao,
     private val threadDao: MpThreadDao,
     private val now: () -> Long,
@@ -51,17 +54,20 @@ internal class ChatMessageWriter(
     suspend fun append(message: ChatOutgoingMessage): String {
         val entity = message.toEntity(id = newId(), createdAt = now())
         writeMutex.withLock {
-            messageDao.insert(entity)
-            threadDao.updateLastMessage(message.threadId, message.content, entity.createdAt)
-            // 只有用户发出的「发送中」消息才算欠一次应答;角色回复、系统提示、已发出的都不入队
-            if (message.sender == MpActorType.USER && message.status == MpMessageStatus.SENDING) {
-                offlineQueue?.enqueue(
-                    id = entity.id,
-                    threadId = message.threadId,
-                    characterId = message.characterId,
-                    content = message.content,
-                    createdAt = entity.createdAt,
-                )
+            db.withTransaction {
+                checkNotNull(threadDao.getThread(message.threadId))
+                messageDao.insert(entity)
+                threadDao.updateLastMessage(message.threadId, message.content, entity.createdAt)
+                // 只有用户发出的「发送中」消息才算欠一次应答;角色回复、系统提示、已发出的都不入队
+                if (message.sender == MpActorType.USER && message.status == MpMessageStatus.SENDING) {
+                    offlineQueue?.enqueue(
+                        id = entity.id,
+                        threadId = message.threadId,
+                        characterId = message.characterId,
+                        content = message.content,
+                        createdAt = entity.createdAt,
+                    )
+                }
             }
             if (message.threadId == this@ChatMessageWriter.threadId) {
                 onStored(entity.toChatMessageUi())
@@ -73,17 +79,31 @@ internal class ChatMessageWriter(
     /** 改一条消息的发送状态:库里与界面上那一行一起改,不存在一边新一边旧。 */
     suspend fun updateStatus(messageId: String, status: MpMessageStatus) {
         writeMutex.withLock {
-            messageDao.updateStatus(messageId, status)
-            // 应答有了结果(成功或明确失败)就不再欠着,把队列里那行清掉
-            if (status != MpMessageStatus.SENDING) offlineQueue?.settle(messageId)
+            db.withTransaction {
+                messageDao.updateStatus(messageId, status)
+                if (status != MpMessageStatus.SENDING) {
+                    offlineQueue?.settle(messageId)
+                } else {
+                    val row = messageDao.getMessage(messageId) ?: return@withTransaction
+                    if (row.threadId == threadId && row.sender == MpActorType.USER) {
+                        offlineQueue?.enqueue(row.id, threadId, row.characterId, row.content, row.createdAt)
+                    }
+                }
+            }
             onStatusChanged(messageId, status)
         }
     }
 
-    /** 本机删一条:只动消息表,会话行的预览与时间保持在删除前的样子。 */
+    /** 本机删一条:会话预览和待答正文也必须同时更新。 */
     suspend fun delete(messageId: String) {
         writeMutex.withLock {
-            messageDao.deleteMessage(messageId)
+            db.withTransaction {
+                if (messageDao.getMessage(messageId)?.threadId != threadId) return@withTransaction
+                db.offlineMessageDao().delete(messageId)
+                messageDao.deleteMessage(messageId)
+                val newest = messageDao.pageMessages(threadId, 1, 0).firstOrNull()
+                threadDao.updateLastMessage(threadId, newest?.content, newest?.createdAt ?: 0L)
+            }
             onDeleted(messageId)
         }
     }

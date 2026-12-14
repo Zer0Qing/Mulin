@@ -21,4 +21,10 @@ interface MpRpEndingDao {
 
     @Query("DELETE FROM mp_rp_ending WHERE saveId = :saveId")
     suspend fun deleteBySave(saveId: String)
+
+    @Query("DELETE FROM mp_rp_ending WHERE scriptId = :scriptId")
+    suspend fun deleteByScript(scriptId: String)
+
+    @Query("DELETE FROM mp_rp_ending WHERE scriptId = :scriptId AND saveId = :saveId")
+    suspend fun deleteByScriptAndSave(scriptId: String, saveId: String)
 }

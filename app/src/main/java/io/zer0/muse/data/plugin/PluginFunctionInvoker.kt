@@ -2,6 +2,9 @@ package io.zer0.muse.data.plugin
 
 import android.content.Context
 import io.zer0.common.Logger
+import io.zer0.muse.extension.ExtensionFailure
+import io.zer0.muse.extension.ExtensionStage
+import kotlin.coroutines.cancellation.CancellationException
 import io.zer0.muse.tools.script.NodePluginEngine
 import io.zer0.muse.tools.script.PythonSkillEngine
 import io.zer0.muse.tools.script.SkillEngine
@@ -39,9 +42,36 @@ internal class PluginFunctionInvoker(private val context: Context) {
          * 多轮桥接（只有 node 档能用）。默认值是"桥接不可用"，
          * 因为**没接入必须表现为拒绝**，而不是让插件以为调用成功了。
          */
+        recordRun: Boolean = true,
         bridgeHandler: suspend (String) -> io.zer0.muse.tools.script.SkillBridge.HandleResult = {
             io.zer0.muse.tools.script.SkillBridge.HandleResult.Failure("桥接不可用（宿主未接入能力总线）")
         },
+    ): SkillEngineResult {
+        val installed = ToolPkgHost.current()?.manager?.findPlugin(manifest.id)
+        val run = installed?.takeIf { recordRun && it.version == manifest.version }
+            ?.let { startPluginRecording(context, it, functionName) }
+        run?.step(ExtensionStage.ACCESS)
+        try {
+            return dispatch(manifest, entryCode, functionName, argsJson, configJson, timeoutMs, beforeDispatch, bridgeHandler, run)
+        } catch (cancelled: CancellationException) {
+            run?.finish(ExtensionFailure.CANCELLED)
+            throw cancelled
+        } catch (error: Exception) {
+            run?.finish(ExtensionFailure.EXECUTION)
+            throw error
+        }
+    }
+
+    private suspend fun dispatch(
+        manifest: PluginManifest,
+        entryCode: String,
+        functionName: String,
+        argsJson: String,
+        configJson: String?,
+        timeoutMs: Long,
+        beforeDispatch: suspend () -> Boolean,
+        bridgeHandler: suspend (String) -> io.zer0.muse.tools.script.SkillBridge.HandleResult,
+        run: io.zer0.muse.extension.ExtensionRunHistory.Recording?,
     ): SkillEngineResult {
         PluginCapabilityLedgers.shared(context).seedFromDeclaration(manifest.id, manifest.capabilities)
         // Hook 与启动激活也是真在跑插件代码，必须与工具路径同一道门；
@@ -55,6 +85,7 @@ internal class PluginFunctionInvoker(private val context: Context) {
                 .isApproved(manifest.id, PluginCapabilityGateway.RUNTIME_LONG),
         )
         if (isPython(manifest) && !pythonTrusted) {
+            run?.finish(ExtensionFailure.DENIED)
             Logger.w(TAG, "Python 插件未获高信任授权，跳过执行: ${manifest.id}/$functionName")
             return SkillEngineResult.Error(
                 message = "插件需要「Python 运行时」高信任授权（子进程与应用同 UID，可读写应用数据）；" +
@@ -64,10 +95,15 @@ internal class PluginFunctionInvoker(private val context: Context) {
         // v2.6.23(PL1): 运行期熔断。坏插件在连续失败后被短路一段时间 ——
         // 三处触发点(工具/Hook/启动激活)共享同一份账,到期自动放一条真实执行探测。
         PluginRuntimeHealth.shared.blockReason(manifest.id)?.let { reason ->
+            run?.finish(ExtensionFailure.COOLDOWN)
             Logger.w(TAG, "插件被运行期健康度短路: ${manifest.id}/$functionName — $reason")
             return SkillEngineResult.Error(message = reason)
         }
-        if (!beforeDispatch()) return SkillEngineResult.Error(message = "插件定时任务未领取")
+        if (!beforeDispatch()) {
+            run?.finish(ExtensionFailure.NOT_CLAIMED)
+            return SkillEngineResult.Error(message = "插件定时任务未领取")
+        }
+        run?.step(ExtensionStage.DISPATCH)
         val result = when {
             isPython(manifest) ->
                 PythonSkillEngine(context).callPluginFunction(
@@ -78,6 +114,14 @@ internal class PluginFunctionInvoker(private val context: Context) {
                     scopeKey = manifest.id,
                     pluginConfigJson = configJson,
                 )
+            manifest.isToolPkgHost() -> {
+                val host = ToolPkgHost.current()
+                if (host == null) {
+                    run?.finish(ExtensionFailure.RUNTIME)
+                    return SkillEngineResult.Error("ToolPkg host unavailable")
+                }
+                host.execute(manifest, entryCode, functionName, argsJson, effectiveTimeoutMs)
+            }
             isNode(manifest) -> NodePluginEngine(context).callPluginFunction(
                 entryCode = entryCode,
                 functionName = functionName,
@@ -104,6 +148,8 @@ internal class PluginFunctionInvoker(private val context: Context) {
             is SkillEngineResult.Success -> PluginRuntimeHealth.shared.recordSuccess(manifest.id)
             else -> PluginRuntimeHealth.shared.recordFailure(manifest.id)
         }
+        run?.step(ExtensionStage.RESPONSE)
+        run?.finish(if (result is SkillEngineResult.Error) ExtensionFailure.EXECUTION else null)
         return result
     }
 

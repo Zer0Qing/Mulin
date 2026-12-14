@@ -1,7 +1,7 @@
 package io.zer0.muse.data.agentbot
 
-import androidx.room.Dao
 import androidx.room.ColumnInfo
+import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -50,10 +50,9 @@ internal data class RoutineWorkflowPlan(
         fun isValid(steps: List<String>): Boolean =
             steps.size in 2..MAX_STEPS && steps.all { it.isNotBlank() && it.length <= MAX_STEP_LENGTH }
 
-        fun decode(raw: String): RoutineWorkflowPlan? =
-            runCatching { AppJson.decodeFromString(serializer(), raw) }
-                .onFailure { Logger.w("RoutineWorkflow", "Could not read workflow plan: ${it.javaClass.simpleName}") }
-                .getOrNull()?.takeIf { isValid(it.steps) && it.input.length <= MAX_VALUE_LENGTH }
+        fun decode(raw: String): RoutineWorkflowPlan? = runCatching { AppJson.decodeFromString(serializer(), raw) }
+            .onFailure { Logger.w("RoutineWorkflow", "Could not read workflow plan: ${it.javaClass.simpleName}") }
+            .getOrNull()?.takeIf { isValid(it.steps) && it.input.length <= MAX_VALUE_LENGTH }
     }
 }
 
@@ -102,8 +101,11 @@ data class RemoteRoutineAccess(val owner: String, val signingScope: String, val 
 }
 
 internal val RoutineWorkflowRun.remoteAccess: RemoteRoutineAccess? get() =
-    if (remoteOwner.isEmpty() && remoteScope.isEmpty() && remoteGrant.isEmpty()) null
-    else RemoteRoutineAccess(remoteOwner, remoteScope, remoteGrant)
+    if (remoteOwner.isEmpty() && remoteScope.isEmpty() && remoteGrant.isEmpty()) {
+        null
+    } else {
+        RemoteRoutineAccess(remoteOwner, remoteScope, remoteGrant)
+    }
 
 internal object RoutineWorkflowStatus {
     const val RUNNING = "RUNNING"
@@ -144,10 +146,9 @@ internal data class RoutineWorkflowIntervention(
 
         fun encode(values: List<RoutineWorkflowIntervention>): String = AppJson.encodeToString(listSerializer, values)
 
-        fun decode(raw: String): List<RoutineWorkflowIntervention> =
-            runCatching { AppJson.decodeFromString(listSerializer, raw) }
-                .onFailure { Logger.w("RoutineWorkflow", "Could not read step decisions: ${it.javaClass.simpleName}") }
-                .getOrDefault(emptyList())
+        fun decode(raw: String): List<RoutineWorkflowIntervention> = runCatching { AppJson.decodeFromString(listSerializer, raw) }
+            .onFailure { Logger.w("RoutineWorkflow", "Could not read step decisions: ${it.javaClass.simpleName}") }
+            .getOrDefault(emptyList())
     }
 }
 

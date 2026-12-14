@@ -46,15 +46,21 @@ fun SettingsFormScaffold(
     content: LazyListScope.() -> Unit = {},
 ) {
     var showDiscardConfirm by rememberSaveable { mutableStateOf(false) }
-    val handleBack: () -> Unit = onRequestBack ?: {
-        if (dirty) showDiscardConfirm = true else onDismiss()
+    val handleBack: () -> Unit = {
+        if (!saving) {
+            when {
+                onRequestBack != null -> onRequestBack()
+                dirty -> showDiscardConfirm = true
+                else -> onDismiss()
+            }
+        }
     }
     BackHandler(onBack = handleBack)
-    if (showDiscardConfirm) {
+    if (showDiscardConfirm && !saving) {
         MuseDialog(
             onDismissRequest = { showDiscardConfirm = false },
             title = stringResource(R.string.settings_unsaved_changes_title),
-            content = { Text(stringResource(R.string.settings_unsaved_changes_content)) },
+            content = { Text(stringResource(R.string.settings_form_discard_consequence)) },
             confirmText = stringResource(R.string.settings_unsaved_discard),
             onConfirm = {
                 showDiscardConfirm = false

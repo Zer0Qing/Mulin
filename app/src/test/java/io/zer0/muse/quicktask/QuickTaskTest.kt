@@ -1,15 +1,15 @@
 package io.zer0.muse.quicktask
 
 import io.zer0.muse.tools.reminder.ReminderEntry
-import java.time.Clock
-import java.time.Instant
-import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
 
 class QuickTaskTest {
     private val clock = Clock.fixed(Instant.parse("2026-12-05T03:00:00Z"), ZoneId.of("Asia/Singapore"))
@@ -61,7 +61,10 @@ class QuickTaskTest {
     @Test
     fun asciiTimeRangeDoesNotCreateAnotherDateCandidate() {
         val result = QuickTaskDrafts.build(
-            QuickTaskAction.CALENDAR, "Workshop\n2026-12-06 10:00-12:00\nLocation: Community hall", clock, null,
+            QuickTaskAction.CALENDAR,
+            "Workshop\n2026-12-06 10:00-12:00\nLocation: Community hall",
+            clock,
+            null,
         )
 
         assertEquals("2026-12-06 10:00", result.draft.whenText)
@@ -90,6 +93,38 @@ class QuickTaskTest {
         assertEquals(original.source, updated.source)
         assertEquals(original.materialId, updated.materialId)
         assertEquals(QuickTaskStatus.SAVED, updated.status)
+    }
+
+    @Test
+    fun listReviewAndEditsRejectLossyInputAtBothLimits() {
+        val receipt = QuickTaskDrafts.build(QuickTaskAction.CHECKLIST, "One", clock, null)
+        val max = (1..30).map { it.toString().padStart(300, 'x') }
+        assertEquals(max, receipt.withListItems(max).draft.items)
+        val overflow = max + (max.first() + "tail")
+        val generated = QuickTaskDrafts.build(QuickTaskAction.CHECKLIST, overflow.joinToString("\n"), clock, null)
+        assertEquals(overflow, QuickTaskDrafts.editableItems(generated))
+        assertEquals(listOf("edited"), QuickTaskDrafts.editableItems(generated.withListItems(listOf("edited"))))
+        for (invalid in listOf(max + "31", listOf(max.first() + "y"), listOf("A", "A"))) {
+            assertFalse(QuickTaskDrafts.validEditedItems(invalid))
+            assertThrows(IllegalArgumentException::class.java) { receipt.withListItems(invalid) }
+        }
+    }
+
+    @Test
+    fun replacingAnUnreadableShareUsesOnlyTheNewFileAndItsOwnIdentity() {
+        val file = QuickTaskInboxFile("a".repeat(64), "new.txt", "text/plain", 1)
+        val picked = requireNotNull(
+            QuickTaskInboxMaterial.capture(
+                QuickTaskInput.Content("C", fromFile = true),
+                123,
+                files = listOf(file),
+            ),
+        )
+        assertEquals(picked, completeMissingMaterial("", 1, null, picked))
+        val combined = completeMissingMaterial("B", 2, null, picked)
+        assertEquals("B\nC", combined.text)
+        assertEquals(1, combined.missingFiles)
+        assertTrue(combined.isValid())
     }
 
     @Test
@@ -133,7 +168,10 @@ class QuickTaskTest {
     @Test
     fun localizedCalendarSampleRetainsLocation() {
         val receipt = QuickTaskDrafts.build(
-            QuickTaskAction.CALENDAR, "Événement : Atelier\n2026-12-07 14:00\nLieu : Centre culturel", clock, null,
+            QuickTaskAction.CALENDAR,
+            "Événement : Atelier\n2026-12-07 14:00\nLieu : Centre culturel",
+            clock,
+            null,
         )
 
         assertEquals("Atelier", receipt.draft.title)

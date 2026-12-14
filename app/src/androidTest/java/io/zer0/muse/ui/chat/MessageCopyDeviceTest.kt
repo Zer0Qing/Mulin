@@ -2,9 +2,17 @@ package io.zer0.muse.ui.chat
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -12,10 +20,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.ai.core.MessageRole
@@ -26,13 +37,16 @@ import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class MessageCopyDeviceTest {
@@ -40,19 +54,21 @@ class MessageCopyDeviceTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
 
     @Test
-    fun quickAndLongPressCopyUseTheSameBodyAsSelection() {
+    fun quickAndDoubleTapCopyUseTheSameBodyAsSelection() {
         val body = "One reply to copy"
-        val reasoning = "Separate reasoning to copy"
+        val reasoning = "Separate reasoning for this reply"
         var message by mutableStateOf(
             UIMessage(role = MessageRole.ASSISTANT, content = "$body\n\n<think>Hidden marker</think>", reasoning = reasoning),
         )
         val quotedBody = "Reply with a quote"
         val quote = "> A visible source excerpt\n\n$quotedBody"
         val prefs = ChatPreferences(
+            showReasoning = true,
             quickActionOrderCustomized = true,
-            quickActionOrder = listOf(QuickAction.COPY.id, QuickAction.REASONING.id),
+            quickActionOrder = listOf(QuickAction.COPY.id, "reasoning"),
         )
         var copied = ""
+        var reasoningExpanded by mutableStateOf(false)
         compose.setContent {
             MuseTheme {
                 MessageBubble(
@@ -61,6 +77,8 @@ class MessageCopyDeviceTest {
                     isLastAssistant = true,
                     isTranslating = false,
                     chatPrefs = prefs,
+                    isReasoningExpanded = reasoningExpanded,
+                    onToggleReasoningExpanded = { reasoningExpanded = !reasoningExpanded },
                     onEdit = null,
                     onQuote = {},
                     onRegenerate = {},
@@ -71,22 +89,20 @@ class MessageCopyDeviceTest {
         }
         val copyLabel = context.getString(R.string.common_copy)
         val selectLabel = context.getString(R.string.action_select_text)
-        fun openMenu(bodyText: String) {
-            compose.onNodeWithText(bodyText, substring = true, useUnmergedTree = true).performTouchInput { longClick() }
-        }
         fun assertSelectedText(bodyText: String, expected: String) {
-            openMenu(bodyText)
-            compose.onNodeWithText(selectLabel).performClick()
+            compose.doubleTapMessageBody(bodyText, substring = true)
+            compose.tapChatSheetAction(selectLabel)
             compose.onNode(hasText(expected) and hasAnyAncestor(isDialog())).assertIsDisplayed()
             compose.onNodeWithContentDescription(context.getString(R.string.common_close)).performClick()
         }
 
+        compose.onNodeWithText(context.getString(R.string.ux91_traceui_thinking)).performClick()
+        compose.onNodeWithText(reasoning, useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithContentDescription(copyLabel).performClick()
         assertEquals(body, copied)
-        compose.onNodeWithContentDescription(context.getString(R.string.message_quick_copy_reasoning)).performClick()
-        assertEquals(reasoning, copied)
-        openMenu(body)
-        compose.onNodeWithText(copyLabel).performClick()
+        compose.runOnIdle { copied = "" }
+        compose.doubleTapMessageBody(body, substring = true)
+        compose.tapChatSheetAction(copyLabel)
         assertEquals(body, copied)
         assertSelectedText(body, body)
 
@@ -99,8 +115,82 @@ class MessageCopyDeviceTest {
             message = UIMessage(role = MessageRole.ASSISTANT, content = "<think>Hidden marker</think>", reasoning = reasoning)
         }
         compose.onNodeWithContentDescription(copyLabel).assertDoesNotExist()
-        compose.onNodeWithContentDescription(context.getString(R.string.message_quick_copy_reasoning)).performClick()
-        assertEquals(reasoning, copied)
+        compose.onNodeWithText(reasoning, useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun unnamedUserShowsOneAvatarInitialAndNamedUserKeepsTheName() {
+        val message = UIMessage(role = MessageRole.USER, content = "User message")
+        var name by mutableStateOf(" ")
+        var showAvatar by mutableStateOf(true)
+        var showName by mutableStateOf(true)
+        compose.setContent {
+            MuseTheme {
+                MessageBubble(
+                    msg = message,
+                    isStreaming = false,
+                    isLastAssistant = false,
+                    isTranslating = false,
+                    chatPrefs = ChatPreferences(showUserName = showName),
+                    showUserAvatar = showAvatar,
+                    userName = name,
+                    userAvatarText = name.ifBlank { "U" },
+                    onEdit = null,
+                    onQuote = {},
+                    onRegenerate = null,
+                    onTranslate = {},
+                )
+            }
+        }
+
+        compose.onAllNodesWithText("U", useUnmergedTree = true).assertCountEquals(1)
+        compose.runOnIdle { showAvatar = false }
+        compose.onAllNodesWithText("U", useUnmergedTree = true).assertCountEquals(0)
+        compose.runOnIdle { name = "Riley" }
+        compose.onNodeWithText("Riley").assertIsDisplayed()
+        compose.runOnIdle { showAvatar = true }
+        compose.onNodeWithText("R").assertIsDisplayed()
+        compose.onNodeWithText("Riley").assertIsDisplayed()
+        compose.runOnIdle { showName = false }
+        compose.onNodeWithText("Riley").assertDoesNotExist()
+        compose.onNodeWithText("R").assertIsDisplayed()
+    }
+
+    @Test
+    fun longPressSelectsTextWithoutOpeningTheMessageMenu() {
+        val body = "Select this word"
+        val copyOffered = CompletableDeferred<Boolean>()
+        val toolbar = object : TextContextMenuProvider {
+            override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+                val items = dataProvider.data().components.filterIsInstance<TextContextMenuItem>()
+                copyOffered.complete(items.any { it.key === TextContextMenuKeys.CopyKey })
+                awaitCancellation()
+            }
+        }
+        compose.setContent {
+            MuseTheme {
+                CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides toolbar) {
+                    MessageBubble(
+                        msg = UIMessage(role = MessageRole.USER, content = body),
+                        isStreaming = false,
+                        isLastAssistant = false,
+                        isTranslating = false,
+                        onEdit = null,
+                        onQuote = {},
+                        onRegenerate = null,
+                        onTranslate = {},
+                    )
+                }
+            }
+        }
+        val text = compose.onNodeWithText(body, useUnmergedTree = true).assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        val position = layouts.single().getBoundingBox(body.indexOf("this") + 1).center
+        text.performTouchInput { longClick(position) }
+        compose.waitUntil(5_000) { copyOffered.isCompleted }
+        assertTrue(runBlocking { copyOffered.await() })
+        compose.onNode(isDialog()).assertDoesNotExist()
     }
 
     @Test

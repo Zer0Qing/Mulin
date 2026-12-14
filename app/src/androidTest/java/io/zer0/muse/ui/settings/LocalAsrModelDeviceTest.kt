@@ -107,7 +107,10 @@ class LocalAsrModelDeviceTest {
             val child = File(obstruction, "busy").apply { writeText("fixture") }
             assertFalse(LocalModelStore.delete(isolated))
             assertTrue(model.isFile && tokens.isFile)
-            assertTrue(LocalModelStore.isReady(isolated))
+            assertEquals("fixture", model.readText())
+            assertEquals("fixture", tokens.readText())
+            assertFalse(LocalModelStore.verifyFiles(isolated))
+            assertEquals(LocalModelStore.ModelStatus.INCOMPLETE, LocalModelStore.snapshot(isolated).status)
             assertTrue(child.delete() && obstruction.delete())
             assertTrue(LocalModelStore.delete(isolated))
             assertEquals(LocalModelStore.ModelStatus.NOT_DOWNLOADED, LocalModelStore.status(isolated))

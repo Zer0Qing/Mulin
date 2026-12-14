@@ -19,7 +19,10 @@ class BackupSessionExportWiringTest {
         val pageSource = locate("src/main/java/io/zer0/muse/ui/settings/SettingsSubPages.kt")
 
         assertTrue(backupSource.contains("settings_backup_export_session"))
-        assertTrue(backupSource.contains("getAllMessagesForBackfill"))
+        assertTrue(backupSource.contains("readSessionForExport(id, createdAt)"))
+        assertTrue(backupSource.contains("pendingSessionExport by rememberSaveable"))
+        assertTrue(backupSource.contains("pendingSessionCreatedAt by rememberSaveable"))
+        assertTrue(backupSource.contains("storage_export_unavailable"))
         assertTrue(pageSource.contains("sessionRepository = sessionRepository"))
         assertTrue(backupSource.contains("sessionExportQuery"))
         assertTrue(backupSource.contains("filteredExportSessions"))

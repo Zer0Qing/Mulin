@@ -16,6 +16,11 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import java.time.Instant
 
+/** 群聊摘要属于应用主库，空间目录只有在该库也完成迁移后才能删除。 */
+fun interface GroupSummarySpaceMerger {
+    suspend fun move(source: String, target: String): Int
+}
+
 /**
  * 删除 Space 时可用的数据面。
  *
@@ -35,6 +40,8 @@ class MemorySpaceMergeDeps(
     val compiler: MemoryCompiler? = null,
     /** 备份恢复期间必须拒绝合并：库会被整体替换，写进旧文件等于白做。 */
     val writeGate: MemoryWriteGate? = null,
+    val groupSummaries: GroupSummarySpaceMerger? = null,
+    val pins: io.zer0.memory.pin.PinnedMemoryStore? = null,
 )
 
 /** 一次 Space 合并实际做了多少事，仅用于日志与测试断言。 */
@@ -87,6 +94,7 @@ class MemorySpaceMerger(
         mergeMemoryDatabase(source, scopes, counter)
         mergeContradictions(source, counter)
         mergeFiles(source, counter)
+        deps.pins?.mergeSpace(source, MemorySpaceEntity.DEFAULT_SPACE_ID)
 
         val report = counter.toReport()
         Logger.i(

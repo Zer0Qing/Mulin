@@ -49,26 +49,26 @@ class AgentHistoryUpgradeTest {
                     .addMigrations(*MuseDb.migrations(context).toTypedArray())
                     .build()
                 try {
-                        val sessions = SessionRepository(
-                            sessionDao = database.sessionDao(),
-                            messageDao = database.messageDao(),
-                            database = database,
-                            context = context,
-                            messageImageStore = MessageImageStore(context.cacheDir.resolve("agent-history-upgrade-images")),
-                        )
-                        val legacyTranscript = listOf("Legacy question", "Legacy reply")
-                        assertEquals(
-                            "Schema $version",
-                            legacyTranscript,
-                            TranscriptRestorer(sessions).observe("old-agent").first().map { it.text },
-                        )
-                        assertEquals(listOf("old-agent"), sessions.observeAgentChatHistory("default").first().map { it.id })
-                        assertEquals(
-                            legacyTranscript,
-                            sessions.readAgentChatHistory("default", "old-agent", null)?.messages?.map { it.content },
-                        )
-                        assertEquals(listOf("task"), database.sessionDao().observeTaskSessions().first().map { it.id })
-                        assertEquals("Task message", sessions.observeMessages("task").first().single().content)
+                    val sessions = SessionRepository(
+                        sessionDao = database.sessionDao(),
+                        messageDao = database.messageDao(),
+                        database = database,
+                        context = context,
+                        messageImageStore = MessageImageStore(context.cacheDir.resolve("agent-history-upgrade-images")),
+                    )
+                    val legacyTranscript = listOf("Legacy question", "Legacy reply")
+                    assertEquals(
+                        "Schema $version",
+                        legacyTranscript,
+                        TranscriptRestorer(sessions).observe("old-agent").first().map { it.text },
+                    )
+                    assertEquals(listOf("old-agent"), sessions.observeAgentChatHistory("default").first().map { it.id })
+                    assertEquals(
+                        legacyTranscript,
+                        sessions.readAgentChatHistory("default", "old-agent", null)?.messages?.map { it.content },
+                    )
+                    assertEquals(listOf("task"), database.sessionDao().observeTaskSessions().first().map { it.id })
+                    assertEquals("Task message", sessions.observeMessages("task").first().single().content)
                 } finally {
                     database.close()
                 }
@@ -77,6 +77,7 @@ class AgentHistoryUpgradeTest {
             }
         }
     }
+
     @Test
     fun upgradesCommittedUserDeliveriesWhileKeepingTeamMessagesPrivate() = runBlocking {
         val dbName = "user-inbox-upgrade-fixture.db"
@@ -91,8 +92,10 @@ class AgentHistoryUpgradeTest {
                     "INSERT INTO messages (id, sessionId, role, content, createdAt, seq) " +
                         "VALUES ('real-reply', 'origin', 'ASSISTANT', 'User result', 2, 1)",
                 )
-                legacy.execSQL("INSERT INTO proactive_outcome (id, messageId, assistantId, sessionId, state) " +
-                    "VALUES ('old-outcome', 'real-reply', 'writer', 'origin', 'OPENED')")
+                legacy.execSQL(
+                    "INSERT INTO proactive_outcome (id, messageId, assistantId, sessionId, state) " +
+                        "VALUES ('old-outcome', 'real-reply', 'writer', 'origin', 'OPENED')",
+                )
                 legacy.execSQL(
                     "INSERT INTO agent_messages (id, from_agent_id, to_agent_id, content, created_at) " +
                         "VALUES ('old-team-row', 'writer', 'recipient:local-user', 'Team result', 1)",
@@ -116,5 +119,4 @@ class AgentHistoryUpgradeTest {
             context.deleteDatabase(dbName)
         }
     }
-
 }

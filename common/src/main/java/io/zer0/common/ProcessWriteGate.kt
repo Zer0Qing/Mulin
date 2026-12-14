@@ -1,5 +1,8 @@
 package io.zer0.common
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 /**
  * B-7: 进程级写入门控 — 备份恢复(文件级替换 DB)期间暂停高频后台写入。
  *
@@ -12,6 +15,9 @@ package io.zer0.common
  * 为 true 时跳过本次写并记日志。仅影响"跳过一次写入",不阻塞 UI。
  */
 object ProcessWriteGate {
+    private val restoreRevision = MutableStateFlow(0L)
+    val restoreChanges = restoreRevision.asStateFlow()
+
     /** 是否正处于数据库文件级替换窗口(备份恢复)。进程内全局可见。 */
     @Volatile
     var restoring: Boolean = false
@@ -38,6 +44,7 @@ object ProcessWriteGate {
             } else {
                 restoring = true
                 begunWindows++
+                restoreRevision.value += 1
                 true
             }
         }
@@ -53,13 +60,17 @@ object ProcessWriteGate {
         synchronized(this) {
             lockedAfterFailure = true
             restoring = true
+            restoreRevision.value += 1
         }
     }
 
     /** 退出恢复窗口。恢复失败锁定时不允许误放行。 */
     fun end() {
         synchronized(this) {
-            if (!lockedAfterFailure) restoring = false
+            if (!lockedAfterFailure && restoring) {
+                restoring = false
+                restoreRevision.value += 1
+            }
         }
     }
 

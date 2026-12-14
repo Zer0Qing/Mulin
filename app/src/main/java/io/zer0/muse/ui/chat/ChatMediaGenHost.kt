@@ -57,7 +57,7 @@ class ChatMediaGenHost(
             }
             // 二维码是本地生成,无需占位卡片
             MediaGenKind.QR_CODE -> Unit
-            // 语音合成展示微信式「正在生成语音…」轻量占位条
+            // 语音合成期间用占位条提示进度。
             MediaGenKind.VOICE -> accessor.update {
                 it.copy(
                     isGeneratingVoice = true,

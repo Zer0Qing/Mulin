@@ -3,9 +3,8 @@ package io.zer0.muse.ui.settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -17,22 +16,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.tools.BrowserSearchEngine
 import io.zer0.muse.tools.BrowserSettingsStore
 import io.zer0.muse.tools.clearBrowserSiteData
+import io.zer0.muse.ui.channel.Ui106ChannelsHeading
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.LocalMuseSheetDismiss
-import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.destructiveItem
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.theme.MuseDateFormats
+import io.zer0.muse.ui.theme.MusePaddings
+import java.util.Date
 import kotlinx.coroutines.launch
 
 /**
@@ -42,7 +48,7 @@ import kotlinx.coroutines.launch
  *  - **地址栏搜索**：以前地址栏不做检索，输入关键词会被当网址打开（`https://天气`）；
  *  - **接受 Cookies**：接 `BrowserManager.applyCookiePolicy()`，关掉只影响之后是否继续保存，
  *    不会顺手把已有登录态清掉 —— 那是下面那颗按钮的职责；
- *  - **清除 Cookies 与站点数据**：与 `BrowserManager.clearCookies()` 共用
+ *  - **清除 Cookies 与站点数据**：与会话浏览器共用
  *    `clearBrowserSiteData()` 一处定义，避免两处对「清除」各有理解。
  *
  * 状态取自 `BrowserSettingsStore.of(context)` 这个**全应用单例**：注册表里可能同时存在多个
@@ -57,11 +63,35 @@ fun BrowserSettingsPage(onBack: () -> Unit) {
     val acceptCookies by store.acceptCookies.collectAsStateWithLifecycle()
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     var showEngines by rememberSaveable { mutableStateOf(false) }
-    val clearedText = stringResource(R.string.settings_browser_cleared)
+    val clearedAt by store.clearedAt.collectAsStateWithLifecycle()
+    val automationAllowed by store.automationAllowed.collectAsStateWithLifecycle()
+    var confirmAutomation by rememberSaveable { mutableStateOf(false) }
+    var changingAutomation by remember { mutableStateOf(false) }
+    val saveFailed = stringResource(R.string.common_save_failed)
+
+    fun updateAutomation(allowed: Boolean) {
+        if (changingAutomation) return
+        changingAutomation = true
+        scope.launch {
+            try {
+                store.setAutomationAllowed(allowed)
+                confirmAutomation = false
+            } catch (error: IllegalStateException) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                Logger.w("BrowserSettings", "Unable to save browser access: ${error.javaClass.simpleName}")
+                MuseToast.show(saveFailed)
+            } finally {
+                changingAutomation = false
+            }
+        }
+    }
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_screen_browser), onBack = onBack) {
         item(key = "browser_search") {
-            CardGroup(footer = { Text(stringResource(R.string.settings_browser_search_hint)) }) {
+            CardGroup(
+                title = { Ui106ChannelsHeading(stringResource(R.string.ui106_channels_address_bar)) },
+                footer = { Text(stringResource(R.string.settings_browser_search_hint)) },
+            ) {
                 navigationItem(
                     title = stringResource(R.string.settings_browser_search_title),
                     value = browserEngineLabel(engine),
@@ -70,10 +100,48 @@ fun BrowserSettingsPage(onBack: () -> Unit) {
                 )
             }
         }
+        item(key = "browser_assistant_access") {
+            CardGroup {
+                switchItem(
+                    key = "assistant_browser_access",
+                    title = stringResource(R.string.ui107_connectors_browser_access),
+                    checked = automationAllowed,
+                    enabled = !changingAutomation,
+                    onCheckedChange = { enabled ->
+                        if (enabled) confirmAutomation = true else updateAutomation(false)
+                    },
+                )
+            }
+        }
         browserCookiesSection(
             acceptCookies = acceptCookies,
-            onToggleCookies = { accept -> scope.launch { store.setAcceptCookies(accept) } },
+            clearedAt = clearedAt,
+            onToggleCookies = { accept ->
+                scope.launch {
+                    try {
+                        store.setAcceptCookies(accept)
+                    } catch (error: RuntimeException) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        Logger.w("BrowserSettings", "Unable to save cookie policy: ${error.javaClass.simpleName}")
+                        MuseToast.show(saveFailed)
+                    }
+                }
+            },
             onRequestClear = { showClearConfirm = true },
+        )
+    }
+
+    if (confirmAutomation) {
+        val dismiss = { if (!changingAutomation) confirmAutomation = false }
+        MuseDialog(
+            title = stringResource(R.string.ui107_connectors_browser_access),
+            content = { Text(stringResource(R.string.ui107_connectors_browser_effect)) },
+            confirmText = stringResource(R.string.ui107_connectors_enable),
+            confirmEnabled = !changingAutomation,
+            dismissText = stringResource(R.string.common_cancel),
+            onDismissRequest = dismiss,
+            onDismiss = dismiss,
+            onConfirm = { updateAutomation(true) },
         )
     }
 
@@ -94,43 +162,115 @@ fun BrowserSettingsPage(onBack: () -> Unit) {
                         selected = selected,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        scope.launch { store.setEngine(candidate) }
-                        dismiss()
+                        scope.launch {
+                            try {
+                                store.setEngine(candidate)
+                                dismiss()
+                            } catch (error: RuntimeException) {
+                                if (error is kotlinx.coroutines.CancellationException) throw error
+                                MuseToast.show(saveFailed)
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    // 清站点数据会丢失所有登录态，必须二次确认；完成后再给一次明确反馈。
     if (showClearConfirm) {
-        MuseDialog(
-            onDismissRequest = { showClearConfirm = false },
-            title = stringResource(R.string.settings_browser_clear),
-            content = {
-                Text(
-                    text = stringResource(R.string.settings_browser_clear_confirm),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        BrowserSiteDataDialog(
+            clearSiteData = {
+                clearBrowserSiteData().also { cleared ->
+                    if (cleared) {
+                        try {
+                            store.recordSiteDataCleared()
+                        } catch (error: IllegalStateException) {
+                            if (error is kotlinx.coroutines.CancellationException) throw error
+                            Logger.w("BrowserSettings", "Unable to save website data removal time: ${error.javaClass.simpleName}")
+                        }
+                    }
+                }
             },
-            confirmText = stringResource(R.string.common_delete),
-            destructive = true,
-            onConfirm = {
-                showClearConfirm = false
-                clearBrowserSiteData()
-                MuseToast.show(clearedText)
-            },
-            dismissText = stringResource(R.string.common_cancel),
             onDismiss = { showClearConfirm = false },
         )
     }
 }
 
-private fun LazyListScope.browserCookiesSection(acceptCookies: Boolean, onToggleCookies: (Boolean) -> Unit, onRequestClear: () -> Unit) {
+@Composable
+internal fun BrowserSiteDataDialog(clearSiteData: suspend () -> Boolean = { clearBrowserSiteData() }, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val clearedText = stringResource(R.string.ux89_web_clear_browser_done)
+    var clearing by remember { mutableStateOf(false) }
+    var unconfirmed by remember { mutableStateOf(false) }
+    val dismiss: () -> Unit = { if (!clearing) onDismiss() }
+    MuseDialog(
+        onDismissRequest = dismiss,
+        title = stringResource(R.string.ux89_web_clear_browser_data),
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
+                Text(stringResource(R.string.ux89_web_clear_browser_confirm))
+                if (clearing || unconfirmed) {
+                    Text(
+                        stringResource(
+                            if (clearing) R.string.ux89_web_clear_browser_active else R.string.ux89_web_clear_browser_unconfirmed,
+                        ),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+        },
+        confirmText = stringResource(if (unconfirmed) R.string.ux89_web_clear_browser_retry else R.string.ux89_web_clear_browser_action),
+        confirmEnabled = !clearing,
+        destructive = true,
+        onConfirm = {
+            if (!clearing) {
+                clearing = true
+                unconfirmed = false
+                scope.launch {
+                    try {
+                        if (clearSiteData()) {
+                            MuseToast.show(clearedText)
+                            onDismiss()
+                        } else {
+                            unconfirmed = true
+                        }
+                    } catch (error: RuntimeException) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                        Logger.w("BrowserSettings", "Unable to clear website data: ${error.javaClass.simpleName}")
+                        unconfirmed = true
+                    } finally {
+                        clearing = false
+                    }
+                }
+            }
+        },
+        dismissText = stringResource(R.string.common_cancel),
+        onDismiss = dismiss,
+    )
+}
+
+private fun LazyListScope.browserCookiesSection(
+    acceptCookies: Boolean,
+    clearedAt: Long,
+    onToggleCookies: (Boolean) -> Unit,
+    onRequestClear: () -> Unit,
+) {
     item(key = "browser_cookies") {
         CardGroup(
-            title = { Text(stringResource(R.string.settings_browser_cookies_title)) },
+            title = { Ui106ChannelsHeading(stringResource(R.string.ui106_channels_site_data)) },
+            footer = if (clearedAt > 0) {
+                {
+                    Text(
+                        text = stringResource(
+                            R.string.ui106_channels_site_data_cleared,
+                            MuseDateFormats.dateTimeShort().format(Date(clearedAt)),
+                        ),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            } else {
+                null
+            },
         ) {
             switchItem(
                 key = "browser_accept_cookies",
@@ -138,13 +278,9 @@ private fun LazyListScope.browserCookiesSection(acceptCookies: Boolean, onToggle
                 checked = acceptCookies,
                 onCheckedChange = onToggleCookies,
             )
-        }
-    }
-    item(key = "browser_clear") {
-        CardGroup {
             destructiveItem(
                 key = "browser_clear_data",
-                title = stringResource(R.string.settings_browser_clear),
+                title = stringResource(R.string.ux89_web_clear_browser_data),
                 onClick = onRequestClear,
             )
         }

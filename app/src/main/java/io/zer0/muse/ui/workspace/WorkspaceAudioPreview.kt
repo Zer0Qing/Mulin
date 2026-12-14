@@ -227,13 +227,19 @@ internal fun WorkspaceAudioPreview(
                             style = MaterialTheme.typography.labelLarge,
                             modifier = Modifier.weight(1f),
                         )
-                        if (duration > 0L) Text(
-                            text = DateUtils.formatElapsedTime(duration / 1000),
-                            style = MaterialTheme.typography.labelLarge,
-                        )
+                        if (duration > 0L) {
+                            Text(
+                                text = DateUtils.formatElapsedTime(duration / 1000),
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
                     }
                     if (duration > 0L && seekable && restoredPosition) {
                         MuseSlider(
+                            accessibilityLabel = stringResource(R.string.access_playback),
+                            accessibilityValue = DateUtils.formatElapsedTime(
+                                (dragging?.let { (it * duration).toLong() } ?: position) / 1000,
+                            ),
                             value = dragging ?: (position.toDouble() / duration).toFloat().coerceIn(0f, 1f),
                             onValueChange = { dragging = it },
                             showValueLabel = false,
@@ -299,7 +305,9 @@ internal fun WorkspaceAudioPreview(
                     play()
                     showTranscript = false
                 }
-            } else null,
+            } else {
+                null
+            },
             onDismiss = { showTranscript = false },
         )
     }

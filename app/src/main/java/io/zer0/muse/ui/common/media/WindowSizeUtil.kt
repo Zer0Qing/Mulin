@@ -1,18 +1,23 @@
 package io.zer0.muse.ui.common.media
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import io.zer0.muse.ui.theme.MuseBreakpoints
+import io.zer0.muse.ui.theme.MusePageWidths
 
 /**
  * P1-4 平板适配:窗口宽度分级。
  *
- * 阈值(对齐 Material 3 WindowSizeClass 规范,数值收敛于 [MuseBreakpoints] 令牌):
+ * 窗口宽度分级统一使用 [MuseBreakpoints] 令牌。
  *  - [Compact]:  < 600dp(手机竖屏)
  *  - [Medium]:   600dp - 839dp(平板竖屏 / 手机横屏)
  *  - [Expanded]: ≥ 840dp(平板横屏 / 桌面)
@@ -85,3 +90,9 @@ fun rememberWindowWidthClass(): WindowWidthClass {
         else -> WindowWidthClass.Compact
     }
 }
+
+/** 先限制宽度再填满剩余空间，保留窄分栏的可用宽度。 */
+internal fun Modifier.fillPageContent(expanded: Boolean, maxWidth: Dp = MusePageWidths.list): Modifier =
+    (if (expanded) widthIn(max = maxWidth) else this).fillMaxSize()
+
+internal fun quickCaptureWidth(available: Dp): Dp = minOf(available * 0.9f, MusePageWidths.quickCapture)

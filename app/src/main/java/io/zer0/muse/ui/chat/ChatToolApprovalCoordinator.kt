@@ -1,4 +1,6 @@
 package io.zer0.muse.ui.chat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.automation.core.AutonomousAccessibilityApproval
@@ -8,14 +10,20 @@ import io.zer0.muse.automation.core.PersistentAutonomousAccessibilityRuntime
 import io.zer0.muse.chat.PendingToolCallStore
 import io.zer0.muse.data.plugin.market.ApprovedPluginInstall
 import io.zer0.muse.data.plugin.market.PluginMarketToolGateway
+import io.zer0.muse.notification.MuseNotificationTarget
 import io.zer0.muse.tools.DenySource
 import io.zer0.muse.tools.PluginMarketToolsRegistrar.Companion.TOOL_MARKET_INSTALL
+import io.zer0.muse.tools.AssistantToolPolicy
+import io.zer0.muse.tools.applyTo
 import io.zer0.muse.tools.ToolApprovalState
 import io.zer0.muse.tools.ToolPermissionResolver
 import io.zer0.muse.ui.common.feedback.MuseToast
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -42,6 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 )
 internal class ChatToolApprovalCoordinator(
     private val host: ChatToolApprovalHostBridge,
+    private val assistantPolicy: suspend (String, String) -> AssistantToolPolicy = { _, _ -> AssistantToolPolicy.INHERIT },
     private val pluginMarket: () -> PluginMarketToolGateway? = { null },
 ) {
 
@@ -66,17 +75,19 @@ internal class ChatToolApprovalCoordinator(
         argsPreview: String,
         args: Map<String, Any?>,
         allowAutonomous: Boolean = false,
+        confirmRetry: Boolean = false,
         onWaitingForUser: suspend () -> Unit = {},
     ): ToolApprovalState {
         host.toolRegistry.screenAutomationBlock(toolName)?.let {
             return ToolApprovalState.Denied(it.message, source = DenySource.POLICY)
         }
-        val displayedSessionId = host.currentSessionIdForApproval()
-        val resolved = resolveCurrentPolicy(sessionId, toolName, args, displayedSessionId)
+        val localPolicy = assistantPolicy(sessionId, toolName)
+        val resolved = resolveCurrentPolicy(sessionId, toolName, args, localPolicy)
         val isPluginInstall = toolName == TOOL_MARKET_INSTALL
-        val autonomous = if (isPluginInstall && resolved !is ToolApprovalState.Denied) {
+        val needsUiConfirmation = io.zer0.muse.tools.AppUiVisibilityTool.isWrite(toolName, args["action"] as? String)
+        val autonomous = if ((isPluginInstall || confirmRetry || needsUiConfirmation) && resolved !is ToolApprovalState.Denied) {
             ToolApprovalState.Pending
-        } else if (allowAutonomous && displayedSessionId == sessionId &&
+        } else if (allowAutonomous && localPolicy != AssistantToolPolicy.ASK && host.currentSessionIdForApproval() == sessionId &&
             (toolName != "screen_tap_text" || args["max_swipes"]?.toString()?.toIntOrNull()?.let { it <= 0 } != false)
         ) {
             applyAutonomousAccessibilityGate(sessionId, toolName, resolved)
@@ -100,7 +111,9 @@ internal class ChatToolApprovalCoordinator(
                 host.appContext.getString(R.string.plugin_market_approval_unavailable),
                 source = DenySource.SYSTEM,
             )
-        } else null
+        } else {
+            null
+        }
         val installPlan = market?.let { service ->
             val id = (args["plugin_id"] as? String)?.trim().orEmpty()
             val checkpoint = PendingToolCallStore.getForChat(sessionId).firstOrNull { it.toolCallId == toolCallId }
@@ -140,17 +153,15 @@ internal class ChatToolApprovalCoordinator(
         var publishedApproval: ApprovedPluginInstall? = null
 
         // 需要用户审批:添加到待审批列表并等待结果
-        val deferred = kotlinx.coroutines.CompletableDeferred<ToolApprovalState>()
-        val alreadyWaiting = synchronized(host.toolApprovalResults) {
-            host.toolApprovalResults.putIfAbsent(toolCallId, deferred) != null
-        }
-        if (alreadyWaiting) {
-            if (market != null && installPlan != null) market.discardInstall(installPlan)
-            return ToolApprovalState.Denied("This tool call is already awaiting approval", source = DenySource.SYSTEM)
-        }
-        host.toolApprovalSessions[toolCallId] = sessionId
+        val deferred = CompletableDeferred<ToolApprovalState>()
+        val requestId = java.util.UUID.randomUUID().toString()
+        val timeout = if (isPluginInstall) PLUGIN_INSTALL_APPROVAL_TIMEOUT_MS else TOOL_APPROVAL_TIMEOUT_MS
+        val secondsLeft = kotlinx.coroutines.flow.MutableStateFlow((timeout / 1_000L).toInt())
         val pending =
             PendingToolApproval(
+                sessionId = sessionId,
+                requestId = requestId,
+                secondsLeft = secondsLeft,
                 toolCallId = toolCallId,
                 toolName = toolName,
                 argumentsPreview = argsPreview,
@@ -158,25 +169,37 @@ internal class ChatToolApprovalCoordinator(
                 // 并在展开后展示全量。判定用的也是这份 args,两者同源。
                 argumentsFull = args,
                 pluginInstallPreview = installPlan?.preview,
-                delegation = if (toolName == "delegate_agent") host.stateStore.state.value.delegationDraft(
-                    (args["assistantId"] as? String).orEmpty(),
-                    (args["task"] as? String).orEmpty(),
-                ) else null,
+                delegation = if (toolName == "delegate_agent") {
+                    host.stateStore.state.value.delegationDraft(
+                        (args["assistantId"] as? String).orEmpty(),
+                        (args["task"] as? String).orEmpty(),
+                    )
+                } else {
+                    null
+                },
             )
-        host.pendingToolApprovalRecords[toolCallId] = pending
+        val registered = synchronized(host.toolApprovalResults) {
+            if (host.pendingToolApprovalRecords.values.any { it.sessionId == sessionId && it.toolCallId == toolCallId }) {
+                false
+            } else {
+                host.toolApprovalResults[requestId] = deferred
+                host.toolApprovalSessions[requestId] = sessionId
+                host.pendingToolApprovalRecords[requestId] = pending
+                true
+            }
+        }
+        if (!registered) {
+            if (market != null && installPlan != null) market.discardInstall(installPlan)
+            return ToolApprovalState.Denied("This tool call is already awaiting approval", source = DenySource.SYSTEM)
+        }
+        val notificationTarget = MuseNotificationTarget.ToolApproval(sessionId, requestId)
+        var notificationJob: Job? = null
         return try {
             onWaitingForUser()
-            // 前台由审批卡显示，通知仅补足后台场景。
-            runCatching {
-                host.notificationManager.notifyChatPendingApproval(
-                    io.zer0.muse.ui.chat.ToolCallVisuals.labelFor(toolName, host.appContext.resources),
-                )
+            synchronized(host.toolApprovalResults) {
+                if (deferred.isActive) host.stateStore.state.update { it.publishApproval(pending) }
             }
-            if (displayedSessionId == sessionId) {
-                host.stateStore.state.update {
-                    it.copy(pendingToolApprovals = it.pendingToolApprovals + pending)
-                }
-            }
+            notificationJob = watchApprovalNotification(notificationTarget, toolCallId, deferred)
             host.sessionManager.runtime(sessionId)?.markWaitingApproval()
             // CHAT-08: 审批超时可暂停 — 倒计时按段等待,暂停期间不扣时长,恢复后从剩余时长继续;
             // 任何时刻用户批准/拒绝都立即返回,语义与原 30s 一致。
@@ -187,10 +210,11 @@ internal class ChatToolApprovalCoordinator(
             // 不让协程与会话轮次永久挂住。折叠阅读属用户主动行为,不受此上限约束。
             val outcome =
                 awaitApprovalOutcome(
-                    timeoutMs = if (isPluginInstall) PLUGIN_INSTALL_APPROVAL_TIMEOUT_MS else TOOL_APPROVAL_TIMEOUT_MS,
+                    timeoutMs = timeout,
+                    onRemaining = { secondsLeft.value = ((it + 999L) / 1_000L).toInt() },
                     pauseBudgetMs = APPROVAL_UNFOCUSED_PAUSE_MAX_MS,
                     pauseSignals = {
-                        val folded = host.approvalTimeoutPaused
+                        val folded = host.approvalTimeoutPaused && host.currentSessionIdForApproval() == sessionId && host.appInForeground
                         ApprovalPause(
                             folded = folded,
                             paused =
@@ -202,12 +226,17 @@ internal class ChatToolApprovalCoordinator(
                             ),
                         )
                     },
-                    isStillRegistered = { host.toolApprovalResults[toolCallId] === deferred },
+                    isStillRegistered = { host.toolApprovalResults[requestId] === deferred },
                     awaitOutcome = { sliceMs -> withTimeoutOrNull(sliceMs) { deferred.await() } },
                 )
             when (outcome) {
                 is ApprovalWaitOutcome.Resolved -> {
                     val approval = outcome.state
+                    if (approval is ToolApprovalState.Approved &&
+                        (host.currentSessionIdForApproval() != sessionId || host.stateStore.state.value.isSwitchingSession)
+                    ) {
+                        return ToolApprovalState.Denied("The conversation changed", source = DenySource.CANCELLED)
+                    }
                     if (approval is ToolApprovalState.Approved && market != null && installPlan != null) {
                         if (host.currentSessionIdForApproval() != sessionId || !PendingToolCallStore.claimPluginApproval(sessionId, toolCallId)) {
                             return ToolApprovalState.Denied(
@@ -233,66 +262,108 @@ internal class ChatToolApprovalCoordinator(
                     ToolApprovalState.Denied("Generation stopped", source = DenySource.CANCELLED)
                 }
                 ApprovalWaitOutcome.TimedOut -> {
-                    // P2-1: 超时后清掉残留审批卡,避免「点了允许也没反应」;并提示用户
-                    host.stateStore.state.update {
-                        it.copy(
-                            pendingToolApprovals = it.pendingToolApprovals.filter { p -> p.toolCallId != toolCallId },
-                        )
+                    val expired = ToolApprovalState.Denied("Approval timed out", source = DenySource.TIMEOUT)
+                    synchronized(host.toolApprovalResults) { deferred.complete(expired) }
+                    if (host.currentSessionIdForApproval() == sessionId) {
+                        MuseToast.show(host.appContext.getString(R.string.tool_approval_timeout_hint, toolName))
                     }
-                    MuseToast.show(
-                        host.appContext.getString(R.string.tool_approval_timeout_hint, toolName),
-                    )
-                    ToolApprovalState.Denied("Approval timed out", source = DenySource.TIMEOUT)
+                    expired
                 }
             }
         } finally {
+            notificationJob?.cancel()
+            synchronized(host.toolApprovalResults) {
+                host.toolApprovalResults.remove(requestId)
+                host.toolApprovalSessions.remove(requestId)
+                host.pendingToolApprovalRecords.remove(requestId)
+                host.stateStore.state.update { state ->
+                    state.copy(pendingToolApprovals = state.pendingToolApprovals.filterNot { it.requestId == requestId })
+                }
+            }
+            host.notificationManager.cancelChatPendingApproval(notificationTarget)
             host.sessionManager.runtime(sessionId)?.markResumed()
-            host.toolApprovalResults.remove(toolCallId)
-            host.toolApprovalSessions.remove(toolCallId)
-            host.pendingToolApprovalRecords.remove(toolCallId)
             if (market != null && installPlan != null && publishedApproval == null) {
                 withContext(Dispatchers.IO + NonCancellable) { market.discardInstall(installPlan) }
             }
         }
     }
 
-    suspend fun mayDispatchDeviceTool(
-        sessionId: String,
-        toolName: String,
-        args: Map<String, Any?>,
-        approval: ToolApprovalState,
-    ): Boolean = when (resolveCurrentPolicy(sessionId, toolName, args, host.currentSessionIdForApproval())) {
-        is ToolApprovalState.Denied, is ToolApprovalState.Answered -> false
-        ToolApprovalState.Pending -> approval is ToolApprovalState.Approved
-        is ToolApprovalState.Approved, ToolApprovalState.Auto -> true
+    private fun watchApprovalNotification(
+        target: MuseNotificationTarget.ToolApproval,
+        toolCallId: String,
+        deferred: CompletableDeferred<ToolApprovalState>,
+    ): Job = host.coroutineScope.launch(Dispatchers.Main.immediate) {
+        val lifecycle = ProcessLifecycleOwner.get().lifecycle
+        var posted = false
+        lifecycle.currentStateFlow.combine(chatApprovalVisibility.visibleSessions) { state, _ -> state }.collect {
+            // Recheck under the same lock as approval, rejection and withdrawal.
+            synchronized(host.toolApprovalResults) {
+                val requestId = target.callId
+                val pending = host.pendingToolApprovalRecords[requestId]
+                val ownsRequest = host.toolApprovalResults[requestId] === deferred && deferred.isActive &&
+                    host.toolApprovalSessions[requestId] == target.sessionId &&
+                    pending != null && pending.sessionId == target.sessionId && pending.toolCallId == toolCallId
+                val action = if (ownsRequest) {
+                    chatApprovalVisibility.notificationAction(
+                        target.sessionId,
+                        appForeground = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+                    )
+                } else {
+                    ChatApprovalNoticeAction.REMOVE
+                }
+                when (action) {
+                    ChatApprovalNoticeAction.POST -> if (!posted) {
+                        posted = host.notificationManager.notifyChatPendingApproval(target)
+                    }
+                    ChatApprovalNoticeAction.REMOVE -> if (posted) {
+                        host.notificationManager.cancelChatPendingApproval(target)
+                        posted = false
+                    }
+                    ChatApprovalNoticeAction.KEEP -> Unit
+                }
+            }
+        }
+    }
+
+    suspend fun mayDispatchDeviceTool(sessionId: String, toolName: String, args: Map<String, Any?>, approval: ToolApprovalState): Boolean {
+        if (host.settings.chatPreferencesFlow.first().pauseToolExecution) return false
+        if (host.toolRegistry.screenAutomationBlock(toolName) != null) return false
+        val local = assistantPolicy(sessionId, toolName)
+        return when (resolveCurrentPolicy(sessionId, toolName, args, local)) {
+            is ToolApprovalState.Denied, is ToolApprovalState.Answered -> false
+            ToolApprovalState.Pending -> approval is ToolApprovalState.Approved &&
+                (local != AssistantToolPolicy.ASK || approval.autonomousAccessibility == null)
+            is ToolApprovalState.Approved, ToolApprovalState.Auto -> true
+        }
     }
 
     private suspend fun resolveCurrentPolicy(
         sessionId: String,
         toolName: String,
         args: Map<String, Any?>,
-        displayedSessionId: String?,
+        localPolicy: AssistantToolPolicy,
     ): ToolApprovalState {
         // 本会话临时允许只应跳过确认，仍需经过统一解析器的参数硬拒绝。
         // 显式持久化策略优先，避免临时 allow 绕过用户的 ALWAYS_DENY。
-        val allowedThisSession = host.sessionPermissionStore.isAllowedThisSession(sessionId, toolName)
         // toolConfigStore 可能未注入(声明为可空,默认 null);未注入时退化为
         // 会话模式+风险等级的默认判定(ASK 下 NORMAL/HIGH 仍会审批),避免首条
         // 需审批工具调用直接 NPE 崩溃。
         // 只取**用户显式配置**的策略:未配置必须是 null,否则会被判定器当成
         // "用户已放行",ASK/STRICT 模式下按风险等级应有的审批会被整段跳过。
         val configuredPolicy = host.toolConfigStore?.getConfiguredPolicy(toolName)
+        val allowedThisSession = host.sessionPermissionStore.isAllowedThisSession(sessionId, toolName)
         val perToolPolicy = io.zer0.muse.tools.effectivePerToolPolicy(configuredPolicy, allowedThisSession)
         // AUD-20261011-A2A-ALLOWALL: 全局"本次开启期间批准全部"位只在用户正看着该会话时
         // 升级为 TRUSTED。A2A 远程请求(经 chatViewModel.send() 走同一条审批链、端点只有
         // JWT 无焦点校验)跑到非焦点会话时回落该会话自身模式 —— HIGH 风险设备工具
         // (device_shell / app_clear_data / ui_agent 等)仍走审批卡或 30s 超时拒绝,
         // 不会在无人在屏幕前静默执行。判定口径见 [resolveApprovalMode]。
+        val displayed = host.stateStore.state.value
         val mode = resolveApprovalMode(
-            allowAllToolsThisRun = host.stateStore.state.value.appRunAllowAllTools,
-            displayedSessionId = displayedSessionId,
+            allowAllToolsThisRun = displayed.appRunAllowAllTools,
+            displayedSessionId = effectiveChatSessionId(displayed).takeUnless { displayed.isSwitchingSession },
             sessionId = sessionId,
-            focusedMode = host.stateStore.state.value.sessionPermissionMode,
+            focusedMode = displayed.sessionPermissionMode,
             persistedModeProvider = {
                 host.sessionPermissionStore.getMode(
                     sessionId,
@@ -308,7 +379,7 @@ internal class ChatToolApprovalCoordinator(
                 " | allowAllRun=${host.stateStore.state.value.appRunAllowAllTools}",
         )
         // v1.0.53: 传完整 args,参数化策略(open_url/execute_javascript)生效
-        val resolved = ToolPermissionResolver.resolve(toolName, risk, mode, perToolPolicy, args)
+        val resolved = localPolicy.applyTo(ToolPermissionResolver.resolve(toolName, risk, mode, perToolPolicy, args))
         Logger.d(
             "ToolApproval",
             "resolved | tool=$toolName | state=$resolved",
@@ -322,6 +393,9 @@ internal class ChatToolApprovalCoordinator(
         resolved: ToolApprovalState,
     ): ToolApprovalState {
         if (resolved !== ToolApprovalState.Pending) return resolved
+        if (!AutonomousAccessibilityGate.canPromote(host.toolConfigStore?.getConfiguredPolicy(toolName))) {
+            return resolved
+        }
         if (AutonomousAccessibilityApproval.actionFor(toolName) == null) return resolved
         val runtime = host.autonomousAccessibilityRuntime as? PersistentAutonomousAccessibilityRuntime ?: return resolved
         val snapshot = runCatching { runtime.snapshot(sessionId) }.getOrElse { error ->
@@ -350,7 +424,8 @@ internal class ChatToolApprovalCoordinator(
                         host.currentSessionIdForApproval() == sessionId &&
                             latest.dateKey == snapshot.dateKey &&
                             latest.grant == snapshot.grant &&
-                            host.toolConfigStore?.getConfiguredPolicy(toolName) != io.zer0.muse.tools.ToolApprovalPolicy.ALWAYS_DENY &&
+                            assistantPolicy(sessionId, toolName) == AssistantToolPolicy.INHERIT &&
+                            AutonomousAccessibilityGate.canPromote(host.toolConfigStore?.getConfiguredPolicy(toolName)) &&
                             AutonomousAccessibilityGate.resolve(sessionId, toolName, resolved, latest).approval === ToolApprovalState.Auto
                     },
                     recordSuccess = { runtime.recordSuccessfulRun(snapshot) },
@@ -417,6 +492,7 @@ internal suspend fun awaitApprovalOutcome(
     pauseBudgetMs: Long,
     pauseSignals: () -> ApprovalPause,
     isStillRegistered: () -> Boolean,
+    onRemaining: (Long) -> Unit = {},
     awaitOutcome: suspend (Long) -> ToolApprovalState?,
 ): ApprovalWaitOutcome {
     var remainingMs = timeoutMs
@@ -431,6 +507,7 @@ internal suspend fun awaitApprovalOutcome(
         if (!isStillRegistered()) return ApprovalWaitOutcome.Abandoned
         if (!pause.paused) {
             remainingMs -= sliceMs
+            onRemaining(remainingMs)
             if (remainingMs <= 0L) return ApprovalWaitOutcome.TimedOut
         } else if (!pause.folded) {
             // 折叠阅读是用户主动行为,不计入暂停预算;失焦/退后台的冻结必须有上限。
@@ -438,4 +515,27 @@ internal suspend fun awaitApprovalOutcome(
             if (pauseElapsedMs >= pauseBudgetMs) return ApprovalWaitOutcome.TimedOut
         }
     }
+}
+
+internal fun ChatUiState.publishApproval(pending: PendingToolApproval): ChatUiState {
+    if (effectiveChatSessionId(this) != pending.sessionId || pendingToolApprovals.any { it.requestId == pending.requestId }) return this
+    return copy(pendingToolApprovals = pendingToolApprovals + pending)
+}
+
+internal suspend fun discardChatToolRecords(
+    accessor: ChatStateAccessor,
+    sessionId: String,
+    clearAndCount: suspend () -> Int,
+    onFailure: () -> Unit,
+) {
+    val count = try {
+        clearAndCount()
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Logger.w("ChatVM", "Unable to discard pending calls", error)
+        if (effectiveChatSessionId(accessor.snapshot) == sessionId) onFailure()
+        return
+    }
+    accessor.update { if (effectiveChatSessionId(it) == sessionId) it.copy(pendingToolCallCount = count) else it }
 }

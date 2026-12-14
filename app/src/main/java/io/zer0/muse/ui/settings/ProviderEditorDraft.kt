@@ -9,14 +9,14 @@ import androidx.lifecycle.viewModelScope
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
+import io.zer0.muse.auth.OAuthManager
+import io.zer0.muse.data.provider.ProviderProbeFailure
+import io.zer0.muse.data.provider.ProviderProbeResult
 import io.zer0.muse.util.GlobalCoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import io.zer0.muse.auth.OAuthManager
-import io.zer0.muse.data.provider.ProviderProbeFailure
-import io.zer0.muse.data.provider.ProviderProbeResult
 
 internal class ProviderEditorSelectionState : ViewModel() {
     var config by mutableStateOf<ProviderConfig?>(null)
@@ -60,6 +60,7 @@ internal class ProviderEditorDraft(config: ProviderConfig, isNew: Boolean) {
     var oauthBinding by mutableStateOf(config.oauthBinding)
     var stagedOAuthId by mutableStateOf<String?>(null)
     var hiddenModelIds by mutableStateOf(config.hiddenModelIds)
+    var requestPolicy by mutableStateOf(config.requestPolicy.normalized())
     val models = mutableStateListOf<Model>().apply { addAll(config.models) }
     private val gemini = config.resolvedSpecific() as? ProviderSpecificConfig.Gemini
     private val openAI = config.resolvedSpecific() as? ProviderSpecificConfig.OpenAI

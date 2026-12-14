@@ -2,20 +2,16 @@ package io.zer0.muse.ui.screen
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Transition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -42,8 +38,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,52 +53,61 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.session.displaySessionTitle
 import io.zer0.muse.data.session.flattenFolderTree
 import io.zer0.muse.ui.chat.ChatFolderRow
 import io.zer0.muse.ui.chat.ClassicConversationSectionTitle
-import io.zer0.muse.data.session.displaySessionTitle
 import io.zer0.muse.ui.chat.ConversationListActions
 import io.zer0.muse.ui.chat.ConversationRowActions
 import io.zer0.muse.ui.chat.ListNameDialog
 import io.zer0.muse.ui.common.DailyBriefingEntry
 import io.zer0.muse.ui.common.HomeSummaryCard
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.state.MuseErrorStateBox
+import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseDrawerSizes
 import io.zer0.muse.ui.theme.MuseElevation
-import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodyLargeStrong
 import io.zer0.muse.ui.theme.drawerNavLabel
-import io.zer0.muse.ui.common.state.MuseErrorStateBox
-import io.zer0.muse.ui.common.state.MuseSpinner
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -117,9 +122,21 @@ internal data class DrawerTool(
 
 private enum class DrawerPage { CONVERSATIONS, SEARCH }
 
+// Keep the exit frame in place while moving its hit targets outside the window.
+private fun Modifier.drawInactiveDrawer(): Modifier = drawWithContent {
+    val shift = size.width + MuseIconSizes.touchTarget.roundToPx()
+    translate(left = -shift) { this@drawWithContent.drawContent() }
+}.layout { measurable, constraints ->
+    val pane = measurable.measure(constraints)
+    val shift = pane.width + MuseIconSizes.touchTarget.roundToPx()
+    layout(pane.width, pane.height) {
+        pane.place(shift, 0)
+    }
+}
+
 @Composable
 internal fun DrawerHomeNavigationOverlay(
-    drawerTransition: Transition<Boolean>,
+    drawerMotion: DrawerResumeMotion,
     resumedTitleId: String?,
     visible: Boolean,
     drawerWidth: androidx.compose.ui.unit.Dp,
@@ -162,15 +179,23 @@ internal fun DrawerHomeNavigationOverlay(
     var showCreateFolder by rememberSaveable { mutableStateOf(false) }
     val historyScroll = rememberLazyListState()
     val searchScroll = rememberLazyListState()
+    val searchButton = remember { FocusRequester() }
+    val searchField = remember { FocusRequester() }
     val returnToConversations = {
         keyboard?.hide()
         onSearchQueryChange("")
         page = DrawerPage.CONVERSATIONS
     }
-    BackHandler(enabled = visible) {
-        if (page == DrawerPage.CONVERSATIONS) onClose() else returnToConversations()
-    }
+    BackHandler(enabled = visible && page == DrawerPage.SEARCH, onBack = returnToConversations)
+    DrawerPredictiveBack(
+        enabled = visible && page == DrawerPage.CONVERSATIONS,
+        opening = false,
+        motion = drawerMotion,
+        onCommit = onClose,
+    )
 
+    val reducedMotion = MuseMotion.isReducedMotion()
+    val drawerTransition = drawerMotion.transition
     val closeLabel = stringResource(R.string.home_drawer_close_cd)
     drawerTransition.AnimatedVisibility(
         visible = { it },
@@ -181,23 +206,36 @@ internal fun DrawerHomeNavigationOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.scrim.copy(alpha = MuseAlpha.pressedOverlay))
-                .clickable(
-                    interactionSource = scrimInteraction,
-                    indication = null,
-                    onClickLabel = closeLabel,
-                    onClick = onClose,
+                .focusProperties { canFocus = false }
+                .clearAndSetSemantics { hideFromAccessibility() }
+                .then(
+                    if (visible) {
+                        Modifier.clickable(interactionSource = scrimInteraction, indication = null, onClick = onClose)
+                    } else {
+                        Modifier
+                    },
                 ),
         )
     }
 
     drawerTransition.AnimatedVisibility(
         visible = { it },
-        enter = slideInHorizontally(MuseMotion.tween(MuseAnimation.NORMAL_MS)) { it * slideDirection } +
-            fadeIn(MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS)),
-        exit = slideOutHorizontally(MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS)) { it * slideDirection } +
-            fadeOut(MuseMotion.tween(MuseAnimation.FAST_NORMAL_MS)),
+        enter = fadeIn(MuseMotion.tween(MuseAnimation.NORMAL_MS)),
+        exit = fadeOut(MuseMotion.tween(MuseAnimation.NORMAL_MS)),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .then(if (visible) Modifier else Modifier.drawInactiveDrawer())
+                .onPreviewKeyEvent { !visible }
+                .focusProperties { onEnter = { if (!visible) cancelFocusChange() } }
+                .focusGroup()
+                .then(if (!visible) Modifier.semantics { hideFromAccessibility() } else Modifier),
+        ) {
+            LaunchedEffect(visible, page) {
+                if (visible && !showCreateFolder) {
+                    if (page == DrawerPage.SEARCH) searchField.requestFocus() else searchButton.requestFocus()
+                }
+            }
             val navigatorTitle = stringResource(R.string.search_section_sessions)
             val newSessionFallback = stringResource(R.string.chat_new_session)
             val orderedSessions = remember(sessions) {
@@ -223,8 +261,10 @@ internal fun DrawerHomeNavigationOverlay(
             }
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
-            val (todaySessions, earlierSessions) = remember(matchingSessions, zone, today) {
-                matchingSessions.partition { Instant.ofEpochMilli(it.updatedAt).atZone(zone).toLocalDate() == today }
+            val (pinnedSessions, unpinned) = remember(matchingSessions) { matchingSessions.partition { it.pinned } }
+            val visiblePinnedIds = remember(pinnedSessions) { pinnedSessions.map { it.id } }
+            val (todaySessions, earlierSessions) = remember(unpinned, zone, today) {
+                unpinned.partition { Instant.ofEpochMilli(it.updatedAt).atZone(zone).toLocalDate() == today }
             }
             val destinations = tools()
             val colors = MaterialTheme.colorScheme
@@ -243,16 +283,27 @@ internal fun DrawerHomeNavigationOverlay(
                 modifier = Modifier
                     .width(drawerWidth)
                     .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = if (reducedMotion) 0f else size.width * (1f - drawerMotion.openness.value) * slideDirection
+                    }
                     .semantics { paneTitle = navigatorTitle }
-                    .pointerInput(slideDirection) {
-                        var closeDistance = 0f
-                        detectHorizontalDragGestures(
-                            onDragStart = { closeDistance = 0f },
-                            onHorizontalDrag = { _, amount -> closeDistance += amount * slideDirection },
-                            onDragEnd = {
-                                if (closeDistance >= MuseIconSizes.touchTarget.toPx()) closeDrawer()
-                            },
-                        )
+                    .pointerInput(visible, slideDirection, drawerWidth) {
+                        if (!visible) return@pointerInput
+                        val width = drawerWidth.toPx().coerceAtLeast(1f)
+                        val closeThreshold = MuseIconSizes.touchTarget.toPx() / width
+                        try {
+                            detectHorizontalDragGestures(
+                                onDragStart = { drawerMotion.beginGesture() },
+                                onHorizontalDrag = { _, amount -> drawerMotion.dragBy(-amount * slideDirection / width) },
+                                onDragEnd = {
+                                    if (drawerMotion.shouldClose(closeThreshold)) closeDrawer()
+                                    drawerMotion.endGesture()
+                                },
+                                onDragCancel = { drawerMotion.endGesture() },
+                            )
+                        } finally {
+                            drawerMotion.endGesture()
+                        }
                     },
             ) {
                 Column(
@@ -277,25 +328,24 @@ internal fun DrawerHomeNavigationOverlay(
                         }
                         ClassicHomeWordmark(modifier = Modifier.weight(1f), inDrawer = true)
                         if (page == DrawerPage.CONVERSATIONS) {
-                            DrawerFloatingCircleButton(
+                            DrawerFocusableCircleButton(
                                 icon = MuseIcons.search,
                                 contentDescription = stringResource(R.string.classic_home_search_sessions),
                                 onClick = { page = DrawerPage.SEARCH },
                                 allowGlass = false,
+                                buttonModifier = Modifier.focusRequester(searchButton).focusProperties { canFocus = visible },
                             )
                         }
                     }
                     if (page == DrawerPage.SEARCH) {
-                        val focus = remember { FocusRequester() }
                         MuseSearchField(
                             query = searchQuery,
                             onQueryChange = onSearchQueryChange,
                             placeholder = stringResource(R.string.home_drawer_search_placeholder),
-                            modifier = Modifier.padding(horizontal = MuseSpacing.md).focusRequester(focus),
+                            modifier = Modifier.padding(horizontal = MuseSpacing.md).focusRequester(searchField),
                             onSearch = { keyboard?.hide() },
                             containerColor = colors.surfaceContainer,
                         )
-                        LaunchedEffect(Unit) { focus.requestFocus() }
                     }
                     LazyColumn(
                         state = if (page == DrawerPage.SEARCH) searchScroll else historyScroll,
@@ -348,6 +398,7 @@ internal fun DrawerHomeNavigationOverlay(
                             }
                         }
                         for ((label, group) in listOf(
+                            R.string.chat_list_section_pinned to pinnedSessions,
                             R.string.search_suggestion_today to todaySessions,
                             R.string.native_drawer_earlier to earlierSessions,
                         )) {
@@ -366,9 +417,13 @@ internal fun DrawerHomeNavigationOverlay(
                                     session = session,
                                     fallbackTitle = newSessionFallback,
                                     selected = activeCanvas == DrawerHomeCanvas.TASK && session.id == currentSessionId,
-                                    titleModifier = Modifier.drawerResumeTitle(session.id.takeIf { it == resumedTitleId }, this@AnimatedVisibility),
+                                    titleModifier = Modifier.drawerResumeTitle(
+                                        session.id.takeIf { visible && it == resumedTitleId },
+                                        this@AnimatedVisibility,
+                                    ),
                                     folders = folders,
-                                    pinnedIds = if (session.pinned) pinnedIds else emptyList(),
+                                    pinnedIds = pinnedIds,
+                                    visiblePinnedIds = visiblePinnedIds,
                                     actions = conversationActions,
                                     onOpenSession = onOpenSession,
                                 )
@@ -538,12 +593,7 @@ private fun DrawerPrimaryNavigation(
 }
 
 @Composable
-private fun DrawerNavShortcutRow(
-    label: String,
-    icon: ImageVector,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
+private fun DrawerNavShortcutRow(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = MuseDrawerSizes.navRowHeight)
             .clip(MuseShapes.small).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
@@ -596,20 +646,23 @@ internal fun DrawerSessionRow(
     folders: List<FolderEntity>,
     actions: ConversationListActions,
     pinnedIds: List<String> = emptyList(),
+    visiblePinnedIds: List<String> = pinnedIds,
     titleModifier: Modifier = Modifier,
     onOpenSession: (String) -> Unit,
 ) {
     val title = displaySessionTitle(session.title, fallbackTitle)
     val moreActions = stringResource(R.string.chat_list_item_more_actions, title)
-    ConversationRowActions(session, title, folders, actions, pinnedIds) { openMenu ->
+    ConversationRowActions(session, title, folders, actions, pinnedIds, visiblePinnedIds) { openMenu ->
         val colors = MaterialTheme.colorScheme
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = MuseIconSizes.touchTarget)
                 .clip(MuseShapes.small)
                 .background(if (selected) colors.surfaceContainer else colors.background)
                 .combinedClickable(
-                    role = Role.Button, onClick = { onOpenSession(session.id) },
-                    onLongClickLabel = moreActions, onLongClick = openMenu,
+                    role = Role.Button,
+                    onClick = { onOpenSession(session.id) },
+                    onLongClickLabel = moreActions,
+                    onLongClick = openMenu,
                 )
                 .semantics { this.selected = selected }
                 .padding(horizontal = MuseSpacing.xs, vertical = MuseSpacing.xs),
@@ -619,8 +672,13 @@ internal fun DrawerSessionRow(
             if (session.pinned) {
                 Icon(MuseIcons.pin, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(MuseIconSizes.iconSmall))
             }
-            Text(title, modifier = titleModifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                modifier = titleModifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

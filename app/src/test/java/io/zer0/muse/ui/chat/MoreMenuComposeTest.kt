@@ -1,6 +1,7 @@
 package io.zer0.muse.ui.chat
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.inspector.WindowInspector
@@ -19,12 +20,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.R
+import io.zer0.muse.data.AcquaintanceOwner
 import io.zer0.muse.ui.common.MuseFloatingActionItem
 import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -38,6 +45,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class, qualifiers = "en-w411dp-h900dp")
@@ -73,11 +83,47 @@ class MoreMenuComposeTest {
     }
 
     @Test
+    fun acquaintanceDateOpensAfterMoreAndCanBeSavedAndReset() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val owner = AcquaintanceOwner(AcquaintanceOwner.Kind.ASSISTANT, UUID.randomUUID().toString())
+        val today = LocalDate.now()
+        val created = today.minusDays(3).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val newDate = today.minusDays(8)
+        val originalDuration = context.resources.getQuantityString(R.plurals.chat_companion_days, 3, 3)
+        val updatedDuration = context.resources.getQuantityString(R.plurals.chat_companion_days, 8, 8)
+        compose.setContent {
+            MuseTheme {
+                val header = classicAcquaintanceHeader(owner, created)
+                ChatMoreMenuButton(emptyList(), listOf(header.editAction), emptyList())
+                header.duration?.let { Text(it) }
+            }
+        }
+
+        fun openDatePicker() {
+            compose.onNodeWithContentDescription(context.getString(R.string.action_more)).performClick()
+            compose.onNodeWithText(context.getString(R.string.chat_acquaintance_date)).performClick()
+        }
+
+        compose.onNodeWithText(originalDuration).assertExists()
+        openDatePicker()
+        if (newDate.month != today.minusDays(3).month) {
+            compose.onNodeWithContentDescription(context.getString(R.string.ui106_schedule_previous_month)).performClick()
+        }
+        compose.onNodeWithText(newDate.dayOfMonth.toString()).performClick().assertIsSelected()
+        compose.onNodeWithText(context.getString(R.string.common_confirm)).performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(updatedDuration).fetchSemanticsNodes().isNotEmpty() }
+
+        openDatePicker()
+        compose.onNodeWithText(newDate.dayOfMonth.toString()).assertIsSelected()
+        compose.onNodeWithText(context.getString(R.string.chat_acquaintance_reset_date)).performScrollTo().performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(originalDuration).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test
     fun chatSheetKeepsFourActionsInOneRowAtNormalSize() = verifyChatSheet(fontScale = 1f, twoRows = false)
 
     @Test
-    fun chatSheetWrapsQuickActionsAndKeepsSwitchFunctionalAtLargeSize() =
-        verifyChatSheet(fontScale = 1.4f, twoRows = true)
+    fun chatSheetWrapsQuickActionsAndKeepsSwitchFunctionalAtLargeSize() = verifyChatSheet(fontScale = 1.4f, twoRows = true)
 
     private fun verifyChatSheet(fontScale: Float, twoRows: Boolean) {
         val switchWrites = mutableListOf<Boolean>()

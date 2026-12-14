@@ -16,7 +16,7 @@ class ChatToolResumeCasWiringTest {
     fun `resume sends receipts to the continuation without inserting tool messages`() {
         val src = source()
         assertTrue(
-            src.contains("host.launchRecoveredToolReply(placeholder, chatId, RecoveredChatTools(context, callIds))"),
+            src.contains("host.launchRecoveredToolReply(placeholder, chatId, recovery)"),
         )
         assertFalse(src.contains("MessageRole.TOOL"))
     }
@@ -25,8 +25,9 @@ class ChatToolResumeCasWiringTest {
     fun `resume appends assistant placeholder through CAS accessor`() {
         val src = source()
         assertTrue(
-            "ASSISTANT 占位消息必须通过 stateAccessor.updateMessages 追加",
-            src.contains("host.stateAccessor.updateMessages { messages -> messages.filterNot { it.id == assistantId } + placeholder }"),
+            "恢复应原位更新既有助手消息，保留所在分支",
+            src.contains("host.stateAccessor.updateMessages { messages ->") &&
+                src.contains("messages.map { if (it.id == assistantId) placeholder else it }"),
         )
     }
 

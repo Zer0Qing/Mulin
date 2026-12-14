@@ -2,9 +2,6 @@ package io.zer0.muse.ui
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import io.zer0.memory.fact.FactEntity
 import io.zer0.muse.ui.common.GreetingHelper
 import org.junit.Assert.assertEquals
@@ -12,12 +9,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.time.LocalDate
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "zh-rCN")
 class GreetingHelperTest {
     private val resources get() = ApplicationProvider.getApplicationContext<Context>().resources
-
 
     private fun fact(text: String, time: String? = null) = FactEntity(
         id = 1L,

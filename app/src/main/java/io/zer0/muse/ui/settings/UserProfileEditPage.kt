@@ -7,89 +7,77 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
-import io.zer0.muse.data.UserProfile
+import io.zer0.muse.ui.common.feedback.MuseAlertDialog
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.util.GlobalCoroutineExceptionHandler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-
-/**
- * 用户资料页的防抖落盘器。
- *
- * UI 仍由页面内的本地 mutableStateOf 同步驱动，避免 IME composing 被打断；
- * 这里负责把最新 profile 在停顿 500ms 后写入 DataStore，并在页面销毁时兜底保存。
- */
-private class UserProfileSaveSink(private val settings: SettingsRepository) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + GlobalCoroutineExceptionHandler)
-    private var saveJob: Job? = null
-    private var latest: UserProfile = UserProfile()
-
-    fun schedule(value: UserProfile) {
-        latest = value
-        saveJob?.cancel()
-        saveJob = scope.launch {
-            delay(500)
-            settings.saveUserProfile(value)
-        }
-    }
-
-    fun dispose() {
-        saveJob?.cancel()
-        val value = latest
-        if (value != UserProfile()) {
-            CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler).launch {
-                settings.saveUserProfile(value)
-            }
-        }
-        scope.cancel()
-    }
-}
 
 @Composable
 fun UserProfileEditPage(onBack: () -> Unit) {
     val settings: SettingsRepository = koinInject()
-    val saveSink = remember { UserProfileSaveSink(settings) }
+    val draft = viewModel { UserProfileEditDraft(settings.userProfileEditorFlow, settings::updateUserProfileForEditor) }
+    val profile = draft.profile
+    val saving = draft.saving
+    var showPreview by remember { mutableStateOf(false) }
 
-    var profile by remember { mutableStateOf(UserProfile()) }
-    LaunchedEffect(Unit) {
-        settings.userProfileFlow.collect { incoming ->
-            if (incoming != profile) profile = incoming
+    LaunchedEffect(draft.exitPending) {
+        if (draft.takeExitRequest()) onBack()
+    }
+
+    SettingsFormScaffold(
+        title = stringResource(R.string.settings_user_profile_title),
+        dirty = draft.dirty,
+        onSave = draft::save,
+        onDismiss = onBack,
+        saveEnabled = draft.canSave,
+        saving = saving,
+        onRequestBack = draft::requestBack,
+    ) {
+        if (profile == null) {
+            if (draft.problem == null) item(key = "ui106_graph_profile_loading") { MuseLoadingState() }
+            return@SettingsFormScaffold
         }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { saveSink.dispose() }
-    }
-
-    fun update(transform: (UserProfile) -> UserProfile) {
-        val next = transform(profile)
-        profile = next
-        saveSink.schedule(next)
-    }
-
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_user_profile_title), onBack = onBack) {
+        item(key = "ui106_graph_profile_preview") {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                CardGroup {
+                    navigationItem(
+                        title = stringResource(R.string.ui106_graph_profile_preview),
+                        icon = MuseIcons.user,
+                        enabled = !saving,
+                        onClick = { showPreview = true },
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.ui106_graph_profile_model_use),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = MuseSpacing.sm),
+                )
+            }
+        }
         item(key = "profile_appellation") {
             CardGroup(title = { Text(stringResource(R.string.settings_user_profile_appellation)) }) {
                 content(key = "appellation_fields") {
@@ -97,21 +85,21 @@ fun UserProfileEditPage(onBack: () -> Unit) {
                         modifier = Modifier.padding(MusePaddings.cardInner),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                     ) {
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.assistantName ?: "",
-                            onValueChange = { v -> update { it.copy(assistantName = v.ifBlank { null }) } },
-                            label = { Text(stringResource(R.string.settings_user_profile_assistant_name)) },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.AssistantName, value, profile) },
+                            enabled = !saving,
+                            label = { Text(stringResource(R.string.ux89_profile_assistant_label)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_assistant_name_hint)) },
-                            supportingText = { Text(stringResource(R.string.settings_user_profile_assistant_name_desc)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.userNickName ?: "",
-                            onValueChange = { v -> update { it.copy(userNickName = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Nickname, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_your_name)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_your_name_hint)) },
-                            supportingText = { Text(stringResource(R.string.settings_user_profile_your_name_desc)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -127,33 +115,35 @@ fun UserProfileEditPage(onBack: () -> Unit) {
                         modifier = Modifier.padding(MusePaddings.cardInner),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                     ) {
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.bio ?: "",
-                            onValueChange = { v -> update { it.copy(bio = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Bio, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_bio)) },
-                            placeholder = { Text(stringResource(R.string.settings_user_profile_bio_hint)) },
-                            supportingText = { Text(stringResource(R.string.settings_user_profile_bio_desc)) },
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 2,
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.age ?: "",
-                            onValueChange = { v -> update { it.copy(age = v.filter { c -> c.isDigit() }.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Age, value.filter(Char::isDigit), profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_age)) },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.city ?: "",
-                            onValueChange = { v -> update { it.copy(city = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.City, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_city)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.timezone ?: "",
-                            onValueChange = { v -> update { it.copy(timezone = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Timezone, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_timezone)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_timezone_hint)) },
                             singleLine = true,
@@ -171,40 +161,45 @@ fun UserProfileEditPage(onBack: () -> Unit) {
                         modifier = Modifier.padding(MusePaddings.cardInner),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                     ) {
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.occupation ?: "",
-                            onValueChange = { v -> update { it.copy(occupation = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Occupation, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_occupation)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.educationBackground ?: "",
-                            onValueChange = { v -> update { it.copy(educationBackground = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Education, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_education)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_education_hint)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.professionField ?: "",
-                            onValueChange = { v -> update { it.copy(professionField = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Profession, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_profession_field)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_profession_field_hint)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.skills ?: "",
-                            onValueChange = { v -> update { it.copy(skills = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Skills, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_skills)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_skills_hint)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.interests ?: "",
-                            onValueChange = { v -> update { it.copy(interests = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.Interests, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_interests_label)) },
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 2,
@@ -221,33 +216,37 @@ fun UserProfileEditPage(onBack: () -> Unit) {
                         modifier = Modifier.padding(MusePaddings.cardInner),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                     ) {
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.communicationStyle ?: "",
-                            onValueChange = { v -> update { it.copy(communicationStyle = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.CommunicationStyle, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_comm_style)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_comm_style_hint)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.responseLength ?: "",
-                            onValueChange = { v -> update { it.copy(responseLength = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.ResponseLength, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_resp_length)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_resp_length_hint)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.preferredTone ?: "",
-                            onValueChange = { v -> update { it.copy(preferredTone = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.PreferredTone, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_pref_tone)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_pref_tone_hint)) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.preferredLanguage ?: "",
-                            onValueChange = { v -> update { it.copy(preferredLanguage = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.PreferredLanguage, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_pref_lang)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_pref_lang_hint)) },
                             singleLine = true,
@@ -265,12 +264,12 @@ fun UserProfileEditPage(onBack: () -> Unit) {
                         modifier = Modifier.padding(MusePaddings.cardInner),
                         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                     ) {
-                        MuseTextField(
+                        ProfileEditTextField(
                             value = profile.avoidTopics ?: "",
-                            onValueChange = { v -> update { it.copy(avoidTopics = v.ifBlank { null }) } },
+                            onValueChange = { value -> draft.edit(UserProfileEditField.AvoidTopics, value, profile) },
+                            enabled = !saving,
                             label = { Text(stringResource(R.string.settings_user_profile_avoid_topics)) },
                             placeholder = { Text(stringResource(R.string.settings_user_profile_avoid_topics_hint)) },
-                            supportingText = { Text(stringResource(R.string.settings_user_profile_avoid_topics_desc)) },
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 2,
                         )
@@ -282,5 +281,97 @@ fun UserProfileEditPage(onBack: () -> Unit) {
         item(key = "profile_snapshots") { ProfileSnapshotSection() }
 
         item(key = "profile_spacer") { Spacer(Modifier.height(MusePaddings.screen)) }
+    }
+
+    if (showPreview && profile != null) {
+        Ui106ProfilePreview(profile = profile, onDismiss = { showPreview = false })
+    }
+
+    if (draft.confirmLeave) {
+        ProfileEditLeaveDialog(draft)
+    }
+    val problem = draft.problem
+    if (problem != null && !draft.confirmLeave && !draft.exitPending) {
+        ProfileEditProblemDialog(problem, draft)
+    }
+}
+
+@Composable
+private fun ProfileEditTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    label: @Composable () -> Unit,
+    placeholder: @Composable (() -> Unit)? = null,
+    singleLine: Boolean = false,
+    minLines: Int = 1,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+) {
+    // The text field's internal value must also stay out of Android saved state.
+    CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+        MuseTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            modifier = modifier,
+            label = label,
+            placeholder = placeholder,
+            singleLine = singleLine,
+            minLines = minLines,
+            keyboardOptions = keyboardOptions,
+        )
+    }
+}
+
+@Composable
+private fun ProfileEditLeaveDialog(draft: UserProfileEditDraft) {
+    MuseDialog(
+        onDismissRequest = draft::continueEditing,
+        title = stringResource(R.string.ux89_profile_leave_title),
+        confirmText = stringResource(R.string.common_save),
+        onConfirm = draft::save,
+        dismissText = stringResource(R.string.ux89_profile_continue),
+        onDismiss = draft::continueEditing,
+        content = {
+            MuseListItem(
+                onClick = draft::discard,
+                headlineContent = {
+                    Text(
+                        text = stringResource(R.string.settings_unsaved_discard),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                },
+            )
+        },
+    )
+}
+
+@Composable
+private fun ProfileEditProblemDialog(problem: UserProfileEditDraft.Problem, draft: UserProfileEditDraft) {
+    when (problem) {
+        UserProfileEditDraft.Problem.ReadFailed -> MuseAlertDialog(
+            onDismissRequest = draft::dismissProblem,
+            message = stringResource(R.string.ux89_profile_read_failed),
+        )
+        UserProfileEditDraft.Problem.SaveFailed -> MuseDialog(
+            onDismissRequest = draft::dismissProblem,
+            content = { Text(stringResource(R.string.ux89_profile_save_failed)) },
+            confirmText = stringResource(R.string.common_retry),
+            onConfirm = draft::save,
+            dismissText = stringResource(R.string.ux89_profile_continue),
+        )
+        UserProfileEditDraft.Problem.Conflict -> MuseDialog(
+            onDismissRequest = draft::dismissProblem,
+            title = stringResource(R.string.ux89_profile_conflict_title),
+            content = { Text(stringResource(R.string.ux89_profile_conflict_message)) },
+            confirmText = stringResource(R.string.ux89_profile_conflict_use_saved),
+            onConfirm = draft::useSavedValuesForConflicts,
+            dismissText = stringResource(R.string.ux89_profile_continue),
+        )
+        UserProfileEditDraft.Problem.IdentityChanged -> MuseAlertDialog(
+            onDismissRequest = draft::dismissProblem,
+            message = stringResource(R.string.ux89_profile_identity_changed),
+        )
     }
 }

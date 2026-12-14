@@ -119,7 +119,8 @@ internal object TeachSkillCompatibility {
     fun encode(implementation: String, steps: List<TeachSkillCompiler.CompiledStep>): String {
         if (steps.isEmpty()) return ""
         return AppJson.encodeToString(
-            Profile.serializer(), Profile(digest(implementation), TeachSkillTrial.fromCompiled(steps)),
+            Profile.serializer(),
+            Profile(digest(implementation), TeachSkillTrial.fromCompiled(steps)),
         )
     }
 

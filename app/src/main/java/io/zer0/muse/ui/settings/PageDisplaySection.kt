@@ -1,0 +1,51 @@
+package io.zer0.muse.ui.settings
+
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.muse.R
+import io.zer0.muse.data.PageDisplaySettings
+import io.zer0.muse.data.PageDisplaySettings.Option
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.switchItem
+
+@Composable
+internal fun PageDisplaySection(settings: PageDisplaySettings) {
+    val scope = rememberCoroutineScope()
+    val failure = stringResource(R.string.settings_appearance_save_failed)
+    val briefingMarkers by settings.briefingUnreadMarkers.collectAsStateWithLifecycle(PageDisplaySettings.DEFAULT_VISIBLE)
+    val workspaceIcons by settings.workspaceFileTypeIcons.collectAsStateWithLifecycle(PageDisplaySettings.DEFAULT_VISIBLE)
+    val appearanceSummaries by settings.settingsAppearanceSummaries.collectAsStateWithLifecycle(PageDisplaySettings.DEFAULT_VISIBLE)
+    CardGroup(title = { Text(stringResource(R.string.mu316_uisurface_page_display)) }) {
+        switchItem(
+            key = Option.BRIEFING_UNREAD_MARKERS,
+            title = stringResource(R.string.mu316_uisurface_briefing_unread_markers),
+            titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+            checked = briefingMarkers,
+            onCheckedChange = { visible ->
+                persistAppearanceChoice(scope, failure) { settings.save(Option.BRIEFING_UNREAD_MARKERS, visible) }
+            },
+        )
+        switchItem(
+            key = Option.WORKSPACE_FILE_TYPE_ICONS,
+            title = stringResource(R.string.mu316_uisurface_workspace_file_type_icons),
+            titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+            checked = workspaceIcons,
+            onCheckedChange = { visible ->
+                persistAppearanceChoice(scope, failure) { settings.save(Option.WORKSPACE_FILE_TYPE_ICONS, visible) }
+            },
+        )
+        switchItem(
+            key = Option.SETTINGS_APPEARANCE_SUMMARIES,
+            title = stringResource(R.string.mu316_uisurface_settings_appearance_summaries),
+            titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
+            checked = appearanceSummaries,
+            onCheckedChange = { visible ->
+                persistAppearanceChoice(scope, failure) { settings.save(Option.SETTINGS_APPEARANCE_SUMMARIES, visible) }
+            },
+        )
+    }
+}

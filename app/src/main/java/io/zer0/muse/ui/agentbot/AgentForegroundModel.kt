@@ -2,8 +2,10 @@ package io.zer0.muse.ui.agentbot
 
 import io.zer0.ai.core.FreeModelConfig
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelReference
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.data.agentbot.AgentModelRouter
+import io.zer0.muse.data.assistant.AssistantEntity
 
 internal sealed interface AgentForegroundAvailability {
     data object Checking : AgentForegroundAvailability
@@ -25,7 +27,10 @@ internal fun foregroundAvailability(provider: ProviderConfig?, model: Model?): A
     return when (route) {
         is AgentModelRouter.Route.Selected -> {
             val freeProvider = FreeModelConfig.isFreeProvider(
-                provider.id, provider.resolvedBaseUrl(), provider.apiKey, provider.hiddenFromSettings,
+                provider.id,
+                provider.resolvedBaseUrl(),
+                provider.apiKey,
+                provider.hiddenFromSettings,
             )
             val usingFreeCredential = freeProvider && FreeModelConfig.resolveApiKey(
                 provider.id, provider.resolvedBaseUrl(), model.id, provider.apiKey, provider.hiddenFromSettings,
@@ -38,5 +43,27 @@ internal fun foregroundAvailability(provider: ProviderConfig?, model: Model?): A
         }
         is AgentModelRouter.Route.Unavailable -> AgentForegroundAvailability.NeedsSetup(route.issue)
         AgentModelRouter.Route.Inherited -> AgentForegroundAvailability.NeedsSetup(AgentModelRouter.RouteIssue.MODEL_MISSING)
+    }
+}
+
+internal data class AgentForegroundPickerOrigin(
+    val assistantId: String,
+    val assistantCreatedAt: Long,
+    val sessionId: String,
+    val scopeGeneration: Long,
+    val restoreGeneration: Long,
+)
+
+internal fun AssistantEntity?.foregroundModelBinding(): AgentModelRouter.Binding? =
+    this?.modelId?.let { AgentModelRouter.Binding(providerId.orEmpty(), it) }
+
+internal fun AgentModelRouter.Binding?.resolveForegroundReference(
+    providers: List<ProviderConfig>,
+    inherited: ModelReference?,
+): ModelReference? {
+    if (this == null) return inherited
+    return when (val route = AgentModelRouter.inspect(AgentModelRouter.Role.FOREGROUND, this, providers)) {
+        is AgentModelRouter.Route.Selected -> ModelReference(route.provider.id, route.model.id)
+        is AgentModelRouter.Route.Unavailable, AgentModelRouter.Route.Inherited -> null
     }
 }

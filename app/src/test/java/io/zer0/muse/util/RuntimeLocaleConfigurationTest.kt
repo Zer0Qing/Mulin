@@ -3,12 +3,12 @@ package io.zer0.muse.util
 import android.content.res.Configuration
 import android.os.LocaleList
 import android.view.View
-import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])

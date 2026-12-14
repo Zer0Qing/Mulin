@@ -38,8 +38,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.text.TextLayoutResult
@@ -173,8 +173,12 @@ class MessageBodyGestureTest {
         compose.setContent {
             MuseTheme {
                 Column {
-                    GroupChatMessageBubble(group, emptyList(), onOpenMenu = { groupMenus++ },
-                        selectionMode = selecting.value, onSelectToggle = { picked++ },
+                    GroupChatMessageBubble(
+                        group,
+                        emptyList(),
+                        onOpenMenu = { groupMenus++ },
+                        selectionMode = selecting.value,
+                        onSelectToggle = { picked++ },
                         assistantReactions = listOf(reactionFor(group.id, group.body)),
                         reactionNames = mapOf("member" to "Juniper"),
                     )
@@ -302,8 +306,11 @@ class MessageBodyGestureTest {
     class MagnifierSurfaceShadow {
         // The emulator-free test still dispatches selection gestures, but Robolectric has no magnifier surface.
         @Implementation fun show(sourceX: Float, sourceY: Float) = Unit
+
         @Implementation fun show(sourceX: Float, sourceY: Float, windowX: Float, windowY: Float) = Unit
+
         @Implementation fun update() = Unit
+
         @Implementation fun dismiss() = Unit
     }
 
@@ -323,7 +330,9 @@ class MessageBodyGestureTest {
         fun requestCopy() {
             val copy = requireNotNull(data).data().components.filterIsInstance<TextContextMenuItem>()
                 .single { it.key === TextContextMenuKeys.CopyKey }
-            copy.onClick(object : TextContextMenuSession { override fun close() = Unit })
+            copy.onClick(object : TextContextMenuSession {
+                override fun close() = Unit
+            })
         }
     }
 }

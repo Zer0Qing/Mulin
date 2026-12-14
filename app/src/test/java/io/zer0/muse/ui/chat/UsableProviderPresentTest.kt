@@ -12,6 +12,19 @@ import org.junit.Test
  * 判错两个方向都是伤害用户:误拦 = 配好了也发不出;漏判 = 静默空回合。
  */
 class UsableProviderPresentTest {
+    @Test
+    fun bannerUsesTheSelectedChatsCredentialsEvenWithoutAGlobalDefault() {
+        val accessible = provider(key = "fixture")
+        val current = ChatUiState(
+            activeProviderId = accessible.id,
+            selectedModelId = "model",
+            providers = listOf(accessible),
+        )
+        assertTrue(current.hasConfiguredChatRoute())
+        assertFalse(current.copy(isConfigured = true, providers = listOf(accessible.copy(apiKey = ""))).hasConfiguredChatRoute())
+        assertFalse(current.copy(providers = listOf(accessible.copy(enabled = false))).hasConfiguredChatRoute())
+        assertTrue(current.copy(providers = listOf(accessible.copy(apiKey = "", allowMissingApiKey = true))).hasConfiguredChatRoute())
+    }
 
     private fun provider(key: String = "", enabled: Boolean = true, allowMissing: Boolean = false) = ProviderConfig(
         id = "p-${key.ifBlank { "empty" }}-$enabled-$allowMissing",

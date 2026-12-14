@@ -6,10 +6,10 @@ import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.data.agentdm.AgentDmRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.session.MessageImageStore
-import io.zer0.muse.ui.agentdm.resolveUserInboxSource
-import kotlinx.coroutines.flow.first
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.ui.agentdm.resolveUserInboxSource
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals

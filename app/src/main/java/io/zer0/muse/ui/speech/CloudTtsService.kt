@@ -1,10 +1,10 @@
 package io.zer0.muse.ui.speech
 
 import androidx.annotation.StringRes
-import io.zer0.muse.R
 import io.zer0.common.AppDispatchers
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.R
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -1080,6 +1080,9 @@ enum class CloudTtsProvider(val engineId: String) {
     XAI("xai"),
     CLONED("cloned"),
     ;
+
+    internal val voiceListNeedsApiKey: Boolean
+        get() = this == ELEVENLABS || this == MINIMAX
 
     companion object {
         fun fromEngine(id: String): CloudTtsProvider? = values().firstOrNull { it.engineId == id }

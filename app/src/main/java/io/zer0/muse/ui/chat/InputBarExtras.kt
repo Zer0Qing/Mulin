@@ -6,17 +6,11 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import io.zer0.muse.asr.ASRStatus
-import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.theme.MuseActionColors
-import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,16 +25,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -50,15 +58,24 @@ import androidx.compose.ui.unit.dp
 import io.zer0.ai.image.ImageGenParams
 import io.zer0.ai.image.ImageModelCatalog
 import io.zer0.muse.R
+import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.MuseActionColors
+import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseCapsuleButtonSizes
+import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -66,91 +83,136 @@ import java.io.ByteArrayOutputStream
 @Composable
 internal fun VoiceRecordingInlineBar(
     asrStatus: ASRStatus,
-    reserveWaveform: Boolean,
+    amplitudes: State<List<Float>>,
     isSlideCancelling: Boolean,
+    cancelApproach: () -> Float,
     modifier: Modifier = Modifier,
 ) {
+    val captured by remember(asrStatus, amplitudes) {
+        derivedStateOf(structuralEqualityPolicy()) { hasVoiceCapture(asrStatus, amplitudes.value) }
+    }
+    val reducedMotion = MuseMotion.isReducedMotion()
     val showCancellation = isSlideCancelling && asrStatus != ASRStatus.Stopping
     val colors = MaterialTheme.colorScheme
+    val label = when {
+        showCancellation -> R.string.voice_release_to_cancel
+        asrStatus == ASRStatus.Stopping -> R.string.voice_recognizing
+        asrStatus == ASRStatus.Reconnecting -> R.string.voice_reconnecting
+        asrStatus == ASRStatus.Connecting -> R.string.voice_connecting
+        else -> R.string.chat_voice_hold_send
+    }
     Row(
         modifier = modifier
             .heightIn(min = MuseIconSizes.touchTarget)
-            .clip(MuseShapes.pill)
-            .background(if (showCancellation) colors.errorContainer else Color.Transparent)
-            .padding(horizontal = MuseSpacing.sm)
-            .then(if (reserveWaveform) Modifier.padding(end = VoiceComposerWaveWidth) else Modifier),
+            .drawBehind {
+                val approach = if (reducedMotion) {
+                    if (showCancellation) 1f else 0f
+                } else {
+                    cancelApproach()
+                }
+                drawRoundRect(
+                    color = colors.errorContainer,
+                    cornerRadius = CornerRadius(size.minDimension / 2f),
+                    alpha = approach,
+                )
+            }
+            .padding(horizontal = MuseSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
     ) {
-        when {
-            showCancellation -> {
-                Icon(
-                    imageVector = MuseIcons.x,
-                    contentDescription = null,
-                    tint = colors.onErrorContainer,
-                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                )
-                Text(
-                    text = stringResource(R.string.voice_release_to_cancel),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onErrorContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        Text(
+            text = stringResource(label),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            color = if (showCancellation) colors.onErrorContainer else colors.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (captured) {
+            key(amplitudes) {
+                VoiceRecordingElapsed(if (showCancellation) colors.onErrorContainer else colors.onSurfaceVariant)
+                VoiceComposerWave(amplitudes, cancelApproach)
             }
-            asrStatus == ASRStatus.Stopping -> LoadingDots(text = stringResource(R.string.voice_recognizing))
-            asrStatus == ASRStatus.Reconnecting -> LoadingDots(text = stringResource(R.string.voice_reconnecting))
-            asrStatus == ASRStatus.Connecting -> LoadingDots(text = stringResource(R.string.voice_connecting))
-            else -> Text(
-                text = stringResource(R.string.chat_voice_hold_send),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
 
 @Composable
+private fun VoiceRecordingElapsed(color: Color) {
+    val startedAt = remember { SystemClock.elapsedRealtime() }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(startedAt) {
+        while (true) {
+            delay(1_000L - elapsedMs % 1_000L)
+            elapsedMs = SystemClock.elapsedRealtime() - startedAt
+        }
+    }
+    Text(
+        text = formatVoiceDuration(elapsedMs.coerceAtLeast(1L)),
+        color = color,
+        style = MaterialTheme.typography.labelMedium,
+        maxLines = 1,
+    )
+}
+
+@Composable
 internal fun VoiceRecordButtonVisual(
     isRecording: Boolean,
-    asrStatus: ASRStatus,
+    isBusy: Boolean,
     isSlideCancelling: Boolean,
-    expansion: () -> Float,
-    recognizingCd: String,
-    recordingCd: String,
-    holdToRecordCd: String,
+    pressed: Boolean,
+    cancelApproach: () -> Float,
 ) {
-    if (asrStatus == ASRStatus.Stopping || (asrStatus == ASRStatus.Reconnecting && !isSlideCancelling)) {
-        MuseSpinner(
-            modifier = Modifier.semantics { contentDescription = recognizingCd },
-            size = MuseIconSizes.iconMedium,
-        )
-        return
-    }
-    val background = when {
-        isSlideCancelling -> MaterialTheme.colorScheme.error
-        isRecording -> MuseActionColors.container
-        else -> MuseActionColors.neutralContainer
-    }
-    val foreground = when {
-        isSlideCancelling -> MaterialTheme.colorScheme.onError
-        isRecording -> MuseActionColors.content
-        else -> MuseActionColors.mutedContent
-    }
+    val colors = MaterialTheme.colorScheme
+    val reducedMotion = MuseMotion.isReducedMotion()
+    val scale = animateFloatAsState(
+        targetValue = if (pressed && !isRecording) MuseCapsuleButtonSizes.pressScale else 1f,
+        animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+        label = "voicePress",
+    )
+    val baseColor = if (isRecording) MuseActionColors.container else MuseActionColors.neutralContainer
+    val background = animateColorAsState(
+        targetValue = baseColor,
+        animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+        label = "voiceButtonColor",
+    )
     Box(
         modifier = Modifier
             .size(MuseIconSizes.stopButton)
-            .graphicsLayer { alpha = if (isSlideCancelling) 1f else 1f - expansion() }
-            .clip(CircleShape)
-            .background(background),
+            .graphicsLayer {
+                if (!reducedMotion) {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                }
+            }
+            .drawBehind {
+                val approach = if (reducedMotion) {
+                    if (isSlideCancelling) 1f else 0f
+                } else {
+                    cancelApproach()
+                }
+                val circle = size.minDimension / 2f
+                val corner = MuseCornerRadius.BUTTON.dp.toPx().coerceAtMost(circle)
+                drawRoundRect(
+                    color = lerp(if (reducedMotion) baseColor else background.value, colors.error, approach),
+                    cornerRadius = CornerRadius(circle + (corner - circle) * approach),
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
-            imageVector = if (isSlideCancelling) MuseIcons.x else MuseIcons.waveSine,
-            contentDescription = if (isRecording) recordingCd else holdToRecordCd,
-            tint = foreground,
+            imageVector = when {
+                isSlideCancelling -> MuseIcons.x
+                isBusy -> MuseIcons.moreHorizontal
+                isRecording -> MuseIcons.waveSine
+                else -> MuseIcons.microphone
+            },
+            contentDescription = null,
+            tint = when {
+                isSlideCancelling -> colors.onError
+                isRecording -> MuseActionColors.content
+                else -> MuseActionColors.mutedContent
+            },
             modifier = Modifier.size(MuseIconSizes.iconSmall),
         )
     }
@@ -164,9 +226,15 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
+    val latest = androidx.compose.runtime.rememberUpdatedState(params)
+    val pending = remember { androidx.compose.runtime.mutableStateOf<((ImageGenParams) -> Unit)?>(null) }
+    val importVersion = remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
+        val commit = pending.value ?: return@rememberLauncherForActivityResult
+        pending.value = null
+        val version = importVersion.intValue
         uri?.let {
             scope.launch {
                 // v1.79 (H-I4): 大图片读取 + Base64 编码移到 IO 线程,避免阻塞主线程
@@ -177,7 +245,8 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
                         compressReferenceImageToDataUri(uri = it, context = context)
                     }
                 }.onSuccess { result ->
-                    onParamsChange(params.copy(referenceImageUri = result.dataUri))
+                    if (version != importVersion.intValue || latest.value.model != params.model) return@onSuccess
+                    commit(latest.value.withImportedReference(result.dataUri))
                     // UI 提示压缩后的尺寸(透明体验)
                     MuseToast.show(
                         localizedResources.getString(R.string.chat_ref_image_compressed, result.describe()),
@@ -221,6 +290,7 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
             }
             if (onOpenStudio != null) {
                 MuseChip(
+                    chipRole = MuseChipRole.Button,
                     selected = false,
                     onClick = onOpenStudio,
                     label = stringResource(R.string.media_studio_title),
@@ -240,11 +310,13 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
         val sizes = model?.supportedSizes?.takeIf { it.isNotEmpty() }
             ?: listOf("1024x1024", "16:9", "9:16", "4:3")
         LazyRow(
+            modifier = Modifier.selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             contentPadding = PaddingValues(horizontal = 2.dp),
         ) {
             items(sizes, key = { it }) { value ->
                 MuseChip(
+                    chipRole = MuseChipRole.RadioButton,
                     selected = params.size == value,
                     onClick = { onParamsChange(params.copy(size = value)) },
                     label = value,
@@ -257,11 +329,13 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
         if (maxN > 1) {
             val countOptions = listOf(1, 2, 4).filter { it <= maxN }
             LazyRow(
+                modifier = Modifier.selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                 contentPadding = PaddingValues(horizontal = 2.dp),
             ) {
                 items(countOptions, key = { it }) { count ->
                     MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
                         selected = params.n == count,
                         onClick = { onParamsChange(params.copy(n = count)) },
                         label = stringResource(R.string.media_studio_count_chip, count),
@@ -274,6 +348,7 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
         val qualities = model?.supportedQualities
         if (!qualities.isNullOrEmpty()) {
             LazyRow(
+                modifier = Modifier.selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                 contentPadding = PaddingValues(horizontal = 2.dp),
             ) {
@@ -288,6 +363,7 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
                         else -> value
                     }
                     MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
                         selected = params.quality == value,
                         onClick = { onParamsChange(params.copy(quality = value)) },
                         label = label,
@@ -300,6 +376,7 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
         val styles = model?.supportedStyles
         if (!styles.isNullOrEmpty()) {
             LazyRow(
+                modifier = Modifier.selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                 contentPadding = PaddingValues(horizontal = 2.dp),
             ) {
@@ -310,6 +387,7 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
                         else -> value
                     }
                     MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
                         selected = params.style == value,
                         onClick = { onParamsChange(params.copy(style = value)) },
                         label = label,
@@ -322,9 +400,12 @@ internal fun ImageGenParamsPanel(params: ImageGenParams, onParamsChange: (ImageG
         val supportsRef = model?.supportsReferenceImage == true
         if (params.referenceImageUri.isNullOrBlank()) {
             MuseChip(
+                chipRole = MuseChipRole.Button,
                 selected = false,
                 onClick = {
                     if (supportsRef) {
+                        importVersion.intValue++
+                        pending.value = onParamsChange
                         imagePicker.launchSafely("image/*", context)
                     }
                 },
@@ -527,3 +608,5 @@ private fun base64Length(byteCount: Int): Int {
     // 每 3 字节 → 4 字符;不足 3 按 3 算。NO_WRAP 不加换行符。
     return ((byteCount + 2) / 3) * 4
 }
+
+internal fun ImageGenParams.withImportedReference(uri: String): ImageGenParams = copy(referenceImageUri = uri)

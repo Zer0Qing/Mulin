@@ -250,14 +250,21 @@ internal fun KnowledgeLibraryDialogs(
                                             onCloseFolder()
                                             MuseToast.show(
                                                 when (action) {
-                                                    KnowledgeFolderAction.Create -> resources.getString(R.string.knowledge_folder_created, result.path)
-                                                    KnowledgeFolderAction.Rename -> resources.getString(R.string.knowledge_folder_renamed, trimmed)
+                                                    KnowledgeFolderAction.Create -> resources.getString(
+                                                        R.string.knowledge_folder_created,
+                                                        result.path,
+                                                    )
+                                                    KnowledgeFolderAction.Rename -> resources.getString(
+                                                        R.string.knowledge_folder_renamed,
+                                                        trimmed,
+                                                    )
                                                     KnowledgeFolderAction.Delete -> resources.getString(R.string.knowledge_folder_deleted)
                                                 },
                                             )
                                         }
-                                        FolderResult.NameConflict -> message =
-                                            resources.getString(R.string.knowledge_folder_name_duplicate, trimmed)
+                                        FolderResult.NameConflict ->
+                                            message =
+                                                resources.getString(R.string.knowledge_folder_name_duplicate, trimmed)
                                         FolderResult.InvalidName -> message = resources.getString(R.string.knowledge_folder_invalid_name)
                                         FolderResult.NotFound -> message = resources.getString(R.string.knowledge_folder_unavailable)
                                     }

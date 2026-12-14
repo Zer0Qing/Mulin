@@ -1,9 +1,9 @@
 package io.zer0.muse.channel
 
-import org.junit.Assert.assertTrue
-import org.junit.Assert.assertFalse
-import org.junit.Test
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 
@@ -27,7 +27,6 @@ class ChannelReplyPersistAfterSendTest {
         assertTrue("fixture".toRequestBody().forChannelDelivery(true).isOneShot())
         assertFalse("fixture".toRequestBody().forChannelDelivery(false).isOneShot())
     }
-
 
     private fun source(): String = java.io.File("src/main/java/io/zer0/muse/channel/ChannelAutoReply.kt").readText()
 

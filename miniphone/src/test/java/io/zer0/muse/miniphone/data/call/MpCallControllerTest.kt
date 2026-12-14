@@ -64,6 +64,36 @@ class MpCallControllerTest {
     )
 
     @Test
+    fun hangUpPersistsAfterScreenCancellation() = runTest {
+        val page = kotlinx.coroutines.Job()
+        val clock = FakeClock()
+        val c = controller(CoroutineScope(backgroundScope.coroutineContext + page), clock)
+        c.dial("t1", "c1", MpCallKind.VOICE, true)
+        runCurrent()
+        clock.advance(2_000L)
+        c.hangUp()
+        page.cancel()
+        runCurrent()
+        assertEquals(2_000L, db.callSessionDao().observeHistory(10).first().single().durationMs)
+    }
+
+    @Test
+    fun simulatedVideoSurvivesImmediatePageCancellationWhenRecordingHistory() = runTest {
+        val owner = kotlinx.coroutines.Job()
+        val call = controller(CoroutineScope(coroutineContext + owner))
+        call.dial("t1", "c1", MpCallKind.VIDEO)
+        runCurrent()
+        assertEquals(MpCallKind.VIDEO, call.state.value?.kind)
+        call.hangUp()
+        owner.cancel()
+        call.dispose()
+        call.hangUp()
+        owner.join()
+        val history = db.callSessionDao().observeHistory(10).first()
+        assertEquals("video", history.single().kind)
+    }
+
+    @Test
     fun `拨号会推进到接通并显示时长`() = runTest {
         val clock = FakeClock()
         val scope = backgroundScope

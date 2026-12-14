@@ -62,7 +62,7 @@ class TerminalSessionManager internal constructor(private val openTransport: () 
     }
 
     @Synchronized
-    fun write(generation: Long, text: String): Deferred<Boolean>? =
+    internal fun write(generation: Long, text: String): Deferred<TerminalWriteResult>? =
         session?.takeIf { it.generation == generation }?.input?.offer(text)
 
     @Synchronized

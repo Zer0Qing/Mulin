@@ -22,6 +22,7 @@ data class MuseInputState(
     val isDrawMode: Boolean = false,
     val isWebSearchEnabled: Boolean = false,
     val allowReasoningSelection: Boolean = true,
+    val reasoningSessionId: String? = null,
     val isDeepThinkingEnabled: Boolean = false,
     val deepThinkingLevel: ReasoningLevel = ReasoningLevel.HIGH,
     val reasoningDecision: io.zer0.muse.data.ReasoningDecision? = null,
@@ -52,8 +53,10 @@ data class MuseInputState(
     val glassConfig: io.zer0.muse.ui.theme.LiquidGlassConfig = io.zer0.muse.ui.theme.LiquidGlassConfig(),
 )
 
+internal fun MuseInputState.canSelectReasoning(): Boolean = allowReasoningSelection && !isDrawMode && !isRecording && !isStreaming
+
 /** B7-07: InputBar 全部回调收敛。 */
-data class InputBarCallbacks(
+internal data class InputBarCallbacks(
     val onSelectReasoning: (ReasoningLevel?) -> Unit = {},
     val onImageGenParamsChange: (ImageGenParams) -> Unit = {},
     val onTextChanged: (String) -> Unit = {},
@@ -61,8 +64,7 @@ data class InputBarCallbacks(
     val onStop: () -> Unit = {},
     /** A8: 流式中输入非空时,发送按钮变为"插话"(打断当前生成并重定向)。 */
     val onInterject: () -> Unit = {},
-    /** B2: 流式中把当前输入加入待发送队列(不打断生成)。 */
-    val onEnqueuePending: () -> Unit = {},
+    val draftActions: ComposerDraftActions? = null,
     val onScheduleMessage: (() -> Unit)? = null,
     val onNavigateInputHistory: (Int) -> Boolean = { false },
     val onPickDocument: () -> Unit = {},
@@ -81,6 +83,7 @@ data class InputBarCallbacks(
     val onPickGalleryImages: (List<android.net.Uri>) -> Unit = {},
     val onCapturePhoto: () -> Unit = {},
     val onRemovePendingImage: (Int) -> Unit = {},
+    val onMovePendingImage: ((List<String>, Int, Int) -> Boolean)? = null,
     val beginImageAnnotation: (String) -> (suspend (String) -> Boolean)? = { null },
     val onRemovePendingDocument: (PendingDocument) -> Unit = {},
     val onPickVideo: () -> Unit = {},

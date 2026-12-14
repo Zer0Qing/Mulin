@@ -1,6 +1,8 @@
 package io.zer0.muse.tools
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -128,6 +130,26 @@ class AgentConcurrencyLimiter(
             return block()
         } finally {
             release()
+        }
+    }
+
+    internal suspend fun <T : Any> runWithGoalAdmission(admit: suspend () -> Boolean, block: suspend () -> T): T? {
+        acquire()
+        var refund = false
+        try {
+            mutex.withLock {
+                check(totalSpawned < maxTotal) { "Goal dispatch limit reached" }
+                totalSpawned++
+                refund = true
+            }
+            if (!admit()) return null
+            refund = false
+            return block()
+        } finally {
+            withContext(NonCancellable) {
+                if (refund) mutex.withLock { totalSpawned-- }
+                release()
+            }
         }
     }
 

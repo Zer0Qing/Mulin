@@ -6,8 +6,8 @@ import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelCatalog
 import io.zer0.ai.core.ModelEditField
 import io.zer0.ai.registry.ModelRegistry
-import io.zer0.muse.data.preset.ModelCatalogStore
 import io.zer0.common.AppJson
+import io.zer0.muse.data.preset.ModelCatalogStore
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

@@ -76,9 +76,11 @@ class SessionMemoryCleanup(
      *
      * @param sessionIds 会话 id;空白 id 与重复 id 会被忽略,空集合直接返回
      */
-    suspend fun cleanSessions(sessionIds: Collection<String>) {
+    suspend fun cleanSessions(sessionIds: Collection<String>): Int {
+        var failures = 0
+        val recordFailure = { failures += 1 }
         val ids = sessionIds.filter { it.isNotBlank() }.distinct()
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) return 0
         withContext(ioDispatcher) {
             // 与 Dream 发布/回滚串行：删除过程中若一次回滚把段落写回来，被删会话的记忆会复活。
             MemoryMaintenanceLock.mutex.withLock {
@@ -88,12 +90,12 @@ class SessionMemoryCleanup(
                 var fingerprints = 0
                 val invalidateFingerprints = invalidateFingerprintCache
                 ids.forEach { sessionId ->
-                    summaries += step("session_summaries[$sessionId]") { deleteSummary(sessionId) }
-                    checkpoints += step("context_checkpoints[$sessionId]") { deleteCheckpoint(sessionId) }
-                    facts += deleteFactsOfSession(sessionId)
+                    summaries += step("session_summaries[$sessionId]", recordFailure) { deleteSummary(sessionId) }
+                    checkpoints += step("context_checkpoints[$sessionId]", recordFailure) { deleteCheckpoint(sessionId) }
+                    facts += deleteFactsOfSession(sessionId, recordFailure)
                     // 指纹不只是缓存：会话被删后它会让同 id 的会话永远跳过提取，必须跟着失效。
                     if (invalidateFingerprints != null) {
-                        fingerprints += step("autosave_fingerprints[$sessionId]") {
+                        fingerprints += step("autosave_fingerprints[$sessionId]", recordFailure) {
                             invalidateFingerprints(sessionId)
                         }
                     }
@@ -105,6 +107,7 @@ class SessionMemoryCleanup(
                 )
             }
         }
+        return failures
     }
 
     /**
@@ -193,10 +196,12 @@ class SessionMemoryCleanup(
      * 事实按助手分库存放,只清主库 `facts.db` 会漏掉 `facts_<assistantId>.db` 里的行,
      * 而记忆页的"重要事实"卡片正是从这些行读出来的。
      */
-    private suspend fun deleteFactsOfSession(sessionId: String): Int {
+    private suspend fun deleteFactsOfSession(sessionId: String, recordFailure: () -> Unit): Int {
         var removed = 0
-        factStores().forEach { (assistantId, store) ->
-            removed += step("facts[session=$sessionId, db=$assistantId]") { store.deleteBySession(sessionId) }
+        (listOf(MAIN_ASSISTANT_ID) + factDbProvider.listAssistantDbIds()).forEach { assistantId ->
+            removed += step("facts[session=$sessionId, db=$assistantId]", recordFailure) {
+                factDbProvider.getFactStore(assistantId).deleteBySession(sessionId)
+            }
         }
         return removed
     }
@@ -225,11 +230,12 @@ class SessionMemoryCleanup(
      * 只吞普通异常 —— 协程取消必须继续上抛,否则删除流程被取消后还会继续跑完。
      */
     @Suppress("TooGenericExceptionCaught")
-    private suspend fun step(label: String, block: suspend () -> Int): Int = try {
+    private suspend fun step(label: String, onFailure: () -> Unit = {}, block: suspend () -> Int): Int = try {
         block()
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
+        onFailure()
         Logger.w(TAG, "记忆清理失败[$label]: ${t.message}", t)
         0
     }

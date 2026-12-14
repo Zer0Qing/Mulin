@@ -1,23 +1,22 @@
 package io.zer0.muse.ui.chat
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
-import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.ui.common.safeFraction
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -26,21 +25,9 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 
 private const val WAVEFORM_BARS = 14
-
-internal val VoiceComposerWaveWidth =
-    (MuseIconSizes.waveformBarWidth + MusePaddings.tinyGap) * WAVEFORM_BARS
-
-// Some engines set Listening during the handshake. Only PCM samples confirm capture.
-internal fun hasVoiceCapture(status: ASRStatus, amplitudes: List<Float>): Boolean =
-    amplitudes.isNotEmpty() && (status == ASRStatus.Listening || status == ASRStatus.Reconnecting)
-
-@Composable
-internal fun rememberVoiceComposerExpansion(captured: Boolean): State<Float> =
-    animateFloatAsState(
-        targetValue = if (captured) 1f else 0f,
-        animationSpec = MuseMotion.tween(MuseAnimation.NORMAL_MS),
-        label = "voiceComposerWave",
-    )
+private const val MINIMUM_SAMPLE_HEIGHT = 0.16f
+private const val CANCEL_WAVE_COMPRESSION = 0.70f
+private const val WAVEFORM_WIDTH_FRACTION = 0.25f
 
 @Composable
 internal fun Modifier.voiceDraftArrival(arrival: Int): Modifier {
@@ -60,46 +47,38 @@ internal fun Modifier.voiceDraftArrival(arrival: Int): Modifier {
 }
 
 @Composable
-internal fun Modifier.voiceComposerWave(
-    expansion: State<Float>,
-    amplitudes: List<Float>,
-    cancelApproach: () -> Float,
-    cancelling: Boolean,
-): Modifier {
-    val reducedMotion = MuseMotion.isReducedMotion()
-    val color = if (cancelling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-    val previousSamples = remember { mutableStateOf(emptyList<Float>()) }
-    SideEffect {
-        if (amplitudes.isNotEmpty()) previousSamples.value = amplitudes.takeLast(WAVEFORM_BARS)
-    }
-    return drawWithContent {
-        drawContent()
-        val expanded = expansion.value
-        if (expanded <= 0f) return@drawWithContent
+internal fun VoiceComposerWave(amplitudes: State<List<Float>>, cancelApproach: () -> Float) {
+    if (MuseMotion.isReducedMotion()) return
+    val expansion = remember { Animatable(0f) }
+    val spec = MuseMotion.tween<Float>(MuseAnimation.FAST_NORMAL_MS, easing = MuseAnimation.EaseOutCubic)
+    val colors = MaterialTheme.colorScheme
+    LaunchedEffect(spec) { expansion.animateTo(1f, spec) }
 
-        val tightening = if (reducedMotion) 1f else 1f - cancelApproach() * 0.78f
-        val spread = expanded * tightening
-        val anchorInset = MuseIconSizes.touchTarget.toPx() / 2f
-        val startAtRight = layoutDirection == LayoutDirection.Ltr
-        val anchor = if (startAtRight) size.width - anchorInset else anchorInset
-        val direction = if (startAtRight) -1f else 1f
-        val barWidth = MuseIconSizes.waveformBarWidth.toPx()
+    Canvas(Modifier.fillMaxWidth(WAVEFORM_WIDTH_FRACTION).height(MuseIconSizes.waveformHeight)) {
+        val expanded = expansion.value
+        val samples = amplitudes.value
+        if (expanded <= 0f || samples.isEmpty()) return@Canvas
+
+        val approach = cancelApproach()
+        val color = lerp(colors.primary, colors.onErrorContainer, approach)
+        val spread = expanded * (1f - approach * CANCEL_WAVE_COMPRESSION)
+        val barWidth = MuseIconSizes.waveformBarWidth.toPx().coerceAtMost(size.width)
         val stride = minOf(
             barWidth + MusePaddings.tinyGap.toPx(),
-            ((size.width - anchorInset) / (WAVEFORM_BARS - 1)).coerceAtLeast(0f),
+            (size.width - barWidth) / (WAVEFORM_BARS - 1),
         )
-        val barRadius = CornerRadius(MuseIconSizes.waveformBarRadius.toPx())
-        val samples = previousSamples.value
-        repeat(WAVEFORM_BARS) { index ->
-            val sample = if (reducedMotion) 0.24f
-                else samples.getOrNull(samples.lastIndex - index)?.safeFraction(min = 0.16f, fallback = 0.16f) ?: 0.16f
-            val height = MuseIconSizes.waveformHeight.toPx() * sample * expanded * tightening
-            val center = anchor + direction * stride * index * spread
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        val radius = CornerRadius(MuseIconSizes.waveformBarRadius.toPx())
+        repeat(minOf(samples.size, WAVEFORM_BARS)) { index ->
+            val sample = samples[samples.lastIndex - index].safeFraction(MINIMUM_SAMPLE_HEIGHT, MINIMUM_SAMPLE_HEIGHT)
+            val height = size.height * sample * spread
+            val distance = stride * index * spread
+            val x = if (rtl) distance else size.width - barWidth - distance
             drawRoundRect(
                 color = color,
-                topLeft = Offset(center - barWidth / 2f, (size.height - height) / 2f),
+                topLeft = Offset(x, (size.height - height) / 2f),
                 size = Size(barWidth, height),
-                cornerRadius = barRadius,
+                cornerRadius = radius,
                 alpha = expanded,
             )
         }

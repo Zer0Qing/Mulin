@@ -36,10 +36,17 @@ class ScheduledTaskConditionPersistenceTest {
         val history = db.scheduledTaskExecutionDao()
         val original = task()
         schedules.upsert(original)
-        history.insert(ScheduledTaskExecutionEntity(
-            id = "previous", taskId = original.id, executedAt = 1_100L, batteryBaseline = 60,
-            noticeTitle = "Battery", noticeDueAt = 2_000L, noticeAttempts = 1,
-        ))
+        history.insert(
+            ScheduledTaskExecutionEntity(
+                id = "previous",
+                taskId = original.id,
+                executedAt = 1_100L,
+                batteryBaseline = 60,
+                noticeTitle = "Battery",
+                noticeDueAt = 2_000L,
+                noticeAttempts = 1,
+            ),
+        )
         schedules.updateRunState(original.id, nextRunAt = 5_000L, lastRunAt = 1_100L)
         schedules.updateDedicatedSessionId(original.id, "dedicated", now = 1_200L)
         schedules.updateRetryCount(original.id, 2)
@@ -174,8 +181,12 @@ class ScheduledTaskConditionPersistenceTest {
     }
 
     private fun task() = ScheduledTaskEntity(
-        id = "battery-task", name = "Battery", conditionJson = batteryChange(10),
-        nextRunAt = 1_000L, createdAt = 100L, updatedAt = 100L,
+        id = "battery-task",
+        name = "Battery",
+        conditionJson = batteryChange(10),
+        nextRunAt = 1_000L,
+        createdAt = 100L,
+        updatedAt = 100L,
     )
 
     private fun batteryChange(points: Int) = """{"type":"battery_change","config":{"changePoints":$points}}"""

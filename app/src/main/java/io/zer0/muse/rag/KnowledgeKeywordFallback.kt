@@ -1,14 +1,15 @@
 package io.zer0.muse.rag
 
+import io.zer0.muse.knowledge.retrieval.allowsAssistantLookup
 import io.zer0.common.resultOf
 import io.zer0.muse.data.knowledge.KnowledgeChunkDao
 import io.zer0.muse.data.knowledge.KnowledgeChunkEntity
 import io.zer0.muse.data.knowledge.KnowledgeChunkFtsDao
 import io.zer0.muse.data.knowledge.KnowledgeChunkFtsHit
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
+import io.zer0.muse.data.knowledge.KnowledgeDocDao.Companion.escapeLikeQuery
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
 import kotlinx.coroutines.flow.first
-import io.zer0.muse.data.knowledge.KnowledgeDocDao.Companion.escapeLikeQuery
 
 /** A keyword-retrieved chunk with enough identity to produce a real citation. */
 data class KeywordFallbackResult(
@@ -38,16 +39,17 @@ object KnowledgeKeywordFallback {
         metadataFilter: VectorSearchService.MetadataFilter?,
         daos: SearchDaos,
         allowedAttachmentIds: Set<String> = emptySet(),
+        assistantUse: Boolean = true,
     ): List<KeywordFallbackResult> {
         val cleanQuery = HybridSearchService.sanitizeQueryForRag(query)
         if (cleanQuery.isBlank() || topK <= 0 || scopeDocIds?.isEmpty() == true) return emptyList()
         val allowedIds = scopeDocIds?.toSet()
         val filter = metadataFilter?.takeUnless { it.isEmpty() }
-        val indexedResults = searchIndexedChunks(cleanQuery, topK, allowedIds, filter, daos, allowedAttachmentIds)
+        val indexedResults = searchIndexedChunks(cleanQuery, topK, allowedIds, filter, daos, allowedAttachmentIds, assistantUse)
         return if (indexedResults.isNotEmpty()) {
             indexedResults
         } else {
-            searchDocuments(cleanQuery, topK, allowedIds, filter, daos, allowedAttachmentIds)
+            searchDocuments(cleanQuery, topK, allowedIds, filter, daos, allowedAttachmentIds, assistantUse)
         }
     }
 
@@ -58,12 +60,16 @@ object KnowledgeKeywordFallback {
         filter: VectorSearchService.MetadataFilter?,
         daos: SearchDaos,
         allowedAttachmentIds: Set<String>,
+        assistantUse: Boolean,
     ): List<KeywordFallbackResult> {
         val ftsQuery = HybridSearchService.buildFtsQuery(query, matchAny = true)
         val limit = (topK * 8).coerceAtLeast(50)
         val hits = resultOf {
-            if (allowedIds == null) daos.ftsDao.searchBm25Visible(ftsQuery, allowedAttachmentIds.toList(), limit)
-            else daos.ftsDao.searchBm25Scoped(ftsQuery, allowedIds.toList(), limit)
+            if (allowedIds == null) {
+                daos.ftsDao.searchBm25Visible(ftsQuery, allowedAttachmentIds.toList(), limit)
+            } else {
+                daos.ftsDao.searchBm25Scoped(ftsQuery, allowedIds.toList(), limit)
+            }
         }
             .getOrNull()
             .orEmpty()
@@ -83,7 +89,7 @@ object KnowledgeKeywordFallback {
                 .orEmpty()
         }
         val docById = docs.asSequence()
-            .filter { it.isVisible(allowedIds, allowedAttachmentIds) }
+            .filter { it.isVisible(allowedIds, allowedAttachmentIds) && (!assistantUse || it.allowsAssistantLookup()) }
             .associateBy { it.id }
 
         return hits.mapNotNull { hit ->
@@ -133,13 +139,17 @@ object KnowledgeKeywordFallback {
         filter: VectorSearchService.MetadataFilter?,
         daos: SearchDaos,
         allowedAttachmentIds: Set<String>,
+        assistantUse: Boolean,
     ): List<KeywordFallbackResult> {
         val fallbackDocs = resultOf {
-            if (allowedIds == null) daos.docDao.search(escapeLikeQuery(query)).first()
-            else allowedIds.chunked(900).flatMap { daos.docDao.getByIds(it) }
+            if (allowedIds == null) {
+                daos.docDao.search(escapeLikeQuery(query)).first()
+            } else {
+                allowedIds.chunked(900).flatMap { daos.docDao.getByIds(it) }
+            }
         }.getOrNull().orEmpty()
         val publicDocs = fallbackDocs.asSequence()
-            .filter { it.isVisible(allowedIds, allowedAttachmentIds) }
+            .filter { it.isVisible(allowedIds, allowedAttachmentIds) && (!assistantUse || it.allowsAssistantLookup()) }
             .filter { doc ->
                 allowedIds == null ||
                     doc.title.contains(query, ignoreCase = true) ||
@@ -173,8 +183,14 @@ object KnowledgeKeywordFallback {
         if (matchingChunk != null) {
             val (chunk, score) = matchingChunk
             return KeywordFallbackResult(
-                doc.id, doc.title, chunk.content.take(MAX_SNIPPET_CHARS),
-                chunk.id, chunk.chunkIndex, score, metadataJson = chunk.metadataJson, createdAt = chunk.createdAt,
+                doc.id,
+                doc.title,
+                chunk.content.take(MAX_SNIPPET_CHARS),
+                chunk.id,
+                chunk.chunkIndex,
+                score,
+                metadataJson = chunk.metadataJson,
+                createdAt = chunk.createdAt,
             )
         }
         if (filter != null) return null

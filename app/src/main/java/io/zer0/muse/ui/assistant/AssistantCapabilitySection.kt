@@ -37,6 +37,7 @@ import io.zer0.muse.ui.common.form.MuseChip
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.Dispatchers
@@ -50,10 +51,15 @@ internal fun AssistantCapabilitySection(assistant: AssistantEntity, onOpenCollab
     val labels = remember(assistant.capabilitiesJson) { AgentCapability.editableLabels(assistant.capabilitiesJson) }
     var editing by rememberSaveable(assistant.id) { mutableStateOf(false) }
     var previewing by rememberSaveable(assistant.id) { mutableStateOf(false) }
-    CardGroup {
+    CardGroup(title = { Text(stringResource(R.string.ui106_assistant_collaboration)) }) {
         item(
-            onClick = if (labels == null) null else { { editing = true } },
+            onClick = if (labels == null) {
+                null
+            } else {
+                { editing = true }
+            },
             headlineContent = { Text(stringResource(R.string.assistant_detail_capabilities_title)) },
+            trailingContent = { if (labels != null) ChevronRight() },
             supportingContent = {
                 when {
                     labels == null -> Text(stringResource(R.string.assistant_cap_unreadable))
@@ -69,12 +75,16 @@ internal fun AssistantCapabilitySection(assistant: AssistantEntity, onOpenCollab
         item(
             onClick = { previewing = true },
             headlineContent = { Text(stringResource(R.string.assistant_cap_try)) },
+            trailingContent = { ChevronRight() },
         )
         if (onOpenCollaboration != null) {
             item(
                 onClick = onOpenCollaboration,
                 headlineContent = { Text(stringResource(R.string.assistant_cap_collaboration_settings)) },
-                supportingContent = if (config.enabled) null else {
+                trailingContent = { ChevronRight() },
+                supportingContent = if (config.enabled) {
+                    null
+                } else {
                     { Text(stringResource(R.string.assistant_cap_collaboration_off)) }
                 },
             )
@@ -149,7 +159,10 @@ private fun CapabilityEditor(assistantId: String, saved: List<String>, onDismiss
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
                 Text(stringResource(R.string.assistant_detail_capabilities_desc))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                ) {
                     presets.forEach { (label, name) ->
                         val selected = AgentCapability.selectionKey(label) in selectedKeys
                         MuseChip(
@@ -171,18 +184,27 @@ private fun CapabilityEditor(assistantId: String, saved: List<String>, onDismiss
                     ) {
                         Text(label, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         MuseTactileButton(
-                            icon = MuseIcons.x, enabled = !saving,
+                            icon = MuseIcons.x,
+                            enabled = !saving,
                             contentDescription = stringResource(R.string.assistant_cap_remove, label),
                             onClick = { remove(label) },
                         )
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     MuseTextField(
-                        value = input, onValueChange = { input = it }, modifier = Modifier.weight(1f), enabled = !saving,
+                        value = input,
+                        onValueChange = { input = it },
+                        modifier = Modifier.weight(1f),
+                        enabled = !saving,
                         label = { Text(stringResource(R.string.assistant_detail_custom_capability)) },
                         supportingText = inputError?.let { resource -> { Text(stringResource(resource)) } },
-                        isError = inputError != null, singleLine = true,
+                        isError = inputError != null,
+                        singleLine = true,
                     )
                     MuseCapsuleButton(
                         text = stringResource(R.string.assistant_detail_add),
@@ -236,7 +258,13 @@ private fun CapabilityMatchPreview(onDismiss: () -> Unit) {
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
                 Text(stringResource(R.string.assistant_cap_preview_description))
-                MuseTextField(input, { input = it }, label = { Text(stringResource(R.string.assistant_cap_task)) }, minLines = 2, maxLines = 4)
+                MuseTextField(
+                    input,
+                    { input = it },
+                    label = { Text(stringResource(R.string.assistant_cap_task)) },
+                    minLines = 2,
+                    maxLines = 4,
+                )
                 if (failed.value) {
                     Text(stringResource(R.string.common_load_failed), color = MaterialTheme.colorScheme.error)
                 } else {

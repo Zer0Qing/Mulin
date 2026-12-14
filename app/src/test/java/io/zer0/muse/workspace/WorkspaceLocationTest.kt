@@ -34,6 +34,7 @@ import java.util.UUID
 class WorkspaceLocationTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+
     @get:Rule val temp = TemporaryFolder()
 
     @Before

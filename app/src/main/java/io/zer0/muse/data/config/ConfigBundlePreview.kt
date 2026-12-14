@@ -139,10 +139,7 @@ object ConfigBundlePreflight {
         }
     }
 
-    private fun pluginPreviews(
-        bundle: MuseConfigBundle,
-        existingPlugins: List<ConfigInstalledPlugin>,
-    ): List<ConfigDependencyPreview> {
+    private fun pluginPreviews(bundle: MuseConfigBundle, existingPlugins: List<ConfigInstalledPlugin>): List<ConfigDependencyPreview> {
         val installed = existingPlugins.associateBy { it.id }
         return bundle.pluginRequirements.map { requirement ->
             val actual = installed[requirement.id]
@@ -224,8 +221,6 @@ object ConfigBundlePreflight {
         FieldSpec("binding") { it.binding },
     )
 
-    private fun worldBookChangedFields(
-        current: BundleWorldBookEntry,
-        incoming: BundleWorldBookEntry,
-    ): List<String> = worldBookFields.filter { spec -> spec.value(current) != spec.value(incoming) }.map { it.name }
+    private fun worldBookChangedFields(current: BundleWorldBookEntry, incoming: BundleWorldBookEntry): List<String> =
+        worldBookFields.filter { spec -> spec.value(current) != spec.value(incoming) }.map { it.name }
 }

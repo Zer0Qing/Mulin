@@ -1,19 +1,13 @@
 package io.zer0.muse.miniphone.ui.call
 
-import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpChatTurn
@@ -26,6 +20,7 @@ import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.misc.MpRingtoneStore
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneVoicePlaybackController
 import io.zer0.muse.miniphone.ui.chat.MpSentinel
+import io.zer0.muse.miniphone.ui.misc.MiniPhoneRingtonePreview
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -35,10 +30,10 @@ import java.io.File
 private const val CALL_HISTORY_TURNS = 8
 
 /**
- * 一通电话的装配点：把控制器与界面接起来，负责相机权限、铃声播放、离开页面时收尾。
+ * 一通电话的装配点：把控制器与界面接起来，负责铃声播放、离开页面时收尾。
  *
  * 阶段推进、每一轮内容、计时与落库都在 [MpCallController] 里，那边是可脱离 Compose 单元测试的；
- * 这里只留「需要 Android 环境」的那几件事：权限、音频、生命周期。
+ * 这里只留「需要 Android 环境」的那几件事：音频、生命周期。
  */
 @Composable
 internal fun MiniPhoneCallFeature(threadId: String, characterId: String, requestedKind: MpCallKind, onBack: () -> Unit) {
@@ -52,24 +47,14 @@ internal fun MiniPhoneCallFeature(threadId: String, characterId: String, request
     }
     val ringtones = remember { MpRingtoneStore(db) }
 
-    var cameraAllowed by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
+    val ring = remember(context) { MiniPhoneRingtonePreview(context.applicationContext) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+        ring.stop()
+        playback.stop()
     }
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        cameraAllowed = granted
-    }
-
-    LaunchedEffect(Unit) {
-        if (requestedKind == MpCallKind.VIDEO && !cameraAllowed) {
-            runCatching { cameraLauncher.launch(Manifest.permission.CAMERA) }
-                .onFailure { error ->
-                    io.zer0.common.Logger.w("MiniPhoneCallFeature", "请求相机权限失败: ${error.message}", error)
-                }
-        }
-        controller.dial(threadId, characterId, requestedKind, cameraAllowed)
+    LaunchedEffect(controller) {
+        controller.dial(threadId, characterId, requestedKind)
     }
 
     // 接通后跑一轮；对方回完一句就停下等用户说话，不自己跟自己聊。
@@ -86,10 +71,17 @@ internal fun MiniPhoneCallFeature(threadId: String, characterId: String, request
         val ringtone = ringtones.observeFor(characterId, requestedKind.wire).first().firstOrNull()
             ?: ringtones.observeFor("", requestedKind.wire).first().firstOrNull()
         val uri = ringtone?.uri ?: return@LaunchedEffect
-        playback.toggle(uri, voiceFile(uri))
+        if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return@LaunchedEffect
+        val source = uri.toUri()
+        when (source.scheme) {
+            "content", "android.resource" -> ring.toggle(uri, source)
+            "file", null -> playback.toggle(uri, voiceFile(uri))
+            else -> return@LaunchedEffect
+        }
         try {
             awaitCancellation()
         } finally {
+            ring.stop()
             playback.stopIfActive(uri)
         }
     }
@@ -97,6 +89,7 @@ internal fun MiniPhoneCallFeature(threadId: String, characterId: String, request
     DisposableEffect(Unit) {
         onDispose {
             controller.dispose()
+            ring.stop()
             playback.stop()
         }
     }
@@ -118,6 +111,7 @@ internal fun MiniPhoneCallFeature(threadId: String, characterId: String, request
         onPlayVoice = { uri -> playback.toggle(uri, voiceFile(uri)) },
         onBack = {
             controller.dispose()
+            ring.stop()
             playback.stop()
             onBack()
         },

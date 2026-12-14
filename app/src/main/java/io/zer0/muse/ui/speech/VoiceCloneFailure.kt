@@ -9,15 +9,17 @@ internal class VoiceCloneFailure(val kind: Kind) : IOException(kind.name) {
     enum class Kind { KEY, ACCOUNT, SAMPLE, SAMPLE_TOO_LARGE, RATE, PROCESSING, TIMEOUT, NETWORK, SERVICE }
 
     companion object {
-        fun http(code: Int, uploading: Boolean = false) = VoiceCloneFailure(when (code) {
-            401 -> Kind.KEY
-            402, 403 -> Kind.ACCOUNT
-            408 -> Kind.TIMEOUT
-            413, 415 -> Kind.SAMPLE
-            400, 422 -> if (uploading) Kind.SAMPLE else Kind.SERVICE
-            429 -> Kind.RATE
-            else -> Kind.SERVICE
-        })
+        fun http(code: Int, uploading: Boolean = false) = VoiceCloneFailure(
+            when (code) {
+                401 -> Kind.KEY
+                402, 403 -> Kind.ACCOUNT
+                408 -> Kind.TIMEOUT
+                413, 415 -> Kind.SAMPLE
+                400, 422 -> if (uploading) Kind.SAMPLE else Kind.SERVICE
+                429 -> Kind.RATE
+                else -> Kind.SERVICE
+            },
+        )
     }
 }
 

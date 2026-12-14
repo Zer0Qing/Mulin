@@ -10,8 +10,7 @@ import kotlin.uuid.Uuid
 private val knowledgeMarker = Regex("""\[K([1-9]\d{0,3})]""")
 private val toolMarker = Regex("""\[K[1-9]\d{0,3}-[a-f0-9]{32}]""")
 
-internal fun knowledgeCitationIndexes(answer: String): Set<Int> =
-    knowledgeMarker.findAll(answer).map { it.groupValues[1].toInt() }.toSet()
+internal fun knowledgeCitationIndexes(answer: String): Set<Int> = knowledgeMarker.findAll(answer).map { it.groupValues[1].toInt() }.toSet()
 
 /** A fresh ledger per reply attempt. Only the host can create a call or confirm its output. */
 class KnowledgeTurnEvidence {

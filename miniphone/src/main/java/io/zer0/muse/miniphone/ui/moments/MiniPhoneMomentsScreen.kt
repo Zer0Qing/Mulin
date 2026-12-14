@@ -65,7 +65,7 @@ import org.koin.androidx.compose.koinViewModel
 import org.koin.core.parameter.parametersOf
 
 /**
- * 朋友圈页入口:取自己的 ViewModel,把返回键交给系统。
+ * 朋友圈页入口:取自己的 ViewModel，把返回操作交给外壳。
  *
  * 两种模式各用各的 ViewModel:[onlyMine] 只查本机用户的动态(我页的「我的朋友圈」),
  * 否则看全部。以模式作 ViewModel 键 —— 从两个入口分别进来不能共用一份时间线窗口。
@@ -76,16 +76,15 @@ import org.koin.core.parameter.parametersOf
 internal fun MiniPhoneMomentsRoute(onlyMine: Boolean = false, onBack: () -> Unit, modifier: Modifier = Modifier) {
     val viewModel: MiniPhoneMomentsViewModel = koinViewModel(key = if (onlyMine) MINE_KEY else ALL_KEY) { parametersOf(onlyMine) }
     val state by viewModel.uiState.collectAsState()
-    BackHandler(onBack = onBack)
     MiniPhoneMomentsScreen(
         state = state,
         onBack = onBack,
         actions = MomentActions(
             onRefresh = viewModel::refresh,
             onLoadMore = viewModel::loadMore,
-            onPublish = { content, imageUris, audience -> viewModel.publish(content, imageUris, audience) },
+            onPublish = viewModel::publishAndWait,
             onToggleLike = viewModel::toggleLike,
-            onComment = viewModel::comment,
+            onComment = viewModel::commentAndWait,
             onDelete = viewModel::deleteMoment,
             onDeleteComment = viewModel::deleteComment,
             onReadingPositionChange = viewModel::saveReadingPosition,
@@ -105,9 +104,9 @@ internal fun MiniPhoneMomentsRoute(onlyMine: Boolean = false, onBack: () -> Unit
 internal class MomentActions(
     val onRefresh: () -> Unit = {},
     val onLoadMore: () -> Unit = {},
-    val onPublish: (String, List<Uri>, MpMomentAudience) -> Unit = { _, _, _ -> },
+    val onPublish: suspend (String, List<Uri>, MpMomentAudience) -> Unit = { _, _, _ -> },
     val onToggleLike: (String) -> Unit = {},
-    val onComment: (String, String?, String) -> Unit = { _, _, _ -> },
+    val onComment: suspend (String, String?, String) -> Unit = { _, _, _ -> },
     val onDelete: (String) -> Unit = {},
     val onDeleteComment: (String, String) -> Unit = { _, _ -> },
     val onReadingPositionChange: (Int, Int) -> Unit = { _, _ -> },
@@ -138,6 +137,7 @@ internal fun MiniPhoneMomentsScreen(
     var viewingIndex by rememberSaveable { mutableIntStateOf(0) }
     val viewing = viewingImages.isNotEmpty()
     // 看图页盖在最上层时,返回键先关它
+    BackHandler(enabled = composing && !viewing) { composing = false }
     BackHandler(enabled = viewing) { viewingImages = emptyList() }
     Box(
         modifier = modifier
@@ -172,6 +172,7 @@ internal fun MiniPhoneMomentsScreen(
             }
         }
         if (composing) {
+            BackHandler { composing = false }
             MomentPublishScreen(
                 characters = state.characters,
                 onClose = { composing = false },

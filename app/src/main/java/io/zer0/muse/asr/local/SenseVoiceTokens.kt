@@ -63,7 +63,9 @@ internal object SenseVoiceTokens {
             val word = token.removePrefix("▁")
             if (token.startsWith("▁") && isNotEmpty() &&
                 (english || (last().isAsciiLetterOrDigit() && word.firstOrNull()?.isAsciiLetterOrDigit() == true))
-            ) append(' ')
+            ) {
+                append(' ')
+            }
             append(word)
         }
     }

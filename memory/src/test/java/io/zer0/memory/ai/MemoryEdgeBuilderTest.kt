@@ -37,6 +37,18 @@ class MemoryEdgeBuilderTest {
         override suspend fun migrateBySpaceId(sourceSpaceId: String, targetSpaceId: String): Int = 0
         override suspend fun countBySpaceAndScope(spaceId: String, scope: String): Int = 0
         override suspend fun deleteById(id: Long): Int = 0
+        override suspend fun strengthenOwned(id: Long, scope: String, spaceId: String): Int {
+            val index = inserted.indexOfFirst { it.id == id && it.scope == scope && it.spaceId == spaceId }
+            if (index < 0) return 0
+            val row = inserted[index]
+            inserted[index] = row.copy(weight = (row.weight + 0.2f).coerceAtMost(1f))
+            return 1
+        }
+        override suspend fun deleteOwned(id: Long, scope: String, spaceId: String): Int {
+            val oldSize = inserted.size
+            inserted.removeAll { it.id == id && it.scope == scope && it.spaceId == spaceId }
+            return oldSize - inserted.size
+        }
         override suspend fun deleteAll(): Int = 0
         override suspend fun deleteOrphans(): Int = 0
     }

@@ -32,9 +32,6 @@ import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.worldbook.WorldBookDao
 import io.zer0.muse.worldbook.WorldBookEntryEntity
 import io.zer0.muse.worldbook.WorldBookRepository
-import java.io.File
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -43,6 +40,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(AndroidJUnit4::class)
 class WorldBookManagementDeviceTest {

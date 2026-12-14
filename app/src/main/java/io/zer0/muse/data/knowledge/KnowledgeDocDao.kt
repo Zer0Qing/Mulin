@@ -8,6 +8,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import io.zer0.muse.rag.SessionAttachment
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 private const val LIBRARY_VISIBILITY = "is_internal = 0 AND file_type != :attachmentType AND id NOT LIKE :attachmentPrefix"
 private const val LIBRARY_DOCUMENT_BY_ID = "SELECT * FROM knowledge_docs WHERE id = :id AND $LIBRARY_VISIBILITY"
@@ -36,6 +37,15 @@ data class KnowledgeLibraryMatchRow(
     val term: String,
     val excerpt: String,
     val locator: String?,
+)
+
+data class KnowledgeBodyIndexRow(
+    val sourceKey: String,
+    val ordinal: Int,
+    val text: String,
+    val locator: String?,
+    val updatedAt: Long,
+    val contentHash: String,
 )
 
 data class KnowledgeDocumentPlacement(
@@ -280,6 +290,7 @@ interface KnowledgeDocDao {
                 ON g.generationId = a.generationId AND g.docId = d.id AND g.state = 'ACTIVE'
             WHERE d.is_internal = 0 AND d.file_type != :attachmentType AND d.id NOT LIKE :attachmentPrefix
               AND (:documentId IS NULL OR d.id = :documentId)
+              AND (:restrictDocuments = 0 OR d.id IN (:permittedIds))
               AND NOT EXISTS (
                   SELECT 1 FROM terms t
                   WHERE INSTR(LOWER(d.title), t.folded) = 0
@@ -344,9 +355,44 @@ interface KnowledgeDocDao {
     fun searchLibraryMatches(
         normalizedTerms: String,
         documentId: String?,
+        restrictDocuments: Boolean = false,
+        permittedIds: List<String> = emptyList(),
         attachmentType: String = SessionAttachment.FILE_TYPE,
         attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
     ): Flow<List<KnowledgeLibraryMatchRow>>
+
+    @Query(
+        """
+        SELECT c.id AS sourceKey, c.chunk_index AS ordinal, c.content AS text,
+               NULLIF(c.locator, '') AS locator, d.updated_at AS updatedAt, d.content_hash AS contentHash
+        FROM knowledge_docs d
+        JOIN knowledge_v2_active_generation a ON a.docId = d.id
+        JOIN knowledge_v2_generations g ON g.generationId = a.generationId AND g.docId = d.id AND g.state = 'ACTIVE'
+        LEFT JOIN knowledge_v2_docs v ON v.docId = d.id
+        JOIN knowledge_v2_gen_chunks c ON c.generationId = g.generationId
+        WHERE d.id = :documentId AND d.is_internal = 0
+              AND d.file_type != :attachmentType AND d.id NOT LIKE :attachmentPrefix
+              AND ((v.docId IS NULL AND g.revision_id = '') OR
+                   (v.ownerType = 'UserLibrary' AND v.ownerId = d.kb_id AND v.current_revision_id = g.revision_id))
+        UNION ALL
+        SELECT c.id AS sourceKey, c.chunk_index AS ordinal, c.content AS text,
+               'chunk:' || (c.chunk_index + 1) AS locator, d.updated_at AS updatedAt, d.content_hash AS contentHash
+        FROM knowledge_docs d
+        JOIN knowledge_chunks c ON c.doc_id = d.id AND d.chunk_count > 0
+        WHERE d.id = :documentId AND d.is_internal = 0
+              AND d.file_type != :attachmentType AND d.id NOT LIKE :attachmentPrefix
+              AND NOT EXISTS (SELECT 1 FROM knowledge_v2_active_generation a WHERE a.docId = d.id)
+        ORDER BY ordinal
+        """,
+    )
+    fun observeKnowledgeBodyIndex(
+        documentId: String,
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<List<KnowledgeBodyIndexRow>>
+
+    @Query("SELECT b.name FROM knowledge_docs d JOIN knowledge_bases b ON b.id = d.kb_id WHERE d.id = :documentId")
+    fun observeKnowledgeBodyLibraryName(documentId: String): Flow<String?>
 
     @Query("SELECT * FROM knowledge_docs WHERE id = :id")
     suspend fun getById(id: String): KnowledgeDocEntity?
@@ -450,9 +496,13 @@ interface KnowledgeDocDao {
     @Query("SELECT COUNT(*) FROM knowledge_docs")
     suspend fun count(): Int
 
-    /** 统计用户可见文档数(排除 is_internal=true 的内部开发文档)。 */
-    @Query("SELECT COUNT(*) FROM knowledge_docs WHERE is_internal = 0")
-    suspend fun countUserVisible(): Int
+    @Query("SELECT COUNT(*) FROM knowledge_docs WHERE $LIBRARY_VISIBILITY")
+    fun observeUserVisibleCount(
+        attachmentType: String = SessionAttachment.FILE_TYPE,
+        attachmentPrefix: String = SessionAttachment.DOC_ID_PREFIX + "%",
+    ): Flow<Int>
+
+    suspend fun countUserVisible(): Int = observeUserVisibleCount().first()
 
     /** v1.133: 统计 KB 下文档数(用于 KB 列表显示)。 */
     @Query("SELECT COUNT(*) FROM knowledge_docs WHERE kb_id = :kbId AND is_internal = 0")

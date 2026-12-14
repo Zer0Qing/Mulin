@@ -60,6 +60,43 @@ class ChatGptImportTest {
 
     /** 官方导出格式:顶层数组 + mapping 树。 */
     @Test
+    fun singleConversationExportExcludesDeletedRowsAndDeletedSessions() = runBlocking {
+        val id = sessionRepo.createSession()
+        val visible = io.zer0.muse.data.session.MessageEntity(
+            id = kotlin.uuid.Uuid.random().toString(),
+            sessionId = id,
+            role = "USER",
+            content = "visible",
+            createdAt = 1,
+        )
+        db.messageDao().upsert(visible)
+        db.messageDao().upsert(visible.copy(id = kotlin.uuid.Uuid.random().toString(), content = "removed", deletedAt = 2))
+        assertEquals("visible", sessionRepo.readMessagesForExport(id).single().content)
+        db.openHelper.writableDatabase.execSQL("UPDATE sessions SET deletedAt = 3")
+        assertTrue(sessionRepo.readMessagesForExport(id).isEmpty())
+    }
+
+    @Test
+    fun cancellationAfterCreatingAnImportedSessionRollsBackTheSession() = runBlocking {
+        val before = db.sessionDao().count()
+        val failure = runCatching {
+            sessionRepo.importConversations<Unit> {
+                sessionRepo.createSession(warmupPending = true)
+                throw kotlinx.coroutines.CancellationException("fixture")
+            }
+        }
+        assertTrue(failure.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(before, db.sessionDao().count())
+    }
+
+    @Test
+    fun assistantCollisionCannotOverwriteTheExistingProfile() = runBlocking {
+        val existing = requireNotNull(assistantRepo.getById("default"))
+        assertTrue(!assistantRepo.importIfAbsent(existing.copy(name = "incoming")))
+        assertEquals(existing, assistantRepo.getById(existing.id))
+    }
+
+    @Test
     fun importChatGpt_mappingTree_extractsOrderedMessages() = kotlinx.coroutines.runBlocking {
         val sample = """
         [

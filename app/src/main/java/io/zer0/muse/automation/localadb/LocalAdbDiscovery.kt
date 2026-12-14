@@ -23,7 +23,9 @@ internal object LocalAdbDiscovery {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(type: String) = Unit
             override fun onDiscoveryStopped(type: String) = Unit
-            override fun onServiceFound(service: NsdServiceInfo) { candidates.trySend(service) }
+            override fun onServiceFound(service: NsdServiceInfo) {
+                candidates.trySend(service)
+            }
             override fun onServiceLost(service: NsdServiceInfo) = Unit
             override fun onStartDiscoveryFailed(type: String, code: Int) {
                 candidates.close(IllegalStateException("Discovery failed ($code)"))
@@ -39,10 +41,17 @@ internal object LocalAdbDiscovery {
             withTimeoutOrNull(8_000L) {
                 for (candidate in candidates) {
                     val answer = CompletableDeferred<NsdServiceInfo?>()
-                    manager.resolveService(candidate, object : NsdManager.ResolveListener {
-                        override fun onResolveFailed(service: NsdServiceInfo, code: Int) { answer.complete(null) }
-                        override fun onServiceResolved(service: NsdServiceInfo) { answer.complete(service) }
-                    })
+                    manager.resolveService(
+                        candidate,
+                        object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(service: NsdServiceInfo, code: Int) {
+                                answer.complete(null)
+                            }
+                            override fun onServiceResolved(service: NsdServiceInfo) {
+                                answer.complete(service)
+                            }
+                        },
+                    )
                     val service = withTimeoutOrNull(1_500L) { answer.await() } ?: continue
                     if ((service.host?.isLoopbackAddress == true || service.host in localAddresses) && LocalWirelessDebugging.validPort(service.port)) {
                         return@withTimeoutOrNull Result.Found(service.port)

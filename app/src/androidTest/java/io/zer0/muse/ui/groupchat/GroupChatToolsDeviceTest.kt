@@ -4,12 +4,15 @@ import android.content.Context
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -34,8 +37,6 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.rag.SessionAttachment
 import io.zer0.muse.ui.chat.ChatReplyTestServer
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -46,6 +47,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatToolsDeviceTest {
@@ -76,7 +79,8 @@ class GroupChatToolsDeviceTest {
         val title = "Same title $suffix"
         val chosen = KnowledgeDocEntity("picked-$suffix", title, "Selected draft context marker")
         val sameTitle = KnowledgeDocEntity("other-$suffix", title, "Unselected document marker")
-        val privateAttachment = KnowledgeDocEntity("${SessionAttachment.DOC_ID_PREFIX}$suffix", "Private fixture $suffix", "Private doc marker")
+        val privateAttachment =
+            KnowledgeDocEntity("${SessionAttachment.DOC_ID_PREFIX}$suffix", "Private fixture $suffix", "Private doc marker")
         val internal = KnowledgeDocEntity("intern-$suffix", "Internal fixture $suffix", "Internal doc marker", isInternal = true)
         val documents = listOf(chosen, sameTitle, privateAttachment, internal)
         val chatId = runBlocking { groups.createChat("Knowledge picker fixture", excluded.map { it.id } + assistant.id) }
@@ -86,10 +90,16 @@ class GroupChatToolsDeviceTest {
             ChatReplyTestServer(listOf("I used the selected text.")).use { server ->
                 runBlocking {
                     settings.saveRagConfig(previousRag.copy(enabled = false))
-                    settings.upsertProvider(ProviderConfig(
-                        model.providerId, "Group knowledge fixture", type = ProviderType.OPENAI,
-                        apiKey = "fixture", baseUrl = server.baseUrl, models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            model.providerId,
+                            "Group knowledge fixture",
+                            type = ProviderType.OPENAI,
+                            apiKey = "fixture",
+                            baseUrl = server.baseUrl,
+                            models = listOf(model),
+                        ),
+                    )
                     assistants.upsert(assistant)
                     excluded.forEach { assistants.upsert(it) }
                     documents.forEach { dao.upsert(it) }
@@ -97,10 +107,10 @@ class GroupChatToolsDeviceTest {
                 compose.setContent {
                     MuseTheme { GroupChatDetailScreen(chatId, onBack = {}, onOpenKnowledgeDocument = opened::set) }
                 }
-                waitForText("Knowledge picker fixture")
+                waitForComposer("Knowledge picker fixture")
                 val draft = compose.onNode(hasSetTextAction() and !hasAnyAncestor(isDialog()))
                 draft.performTextReplacement("My existing draft")
-                pickTool(R.string.chat_tool_knowledge)
+                pickTool(R.string.home_drawer_hub_knowledge)
                 waitForText(label(R.string.chat_knowledge_dialog_title))
                 compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement(suffix)
                 val selectedRow = hasText(chosen.content, substring = true) and hasAnyAncestor(isDialog())
@@ -113,7 +123,7 @@ class GroupChatToolsDeviceTest {
                 }
                 draft.assertTextContains("My existing draft")
                 waitForText(title)
-                compose.onNodeWithContentDescription(label(R.string.groupchat_send)).performClick()
+                compose.onNodeWithContentDescription(label(R.string.action_send)).performClick()
                 waitForText("I used the selected text.")
                 server.awaitResponses()
                 val request = server.requests.single()
@@ -152,10 +162,10 @@ class GroupChatToolsDeviceTest {
             runBlocking { settings.savePromptTemplates(listOf(template) + initial) }
             val restoration = StateRestorationTester(compose)
             restoration.setContent { MuseTheme { GroupChatDetailScreen(chatId, onBack = {}) } }
-            waitForText("Template draft fixture")
+            waitForComposer("Template draft fixture")
             val draft = compose.onNode(hasSetTextAction() and !hasAnyAncestor(isDialog()))
             draft.performTextReplacement("Unsent draft")
-            pickTool(R.string.chat_prompt_templates_title)
+            pickTool(R.string.native_chat_prompts)
             compose.onNodeWithText(template.name).performScrollTo().performClick()
             compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("release checklist")
             waitForText("Review release checklist")
@@ -172,9 +182,15 @@ class GroupChatToolsDeviceTest {
         }
     }
 
+    private fun waitForComposer(title: String) {
+        val editor = compose.onNode(hasSetTextAction() and isEnabled() and !hasAnyAncestor(isDialog()))
+        compose.waitUntil(10_000) { compose.onNodeWithText(title).isDisplayed() && editor.isDisplayed() }
+    }
+
     private fun pickTool(resource: Int) {
-        compose.onNodeWithContentDescription(label(R.string.groupchat_tools)).performClick()
-        compose.onNodeWithText(label(resource)).performScrollTo().performClick()
+        compose.onNodeWithContentDescription(label(R.string.chat_tools_cd)).performClick()
+        compose.onNode(hasText(label(resource)) and hasClickAction() and hasAnyAncestor(isDialog()))
+            .performScrollTo().assertIsDisplayed().performClick()
     }
 
     private fun waitForText(text: String) {

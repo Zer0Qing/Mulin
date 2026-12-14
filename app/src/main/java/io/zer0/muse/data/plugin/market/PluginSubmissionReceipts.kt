@@ -2,7 +2,6 @@ package io.zer0.muse.data.plugin.market
 
 import io.zer0.common.AppJson
 import io.zer0.muse.data.AtomicFileStore
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,6 +12,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonElement
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 
 @Serializable
 internal data class PluginSubmissionReceipt(
@@ -24,6 +24,8 @@ internal data class PluginSubmissionReceipt(
     val issueNumber: Int? = null,
     val state: PluginSubmissionState = PluginSubmissionState.DRAFT_READY,
 ) {
+    fun matchesInput(input: String): Boolean = issueNumber != null && issueNumber == PluginSubmissionReceipts.issueNumber(input)
+
     val issueUrl: String? get() = issueNumber?.let { "https://github.com/Zer0Qing/Muse/issues/$it" }
 }
 
@@ -40,33 +42,30 @@ internal class PluginSubmissionReceipts(private val file: File) {
         }
     }
 
-    suspend fun verify(
-        receipt: PluginSubmissionReceipt,
-        url: String,
-        catalog: SignedPluginCatalog?,
-    ): PluginSubmissionReceipt = withContext(Dispatchers.IO) {
-        val number = issueNumber(url) ?: throw IllegalArgumentException("Invalid submission link")
-        val request = Request.Builder()
-            .url("https://api.github.com/repos/Zer0Qing/Muse/issues/$number")
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Muse-Plugin-Market")
-            .get()
-            .build()
-        val issue = client.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "Submission lookup returned HTTP ${response.code}" }
-            val body = checkNotNull(response.body).source()
-            check(!body.request(MAX_ISSUE_BYTES + 1)) { "Submission response exceeds the supported size" }
-            AppJson.decodeFromString<SubmissionIssue>(body.readUtf8())
+    suspend fun verify(receipt: PluginSubmissionReceipt, url: String, catalog: SignedPluginCatalog?): PluginSubmissionReceipt =
+        withContext(Dispatchers.IO) {
+            val number = issueNumber(url) ?: throw IllegalArgumentException("Invalid submission link")
+            val request = Request.Builder()
+                .url("https://api.github.com/repos/Zer0Qing/Muse/issues/$number")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Muse-Plugin-Market")
+                .get()
+                .build()
+            val issue = client.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "Submission lookup returned HTTP ${response.code}" }
+                val body = checkNotNull(response.body).source()
+                check(!body.request(MAX_ISSUE_BYTES + 1)) { "Submission response exceeds the supported size" }
+                AppJson.decodeFromString<SubmissionIssue>(body.readUtf8())
+            }
+            val status = issue.statusFor(receipt, number, catalog)
+            val verified = receipt.copy(issueNumber = number, state = status)
+            lock.withLock {
+                val current = read()
+                check(current.firstOrNull { it.packageSha256 == receipt.packageSha256 } == receipt)
+                write(current.map { if (it.packageSha256 == receipt.packageSha256) verified else it })
+            }
+            verified
         }
-        val status = issue.statusFor(receipt, number, catalog)
-        val verified = receipt.copy(issueNumber = number, state = status)
-        lock.withLock {
-            val current = read()
-            check(current.any { it.packageSha256 == receipt.packageSha256 })
-            write(current.map { if (it.packageSha256 == receipt.packageSha256) verified else it })
-        }
-        verified
-    }
 
     private fun read(): List<PluginSubmissionReceipt> = if (file.exists()) AppJson.decodeFromString(file.readText()) else emptyList()
 

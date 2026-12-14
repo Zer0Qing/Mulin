@@ -69,10 +69,7 @@ internal fun rememberBotDeliveryAnimation(
 }
 
 @Composable
-private fun BotDeliveryDots(
-    modifier: Modifier,
-    progress: (() -> Float)? = null,
-) {
+private fun BotDeliveryDots(modifier: Modifier, progress: (() -> Float)? = null) {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     Canvas(modifier) {
         val settle = progress?.invoke() ?: 0f
@@ -90,10 +87,7 @@ private fun BotDeliveryDots(
 }
 
 @Composable
-internal fun BotDeliveredFileIcon(
-    animateFromWorking: Boolean,
-    modifier: Modifier = Modifier,
-) {
+internal fun BotDeliveredFileIcon(animateFromWorking: Boolean, modifier: Modifier = Modifier) {
     val reducedMotion = MuseMotion.isReducedMotion()
     var participated by rememberSaveable { mutableStateOf(false) }
     val animated = remember { Animatable(if (animateFromWorking && !reducedMotion && !participated) 0f else 1f) }

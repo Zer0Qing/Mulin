@@ -63,18 +63,17 @@ internal class ForegroundClipboard(
         }
     }
 
-    private suspend fun <T> access(block: (ClipboardManager) -> Access<T>): Access<T> =
-        withContext(Dispatchers.Main.immediate) {
-            if (!hasFocus()) return@withContext Access.Error(Failure.NOT_FOREGROUND)
-            val result = resultOf {
-                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                    ?: return@resultOf Access.Error(Failure.UNAVAILABLE)
-                block(clipboard)
-            }.onError { _, cause ->
-                Logger.w("ForegroundClipboard", "System clipboard action failed: ${cause?.javaClass?.simpleName}")
-            }.getOrNull()
-            result ?: Access.Error(if (hasFocus()) Failure.UNAVAILABLE else Failure.NOT_FOREGROUND)
-        }
+    private suspend fun <T> access(block: (ClipboardManager) -> Access<T>): Access<T> = withContext(Dispatchers.Main.immediate) {
+        if (!hasFocus()) return@withContext Access.Error(Failure.NOT_FOREGROUND)
+        val result = resultOf {
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                ?: return@resultOf Access.Error(Failure.UNAVAILABLE)
+            block(clipboard)
+        }.onError { _, cause ->
+            Logger.w("ForegroundClipboard", "System clipboard action failed: ${cause?.javaClass?.simpleName}")
+        }.getOrNull()
+        result ?: Access.Error(if (hasFocus()) Failure.UNAVAILABLE else Failure.NOT_FOREGROUND)
+    }
 
     companion object {
         const val MAX_TEXT_LENGTH = 16_000

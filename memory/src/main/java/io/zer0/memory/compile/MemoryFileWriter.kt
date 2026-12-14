@@ -341,6 +341,22 @@ class MemoryFileWriter(
     }
 
     /** 删除所有 daily 文件及 fingerprint(记忆重置用)。 */
+    fun clearDailyFilesForReset() {
+        val root = memoryDir.canonicalFile
+        fun children(dir: File): List<File> = checkNotNull(dir.listFiles()).filter {
+            it.canonicalFile == it.absoluteFile && it.isDirectory
+        }
+        val targets = listOf(root) + children(root).flatMap { children(it) }
+        targets.forEach { target ->
+            val daily = File(target, "daily")
+            if (!daily.exists()) return@forEach
+            check(daily.canonicalFile == daily.absoluteFile)
+            checkNotNull(daily.listFiles()).filter {
+                it.isFile && DAILY_FILE_RE.matches(it.name.removeSuffix(".fingerprint"))
+            }.forEach { check(it.delete()) }
+        }
+    }
+
     fun clearAllDailyFiles(target: MemoryCompileTarget? = null) {
         runCatching {
             dailyDir(target).listFiles { _, name ->

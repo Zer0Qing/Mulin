@@ -19,10 +19,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.ActivityCompat
@@ -41,8 +43,10 @@ import io.zer0.muse.data.assistant.roleProfile
 import io.zer0.muse.data.assistant.roleVoiceSettings
 import io.zer0.muse.quicktask.QuickTaskActivity
 import io.zer0.muse.quicktask.QuickTaskInput
+import io.zer0.muse.quicktask.QuickTaskLibrary
 import io.zer0.muse.quicktask.QuickTaskStore
 import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.findActivity
 import io.zer0.muse.ui.common.surface.MuseDialogWindowEffect
 import io.zer0.muse.ui.speech.VoiceConversationOrigin
@@ -63,6 +67,7 @@ internal fun LiveConversationPage(
     onOpenProviderSettings: () -> Unit,
 ) {
     val context = LocalContext.current
+    val localizedResources by rememberUpdatedState(LocalResources.current)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val permissionScope = rememberCoroutineScope()
     val settings = koinInject<SettingsRepository>()
@@ -73,7 +78,10 @@ internal fun LiveConversationPage(
     val selected = available.firstOrNull { it.id == providerId } ?: available.firstOrNull()
     val tasks = remember(context) { QuickTaskStore(context) }
     val inboxFlow = remember(tasks) {
-        tasks.library.catch { Logger.w("MuseLive", "Could not read call materials (${it.javaClass.simpleName})") }
+        tasks.library.catch {
+            Logger.w("MuseLive", "Could not read call materials (${it.javaClass.simpleName})")
+            emit(QuickTaskLibrary())
+        }
     }
     val inbox by inboxFlow.collectAsStateWithLifecycle(initialValue = null)
     val materials = remember(inbox) { inbox?.materials.orEmpty().filter { it.text.isNotBlank() }.take(8) }
@@ -91,10 +99,10 @@ internal fun LiveConversationPage(
     var microphoneApproved by rememberSaveable(host.id) { mutableStateOf(false) }
     var microphoneDenied by rememberSaveable(host.id) { mutableStateOf(false) }
     var microphoneNeedsSettings by rememberSaveable(host.id) { mutableStateOf(false) }
-    var savedUtterance by rememberSaveable(host.id) { mutableStateOf("") }
     var savingUtterance by remember(host.id) { mutableStateOf(false) }
 
-    fun microphoneGranted() = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    fun microphoneGranted() =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     LifecycleResumeEffect(host.id) {
         if (microphoneGranted()) {
@@ -133,15 +141,22 @@ internal fun LiveConversationPage(
             }
         }
     }
-    LaunchedEffect(microphoneApproved, providers) {
+    LaunchedEffect(microphoneApproved, providers, inbox, requestedMaterial) {
         if (!microphoneApproved || providers == null) return@LaunchedEffect
+        val selection = resolveCallMaterial(inbox, requestedMaterial)
+        if (selection == CallMaterial.Loading) return@LaunchedEffect
         lifecycle.withResumed {
             val provider = available.firstOrNull { it.id == microphoneRequest }
-            val material = materials.firstOrNull { it.id == requestedMaterial }?.text
+            if (selection == CallMaterial.Missing) {
+                if (materialId == requestedMaterial) materialId = null
+                MuseToast.show(localizedResources.getString(R.string.quick_task_inbox_material_unavailable))
+            }
             microphoneApproved = false
             microphoneRequest = null
             requestedMaterial = null
-            if (provider != null && microphoneGranted()) start(provider, material)
+            if (provider != null && microphoneGranted() && selection is CallMaterial.Ready) {
+                start(provider, selection.text)
+            }
         }
     }
     val requestScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -163,12 +178,12 @@ internal fun LiveConversationPage(
 
     val startCall = startCall@{
         val provider = selected ?: return@startCall
-        val selectedMaterial = materials.firstOrNull { it.id == materialId }
+        if (microphoneRequest != null) return@startCall
+        microphoneRequest = provider.id
+        requestedMaterial = materialId
         if (microphoneGranted()) {
-            start(provider, selectedMaterial?.text)
-        } else if (microphoneRequest == null) {
-            microphoneRequest = provider.id
-            requestedMaterial = selectedMaterial?.id
+            microphoneApproved = true
+        } else {
             requestAudio.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -199,7 +214,7 @@ internal fun LiveConversationPage(
                     origin.restoreGeneration,
                     origin.sessionId,
                 )
-                if (saved != null) savedUtterance = text else controller.report(LiveFailure.STORAGE)
+                if (saved == null) controller.report(LiveFailure.STORAGE)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -215,9 +230,7 @@ internal fun LiveConversationPage(
         if (state.failure == LiveFailure.SCREEN) projectionRequest = null
     }
     val duration = callDuration(state.connectedAt.takeIf { state.connected })
-    val captionInInbox = inbox?.materials.orEmpty().any {
-        it.chatSessionId == origin.sessionId && !it.fromFile && it.matchesSource(state.userCaption)
-    }
+    val savedCaption = savedCallCaption(inbox, origin.sessionId, state.userCaption)
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -270,10 +283,31 @@ internal fun LiveConversationPage(
             share = share,
             requestingShare = projectionRequest != null,
             background = background,
-            savedUtterance = if (captionInInbox) state.userCaption else savedUtterance,
+            savedUtterance = savedCaption,
             savingUtterance = savingUtterance,
         )
     }
+}
+
+internal sealed interface CallMaterial {
+    data object Loading : CallMaterial
+    data object Missing : CallMaterial
+    data class Ready(val text: String?) : CallMaterial
+}
+
+internal fun resolveCallMaterial(inbox: QuickTaskLibrary?, requestedId: String?): CallMaterial {
+    if (requestedId == null) return CallMaterial.Ready(null)
+    if (inbox == null) return CallMaterial.Loading
+    // 授权期间有新材料入库时，已选项可能移出首页的八条预览。
+    val match = inbox.materials.firstOrNull { it.id == requestedId && it.text.isNotBlank() }
+    return if (match == null) CallMaterial.Missing else CallMaterial.Ready(match.text)
+}
+
+internal fun savedCallCaption(inbox: QuickTaskLibrary?, sessionId: String, caption: String): String {
+    val saved = inbox?.materials.orEmpty().any {
+        it.chatSessionId == sessionId && !it.fromFile && it.matchesSource(caption)
+    }
+    return if (saved) caption else ""
 }
 
 internal fun liveProviderIssue(providers: List<ProviderConfig>?, selected: ProviderConfig?): Int? = when {

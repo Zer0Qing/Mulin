@@ -15,17 +15,17 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
@@ -98,9 +98,11 @@ class GroupChatComposerToolsComposeTest {
         compose.runOnIdle {
             assertEquals(toolActions.flatMap { (_, action) -> listOf("dismiss", action) }, actions)
             fileCount = GROUP_FILE_EXCERPT_LIMIT
-            visible = true
         }
-        revealTool(attachmentLabel(GROUP_FILE_EXCERPT_LIMIT)).assertIsDisplayed().assertIsNotEnabled()
+        compose.runOnIdle { visible = true }
+        val fullAttachmentLabel = attachmentLabel(GROUP_FILE_EXCERPT_LIMIT)
+        compose.onNodeWithText(fullAttachmentLabel).assertExists()
+        revealTool(fullAttachmentLabel).assertIsDisplayed().assertIsNotEnabled()
     }
 
     @Test

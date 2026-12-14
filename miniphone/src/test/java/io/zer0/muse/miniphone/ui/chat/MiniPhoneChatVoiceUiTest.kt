@@ -26,6 +26,8 @@ import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowMediaPlayer
+import org.robolectric.shadows.util.DataSource
 import java.io.File
 
 /**
@@ -65,6 +67,24 @@ class MiniPhoneChatVoiceUiTest {
 
     private fun res(@androidx.annotation.StringRes id: Int): String =
         androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(id)
+
+    @Test
+    fun pauseDuringPreparationDefersPlaybackUntilExplicitResume() {
+        val audio = tempDir.newFile("delayed.wav")
+        ShadowMediaPlayer.addMediaInfo(DataSource.toDataSource(audio.absolutePath), ShadowMediaPlayer.MediaInfo(2000, -1))
+        val platform = android.media.MediaPlayer()
+        val engine = MediaPlayerMpVoiceAudioPlayer { platform }
+        try {
+            assertTrue(engine.load(audio, {}, { throw it }))
+            engine.pause()
+            org.robolectric.Shadows.shadowOf(platform).invokePreparedListener()
+            assertFalse(platform.isPlaying)
+            engine.start()
+            assertTrue(platform.isPlaying)
+        } finally {
+            engine.release()
+        }
+    }
 
     @Test
     fun voiceMessageRendersTheVoiceBubbleInsteadOfATextBubble() {

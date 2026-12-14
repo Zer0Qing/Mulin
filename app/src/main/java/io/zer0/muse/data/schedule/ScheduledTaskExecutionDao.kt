@@ -37,14 +37,20 @@ interface ScheduledTaskExecutionDao {
     suspend fun latestStatusByTask(): List<TaskLatestStatus>
 
     /** 查询某任务最近 10 次执行记录(按执行时间倒序)。 */
-    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC, id DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC, id DESC LIMIT :limit",
+    )
     suspend fun queryByTaskId(taskId: String, limit: Int = 10): List<ScheduledTaskExecutionEntity>
 
     /** U-25: 查询某任务全部执行历史(上限 100 条,供"查看全部"对话框使用)。 */
-    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC LIMIT 100")
+    @Query(
+        "SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC LIMIT 100",
+    )
     suspend fun queryAllByTaskId(taskId: String): List<ScheduledTaskExecutionEntity>
 
-    @Query("SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC, id DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM scheduled_task_executions WHERE task_id = :taskId AND status != 'tool_dispatched' ORDER BY executed_at DESC, id DESC LIMIT :limit",
+    )
     fun observeByTaskId(taskId: String, limit: Int): Flow<List<ScheduledTaskExecutionEntity>>
 
     @Query(EXACT_EXECUTION_QUERY)

@@ -2,7 +2,9 @@ package io.zer0.muse.ui
 
 import android.app.Application
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -15,10 +17,22 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import io.zer0.ai.core.AcceptedModelRequest
 import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.ProviderType
+import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.ChatPreferences
+import io.zer0.muse.data.ReasoningSelection
+import io.zer0.muse.data.ReasoningSource
+import io.zer0.muse.data.ReplyReasoningReceipt
+import io.zer0.muse.data.agentbot.AgentBotUiState
+import io.zer0.muse.data.groupchat.GroupChatMessageEntity
+import io.zer0.muse.ui.agentbot.AgentMessageBubble
+import io.zer0.muse.ui.agentbot.ReadOnlyHistoryMessageBubble
+import io.zer0.muse.ui.chat.ChatReplyDebugInfo
 import io.zer0.muse.ui.chat.MessageBubble
+import io.zer0.muse.ui.groupchat.GroupChatMessageBubble
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseTheme
 import org.junit.Assert.assertEquals
@@ -79,4 +93,107 @@ class MessageBubbleModelMetaWiringTest {
         compose.runOnIdle { role.value = MessageRole.USER }
         metadata.assertDoesNotExist()
     }
+
+    @Test
+    fun `turning off model names during streaming retains receipt and statistics after completion`() {
+        val prefs = mutableStateOf(ChatPreferences(showModelName = true, showReasoningReceipt = true))
+        val streaming = mutableStateOf(true)
+        val model = "fixture-wire-model"
+        val debugModel = "fixture-debug-model"
+        val effort = "fixture-request-level"
+        val message = UIMessage(role = MessageRole.ASSISTANT, content = "Fixture reply", reasoningReceiptJson = receipt(model, effort))
+        compose.setContent {
+            MuseTheme {
+                MessageBubble(
+                    msg = message,
+                    modelName = "fixture-display-model",
+                    chatPrefs = prefs.value,
+                    isStreaming = streaming.value,
+                    isLastAssistant = true,
+                    isTranslating = false,
+                    debugInfo = ChatReplyDebugInfo(debugModel, "Fixture debug metrics"),
+                    tokenStats = { Text("Fixture token statistics") },
+                    onEdit = {},
+                    onQuote = {},
+                    onRegenerate = {},
+                    onTranslate = {},
+                    hasBackgroundImage = true,
+                )
+            }
+        }
+        fun text(value: String) = compose.onNodeWithText(value, substring = true, useUnmergedTree = true)
+        text(model).assertDoesNotExist()
+        compose.runOnIdle {
+            prefs.value = prefs.value.copy(showModelName = false)
+            streaming.value = false
+        }
+        text(effort).assertIsDisplayed()
+        text("Fixture token statistics").assertIsDisplayed()
+        text("Fixture debug metrics").assertIsDisplayed()
+        text(model).assertDoesNotExist()
+        text(debugModel).assertDoesNotExist()
+        text("fixture-display-model").assertDoesNotExist()
+
+        compose.runOnIdle { prefs.value = prefs.value.copy(showModelName = true) }
+        text(model).assertIsDisplayed()
+        text(debugModel).assertIsDisplayed()
+    }
+
+    @Test
+    fun `chat context and group replies follow chat preference independently of the standalone agent`() {
+        val prefs = mutableStateOf(ChatPreferences(showModelName = true, agentShowModelName = false, showReasoningReceipt = true))
+        val contextReply = UIMessage(
+            role = MessageRole.ASSISTANT,
+            content = "Historical chat reply",
+            reasoningReceiptJson = receipt("fixture-context-model", "fixture-context-effort"),
+        )
+        val agentReply = AgentBotUiState.PublishedMessage(
+            messageId = "fixture-agent-reply",
+            role = AgentBotUiState.Role.BOT,
+            text = "Standalone assistant reply",
+            createdAt = 0L,
+            reasoningReceiptJson = receipt("fixture-agent-model", "fixture-agent-effort"),
+        )
+        val groupReply = GroupChatMessageEntity(
+            id = "fixture-group-reply",
+            chatId = "fixture-group",
+            senderType = "assistant",
+            senderId = "fixture-member",
+            senderName = "Group fixture member",
+            body = "Group reply",
+            reasoningReceiptJson = receipt("fixture-group-model", "fixture-group-effort"),
+        )
+        compose.setContent {
+            MuseTheme {
+                Column {
+                    ReadOnlyHistoryMessageBubble(contextReply, prefs.value) { _, _ -> }
+                    AgentMessageBubble(
+                        message = agentReply,
+                        reactions = emptyList(),
+                        onDelete = {},
+                        onReact = {},
+                        onRemoveReaction = {},
+                        chatPreferences = prefs.value,
+                    )
+                    GroupChatMessageBubble(groupReply, emptyList(), chatPrefs = prefs.value)
+                }
+            }
+        }
+        fun text(value: String) = compose.onNodeWithText(value, substring = true, useUnmergedTree = true)
+        text("fixture-context-model").assertExists()
+        text("fixture-group-model").assertExists()
+        text("fixture-agent-model").assertDoesNotExist()
+        compose.runOnIdle { prefs.value = prefs.value.copy(showModelName = false, agentShowModelName = true) }
+        text("fixture-context-model").assertDoesNotExist()
+        text("fixture-group-model").assertDoesNotExist()
+        text("fixture-agent-model").assertExists()
+        listOf("fixture-context-effort", "fixture-group-effort", "fixture-agent-effort", "Group fixture member").forEach {
+            text(it).assertExists()
+        }
+    }
+
+    private fun receipt(model: String, effort: String) = ReplyReasoningReceipt(
+        ReasoningSelection(ReasoningLevel.LOW, ReasoningSource.CONVERSATION),
+        AcceptedModelRequest("fixture-provider", model, ProviderType.OPENAI, mapOf("reasoning_effort" to effort)),
+    ).encode()
 }

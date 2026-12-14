@@ -34,6 +34,7 @@ internal object ToolDataPrivacy {
         "generate_password",
         "settings_get",
         "get_recent_notifications",
+        "phone_context",
         "get_contacts_list",
         "calendar_today",
         "logcat_tail",

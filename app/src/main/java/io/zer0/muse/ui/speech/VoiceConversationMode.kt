@@ -160,8 +160,7 @@ private class AndroidVoiceConversationAsr(
 
     override fun shouldUseApiRecording(): Boolean = coordinator.shouldUseApiRecording()
 
-    override fun startListening(onTranscript: (String) -> Unit): Boolean =
-        coordinator.startVoiceConversationListening(onTranscript)
+    override fun startListening(onTranscript: (String) -> Unit): Boolean = coordinator.startVoiceConversationListening(onTranscript)
 
     override fun stopListening() {
         coordinator.stopVoiceConversationListening()
@@ -219,7 +218,8 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
             AsrProviderType.SYSTEM, AsrProviderType.DASHSCOPE_FILE -> R.string.voice_conversation_recognition_setup
             AsrProviderType.LOCAL_SENSEVOICE -> R.string.voice_conversation_recognition_local
             AsrProviderType.DASHSCOPE, AsrProviderType.STEP, AsrProviderType.OPENAI_WHISPER,
-            AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES -> R.string.voice_conversation_recognition_cloud
+            AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES,
+            -> R.string.voice_conversation_recognition_cloud
         },
     )
     val asr = remember(context, scope) {
@@ -429,7 +429,7 @@ private fun VoiceConversationMode(onClose: () -> Unit, bridge: VoiceConversation
                     val newConfig = mediaConfig.copy(ttsVoiceName = name)
                     ttsManager.applyConfig(newConfig)
                     scope.launch {
-                        runCatching { settingsRepository.saveMediaConfig(newConfig) }
+                        runCatching { settingsRepository.updateMediaConfig { it.copy(ttsVoiceName = name) } }
                             .onFailure { Logger.w("VoiceConversation", "保存语音选择失败: ${it.message}", it) }
                     }
                     showVoicePicker = false

@@ -67,7 +67,13 @@ class A2aHeadlessGeneratorTest {
         assertEquals("new question", captured.captured.last().content)
         assertFalse(captured.captured.any { it.toolCalls?.isNotEmpty() == true })
         coVerify(exactly = 1) {
-            chatService.completeText(messages = any(), temperature = 0.25f, maxTokens = 512, tools = null, utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A)
+            chatService.completeText(
+                messages = any(),
+                temperature = 0.25f,
+                maxTokens = 512,
+                tools = null,
+                utilityPurpose = io.zer0.ai.core.UtilityPurpose.A2A,
+            )
         }
     }
 

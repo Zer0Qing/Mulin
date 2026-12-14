@@ -1,10 +1,9 @@
 package io.zer0.muse.automation.vdisplay
 
-import io.zer0.muse.automation.core.beforeDeviceAutomationAction
-
 import android.content.Context
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.DeviceCommandPolicy
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
 import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
 import kotlinx.coroutines.delay

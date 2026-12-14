@@ -34,6 +34,7 @@ class BackupEntityCoverageTest {
         "io.zer0.muse.data.assistant.AssistantRoleRevision" to "assistantRoleRevisions",
         "KnowledgeChunkEntity" to "knowledgeChunks",
         "ScheduledTaskExecutionEntity" to "scheduledTaskExecutions",
+        "io.zer0.muse.data.schedule.ScheduledTaskCreationEntity" to "scheduledTaskCreations",
         "GroupChatEntity" to "groupChats",
         "GroupChatMessageEntity" to "groupChatMessages",
         "GroupChatMemoryEntity" to "groupChatMemories",
@@ -110,6 +111,14 @@ class BackupEntityCoverageTest {
         "io.zer0.muse.data.patrol.PatrolLogEntity",
         "GenerationCheckpointEntity",
         "GroupChatGenerationLedgerEntity",
+        // These rows bind decisions to a device, a live process and an authorization generation.
+        // Portable restore preserves the task, its messages and historical events and invalidates open approvals.
+        "io.zer0.muse.data.agentbot.BotLiveState",
+        "io.zer0.muse.data.agentbot.BotLiveReceipt",
+        "io.zer0.muse.data.agentbot.BotLiveInput",
+        "io.zer0.muse.data.agentbot.BotLiveCommand",
+        "io.zer0.muse.data.agentbot.BotLiveActionReceipt",
+        "io.zer0.muse.data.agentbot.BotLiveProgressEvent",
         // 用量流水：纯统计派生数据，不是用户资产。
         // 不备份是有意为之 —— 若随备份恢复，历史流水会与升级回填的数据重复计数。
         "io.zer0.muse.data.stats.UsageRecordEntity",

@@ -43,7 +43,9 @@ internal class TeamReviewStore(context: Context) {
                     val raw = entry.value as? String
                     if (entry.key.name.startsWith(PREFIX) && raw != null) {
                         runCatching { decode(raw).reviewedAt }.getOrDefault(0L)
-                    } else 0L
+                    } else {
+                        0L
+                    }
                 }
                 oldest?.let { preferences.remove(it.key) }
             }

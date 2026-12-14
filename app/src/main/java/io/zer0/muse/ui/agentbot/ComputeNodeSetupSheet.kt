@@ -4,14 +4,14 @@ package io.zer0.muse.ui.agentbot
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
-import io.zer0.muse.ui.common.surface.MuseDivider
-import io.zer0.muse.ui.theme.MuseElevation
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -38,21 +38,23 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MusePropertyOptions
-import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.settings.SectionLabel
 import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
 import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.common.state.MuseSpinner
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.qrcode.QrCodeScanDialog
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -119,8 +121,11 @@ fun ComputeNodeSetupSheet(
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap)) {
+            if (state.running || state.finished || state.error.isNotBlank() || state.phaseRows.isNotEmpty()) {
+                ComputeNodeSetupProgress(state = state)
+            }
             if (nodes.isNotEmpty()) {
-                ExistingNodesSection(nodes = nodes, onDelete = { deleteTarget = it })
+                ExistingNodesSection(nodes = nodes, setup = state, onDelete = { deleteTarget = it })
             }
             when {
                 repairTarget != null -> SshRepairFingerprintForm(
@@ -131,20 +136,15 @@ fun ComputeNodeSetupSheet(
                 selectedTab == 0 -> SshSetupForm(busy = busy, onStart = onStartSsh)
                 else -> PairingSetupForm(busy = busy, onStart = onStartPairing)
             }
-            if (state.running || state.finished || state.error.isNotBlank() || state.phaseRows.isNotEmpty()) {
-                ComputeNodeSetupProgress(state = state)
-            }
         }
     }
 
     deleteTarget?.let { target ->
-        ConfirmDeleteDialog(
-            title = stringResource(R.string.compute_node_delete),
-            itemName = target.name.ifBlank { target.host },
-            consequence = stringResource(R.string.compute_node_delete_consequence),
+        ConfirmNodeRemoval(
+            node = target,
             onConfirm = {
                 deleteTarget = null
-                onDeleteNode(target.nodeId)
+                if (!state.ownsRunningNode(target.nodeId)) onDeleteNode(target.nodeId)
             },
             onDismiss = { deleteTarget = null },
         )
@@ -176,7 +176,11 @@ private fun SshRepairFingerprintForm(node: RemoteComputeNodeEntity, busy: Boolea
 }
 
 @Composable
-private fun ExistingNodesSection(nodes: List<RemoteComputeNodeEntity>, onDelete: (RemoteComputeNodeEntity) -> Unit) {
+private fun ExistingNodesSection(
+    nodes: List<RemoteComputeNodeEntity>,
+    setup: ComputeNodeSetupUiState,
+    onDelete: (RemoteComputeNodeEntity) -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(text = stringResource(R.string.compute_node_existing_title))
         Surface(
@@ -217,6 +221,7 @@ private fun ExistingNodesSection(nodes: List<RemoteComputeNodeEntity>, onDelete:
                         MuseCapsuleButton(
                             text = stringResource(R.string.compute_node_delete),
                             onClick = { onDelete(node) },
+                            enabled = !setup.ownsRunningNode(node.nodeId),
                             variant = IosCapsuleButtonVariant.Text,
                             fillWidth = false,
                             size = MuseButtonSize.Compact,
@@ -380,15 +385,16 @@ private fun SshSetupForm(busy: Boolean, onStart: (ComputeNodeSshRequest) -> Unit
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PairingSetupForm(busy: Boolean, onStart: (String) -> Unit) {
     // 配对串内含节点 Token，同样不进入 savedInstanceState。
     var pairingRaw by remember { mutableStateOf("") }
-    var showScanner by remember { mutableStateOf(false) }
+    var showScanner by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(text = stringResource(R.string.compute_node_pairing_section))
         Text(
-            text = stringResource(R.string.compute_node_pairing_hint),
+            text = stringResource(R.string.remote_pairing_image_hint),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -399,9 +405,9 @@ private fun PairingSetupForm(busy: Boolean, onStart: (String) -> Unit) {
             placeholder = stringResource(R.string.compute_node_pairing_placeholder),
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
             MuseCapsuleButton(
                 text = stringResource(R.string.compute_node_start_pairing),
@@ -413,12 +419,14 @@ private fun PairingSetupForm(busy: Boolean, onStart: (String) -> Unit) {
                 fillWidth = false,
             )
             MuseCapsuleButton(
-                text = stringResource(R.string.compute_node_pairing_scan),
+                text = stringResource(R.string.qr_image_scan_action),
                 onClick = { showScanner = true },
                 variant = IosCapsuleButtonVariant.Secondary,
                 fillWidth = false,
                 size = MuseButtonSize.Medium,
-                leadingIcon = MuseIcons.camera,
+                leadingIcon = MuseIcons.photoLibrary,
+                labelMaxLines = 2,
+                enabled = !busy,
             )
         }
     }
@@ -441,12 +449,7 @@ private fun connectionModeLabel(mode: String): String = when (ComputeNodeMode.fr
 }
 
 @Composable
-private fun OptionSwitchRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: ((Boolean) -> Unit)?,
-    subtitle: String? = null,
-) {
+private fun OptionSwitchRow(title: String, checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?, subtitle: String? = null) {
     Surface(
         shape = MuseShapes.semiLarge,
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.mutedSurface),
@@ -469,7 +472,7 @@ private fun OptionSwitchRow(
                     )
                 }
             }
-            MuseSwitch(checked = checked, onCheckedChange = onCheckedChange)
+            MuseSwitch(contentDescription = title, checked = checked, onCheckedChange = onCheckedChange)
         }
     }
 }
@@ -621,4 +624,15 @@ private fun phaseColor(status: BootstrapStatus?): Color = when (status) {
     BootstrapStatus.OK -> MaterialTheme.statusColors.success
     BootstrapStatus.WARN -> MaterialTheme.statusColors.warning
     BootstrapStatus.ERROR -> MaterialTheme.statusColors.error
+}
+
+@Composable
+internal fun ConfirmNodeRemoval(node: RemoteComputeNodeEntity, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    ConfirmDeleteDialog(
+        title = stringResource(R.string.compute_node_delete),
+        itemName = node.name.ifBlank { node.host },
+        consequence = stringResource(R.string.compute_node_delete_consequence),
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+    )
 }

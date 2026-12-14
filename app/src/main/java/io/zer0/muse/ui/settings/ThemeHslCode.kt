@@ -25,8 +25,7 @@ private fun parseHslProportion(text: String): Float? {
     return if (text.endsWith('%') || value > 1f) value / 100f else value
 }
 
-private fun parseHslNumber(text: String): Float? =
-    text.takeIf(hslNumber::matches)?.toFloatOrNull()?.takeIf(Float::isFinite)
+private fun parseHslNumber(text: String): Float? = text.takeIf(hslNumber::matches)?.toFloatOrNull()?.takeIf(Float::isFinite)
 
 internal fun formatHslCode(hue: Float, saturation: Float, lightness: Float): String =
     "hsl(${hue.roundToInt()} ${(saturation * 100).roundToInt()}% ${(lightness * 100).roundToInt()}%)"

@@ -11,6 +11,7 @@
 package io.zer0.muse.accessibility;
 
 import android.os.ParcelFileDescriptor;
+import io.zer0.muse.accessibility.IVolumeAbort;
 
 interface IAccessibilityProvider {
 
@@ -48,4 +49,7 @@ interface IAccessibilityProvider {
     boolean takeScreenshotToFd(in ParcelFileDescriptor destination, String format);
 
     boolean canTakeScreenshot();
+
+    // 追加事务以保留旧客户端的调用编号。
+    boolean setVolumeAbort(IVolumeAbort callback, boolean active);
 }

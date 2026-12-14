@@ -5,16 +5,20 @@ import android.view.Display
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -31,13 +35,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.automation.AutomationRuntime
@@ -51,25 +56,30 @@ import io.zer0.muse.data.agentbot.AgentGoalMilestone
 import io.zer0.muse.data.agentbot.AgentGoalStatus
 import io.zer0.muse.data.agentbot.AgentWatcherEntity
 import io.zer0.muse.data.agentbot.AgentWatcherStatus
-import io.zer0.muse.data.agentbot.isWaitingForRemoteStop
-import io.zer0.muse.data.agentbot.GitHubPullRequestWatcher
 import io.zer0.muse.data.agentbot.BotCardKind
 import io.zer0.muse.data.agentbot.BotCardStatus
+import io.zer0.muse.data.agentbot.GitHubPullRequestWatcher
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus
 import io.zer0.muse.data.agentbot.ReconnectActionKind
+import io.zer0.muse.data.agentbot.isWaitingForRemoteStop
+import io.zer0.muse.tools.ToolDataPrivacy
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.SectionLabel
 import io.zer0.muse.ui.common.state.MuseProgressBar
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseAlpha
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
@@ -82,13 +92,6 @@ private const val FOLLOW_UP_TAG = "WorkbenchFollowUpTab"
 
 private val followUpJson = Json { ignoreUnknownKeys = true }
 
-/**
- * 工作台「跟进与目标」页。
- *
- * 四个分区按用户要处理的顺序排列：先拍板，再看 Watcher 与 Goal，
- * 最后才是正在执行的实况与可折叠的沙盒终端。MuseBottomSheet 外层已带滚动，
- * 本页只使用有界的内层滚动区域。
- */
 @Composable
 fun WorkbenchFollowUpTab(
     projection: AgentBotProjection?,
@@ -122,6 +125,7 @@ fun WorkbenchFollowUpTab(
     onDismissReconnect: (AgentBotUiState.MessageCardUi) -> Unit,
     onDismissReconnectReceipt: (AgentReconnectFeedback.Receipt) -> Unit,
     modifier: Modifier = Modifier,
+    showEmptyTasks: Boolean = true,
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -139,18 +143,6 @@ fun WorkbenchFollowUpTab(
             onDismissReconnect = onDismissReconnect,
             onDismissReconnectReceipt = onDismissReconnectReceipt,
         )
-        WorkbenchWatchersSection(
-            watchers = watchers,
-            githubScheduleEnabled = githubScheduleEnabled,
-            feedback = watcherFeedback,
-            onAction = onWatcherAction,
-            onDismissEnded = onDismissEndedWatcher,
-        )
-        WorkbenchGoalsSection(
-            goals = goals,
-            onToggleMilestone = onToggleGoalMilestone,
-            onRefineInChat = onRefineGoalInChat,
-        )
         WorkbenchLiveSection(
             projection = projection,
             showExecutionDetails = showExecutionDetails,
@@ -166,9 +158,19 @@ fun WorkbenchFollowUpTab(
             onRetryTask = onRetryTask,
             onCancelTask = onCancelTask,
             onClearSandboxLogs = onClearSandboxLogs,
+            showEmptyTasks = showEmptyTasks,
         )
+        if (watchers.isNotEmpty() || watcherFeedback.ended != null) {
+            WorkbenchWatchersSection(
+                watchers = watchers,
+                githubScheduleEnabled = githubScheduleEnabled,
+                feedback = watcherFeedback,
+                onAction = onWatcherAction,
+                onDismissEnded = onDismissEndedWatcher,
+            )
+        }
+        if (goals.isNotEmpty()) WorkbenchGoalsSection(goals, onToggleGoalMilestone, onRefineGoalInChat)
     }
-
 }
 
 @Composable
@@ -189,6 +191,7 @@ private fun WorkbenchPendingSection(
         card.kind == BotCardKind.RECONNECT && card.status == BotCardStatus.ACTIVE
     }
     val receipt = approvalFeedback.receipt
+    val receiptEmphasis = key(projection?.assistantId, projection?.sessionId) { rememberApprovalReceiptEmphasis(receipt) }
     val reconnectReceipt = reconnectFeedback.receipt
     if (approvals.isEmpty() && reconnectCards.isEmpty() && receipt == null && reconnectReceipt == null) return
 
@@ -196,7 +199,7 @@ private fun WorkbenchPendingSection(
         if (approvals.isNotEmpty() || reconnectCards.isNotEmpty()) {
             SectionLabel(text = stringResource(R.string.agent_follow_up_pending_title))
         }
-        receipt?.let { AgentApprovalReceipt(it) { onDismissApprovalReceipt(it) } }
+        receipt?.let { AgentApprovalReceipt(it, receiptEmphasis) { onDismissApprovalReceipt(it) } }
         approvals.forEach { approval ->
             AgentInlineApprovalCard(
                 row = approval,
@@ -234,7 +237,6 @@ private fun WorkbenchWatchersSection(
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-        SectionLabel(text = stringResource(R.string.agent_follow_up_watchers_title))
         feedback.ended?.let { receipt ->
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.contentGap),
@@ -255,23 +257,26 @@ private fun WorkbenchWatchersSection(
                 )
             }
         }
-        if (watchers.isEmpty()) {
-            Text(
-                text = stringResource(R.string.agent_follow_up_watchers_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(MusePaddings.contentGap),
-            )
-        }
-        watchers.forEach { watcher ->
-            key(watcher.watcherId, watcher.originSessionId, watcher.createdAt) {
-                WatcherCard(
-                    watcher = watcher,
-                    githubScheduleEnabled = githubScheduleEnabled,
-                    nowMillis = nowMillis,
-                    feedback = feedback.actions[watcher.watcherId],
-                    onAction = { onAction(watcher, it) },
-                )
+        if (watchers.isNotEmpty()) {
+            Ui106BotDeskSurface {
+                Ui106BotDeskDisclosure(title = stringResource(R.string.agent_follow_up_watchers_title)) {
+                    Column(
+                        Modifier.padding(MusePaddings.contentGap),
+                        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                    ) {
+                        watchers.forEach { watcher ->
+                            key(watcher.watcherId, watcher.originSessionId, watcher.createdAt) {
+                                WatcherCard(
+                                    watcher = watcher,
+                                    githubScheduleEnabled = githubScheduleEnabled,
+                                    nowMillis = nowMillis,
+                                    feedback = feedback.actions[watcher.watcherId],
+                                    onAction = { onAction(watcher, it) },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -288,6 +293,7 @@ internal fun WatcherCard(
     val statusColor = watcherStatusColor(watcher.status)
     val pending = feedback != null && feedback.result == null
     var confirmEnd by rememberSaveable { mutableStateOf(false) }
+    var showObservations by rememberSaveable(watcher.watcherId, watcher.createdAt) { mutableStateOf(false) }
     val automaticChecksOff = watcher.scriptKind == GitHubPullRequestWatcher.KIND && !githubScheduleEnabled
     Surface(
         shape = MuseShapes.semiLarge,
@@ -322,6 +328,14 @@ internal fun WatcherCard(
                 }
             }
             WatcherCardOutcome(watcher = watcher, githubScheduleEnabled = githubScheduleEnabled)
+            if (watcher.computeTarget == "local" && watcher.originSessionId.isNotBlank() &&
+                watcher.status != AgentWatcherStatus.ENDED && watcher.lastCheckedAt > 0L
+            ) {
+                io.zer0.muse.ui.common.form.MuseTextAction(
+                    text = stringResource(R.string.ui107_bot_observations),
+                    onClick = { showObservations = true },
+                )
+            }
             WatcherActionStatus(watcher, feedback)
             WatcherCardActions(
                 watcher = watcher,
@@ -330,6 +344,9 @@ internal fun WatcherCard(
                 onAction = { if (it == WatcherCardAction.END) confirmEnd = true else onAction(it) },
             )
         }
+    }
+    if (showObservations && watcher.status != AgentWatcherStatus.ENDED) {
+        WatcherObservationsDialog(watcher, onClose = { showObservations = false })
     }
     if (confirmEnd && watcher.status != AgentWatcherStatus.ENDED && !pending) {
         MuseDialog(
@@ -396,12 +413,10 @@ private fun WatcherCardHeader(watcher: AgentWatcherEntity, statusColor: androidx
     }
 }
 
-internal fun isWatcherNotificationPausedBySchedule(
-    watcher: AgentWatcherEntity,
-    githubScheduleEnabled: Boolean,
-): Boolean = !githubScheduleEnabled &&
-    watcher.scriptKind == GitHubPullRequestWatcher.KIND &&
-    watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX)
+internal fun isWatcherNotificationPausedBySchedule(watcher: AgentWatcherEntity, githubScheduleEnabled: Boolean): Boolean =
+    !githubScheduleEnabled &&
+        watcher.scriptKind == GitHubPullRequestWatcher.KIND &&
+        watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX)
 
 @Composable
 private fun WatcherCardOutcome(watcher: AgentWatcherEntity, githubScheduleEnabled: Boolean) {
@@ -412,15 +427,15 @@ private fun WatcherCardOutcome(watcher: AgentWatcherEntity, githubScheduleEnable
             stringResource(R.string.agent_watcher_reminder_paused)
         pausedBySchedule -> stringResource(R.string.agent_follow_up_watcher_notify_paused)
         else -> when (watcher.lastError) {
-        AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING -> stringResource(R.string.agent_follow_up_watcher_remote_pending)
-        AgentWatcherStatus.ERROR_REMOTE_BINDING_UNKNOWN -> stringResource(R.string.agent_follow_up_watcher_remote_unknown)
-        else -> when {
-            watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX) ->
-                stringResource(R.string.agent_follow_up_watcher_notify_pending)
-            watcher.lastError.isNotBlank() ->
-                stringResource(R.string.agent_follow_up_watcher_last_error, watcher.lastError)
-            else -> null
-        }
+            AgentWatcherStatus.ERROR_REMOTE_REVOCATION_PENDING -> stringResource(R.string.agent_follow_up_watcher_remote_pending)
+            AgentWatcherStatus.ERROR_REMOTE_BINDING_UNKNOWN -> stringResource(R.string.agent_follow_up_watcher_remote_unknown)
+            else -> when {
+                watcher.lastError.startsWith(AgentWatcherStatus.WATCHER_NOTIFY_PENDING_PREFIX) ->
+                    stringResource(R.string.agent_follow_up_watcher_notify_pending)
+                watcher.lastError.isNotBlank() ->
+                    stringResource(R.string.agent_follow_up_watcher_last_error, watcher.lastError)
+                else -> null
+            }
         }
     }
     when {
@@ -489,7 +504,11 @@ private fun WatcherActionStatus(watcher: AgentWatcherEntity, feedback: AgentWatc
         style = MaterialTheme.typography.bodySmall,
         color = if (feedback.result == AgentWatcherFeedback.Result.FAILED ||
             feedback.result == AgentWatcherFeedback.Result.UNAVAILABLE
-        ) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        ) {
+            MaterialTheme.colorScheme.error
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
     )
 }
 
@@ -570,23 +589,14 @@ private fun WorkbenchGoalsSection(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(text = stringResource(R.string.agent_follow_up_goals_title))
-        if (goals.isEmpty()) {
-            Text(
-                text = stringResource(R.string.agent_follow_up_goals_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(MusePaddings.contentGap),
-            )
-            return@Column
-        }
         goals.forEach { goal ->
-            GoalCard(
-                goal = goal,
-                onToggleMilestone = { milestoneId, done ->
-                    onToggleMilestone(goal.goalId, milestoneId, done)
-                },
-                onRefineInChat = { onRefineInChat(goal.goalId, goal.title) },
-            )
+            key(goal.goalId) {
+                GoalCard(
+                    goal = goal,
+                    onToggleMilestone = { milestoneId, done -> onToggleMilestone(goal.goalId, milestoneId, done) },
+                    onRefineInChat = { onRefineInChat(goal.goalId, goal.title) },
+                )
+            }
         }
     }
 }
@@ -595,115 +605,83 @@ private fun WorkbenchGoalsSection(
 @Composable
 private fun GoalCard(goal: AgentGoalEntity, onToggleMilestone: (milestoneId: String, done: Boolean) -> Unit, onRefineInChat: () -> Unit) {
     val milestones = remember(goal.milestonesJson) { decodeGoalMilestones(goal.milestonesJson) }
-    val statusColor = goalStatusColor(goal.status)
-    Surface(
-        shape = MuseShapes.semiLarge,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier.padding(MusePaddings.cardInner),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+    Ui106BotDeskSurface {
+        Ui106BotDeskDisclosure(
+            title = goal.title,
+            detail = goalStatusLabel(goal.status) + " · " +
+                stringResource(R.string.agent_follow_up_goal_progress, goal.progress),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+            Column(
+                Modifier.padding(
+                    start = MusePaddings.cardInner.calculateStartPadding(LocalLayoutDirection.current),
+                    end = MusePaddings.cardInner.calculateEndPadding(LocalLayoutDirection.current),
+                    bottom = MusePaddings.cardInner.calculateBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
             ) {
-                Icon(
-                    imageVector = MuseIcons.circleCheck,
-                    contentDescription = null,
-                    tint = statusColor,
-                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                )
-                Text(
-                    text = goal.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                StatusPill(label = goalStatusLabel(goal.status), color = statusColor)
-            }
-            if (goal.description.isNotBlank()) {
-                Text(
-                    text = goal.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                Text(
-                    text = stringResource(R.string.agent_follow_up_goal_progress, goal.progress),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                if (goal.description.isNotBlank()) {
+                    Text(
+                        text = goal.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 MuseProgressBar(
                     progress = goal.progress.coerceIn(0, 100) / 100f,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            }
-            if (milestones.isNotEmpty()) {
-                Text(
-                    text = stringResource(R.string.agent_follow_up_goal_milestones),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                milestones.forEach { milestone ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                    ) {
-                        MuseTactileButton(
-                            icon = if (milestone.done) MuseIcons.circleCheck else MuseIcons.circle,
-                            onClick = { onToggleMilestone(milestone.id, !milestone.done) },
-                            contentDescription = milestone.title,
-                            tint = if (milestone.done) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            size = MuseIconSizes.touchTarget,
-                            iconSize = MuseIconSizes.iconSmall,
-                        )
-                        Text(
-                            text = milestone.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (milestone.done) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                if (milestones.isNotEmpty()) {
+                    Text(
+                        text = stringResource(R.string.agent_follow_up_goal_milestones),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    milestones.forEach { milestone ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                        ) {
+                            MuseTactileButton(
+                                icon = if (milestone.done) MuseIcons.circleCheck else MuseIcons.circle,
+                                onClick = { onToggleMilestone(milestone.id, !milestone.done) },
+                                contentDescription = milestone.title,
+                                tint = if (milestone.done) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                size = MuseIconSizes.touchTarget,
+                                iconSize = MuseIconSizes.iconSmall,
+                            )
+                            Text(
+                                text = milestone.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (milestone.done) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-            }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            ) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.agent_follow_up_goal_refine),
-                    onClick = onRefineInChat,
-                    leadingIcon = MuseIcons.edit,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    fillWidth = false,
-                    size = MuseButtonSize.Compact,
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.labelVerticalGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                ) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.agent_follow_up_goal_refine),
+                        onClick = onRefineInChat,
+                        leadingIcon = MuseIcons.edit,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                    )
+                }
             }
         }
     }
@@ -726,6 +704,7 @@ private fun WorkbenchLiveSection(
     onRetryTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
     onClearSandboxLogs: () -> Unit,
+    showEmptyTasks: Boolean,
 ) {
     var previewHandoff by remember(projection?.assistantId, projection?.sessionId) {
         mutableStateOf<VirtualDisplayHandoffRegistry.Handoff?>(null)
@@ -733,7 +712,20 @@ private fun WorkbenchLiveSection(
     var terminalExpanded by rememberSaveable { mutableStateOf(false) }
     val handoffs by VirtualDisplayHandoffRegistry.handoffsFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    val tasks = projection?.let { it.inProgress + it.needsAction + it.recent.filter { task -> task.needsConversationAction() } }.orEmpty()
+    var filter by rememberSaveable(projection?.assistantId, projection?.sessionId) {
+        mutableStateOf(Ui106WorkbenchFilter.ALL)
+    }
+    val pending = projection?.needsAction.orEmpty().distinctBy { it.taskId }
+    val pendingIds = pending.mapTo(hashSetOf()) { it.taskId }
+    val running = projection?.inProgress.orEmpty().filterNot { it.taskId in pendingIds }.distinctBy { it.taskId }
+    val activeIds = running.mapTo(pendingIds.toHashSet()) { it.taskId }
+    val history = projection?.recent.orEmpty().filterNot { it.taskId in activeIds }.distinctBy { it.taskId }
+    val tasks = when (filter) {
+        Ui106WorkbenchFilter.ALL -> pending + running + history
+        Ui106WorkbenchFilter.PENDING -> pending
+        Ui106WorkbenchFilter.RUNNING -> running
+        Ui106WorkbenchFilter.FINISHED -> history
+    }
     val taskIds = projection?.taskRows.orEmpty().mapTo(hashSetOf()) { it.taskId }
     val visibleDisplays = liveDisplaysInTaskScope(activeVirtualDisplays, taskIds)
     val activeDisplayIds = activeVirtualDisplays.mapTo(hashSetOf()) { it.displayId }
@@ -743,15 +735,40 @@ private fun WorkbenchLiveSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-        SectionLabel(text = stringResource(R.string.agent_follow_up_live_title))
-        if (tasks.isEmpty() && visibleDisplays.isEmpty() && finishedDisplays.isEmpty() && sandboxLogs.isEmpty()) {
+        if (showEmptyTasks || pending.isNotEmpty() || running.isNotEmpty() || history.isNotEmpty()) {
+            SectionLabel(text = stringResource(R.string.ui106_botdesk_recent_tasks))
+        }
+        if (pending.isNotEmpty() || running.isNotEmpty() || history.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+            ) {
+                Ui106WorkbenchFilter.entries.forEach { option ->
+                    val count = when (option) {
+                        Ui106WorkbenchFilter.ALL -> pending.size + running.size + history.size
+                        Ui106WorkbenchFilter.PENDING -> pending.size
+                        Ui106WorkbenchFilter.RUNNING -> running.size
+                        Ui106WorkbenchFilter.FINISHED -> history.size
+                    }
+                    MuseChip(
+                        chipRole = MuseChipRole.RadioButton,
+                        selected = filter == option,
+                        label = stringResource(R.string.ui106_botdesk_filter_count, stringResource(option.label), count),
+                        onClick = { filter = option },
+                    )
+                }
+            }
+        }
+        if (tasks.isEmpty() && showEmptyTasks) {
             Text(
-                text = stringResource(R.string.agent_follow_up_live_empty),
+                text = stringResource(if (filter == Ui106WorkbenchFilter.ALL) R.string.agent_screen_empty
+                    else R.string.ui106_botdesk_empty_filter),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(MusePaddings.contentGap),
             )
-        } else {
+        } else if (tasks.isNotEmpty()) {
             LiveMissionTaskList(
                 tasks = tasks,
                 showExecutionDetails = showExecutionDetails,
@@ -815,6 +832,13 @@ private fun WorkbenchLiveSection(
     }
 }
 
+private enum class Ui106WorkbenchFilter(val label: Int) {
+    ALL(R.string.user_inbox_all),
+    PENDING(R.string.agent_screen_needs_action),
+    RUNNING(R.string.agent_screen_running),
+    FINISHED(R.string.ui106_botdesk_finished),
+}
+
 @Composable
 private fun LiveMissionTaskList(
     tasks: List<AgentBotUiState.TaskRow>,
@@ -830,22 +854,38 @@ private fun LiveMissionTaskList(
     onRetryTask: (String) -> Unit,
     onCancelTask: (String) -> Unit,
 ) {
-    tasks.forEach { task ->
-        val display = activeVirtualDisplays.firstOrNull { it.taskId == task.taskId }
-        AgentLiveMissionCard(
-            row = task,
-            showExecutionDetails = showExecutionDetails,
-            onOpenDetails = onOpenTask,
-            onSteer = onSteerTask,
-            onOpenSteeringQueue = onOpenSteeringQueue,
-            onVoiceSteer = onVoiceSteerTask,
-            onSaveAsRoutine = onSaveTaskAsRoutine,
-            onContinue = onContinueTask,
-            onRetry = onRetryTask,
-            onCancel = onCancelTask,
-            activeVirtualDisplay = display,
-            onOpenVirtualDisplay = display?.let { { onOpenLiveDisplay(it) } },
-        )
+    Ui106BotDeskSurface {
+        Column {
+            tasks.forEachIndexed { index, task ->
+                key(task.taskId) {
+                    if (index > 0) MuseDivider(startIndent = MusePaddings.contentGap)
+                    Ui106BotDeskDisclosure(
+                        title = remember(task.goal) { ToolDataPrivacy.redactText(task.goal).trim() }
+                            .ifBlank { stringResource(R.string.agent_screen_task_details) },
+                        detail = agentTaskProgressSummary(task),
+                        onOpenCollapsedTask = { onOpenTask(task.taskId) },
+                    ) {
+                        Box(Modifier.padding(horizontal = MusePaddings.contentGap)) {
+                            val display = activeVirtualDisplays.firstOrNull { it.taskId == task.taskId }
+                            AgentLiveMissionCard(
+                                row = task,
+                                showExecutionDetails = showExecutionDetails,
+                                onOpenDetails = onOpenTask,
+                                onSteer = onSteerTask,
+                                onOpenSteeringQueue = onOpenSteeringQueue,
+                                onVoiceSteer = onVoiceSteerTask,
+                                onSaveAsRoutine = onSaveTaskAsRoutine,
+                                onContinue = onContinueTask,
+                                onRetry = onRetryTask,
+                                onCancel = onCancelTask,
+                                activeVirtualDisplay = display,
+                                onOpenVirtualDisplay = display?.let { { onOpenLiveDisplay(it) } },
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -885,41 +925,45 @@ internal fun LiveVirtualDisplayCard(
             modifier = Modifier.padding(MusePaddings.cardInner),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
-            if (onTogglePreview != null) Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                Icon(
-                    imageVector = MuseIcons.deviceMobile,
-                    contentDescription = null,
-                    tint = MaterialTheme.statusColors.info,
-                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                )
-                Text(
-                    text = packageName.takeIf { showExecutionDetails && it.isNotBlank() } ?: stringResource(R.string.bot_live_display),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                MuseCapsuleButton(
-                    text = stringResource(
-                        when {
-                            previewOpen -> R.string.automation_vdisplay_hide_preview
-                            finishedHandoff -> R.string.agent_hub_computer_vdisplay_takeover
-                            else -> R.string.agent_task_open_live_display
-                        },
-                    ),
-                    onClick = onTogglePreview,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    fillWidth = false,
-                    size = MuseButtonSize.Compact,
-                )
+            if (onTogglePreview != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                ) {
+                    Icon(
+                        imageVector = MuseIcons.deviceMobile,
+                        contentDescription = null,
+                        tint = MaterialTheme.statusColors.info,
+                        modifier = Modifier.size(MuseIconSizes.iconSmall),
+                    )
+                    Text(
+                        text = packageName.takeIf { showExecutionDetails && it.isNotBlank() } ?: stringResource(R.string.bot_live_display),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MuseCapsuleButton(
+                        text = stringResource(
+                            when {
+                                previewOpen -> R.string.automation_vdisplay_hide_preview
+                                finishedHandoff -> R.string.agent_hub_computer_vdisplay_takeover
+                                else -> R.string.agent_task_open_live_display
+                            },
+                        ),
+                        onClick = onTogglePreview,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        fillWidth = false,
+                        size = MuseButtonSize.Compact,
+                    )
+                }
             }
             if (control != null && controlState != null &&
                 controlState.owner != UiAgentDisplayControl.Owner.CLOSED && (previewOpen || userControlsScreen)
             ) {
                 if (userControlsScreen || ownerChangeFailed) {
                     Text(
-                        text = stringResource(if (ownerChangeFailed) R.string.automation_vdisplay_control_changed else R.string.automation_vdisplay_user_controls),
+                        text = stringResource(
+                            if (ownerChangeFailed) R.string.automation_vdisplay_control_changed else R.string.automation_vdisplay_user_controls,
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -944,8 +988,11 @@ internal fun LiveVirtualDisplayCard(
                         ownerChangeFailed = false
                         scope.launch {
                             try {
-                                val changed = screenIsCurrent() && if (userControlsScreen) control.returnToAssistant(controlState)
-                                else control.takeOver(controlState)
+                                val changed = screenIsCurrent() && if (userControlsScreen) {
+                                    control.returnToAssistant(controlState)
+                                } else {
+                                    control.takeOver(controlState)
+                                }
                                 ownerChangeFailed = !changed
                             } finally {
                                 changingOwner = false
@@ -964,8 +1011,11 @@ internal fun LiveVirtualDisplayCard(
                         packageName = packageName,
                         displayTitle = if (showExecutionDetails) null else stringResource(R.string.bot_live_display),
                         screenshot = {
-                            if (!screenIsCurrent()) null
-                            else AutomationRuntime.screenshot(displayId)?.takeIf { screenIsCurrent() }
+                            if (!screenIsCurrent()) {
+                                null
+                            } else {
+                                AutomationRuntime.screenshot(displayId)?.takeIf { screenIsCurrent() }
+                            }
                         },
                         tap = { x, y -> runManualInput { AutomationRuntime.tap(displayId, x, y) } },
                         swipe = { x1, y1, x2, y2 -> runManualInput { AutomationRuntime.swipe(displayId, x1, y1, x2, y2) } },
@@ -1128,15 +1178,6 @@ private fun goalStatusLabel(status: String): String = when (status) {
     AgentGoalStatus.ACHIEVED -> stringResource(R.string.agent_follow_up_goal_status_achieved)
     AgentGoalStatus.ABANDONED -> stringResource(R.string.agent_follow_up_goal_status_abandoned)
     else -> stringResource(R.string.agent_follow_up_goal_status_active)
-}
-
-@Composable
-private fun goalStatusColor(status: String): androidx.compose.ui.graphics.Color = when (status) {
-    AgentGoalStatus.ACTIVE -> MaterialTheme.colorScheme.primary
-    AgentGoalStatus.PAUSED -> MaterialTheme.statusColors.warning
-    AgentGoalStatus.ACHIEVED -> MaterialTheme.statusColors.success
-    AgentGoalStatus.ABANDONED -> MaterialTheme.statusColors.neutral
-    else -> MaterialTheme.colorScheme.primary
 }
 
 private fun decodeGoalMilestones(raw: String): List<AgentGoalMilestone> {

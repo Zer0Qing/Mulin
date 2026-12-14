@@ -21,6 +21,8 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import androidx.core.graphics.createBitmap
+import androidx.glance.appwidget.updateAll
+import io.zer0.common.Logger
 import io.zer0.muse.doc.DocumentParser
 import io.zer0.muse.doc.DocumentSourceExcerpt
 import io.zer0.muse.doc.DocumentSourceLocation
@@ -31,21 +33,19 @@ import io.zer0.muse.intent.hasExternalShareGrant
 import io.zer0.muse.intent.sharedStreamUris
 import io.zer0.muse.notification.ReminderNotificationAccess
 import io.zer0.muse.notification.reminderNotificationAccess
-import io.zer0.muse.tools.reminder.ReminderAlarmScheduler
 import io.zer0.muse.tools.reminder.ReminderAlarmReceiver
+import io.zer0.muse.tools.reminder.ReminderAlarmScheduler
 import io.zer0.muse.tools.reminder.ReminderStore
 import io.zer0.muse.widget.MuseQuickWidget
 import io.zer0.muse.widget.MuseQuickWidgetReceiver
-import io.zer0.common.Logger
-import androidx.glance.appwidget.updateAll
-import java.io.File
-import java.io.InputStream
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
 
 internal sealed interface QuickTaskInput {
     data class Content(
@@ -181,12 +181,14 @@ internal class QuickTaskPlatform(private val context: Context) {
         }
         if (selected == null) return AttachmentRead(readContent(uri), original)
         val retained = original?.let {
-            it.copy(metadata = it.metadata.copy(
-                excerpts = selected.excerpts,
-                excerptsTruncated = selected.truncated,
-                pdfPageCount = selected.pdfPageCount,
-                excerptsIndexed = it.metadata.mime != "application/pdf" || selected.pdfPageCount != null,
-            ))
+            it.copy(
+                metadata = it.metadata.copy(
+                    excerpts = selected.excerpts,
+                    excerptsTruncated = selected.truncated,
+                    pdfPageCount = selected.pdfPageCount,
+                    excerptsIndexed = it.metadata.mime != "application/pdf" || selected.pdfPageCount != null,
+                ),
+            )
         }
         return AttachmentRead(selected.text, retained)
     }
@@ -256,7 +258,9 @@ internal class QuickTaskPlatform(private val context: Context) {
             val expected = native?.pageCount?.coerceAtMost(DocumentParser.PDF_EXCERPT_MAX_PAGES)
             val scanned = if (remaining > 0 && (expected == null || expected > numbers.size)) {
                 scanPdf(file, numbers, remaining)
-            } else null
+            } else {
+                null
+            }
             val combined = (pages + scanned?.excerpts.orEmpty())
                 .sortedBy { (it.location as? DocumentSourceLocation.PdfPage)?.number }
             val joined = if (scanned?.excerpts.isNullOrEmpty()) text else combined.joinToString("\n") { it.text }
@@ -361,7 +365,9 @@ internal class QuickTaskPlatform(private val context: Context) {
         val display = if (truncated) {
             val end = if (full.lineCount > 17) full.getLineEnd(16) else minOf(body.length, 4_000)
             layout(body.take(end).trimEnd() + "\n\n" + fullTextNotice, bodyPaint)
-        } else full
+        } else {
+            full
+        }
         val height = (3 * padding).toInt() + heading.height + display.height
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         try {

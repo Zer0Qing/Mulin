@@ -1,21 +1,18 @@
 package io.zer0.muse.ui.settings
 
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.res.stringResource
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.settings.SettingsSegmentedRow
+import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.theme.BaseThemeMode
 import io.zer0.muse.ui.theme.LocalIsDarkTheme
 
 @Composable
-internal fun ThemeDisplaySection(
-    baseMode: BaseThemeMode,
-    autoSwitching: Boolean,
-    saveBaseMode: suspend (BaseThemeMode) -> Unit,
-) {
+internal fun ThemeDisplaySection(baseMode: BaseThemeMode, autoSwitching: Boolean, saveBaseMode: suspend (BaseThemeMode) -> Unit) {
     val scope = rememberCoroutineScope()
     val saveFailure = stringResource(R.string.settings_appearance_save_failed)
 
@@ -27,7 +24,7 @@ internal fun ThemeDisplaySection(
     } else {
         null
     }
-    CardGroup {
+    CardGroup(title = { Text(stringResource(R.string.ui106_looks_theme)) }) {
         content(key = "theme_mode_choices", hasLeading = true) {
             SettingsSegmentedRow(
                 icon = MuseIcons.palette,

@@ -29,9 +29,11 @@ class TransitionResultHonoredTest {
         )
         assertTrue(
             "执行结果应通过仓储事务写入审核队列",
-            scheduler.contains(
-                "repository.finishExecution(task.taskId, run.runId, run.taskRevision, payload, restoreGeneration)",
-            ),
+            scheduler.contains("if (!repository.finishExecution(") &&
+                scheduler.substringAfter("if (!repository.finishExecution(").substringBefore(")")
+                    .filterNot(Char::isWhitespace).startsWith(
+                        "task.taskId,run.runId,run.taskRevision,payload,restoreGeneration,liveControl?.permit?.stateVersion,",
+                    ),
         )
         assertTrue(repository.contains("db.withTransaction { operation() }"))
     }

@@ -39,6 +39,7 @@ class DesktopPetActionsTest {
             PetAction.NEW_CHAT to ACTION_PET_DEFAULT_CHAT,
             PetAction.QUICK_NOTES to ShareIntentHandler.ACTION_QUICK_NOTES,
             PetAction.INBOX to ACTION_PET_INBOX,
+            PetAction.SEARCH to ACTION_PET_SEARCH,
             PetAction.BRIEFING to ACTION_PET_BRIEFING,
             PetAction.WORKSPACE to ACTION_PET_WORKSPACE,
             PetAction.SCHEDULED_TASKS to ACTION_PET_SCHEDULED_TASKS,
@@ -48,8 +49,21 @@ class DesktopPetActionsTest {
             assertEquals(name, intent.action)
             assertEquals(ComponentName(context, MainActivity::class.java), intent.component)
             assertTrue(intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+            assertNull(intent.data)
             assertNull(intent.extras)
         }
+    }
+
+    @Test
+    fun assistantManagementUsesTheExistingUnscopedDeepLink() = runBlocking {
+        val intent = checkNotNull(petActionIntent(context, PetAction.ASSISTANT_MANAGEMENT))
+        val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        assertEquals(Intent.ACTION_VIEW, intent.action)
+        assertEquals("muse://assistants", intent.dataString)
+        assertEquals(ComponentName(context, MainActivity::class.java), intent.component)
+        assertEquals(flags, intent.flags)
+        assertNull(intent.extras)
+        assertEquals(ShareIntentHandler.ShareResult.OpenAssistants, ShareIntentHandler(context).handle(intent))
     }
 
     @Test
@@ -126,15 +140,22 @@ class DesktopPetActionsTest {
     private fun registerActivity(packageName: String, launcher: Boolean, exported: Boolean): ComponentName {
         val component = ComponentName(packageName, "$packageName.Main")
         val packages = shadowOf(context.packageManager)
-        packages.addOrUpdateActivity(ActivityInfo().apply {
-            this.packageName = packageName
-            name = component.className
-            this.exported = exported
-            applicationInfo = ApplicationInfo().apply { this.packageName = packageName }
-        })
-        if (launcher) packages.addIntentFilterForActivity(component, IntentFilter(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        })
+        packages.addOrUpdateActivity(
+            ActivityInfo().apply {
+                this.packageName = packageName
+                name = component.className
+                this.exported = exported
+                applicationInfo = ApplicationInfo().apply { this.packageName = packageName }
+            },
+        )
+        if (launcher) {
+            packages.addIntentFilterForActivity(
+                component,
+                IntentFilter(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                },
+            )
+        }
         return component
     }
 }

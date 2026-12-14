@@ -12,9 +12,15 @@ import io.zer0.muse.data.plugin.PluginCapabilityGateway
 import io.zer0.muse.data.plugin.PluginCapabilityLedgers
 import io.zer0.muse.data.plugin.PluginChatBridge
 import io.zer0.muse.data.plugin.PluginFunctionInvoker
+import io.zer0.muse.data.plugin.startPluginRecording
+import io.zer0.muse.extension.ExtensionFailure
+import io.zer0.muse.extension.ExtensionRunHistory
+import io.zer0.muse.extension.ExtensionStage
 import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.plugin.PluginManifest
 import io.zer0.muse.data.plugin.PluginUiTree
+import io.zer0.muse.data.plugin.ToolPkgDeviceAccess
+import io.zer0.muse.data.plugin.isToolPkgHost
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.data.sticker.StickerLibraryRepository
 import io.zer0.muse.tools.script.NodePluginEngine
@@ -201,12 +207,41 @@ class SkillMediaToolsImpl(
         val functionName = parts[2]
         val manager = pluginManager ?: return "插件未安装: $pluginId"
         val plugin = manager.findPlugin(pluginId) ?: return "插件未安装: $pluginId"
-        if (!plugin.enabled) return "插件已禁用: ${plugin.name}"
+        return startPluginRecording(context, plugin, functionName).track {
+            executeInstalledPlugin(skill, argumentsJson, manager, plugin, functionName, this)
+        }
+    }
+
+    private suspend fun executeInstalledPlugin(
+        skill: SkillEntity,
+        argumentsJson: String,
+        manager: PluginManager,
+        plugin: PluginManager.InstalledPlugin,
+        functionName: String,
+        run: ExtensionRunHistory.Recording,
+    ): String {
+        val pluginId = plugin.id
+        run.step(ExtensionStage.ACCESS)
+        if (!plugin.enabled) {
+            run.finish(ExtensionFailure.DENIED)
+            return "插件已禁用: ${plugin.name}"
+        }
         // P0: capabilities/tools/entryCode 一律来自磁盘重新验证后的 manifest，
         // 不再信任 InstalledPlugin.capabilities 等注册表缓存；并在进入 JS 沙盒前
         // 拒绝已被新 manifest 移除/改名的 functionName。
         val verified = manager.loadVerifiedFunction(pluginId, functionName)
-            ?: return "插件入口校验失败或工具已移除: $pluginId/$functionName"
+        if (verified == null || verified.contentIdentity != plugin.contentSha256) {
+            run.finish(ExtensionFailure.CONFIGURATION)
+            return "插件入口校验失败或工具已移除: $pluginId/$functionName"
+        }
+        if (verified.manifest.isToolPkgHost() && verified.tools.none { tool ->
+                tool.functionName == functionName &&
+                    skill.id in setOf(PluginManager.skillId(pluginId, tool.name), PluginManager.legacySkillId(pluginId, tool.name))
+            }
+        ) {
+            run.finish(ExtensionFailure.CONFIGURATION)
+            return "插件工具已变化: $pluginId/$functionName"
+        }
 
         val configJson = manager.getPluginConfigJson(verified.manifest)
         val argsJson = "[" + argumentsJson.ifBlank { "{}" } + "]"
@@ -222,26 +257,51 @@ class SkillMediaToolsImpl(
                 functionName = functionName,
                 argsJson = argsJson,
                 configJson = configJson,
+                run = run,
             )
         }
 
+        run.step(ExtensionStage.DISPATCH)
         if (PluginFunctionInvoker.isNode(verified.manifest)) {
             return finishPluginCall(
-                result = NodePluginEngine(context).callPluginFunction(
-                    entryCode = verified.entryCode,
-                    functionName = functionName,
-                    argsJson = argsJson,
-                    scopeKey = pluginId,
-                    pluginConfigJson = configJson,
-                    // 多轮桥接（P0-7-1）：插件里每次 muse.bridge() 都走**与 js 档同一套判定**，
-                    // 不复用第二套逻辑 —— 两套授权的结局一定是其中一套漏检。
-                    bridgeHandler = { requestJson ->
-                        bridgeHandle(bridgeSentinel(requestJson), pluginId, verified.manifest, manager)
-                    },
-                ),
+                result = if (verified.manifest.isToolPkgHost()) {
+                    val settingsReview = verified.capabilities.any {
+                        it == io.zer0.muse.data.plugin.SETTINGS_WRITE || it == io.zer0.muse.data.plugin.SETTINGS_TEST
+                    } && kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.PluginSessionContext]
+                        ?.execution?.allowsNativeNavigation == true
+                    val timeout = when {
+                        io.zer0.muse.data.plugin.ToolPkgFeatures.SCOPED_SUBTASK in verified.manifest.hooks ->
+                            io.zer0.muse.data.plugin.ToolPkgFeatures.SUBTASK_TIMEOUT_MS
+                        settingsReview -> 60_000L
+                        else -> ToolPkgDeviceAccess.requestedTimeout(verified.capabilities)
+                    }
+                    PluginFunctionInvoker(context).call(
+                        verified.manifest,
+                        verified.entryCode,
+                        functionName,
+                        argsJson,
+                        configJson,
+                        timeoutMs = timeout,
+                        recordRun = false,
+                    )
+                } else {
+                    NodePluginEngine(context).callPluginFunction(
+                        entryCode = verified.entryCode,
+                        functionName = functionName,
+                        argsJson = argsJson,
+                        scopeKey = pluginId,
+                        pluginConfigJson = configJson,
+                        // 多轮桥接（P0-7-1）：插件里每次 muse.bridge() 都走**与 js 档同一套判定**，
+                        // 不复用第二套逻辑 —— 两套授权的结局一定是其中一套漏检。
+                        bridgeHandler = { requestJson ->
+                            bridgeHandle(bridgeSentinel(requestJson), pluginId, verified.manifest, manager)
+                        },
+                    )
+                },
                 manager = manager,
                 pluginId = pluginId,
                 manifest = verified.manifest,
+                run = run,
             )
         }
 
@@ -259,6 +319,7 @@ class SkillMediaToolsImpl(
             manager = manager,
             pluginId = pluginId,
             manifest = verified.manifest,
+            run = run,
         )
     }
 
@@ -273,15 +334,27 @@ class SkillMediaToolsImpl(
         manager: PluginManager,
         pluginId: String,
         manifest: PluginManifest,
-    ): String = when (result) {
-        is SkillEngineResult.Success -> bridgeOrValue(result.valueJson, pluginId, manifest, manager)
-        is SkillEngineResult.Error -> {
-            if (JsSandbox.isCircuitBrokenFor(pluginId)) {
-                resultOf { manager.setEnabled(pluginId, false) }
-                    .onError { msg, _ -> Logger.w("SkillMediaToolsImpl", "自动禁用插件失败: $msg") }
-                "插件已自动禁用: JS 沙盒连续超时，请稍后重试"
+        run: ExtensionRunHistory.Recording,
+    ): String {
+        run.step(ExtensionStage.RESPONSE)
+        return when (result) {
+            is SkillEngineResult.Success -> if (manifest.isToolPkgHost()) {
+                run.finish()
+                // Node RPCs have already completed. Returned JSON is always data, never another host request.
+                runCatching { AppJson.decodeFromString<String>(result.valueJson) }.getOrDefault(result.valueJson)
             } else {
-                "插件工具执行失败: ${result.message}"
+                bridgeOrValue(result.valueJson, pluginId, manifest, manager, run)
+            }
+            is SkillEngineResult.Error -> {
+                val cooling = JsSandbox.isCircuitBrokenFor(pluginId)
+                run.finish(if (cooling) ExtensionFailure.COOLDOWN else ExtensionFailure.EXECUTION)
+                if (cooling) {
+                    resultOf { manager.setEnabled(pluginId, false) }
+                        .onError { msg, _ -> Logger.w("SkillMediaToolsImpl", "自动禁用插件失败: $msg") }
+                    "插件已自动禁用: JS 沙盒连续超时，请稍后重试"
+                } else {
+                    "插件工具执行失败: ${result.message}"
+                }
             }
         }
     }
@@ -294,15 +367,22 @@ class SkillMediaToolsImpl(
      *  1. `fs_*` 仍锁定在插件自己的沙盒目录 `workspace/plugins/<pluginId>`，防路径逃逸；
      *  2. `http_*` 仍走 SSRF 防护（拒内网/本地地址）。
      */
-    private suspend fun bridgeOrValue(value: String, pluginId: String, manifest: PluginManifest, manager: PluginManager): String =
-        when (val bridge = bridgeHandle(value, pluginId, manifest, manager)) {
+    private suspend fun bridgeOrValue(
+        value: String,
+        pluginId: String,
+        manifest: PluginManifest,
+        manager: PluginManager,
+        run: ExtensionRunHistory.Recording? = null,
+    ): String {
+        val bridge = bridgeHandle(value, pluginId, manifest, manager)
+        run?.finish(if (bridge is SkillBridge.HandleResult.Failure) ExtensionFailure.REMOTE_ERROR else null)
+        return when (bridge) {
             is SkillBridge.HandleResult.NotBridge ->
                 runCatching { AppJson.decodeFromString<String>(value) }.getOrElse { value.ifBlank { "null" } }
-            // 桥接请求的执行结果作为技能返回值直接返回给 LLM
             is SkillBridge.HandleResult.Output -> bridge.json
-            // 桥接解析/执行失败（含 action 未授权）→ 返回错误对象，避免脚本以为成功
             is SkillBridge.HandleResult.Failure -> buildJsonObject { put("error", JsonPrimitive(bridge.message)) }.toString()
         }
+    }
 
     /**
      * 桥接判定的唯一入口：动作集来自**能力账本**（P0-2），不是清单声明、也不是全放行。
@@ -485,27 +565,32 @@ class SkillMediaToolsImpl(
         functionName: String,
         argsJson: String,
         configJson: String?,
+        run: ExtensionRunHistory.Recording,
     ): String {
         // P0-5：Python 是同 UID 的子进程，能直接读写应用数据，桥接闸门管不到它。
         // 这一档必须由用户显式批准，且不接受清单自我声明 —— 否则插件写一行 runtime:python 就自给了。
         if (!PluginCapabilityLedgers.shared(context).isApproved(pluginId, PluginCapabilityGateway.RUNTIME_PYTHON)) {
+            run.finish(ExtensionFailure.DENIED)
             Logger.w("SkillMediaToolsImpl", "Python 插件未获高信任授权: $pluginId")
             return "插件需要「Python 运行时」高信任授权：Python 以子进程运行、与本应用同一 UID，" +
                 "可直接读写应用数据。请在 设置 → 工具与扩展 → 插件 → 「$pluginId」→ 能力与权限 中允许后重试。"
         }
         val dataReady = io.zer0.muse.runtime.PythonRuntime.ensureData(context)
         if (dataReady.isFailure) {
+            run.finish(ExtensionFailure.RUNTIME)
             return "Python 运行时未就绪: ${dataReady.exceptionOrNull()?.message}"
         }
-        return when (
-            val result = PythonSkillEngine(context).callPluginFunction(
+        run.step(ExtensionStage.DISPATCH)
+        val result = PythonSkillEngine(context).callPluginFunction(
                 entryCode = entryCode,
                 functionName = functionName,
                 argsJson = argsJson,
                 scopeKey = pluginId,
                 pluginConfigJson = configJson,
             )
-        ) {
+        run.step(ExtensionStage.RESPONSE)
+        run.finish(if (result is SkillEngineResult.Error) ExtensionFailure.EXECUTION else null)
+        return when (result) {
             is SkillEngineResult.Success -> runCatching {
                 AppJson.decodeFromString<String>(result.valueJson)
             }.getOrElse {

@@ -162,7 +162,9 @@ internal object WorkspaceDocumentWriter {
                 append("<g><title>${xml(row[0].content)} · ${xml(row[1].content)}</title>")
                 append("<text x=\"24\" y=\"${y + 15}\" font-size=\"15\">${xml(row[0].content.take(12))}</text>")
                 if (endX != baseline) {
-                    append("<rect x=\"${minOf(endX, baseline)}\" y=\"$y\" width=\"${abs(endX - baseline)}\" height=\"20\" fill=\"#25669c\"/>")
+                    append(
+                        "<rect x=\"${minOf(endX, baseline)}\" y=\"$y\" width=\"${abs(endX - baseline)}\" height=\"20\" fill=\"#25669c\"/>",
+                    )
                 }
                 append("<text x=\"720\" y=\"${y + 15}\" font-size=\"15\">${xml(row[1].content.take(22))}</text>")
                 append("</g>")
@@ -180,8 +182,7 @@ internal object WorkspaceDocumentWriter {
         }
     }
 
-    private fun columnName(index: Int): String =
-        if (index < 26) ('A' + index).toString() else "${'A' + index / 26 - 1}${'A' + index % 26}"
+    private fun columnName(index: Int): String = if (index < 26) ('A' + index).toString() else "${'A' + index / 26 - 1}${'A' + index % 26}"
 
     private fun officeZip(main: String, types: Map<String, String>, files: Map<String, String>): ByteArray {
         val contentTypes = buildString {

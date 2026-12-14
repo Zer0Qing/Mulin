@@ -124,6 +124,18 @@ class MpGroupChatStoreTest {
     }
 
     @Test
+    fun renameKeepsTheEntireTwentiethGraphemeInRoom() = runBlocking {
+        store.createGroup(listOf("c1", "c2"), "原群名")
+        for (last in listOf("😀", "𠮷", "e\u0301", "👨‍👩‍👧‍👦", "🇧🇷", "👍🏽")) {
+            val expected = "名".repeat(19) + last
+            assertTrue(store.renameGroup(GROUP_THREAD_ID, "  " + expected + "尾  "))
+            val saved = requireNotNull(db.threadDao().getThread(GROUP_THREAD_ID))
+            assertEquals(expected, saved.title)
+            assertTrue(saved.titleCustomized)
+        }
+    }
+
+    @Test
     fun blankTitleIsRejectedAndTooLongIsCut() = runBlocking {
         store.createGroup(listOf("c1", "c2"), "阿远、小满")
 
@@ -218,7 +230,10 @@ class MpGroupChatStoreTest {
             ),
         )
 
+        val queue = MpOfflineQueueStore(db.offlineMessageDao())
+        queue.enqueue("msg-1", GROUP_THREAD_ID, "c1", "尚未答复", 1L)
         assertTrue(store.disbandGroup(GROUP_THREAD_ID))
+        assertTrue(queue.pendingInThread(GROUP_THREAD_ID).isEmpty())
 
         assertNull("会话没了", db.threadDao().getThread(GROUP_THREAD_ID))
         assertEquals("成员没了", 0, db.threadMemberDao().countInThread(GROUP_THREAD_ID))

@@ -1,13 +1,22 @@
 package io.zer0.muse.ui.chat
 
 import android.content.Context
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.ai.core.MessageRole
@@ -16,6 +25,7 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.session.MessageOutboxEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
@@ -23,8 +33,15 @@ import io.zer0.muse.ui.theme.MuseTheme
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +50,89 @@ import org.koin.core.context.GlobalContext
 @RunWith(AndroidJUnit4::class)
 class PendingQueueDeviceTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun damagedSubmittedRowsDoNotSendPartialTextOrBlockALegacyRequest() {
+        val koin = GlobalContext.get()
+        val database = koin.get<MuseDb>()
+        val sessions = koin.get<SessionRepository>()
+        val settings = koin.get<SettingsRepository>()
+        val vm = compose.runOnIdle { koin.get<ChatViewModel>() }
+        val previous = vm.snapshot.currentSessionId
+        val chat = UUID.randomUUID().toString()
+        val other = UUID.randomUUID().toString()
+        val providerId = UUID.randomUUID().toString()
+        val model = Model(id = "legacy-outbox", providerId = providerId)
+        fun submitted(order: Long, text: String) = MessageOutboxEntity(
+            id = UUID.randomUUID().toString(),
+            sessionId = chat,
+            text = text,
+            userMessageId = UUID.randomUUID().toString(),
+            assistantMessageId = UUID.randomUUID().toString(),
+            createdAt = order,
+        )
+        val damaged = listOf(
+            submitted(1, "Invalid message identity").copy(assistantMessageId = "invalid"),
+            submitted(2, "Incomplete payload").copy(payloadJson = "{"),
+            submitted(3, "Requires an image").copy(imageBase64Json = "["),
+        )
+        val legacy = submitted(4, "Recover the last message.")
+        val reply = "Recovered only the valid message."
+        try {
+            ChatReplyTestServer(listOf(reply)).use { server ->
+                runBlocking {
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Legacy outbox fixture",
+                            type = ProviderType.OPENAI,
+                            baseUrl = server.baseUrl,
+                            apiKey = "fixture",
+                            models = listOf(model),
+                        ),
+                    )
+                    database.sessionDao().insert(SessionEntity(chat, "Recovery", 1, 1))
+                    database.sessionDao().insert(SessionEntity(other, "Other conversation", 1, 1))
+                    settings.saveSessionProviderOverride(chat, providerId)
+                    settings.saveSessionModelOverride(chat, model.id)
+                }
+                compose.setContent { MuseTheme { ChatScreen(onOpenProviderSettings = {}, viewModel = vm) } }
+                compose.runOnIdle { vm.switchSession(chat) }
+                compose.waitUntil(15_000) {
+                    effectiveChatSessionId(vm.snapshot) == chat && !vm.snapshot.isSwitchingSession &&
+                        vm.snapshot.activeProviderId == providerId && vm.snapshot.selectedModelId == model.id &&
+                        vm.snapshot.providers.any { it.id == providerId }
+                }
+                compose.runOnIdle { vm.switchSession(other) }
+                compose.waitUntil(15_000) { effectiveChatSessionId(vm.snapshot) == other && !vm.snapshot.isSwitchingSession }
+                runBlocking { (damaged + legacy).forEach { sessions.insertOutbox(it) } }
+                compose.runOnIdle { vm.switchSession(chat) }
+                compose.waitUntil(15_000) { server.requests.isNotEmpty() }
+                server.awaitResponses()
+                val request = server.requests.single()
+                assertTrue(request.contains(legacy.text))
+                damaged.forEach { assertFalse(request.contains(it.text)) }
+                compose.waitUntil(15_000) {
+                    !vm.snapshot.isStreaming && runBlocking {
+                        chat !in vm.busyOutboxSessions.first() && sessions.getMessageById(legacy.assistantMessageId)?.content == reply
+                    }
+                }
+                val messages = runBlocking { sessions.getRecentMessages(chat, 20) }
+                assertEquals(listOf(legacy.userMessageId, legacy.assistantMessageId), messages.map { it.id.toString() })
+                assertFalse(runBlocking { sessions.outboxExists(legacy.id) })
+            }
+        } finally {
+            compose.runOnIdle { previous?.let(vm::switchSession) }
+            runBlocking {
+                settings.saveSessionModelOverride(chat, null)
+                settings.saveSessionProviderOverride(chat, null)
+                settings.deleteProvider(providerId)
+                database.messageDao().deleteBySession(chat)
+                database.sessionDao().deleteById(chat)
+                database.sessionDao().deleteById(other)
+            }
+        }
+    }
 
     @Test
     fun waitingForTheFirstTokenKeepsStopAvailableAndInterjectSendsTheFollowUp() {
@@ -69,14 +169,16 @@ class PendingQueueDeviceTest {
             ).use { server ->
                 try {
                     runBlocking {
-                        settings.upsertProvider(ProviderConfig(
-                            id = providerId,
-                            displayName = "Stop fixture",
-                            type = ProviderType.OPENAI,
-                            baseUrl = server.baseUrl,
-                            apiKey = "fixture",
-                            models = listOf(model),
-                        ))
+                        settings.upsertProvider(
+                            ProviderConfig(
+                                id = providerId,
+                                displayName = "Stop fixture",
+                                type = ProviderType.OPENAI,
+                                baseUrl = server.baseUrl,
+                                apiKey = "fixture",
+                                models = listOf(model),
+                            ),
+                        )
                         settings.saveSessionProviderOverride(sessionId, providerId)
                         settings.saveSessionModelOverride(sessionId, model.id)
                         database.sessionDao().insert(SessionEntity(sessionId, "Stop fixture", 1, 1))
@@ -113,9 +215,12 @@ class PendingQueueDeviceTest {
                     switchTo(sessionId)
                     assertEquals(draft, viewModel.snapshot.input)
                     assertEquals(2, server.requests.size)
-                    assertEquals(listOf(original, followUp), runBlocking {
-                        sessions.getRecentMessages(sessionId, 20).filter { it.role == MessageRole.USER }.map { it.content }
-                    })
+                    assertEquals(
+                        listOf(original, followUp),
+                        runBlocking {
+                            sessions.getRecentMessages(sessionId, 20).filter { it.role == MessageRole.USER }.map { it.content }
+                        },
+                    )
                     assertEquals(0, runBlocking { sessions.getPendingOutbox(sessionId).size })
                 } finally {
                     gates.forEach(CountDownLatch::countDown)
@@ -136,7 +241,7 @@ class PendingQueueDeviceTest {
     }
 
     @Test
-    fun queueStaysWithItsChatAndSendingAnItemKeepsTheComposer() {
+    fun unsentBubblesStayWithTheirChatAndSendTogetherInOneRound() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val koin = GlobalContext.get()
         val database = koin.get<MuseDb>()
@@ -149,10 +254,12 @@ class PendingQueueDeviceTest {
         val providerId = UUID.randomUUID().toString()
         val testModel = Model(id = "pending-queue-$providerId", providerId = providerId)
         val releaseFirstReply = CountDownLatch(1)
-        val queued = "Send this follow-up."
-        val draft = "Keep this separate draft."
-        val queueCount = context.getString(R.string.chat_pending_count, 1)
-        val sendItem = context.getString(R.string.chat_pending_send_cd)
+        val queued = "把路线也记下来。"
+        val draft = "这个想法先留在输入框。"
+        val second = "下午去海边走走。"
+        val edited = "把沿海的路线记下来。"
+        val queueTitle = context.getString(R.string.chat_draft_unsent)
+        val sendGroup = context.getString(R.string.chat_draft_send_together)
 
         fun switchTo(id: String) {
             compose.runOnIdle { model.switchSession(id) }
@@ -161,11 +268,14 @@ class PendingQueueDeviceTest {
             }
         }
 
-        fun openQueue() {
-            val count = compose.onNodeWithText(queueCount)
-            compose.waitUntil(15_000) { count.isDisplayed() }
-            count.performClick()
-            compose.waitUntil(10_000) { compose.onNodeWithText(sendItem).isDisplayed() }
+        fun store(text: String, expectedCount: Int) {
+            compose.runOnIdle { model.updateInput(text) }
+            compose.onNodeWithContentDescription(context.getString(R.string.chat_draft_actions))
+                .assertIsDisplayed().performClick()
+            compose.onNodeWithText(context.getString(R.string.chat_draft_store)).performClick()
+            compose.waitUntil(15_000) {
+                !model.isComposerQueueChanging && model.snapshot.visiblePendingMessages().size == expectedCount
+            }
         }
 
         try {
@@ -175,17 +285,20 @@ class PendingQueueDeviceTest {
             ).use { server ->
                 try {
                     runBlocking {
-                        settings.upsertProvider(ProviderConfig(
-                            id = providerId,
-                            displayName = "Pending queue fixture",
-                            type = ProviderType.OPENAI,
-                            baseUrl = server.baseUrl,
-                            apiKey = "fixture",
-                            models = listOf(testModel),
-                        ))
+                        settings.upsertProvider(
+                            ProviderConfig(
+                                id = providerId,
+                                displayName = "Pending queue fixture",
+                                type = ProviderType.OPENAI,
+                                baseUrl = server.baseUrl,
+                                apiKey = "fixture",
+                                models = listOf(testModel),
+                            ),
+                        )
                         settings.saveSessionProviderOverride(first, providerId)
                         settings.saveSessionModelOverride(first, testModel.id)
-                        database.sessionDao().insert(SessionEntity(first, "First conversation", 1, 1))
+                        // Keep the two local responses reserved for the two user requests.
+                        database.sessionDao().insert(SessionEntity(first, "周末计划", 1, 1, ignoreMemory = true))
                         database.sessionDao().insert(SessionEntity(other, "Other conversation", 1, 1))
                     }
                     compose.setContent { MuseTheme { ChatScreen(onOpenProviderSettings = {}, viewModel = model) } }
@@ -195,46 +308,95 @@ class PendingQueueDeviceTest {
                             model.snapshot.providers.any { it.id == providerId }
                     }
                     compose.runOnIdle {
-                        model.updateInput("Start a reply.")
+                        model.updateInput("帮我安排一个轻松的周末。")
                         model.send()
                     }
                     compose.waitUntil(15_000) { server.requests.size == 1 && model.snapshot.isStreaming }
-                    compose.runOnIdle { model.updateInput(queued) }
-                    compose.onNodeWithContentDescription(context.getString(R.string.chat_pending_enqueue_cd))
-                        .assertIsDisplayed().performClick()
-                    openQueue()
-                    compose.onNodeWithText(sendItem).assertIsDisplayed().assertIsNotEnabled()
+                    store(queued, 1)
+                    store(second, 2)
+                    val ids = model.snapshot.visiblePendingMessages().map { it.id.toString() }
+                    assertEquals(ids, runBlocking { sessions.getComposerQueue(first).map { it.id } })
+                    compose.onNodeWithText(queued).assertIsDisplayed()
+                    compose.onNodeWithText(second).assertIsDisplayed()
+                    compose.onNodeWithText(sendGroup).assertIsDisplayed().assertIsNotEnabled()
+                    assertEquals(1, server.requests.size)
+                    captureFeedback77("unsent-above-composer") { compose.onRoot().captureToImage().asAndroidBitmap() }
 
                     switchTo(other)
-                    compose.onNodeWithText(queueCount).assertDoesNotExist()
+                    compose.onNodeWithText(queueTitle).assertDoesNotExist()
                     compose.onNodeWithText(queued).assertDoesNotExist()
+                    assertTrue(runBlocking { sessions.getComposerQueue(other).isEmpty() })
                     releaseFirstReply.countDown()
                     switchTo(first)
-                    compose.waitUntil(15_000) { !model.snapshot.isStreaming }
-                    compose.runOnIdle { model.updateInput(draft) }
-                    openQueue()
-                    compose.onNodeWithText(context.getString(R.string.common_edit)).performClick()
-                    compose.onNodeWithText(context.getString(R.string.chat_pending_edit_keep)).performClick()
                     compose.waitUntil(15_000) {
-                        model.snapshot.input == queued && model.snapshot.visiblePendingMessages().singleOrNull()?.text == draft
+                        !model.snapshot.isStreaming && model.snapshot.activeProviderId == providerId &&
+                            model.snapshot.selectedModelId == testModel.id &&
+                            runBlocking {
+                                sessions.getRecentMessages(first, 20).any {
+                                    it.role == MessageRole.ASSISTANT && it.content == "First reply"
+                                }
+                            }
                     }
-
-                    openQueue()
-                    compose.onNodeWithText(draft).assertIsDisplayed()
-                    compose.onNodeWithText(context.getString(R.string.chat_pending_remove_cd)).performClick()
-                    compose.onNodeWithText(context.getString(R.string.chat_pending_remove_title)).assertIsDisplayed()
+                    assertEquals(ids, model.snapshot.visiblePendingMessages().map { it.id.toString() })
+                    compose.runOnIdle { model.updateInput(draft) }
+                    val itemActions = context.getString(R.string.chat_draft_item_actions)
+                    compose.onAllNodesWithContentDescription(itemActions)[0].performClick()
+                    compose.onNodeWithText(context.getString(R.string.common_edit)).performClick()
+                    compose.onNode(hasText(queued) and hasSetTextAction()).performTextReplacement(edited)
+                    compose.onNodeWithText(context.getString(R.string.common_save)).performClick()
+                    compose.waitUntil(15_000) {
+                        model.snapshot.visiblePendingMessages().firstOrNull()?.text == edited && !model.isComposerQueueChanging
+                    }
+                    assertEquals(ids, model.snapshot.visiblePendingMessages().map { it.id.toString() })
+                    assertTrue(model.snapshot.visiblePendingMessages().none { it.autoSteer })
+                    compose.onAllNodesWithContentDescription(itemActions)[1].performClick()
+                    compose.onNodeWithText(context.getString(R.string.common_delete)).performClick()
+                    compose.onNodeWithText(context.getString(R.string.chat_draft_delete_title)).assertIsDisplayed()
                     compose.onNodeWithText(context.getString(R.string.common_cancel)).performClick()
-                    compose.onNodeWithText(draft).assertIsDisplayed()
-                    compose.onNodeWithText(sendItem).performClick()
-                    compose.waitUntil(15_000) { server.requests.size == 2 && !model.snapshot.isStreaming }
+                    compose.onNodeWithText(second).assertIsDisplayed()
+
+                    val send = compose.onNodeWithText(sendGroup)
+                    compose.waitUntil(15_000) {
+                        compose.onAllNodes(hasText(sendGroup) and isEnabled()).fetchSemanticsNodes().size == 1
+                    }
+                    send.assertIsDisplayed().assertIsEnabled().performClick()
+                    compose.waitUntil(15_000) { server.requests.size == 2 }
                     server.awaitResponses()
-                    compose.runOnIdle { assertEquals(queued, model.snapshot.input) }
-                    assertEquals(listOf("Start a reply.", draft), runBlocking {
-                        sessions.getRecentMessages(first, 20).filter { it.role == MessageRole.USER }.map { it.content }
-                    })
-                    assertEquals(emptyList<String>(), runBlocking {
-                        sessions.getRecentMessages(other, 20).map { it.content }
-                    })
+                    compose.waitUntil(15_000) {
+                        !model.snapshot.isStreaming && runBlocking { first !in model.busyOutboxSessions.first() }
+                    }
+                    val sent = Json.parseToJsonElement(server.requests.last()).jsonObject.getValue("messages").jsonArray.last().jsonObject
+                    assertEquals("user", sent.getValue("role").jsonPrimitive.content)
+                    val payload = sent.getValue("content").toString()
+                    assertTrue(payload.indexOf(edited) in 0 until payload.indexOf(second))
+                    assertFalse(payload.contains(draft))
+                    assertTrue(model.snapshot.visiblePendingMessages().isEmpty())
+                    assertTrue(runBlocking { sessions.getComposerQueue(first).isEmpty() })
+                    assertTrue(runBlocking { sessions.getPendingOutbox(first).isEmpty() })
+                    assertEquals(
+                        listOf("First reply", "Follow-up reply"),
+                        runBlocking {
+                            sessions.getRecentMessages(first, 20).filter { it.role == MessageRole.ASSISTANT }.map { it.content }
+                        },
+                    )
+                    compose.runOnIdle { assertEquals(draft, model.snapshot.input) }
+                    assertEquals(2, server.requests.size)
+                    assertEquals(
+                        listOf(edited, second),
+                        runBlocking {
+                            sessions.getRecentMessages(first, 20).last { it.role == MessageRole.USER }.sentUserBubbles().map { it.body }
+                        },
+                    )
+                    switchTo(other)
+                    switchTo(first)
+                    compose.onNodeWithText(edited).assertIsDisplayed()
+                    compose.onNodeWithText(second).assertIsDisplayed()
+                    assertEquals(
+                        emptyList<String>(),
+                        runBlocking {
+                            sessions.getRecentMessages(other, 20).map { it.content }
+                        },
+                    )
                 } finally {
                     releaseFirstReply.countDown()
                 }

@@ -41,6 +41,7 @@ import io.zer0.muse.ui.chat.resolveDirectOutput
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.formatToolDuration
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodyMediumStrong
@@ -60,8 +61,9 @@ import io.zer0.muse.ui.theme.pill
 @Composable
 internal fun TaskStepRow(
     step: TaskStep,
-    onRetry: () -> Unit,
-    onTogglePause: () -> Unit = {},
+    onRetry: ((String) -> Unit)?,
+    onTogglePause: ((String) -> Unit)? = null,
+    retryTitle: String = step.title,
     /** v2.6.8: 产物卡的卡片身份 —— 传消息 id(与单条内联卡一致)。 */
     cardId: String? = null,
     /** v2.6.8: 产物卡的回传桥；null 时卡片只渲染不交互。 */
@@ -76,6 +78,15 @@ internal fun TaskStepRow(
         // 步骤内容
         Column(modifier = Modifier.weight(1f)) {
             StepTitleRow(step = step)
+            val stepState = step.displayState()
+            Text(
+                text = stringResource(stepState.labelRes),
+                style = MaterialTheme.typography.labelMedium,
+                color = when (stepState) {
+                    ProgressStepState.FAILED, ProgressStepState.TIMED_OUT -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
             StepDetailAndProgress(step = step)
             // v1.200: 结果(可展开/收起) + 子步骤下钻
             if (step.result.isNotBlank() && step.status != TaskStepStatus.PENDING) {
@@ -89,15 +100,16 @@ internal fun TaskStepRow(
             // v1.200: 子步骤泳道
             if (step.subSteps.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
-                SubStepLane(subSteps = step.subSteps)
+                SubStepLane(step.subSteps, onRetry, onTogglePause, cardId, onCardAction)
             }
-            StepFooter(step = step, onRetry = onRetry)
+            StepFooter(step, onRetry, retryTitle)
         }
         // 仅允许暂停尚未开始的工具;运行中的副作用不强杀。
         if (step.status == TaskStepStatus.PENDING) {
             MuseTactileButton(
                 icon = if (step.pauseRequested) MuseIcons.play else MuseIcons.pause,
-                onClick = onTogglePause,
+                enabled = onTogglePause != null,
+                onClick = { onTogglePause?.invoke(step.id) },
                 contentDescription = stringResource(
                     if (step.pauseRequested) R.string.task_card_resume_step else R.string.task_card_pause_step,
                 ),
@@ -106,8 +118,7 @@ internal fun TaskStepRow(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                size = 32.dp,
-                iconSize = 16.dp,
+                iconSize = MuseIconSizes.iconSmallTiny,
             )
         }
     }
@@ -125,7 +136,7 @@ private fun StepTitleRow(step: TaskStep) {
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
     ) {
         Text(
-            text = step.title,
+            text = step.displayTitle(),
             style = MaterialTheme.typography.bodyMediumStrong,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.align(Alignment.CenterVertically),
@@ -171,7 +182,7 @@ private fun StepDetailAndProgress(step: TaskStep) {
 
 /** v2.6.8: 步骤耗时 + 重试按钮（从 [TaskStepRow] 抽出）。 */
 @Composable
-private fun StepFooter(step: TaskStep, onRetry: () -> Unit) {
+private fun StepFooter(step: TaskStep, onRetry: ((String) -> Unit)?, retryTitle: String) {
     // 耗时(完成后显示)
     step.durationMs?.let { dur ->
         if (dur > 0) {
@@ -186,8 +197,9 @@ private fun StepFooter(step: TaskStep, onRetry: () -> Unit) {
     if (step.status.isRetryable) {
         MuseTactileButton(
             icon = MuseIcons.refresh,
-            onClick = onRetry,
-            contentDescription = null,
+            enabled = onRetry != null,
+            onClick = { onRetry?.invoke(step.id) },
+            contentDescription = stringResource(R.string.access_retry_step, retryTitle),
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(top = 2.dp),
         )
@@ -246,7 +258,13 @@ private fun StepStatusIcon(status: TaskStepStatus) {
 
 /** v2.6.8: 子步骤泳道（从 [TaskStepRow] 抽出，降低主行嵌套深度）。 */
 @Composable
-private fun SubStepLane(subSteps: List<TaskStep>) {
+private fun SubStepLane(
+    subSteps: List<TaskStep>,
+    onRetry: ((String) -> Unit)?,
+    onTogglePause: ((String) -> Unit)?,
+    cardId: String?,
+    onCardAction: ((String, io.zer0.muse.ui.markdown.CardAction) -> Unit)?,
+) {
     Row(
         modifier = Modifier.height(IntrinsicSize.Min),
         verticalAlignment = Alignment.Top,
@@ -261,7 +279,15 @@ private fun SubStepLane(subSteps: List<TaskStep>) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             subSteps.forEach { subStep ->
                 key(subStep.id) {
-                    TaskStepRow(step = subStep, onRetry = {})
+                    val hasCall = subStep.toolCallId.isNotBlank()
+                    TaskStepRow(
+                        step = subStep,
+                        onRetry = onRetry.takeIf { hasCall && subStep.toolName.isNotBlank() },
+                        onTogglePause = onTogglePause.takeIf { hasCall },
+                        retryTitle = subStep.title,
+                        cardId = cardId,
+                        onCardAction = onCardAction,
+                    )
                 }
             }
         }
@@ -362,8 +388,9 @@ private fun StepOutputCard(output: DirectOutput, cardId: String?, onCardAction: 
 /** v2.6.8: 普通文本结果（截断预览 + 展开/收起）。 */
 @Composable
 private fun StepResultText(step: TaskStep) {
-    var isResultExpanded by remember { mutableStateOf(false) }
-    val showExpand = step.result.length > RESULT_PREVIEW_LENGTH
+    var isResultExpanded by remember(step.result) { mutableStateOf(false) }
+    var clipped by remember(step.result) { mutableStateOf(false) }
+    val showExpand = step.result.length > RESULT_PREVIEW_LENGTH || clipped || isResultExpanded
     val displayResult = if (isResultExpanded) step.result else step.result.take(RESULT_PREVIEW_LENGTH)
     Row(
         verticalAlignment = Alignment.Top,
@@ -383,6 +410,7 @@ private fun StepResultText(step: TaskStep) {
             // LAYOUT-01: Row 内文本取宽 + 限行，防放大字号下逐字换行；
             // 折叠态本就是预览(限 2 行)，展开态保留完整结果不截断
             maxLines = if (isResultExpanded) Int.MAX_VALUE else 2,
+            onTextLayout = { if (!isResultExpanded) clipped = it.hasVisualOverflow },
             overflow = TextOverflow.Ellipsis,
         )
         if (showExpand) {

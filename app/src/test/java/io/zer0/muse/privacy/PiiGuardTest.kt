@@ -1,5 +1,7 @@
 package io.zer0.muse.privacy
 
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.UIMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -11,6 +13,22 @@ import org.junit.Test
  * 覆盖手机号(11 位/带空格)、邮箱、身份证(15/18 位)的 mask/unmask 往返。
  */
 class PiiGuardTest {
+    @Test
+    fun historyUsesOneReversibleMappingWithoutCollidingWithLiteralPlaceholders() {
+        val source = listOf(
+            UIMessage(role = MessageRole.USER, content = "a@example.com [EMAIL_001]"),
+            UIMessage(role = MessageRole.ASSISTANT, content = "b@example.org"),
+            UIMessage(role = MessageRole.USER, content = "a@example.com"),
+        )
+        val mapping = PiiGuard.HistoryMask()
+        val safe = mapping.protect(source)
+        assertTrue(safe.none { '@' in it.content })
+        assertEquals(safe[0].content.substringBefore(' '), safe[2].content)
+        assertEquals(source.map { it.content }, safe.map { mapping.restore(it.content) })
+        assertEquals(safe, mapping.protect(safe))
+        assertEquals(safe, mapping.protect(source))
+        assertEquals("a@example.com", source.last().content)
+    }
 
     @Test
     fun maskAndUnmaskRoundTripForPhoneEmailAndIdCard() {

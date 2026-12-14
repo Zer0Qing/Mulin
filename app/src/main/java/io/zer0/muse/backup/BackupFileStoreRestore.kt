@@ -25,3 +25,13 @@ internal suspend fun restoreBackupFileStores(
         }
     }
 }
+
+internal const val STORE_INVENTORY = "file_store_inventory_v1"
+internal const val SPACE_DIRECTORY = "memory_space_directory_v1"
+
+internal fun missingBackupStores(stores: Map<String, String>, allowed: Set<String>, legacyPins: Boolean): Set<String> {
+    // 目录仅声明本版本支持的路径，未支持的旧档不能据缺项删除文件。
+    val inventory = stores[STORE_INVENTORY]?.lines()?.toSet()
+        ?: if (legacyPins) allowed.filterTo(mutableSetOf()) { it.startsWith("pinned_memory/") } else emptySet()
+    return allowed.intersect(inventory) - stores.keys
+}

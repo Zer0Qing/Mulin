@@ -1,25 +1,31 @@
 package io.zer0.muse.miniphone.ui.shell
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -28,32 +34,35 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.data.call.MpCallKind
 import io.zer0.muse.miniphone.ui.call.MiniPhoneCallFeature
 import io.zer0.muse.miniphone.ui.chat.MiniPhoneChatRoute
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
-import io.zer0.muse.miniphone.ui.launchGuarded
 import io.zer0.muse.miniphone.ui.moments.MiniPhoneMomentsRoute
+import io.zer0.muse.miniphone.ui.rememberMiniWrite
 import io.zer0.muse.miniphone.ui.theme.MiniPhoneTheme
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 /**
  * 小手机外壳。
  *
- * 三层:状态栏、内容区(桌面 / 某一页 / 聊天页 / 朋友圈)、底部 tab 栏;壁纸是整壳的底。
+ * 桌面与各小手机页面共用独立底栏；系统状态栏承载设备状态。
  * 桌面与页面在同一个壳里切换(桌面是「没选 tab」),tab 状态与当前会话都用 rememberSaveable 存,
  * 旋转、进程被回收再回来都还停在原来那一页。
  *
@@ -70,9 +79,6 @@ import kotlinx.coroutines.delay
  *   返回 null 表示没法开(角色 id 为空),外壳停在原页。导航在本壳,不交给上层
  * @param actions 页面上的用户动作(开关、会话动作、清空、开我的朋友圈、建群),由入口接到 ViewModel
  */
-// 日志里区分是哪个用户动作失败了（动作名写在调用处）。
-private const val TAG_SHELL_UI = "MiniPhoneShellUi"
-
 @Composable
 fun MiniPhoneShell(
     state: ShellUiState,
@@ -91,9 +97,10 @@ fun MiniPhoneShell(
     onOpenCharacterChat: suspend (characterId: String) -> String? = { null },
     actions: MiniPhoneShellActions = MiniPhoneShellActions(),
 ) {
-    val colors = MiniPhoneTheme.colors
     // 模块页离开组合后保存它内部的 rememberSaveable 状态(朋友圈列表位置就在其中)
     val featureStateHolder = rememberSaveableStateHolder()
+    val tabStateHolder = rememberSaveableStateHolder()
+    val chatStateHolder = rememberSaveableStateHolder()
     var selectedTab by rememberSaveable { mutableStateOf<MiniPhoneTab?>(null) }
     var currentThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var momentsOnlyMine by rememberSaveable { mutableStateOf(false) }
@@ -101,9 +108,8 @@ fun MiniPhoneShell(
     // 发现页打开的模块：存 id 而不是枚举，进程重建后由注册表还原；
     // 加一个模块只需在注册表登记并补一个分派分支，不必再逐个加布尔状态。
     var activeFeatureId by rememberSaveable { mutableStateOf<String?>(null) }
-    // 通话盖在聊天页之上；聊天页只上报「拨给谁、哪一类」，页面与收尾都由这一层负责。
-    var callCharacterId by rememberSaveable { mutableStateOf<String?>(null) }
-    var callKindId by rememberSaveable { mutableStateOf<String?>(null) }
+    // 离开组合会结束当前通话；重建时恢复聊天，避免无意中再次拨号。
+    var call by remember { mutableStateOf<MiniPhonePage.Call?>(null) }
     val activeFeature = activeFeatureId?.let { MiniPhoneFeatureCatalog.fromId(it) }
     val roomStore = io.zer0.muse.miniphone.data.room.miniPhoneRoomStore(
         androidx.compose.ui.platform.LocalContext.current,
@@ -111,111 +117,175 @@ fun MiniPhoneShell(
     // 建群所选中的人用 list 存:点击先后就是入群顺序,成员页也按这个顺序排
     var groupSelection by rememberSaveable { mutableStateOf(listOf<String>()) }
     val openThread: (String) -> Unit = { currentThreadId = it }
-    val closeThread: () -> Unit = { currentThreadId = null }
+    val closeThread: () -> Unit = {
+        currentThreadId?.let { threadId -> chatStateHolder.removeState(threadId) }
+        call = null
+        currentThreadId = null
+    }
     val closeFeature: () -> Unit = { activeFeatureId = null }
     // 我页的「我的朋友圈」也走同一个模块，只是多带一个只看自己的标记。
     val openMoments: (Boolean) -> Unit = { onlyMine ->
         momentsOnlyMine = onlyMine
         activeFeatureId = MiniPhoneFeature.MOMENTS.id
     }
-    // 通讯录点击要先问会话 id(可能要新建一条),所以得带一层协程作用域
-    val scope = rememberCoroutineScope()
-    val openContact: (String) -> Unit = { characterId ->
-        scope.launchGuarded(TAG_SHELL_UI, "从通讯录打开某个角色的会话") {
-            onOpenCharacterChat(characterId)?.let { threadId -> currentThreadId = threadId }
-        }
-    }
-    // 从模块页里发起私信：先关掉模块页再进会话，返回时不会又落回那一页
+    // 从模块页发起私信后，返回回到原 Tab。
     val openChatFromFeature: suspend (String) -> String? = { characterId ->
         onOpenCharacterChat(characterId)?.also { threadId ->
+            currentCoroutineContext().ensureActive()
             activeFeatureId = null
             currentThreadId = threadId
         }
     }
-    // 建群同样要等库里写完才拿得到会话 id,不能同步打开
-    val createGroup: () -> Unit = {
-        scope.launchGuarded(TAG_SHELL_UI, "建群") {
-            actions.onCreateGroup(groupSelection)?.let { created ->
-                groupCreateOpen = false
-                groupSelection = emptyList()
-                currentThreadId = created
-            }
+    val cancelGroup = {
+        groupCreateOpen = false
+        groupSelection = emptyList<String>()
+    }
+    val page = activeMiniPhonePage(call, currentThreadId, groupCreateOpen, activeFeature, momentsOnlyMine, selectedTab)
+    val onBack: () -> Unit = {
+        when (page) {
+            is MiniPhonePage.Call -> call = null
+            is MiniPhonePage.Chat -> closeThread()
+            MiniPhonePage.Group -> cancelGroup()
+            is MiniPhonePage.Feature -> closeFeature()
+            is MiniPhonePage.Tab -> selectedTab = null
+            MiniPhonePage.Launcher -> Unit
         }
     }
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(colors.wallpaperTop, colors.wallpaperBottom))),
-    ) {
-        // 壳内自绘状态栏时，仍需给宿主系统状态栏留出空间；否则两套时钟叠在左上角。
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            MiniPhoneStatusBar()
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                val threadId = currentThreadId
-                when {
-                    threadId != null && callKindId == null -> chatContent(
-                        threadId,
-                        closeThread,
-                        { characterId, kind ->
-                            callCharacterId = characterId
-                            callKindId = kind.wire
-                        },
-                    )
-                    threadId != null -> MiniPhoneCallFeature(
-                        threadId = threadId,
-                        characterId = callCharacterId.orEmpty(),
-                        requestedKind = MpCallKind.fromWire(callKindId ?: MpCallKind.VOICE.wire),
-                        onBack = {
-                            callKindId = null
-                            callCharacterId = null
-                        },
-                    )
-                    groupCreateOpen -> GroupCreatePage(
-                        sections = state.contactSections,
-                        selectedIds = groupSelection.toSet(),
-                        onToggle = { characterId -> groupSelection = toggleGroupMember(groupSelection, characterId) },
-                        onBack = {
-                            groupCreateOpen = false
-                            groupSelection = emptyList()
-                        },
-                        onDone = createGroup,
-                    )
-                    activeFeature != null -> featureStateHolder.SaveableStateProvider(activeFeature.id) {
-                        FeatureHost(
-                            feature = activeFeature,
-                            state = state,
-                            roomStore = roomStore,
-                            momentsOnlyMine = momentsOnlyMine,
-                            momentsContent = momentsContent,
-                            featureContent = featureContent,
-                            onBack = closeFeature,
-                            onOpenThread = openThread,
-                            onOpenCharacterChat = openChatFromFeature,
-                        )
+    MiniPhoneShellLayout(page, onBack, onSelectTab = { selectedTab = it }, modifier = modifier) {
+        when (page) {
+            is MiniPhonePage.Chat -> chatStateHolder.SaveableStateProvider(page.threadId) {
+                chatContent(
+                    page.threadId,
+                    onBack,
+                    { characterId, kind -> call = MiniPhonePage.Call(page.threadId, characterId, kind) },
+                )
+            }
+            is MiniPhonePage.Call -> MiniPhoneCallFeature(
+                threadId = page.threadId,
+                characterId = page.characterId,
+                requestedKind = page.kind,
+                onBack = onBack,
+            )
+            MiniPhonePage.Group -> ShellGroupCreatePage(
+                sections = state.contactSections,
+                selection = groupSelection,
+                onToggle = { id -> groupSelection = toggleGroupMember(groupSelection, id) },
+                onBack = onBack,
+                onCreate = { actions.onCreateGroup(groupSelection) },
+                onCreated = { threadId ->
+                    if (groupCreateOpen) {
+                        cancelGroup()
+                        currentThreadId = threadId
                     }
-                    else -> MiniPhonePageContent(
-                        selectedTab = selectedTab,
-                        state = state,
-                        nav = PageNav(
-                            selectTab = { selectedTab = it },
-                            openMoments = { openMoments(false) },
-                            openMyMoments = { openMoments(true) },
-                            openThread = openThread,
-                            openContact = openContact,
-                            openGroupCreate = { groupCreateOpen = true },
-                            openFeature = { activeFeatureId = it.id },
-                            goHome = { selectedTab = null },
-                        ),
-                        actions = actions,
-                    )
-                }
+                },
+            )
+            is MiniPhonePage.Feature -> featureStateHolder.SaveableStateProvider(
+                if (page.onlyMine) "moments-mine" else page.feature.id,
+            ) {
+                FeatureHost(
+                    feature = page.feature,
+                    state = state,
+                    roomStore = roomStore,
+                    momentsOnlyMine = page.onlyMine,
+                    momentsContent = momentsContent,
+                    featureContent = featureContent,
+                    onBack = onBack,
+                    onOpenThread = openThread,
+                    onOpenCharacterChat = openChatFromFeature,
+                )
             }
-            // 聊天页、朋友圈、建群页与发现页模块占满内容区，tab 栏让位给它们自己的底栏与页头
-            if (currentThreadId == null && !groupCreateOpen && activeFeature == null && callKindId == null) {
-                MiniPhoneTabBar(selected = selectedTab, onSelect = { selectedTab = it })
+            MiniPhonePage.Launcher, is MiniPhonePage.Tab -> tabStateHolder.SaveableStateProvider(
+                selectedTab?.id ?: "ui106-mini-launcher",
+            ) {
+                MiniPhonePageContent(
+                    selectedTab = selectedTab,
+                    state = state,
+                    nav = PageNav(
+                        selectTab = { selectedTab = it },
+                        openMyMoments = { openMoments(true) },
+                        openThread = openThread,
+                        openContact = onOpenCharacterChat,
+                        openGroupCreate = { groupCreateOpen = true },
+                        openFeature = {
+                            if (it == MiniPhoneFeature.MOMENTS) openMoments(false) else activeFeatureId = it.id
+                        },
+                        goHome = onBack,
+                    ),
+                    actions = actions,
+                )
             }
         }
     }
+}
+
+private fun activeMiniPhonePage(
+    call: MiniPhonePage.Call?,
+    threadId: String?,
+    groupCreateOpen: Boolean,
+    feature: MiniPhoneFeature?,
+    momentsOnlyMine: Boolean,
+    selectedTab: MiniPhoneTab?,
+): MiniPhonePage = when {
+    call != null -> call
+    threadId != null -> MiniPhonePage.Chat(threadId)
+    groupCreateOpen -> MiniPhonePage.Group
+    feature != null -> MiniPhonePage.Feature(feature, feature == MiniPhoneFeature.MOMENTS && momentsOnlyMine)
+    selectedTab != null -> MiniPhonePage.Tab(selectedTab)
+    else -> MiniPhonePage.Launcher
+}
+
+@Composable
+private fun MiniPhoneShellLayout(
+    page: MiniPhonePage,
+    onBack: () -> Unit,
+    onSelectTab: (MiniPhoneTab) -> Unit,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    Box(modifier.fillMaxSize().background(MiniPhoneTheme.colors.background)) {
+        val tab = (page as? MiniPhonePage.Tab)?.tab
+        val mainPageVisible = page == MiniPhonePage.Launcher || tab != null
+        val pageInsets = if (mainPageVisible) Modifier.imePadding() else Modifier
+        val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        Column(Modifier.fillMaxSize().statusBarsPadding().then(pageInsets)) {
+            MiniPhonePageMotion(
+                page = page,
+                keyboardVisible = keyboardVisible,
+                onBack = onBack,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                content = content,
+            )
+            if (mainPageVisible && !keyboardVisible) {
+                MiniPhoneTabBar(selected = tab, onSelect = onSelectTab)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShellGroupCreatePage(
+    sections: List<MiniPhoneContactSection>,
+    selection: List<String>,
+    onToggle: (String) -> Unit,
+    onBack: () -> Unit,
+    onCreate: suspend () -> String?,
+    onCreated: (String) -> Unit,
+) {
+    val create = rememberMiniWrite()
+    GroupCreatePage(
+        sections = sections,
+        selectedIds = selection.toSet(),
+        onToggle = { id -> if (!create.busy) onToggle(id) },
+        onBack = onBack,
+        onDone = {
+            create {
+                val threadId = checkNotNull(onCreate())
+                currentCoroutineContext().ensureActive()
+                onCreated(threadId)
+            }
+        },
+        submitting = create.busy,
+    )
 }
 
 private fun toggleGroupMember(selection: List<String>, characterId: String): List<String> =
@@ -248,10 +318,9 @@ data class MiniPhoneShellActions(
  */
 private data class PageNav(
     val selectTab: (MiniPhoneTab) -> Unit = {},
-    val openMoments: () -> Unit = {},
     val openMyMoments: () -> Unit = {},
     val openThread: (String) -> Unit = {},
-    val openContact: (String) -> Unit = {},
+    val openContact: suspend (String) -> String? = { null },
     val openGroupCreate: () -> Unit = {},
     val openFeature: (MiniPhoneFeature) -> Unit = {},
     val goHome: () -> Unit = {},
@@ -261,7 +330,7 @@ private data class PageNav(
 @Composable
 private fun MiniPhonePageContent(selectedTab: MiniPhoneTab?, state: ShellUiState, nav: PageNav, actions: MiniPhoneShellActions) {
     if (selectedTab == null) {
-        MiniPhoneLauncher(onOpen = nav.selectTab)
+        MiniPhoneLauncher(state = state, nav = nav)
         return
     }
     MiniPhonePageFrame(
@@ -285,7 +354,20 @@ private fun MiniPhonePageContent(selectedTab: MiniPhoneTab?, state: ShellUiState
                     onDelete = actions.onDeleteThread,
                 ),
             )
-            MiniPhoneTab.CONTACTS -> ContactsPage(sections = state.contactSections, onOpenContact = nav.openContact)
+            MiniPhoneTab.CONTACTS -> {
+                val request = rememberMiniWrite()
+                ContactsPage(
+                    sections = state.contactSections,
+                    openingContact = request.busy,
+                    onOpenContact = { characterId ->
+                        request {
+                            val threadId = checkNotNull(nav.openContact(characterId))
+                            currentCoroutineContext().ensureActive()
+                            nav.openThread(threadId)
+                        }
+                    },
+                )
+            }
             MiniPhoneTab.DISCOVER -> DiscoverPage(onOpenFeature = nav.openFeature)
             MiniPhoneTab.ME -> MePage(
                 profile = state.profile,
@@ -308,54 +390,6 @@ private fun MiniPhonePageContent(selectedTab: MiniPhoneTab?, state: ShellUiState
     }
 }
 
-/**
- * 状态栏:左边时钟,右边信号 / Wi-Fi / 电量。
- *
- * 时钟对齐到下一分钟再刷新,不做每秒轮询 —— 秒不需要显示,少唤醒六十次。
- */
-@Composable
-private fun MiniPhoneStatusBar(modifier: Modifier = Modifier) {
-    val colors = MiniPhoneTheme.colors
-    val dimens = MiniPhoneTheme.dimens
-    val typography = MiniPhoneTheme.typography
-    val nowMs = rememberMinuteClock()
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(dimens.statusBarHeight)
-            .padding(horizontal = dimens.pageMargin),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = MiniPhoneTimeFormat.clock(nowMs),
-            style = typography.caption.copy(color = colors.textPrimary, fontWeight = FontWeight.Medium),
-            modifier = Modifier.testTag(MiniPhoneTags.STATUS_CLOCK),
-        )
-        Spacer(Modifier.weight(1f))
-        Icon(
-            imageVector = MiniPhoneIcons.Signal,
-            contentDescription = null,
-            tint = colors.textPrimary,
-            modifier = Modifier.size(dimens.statusIcon),
-        )
-        Spacer(Modifier.width(StatusIconGap))
-        Icon(
-            imageVector = MiniPhoneIcons.Wifi,
-            contentDescription = null,
-            tint = colors.textPrimary,
-            modifier = Modifier.size(dimens.statusIcon),
-        )
-        Spacer(Modifier.width(StatusIconGap))
-        Icon(
-            imageVector = MiniPhoneIcons.Battery,
-            contentDescription = null,
-            tint = colors.textPrimary,
-            modifier = Modifier.size(dimens.statusIcon),
-        )
-    }
-}
-
-/** 每分钟对齐刷新一次的「现在」。 */
 @Composable
 private fun rememberMinuteClock(): Long {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -369,80 +403,96 @@ private fun rememberMinuteClock(): Long {
     return nowMs
 }
 
-/**
- * 桌面:四列图标网格,底部 dock 留空。
- *
- * 图标表来自 [MiniPhoneApps],换一批入口不需要改布局。
- */
 @Composable
-private fun MiniPhoneLauncher(onOpen: (MiniPhoneTab) -> Unit, modifier: Modifier = Modifier) {
+private fun MiniPhoneLauncher(state: ShellUiState, nav: PageNav) {
     val dimens = MiniPhoneTheme.dimens
+    val colors = MiniPhoneTheme.colors
+    val now = rememberMinuteClock()
+    val recent = remember(state.threads) { state.threads.maxByOrNull { it.lastMessageAt } }
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = dimens.pageMargin, vertical = 8.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(dimens.pageMargin),
+        verticalArrangement = Arrangement.spacedBy(dimens.pageMargin),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(LauncherRowGap)) {
-            MiniPhoneApps.launcher.chunked(MiniPhoneApps.COLUMNS).forEach { rowApps ->
-                Row(Modifier.fillMaxWidth()) {
+        Ui106MiniPanel {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(dimens.pageMargin),
+                verticalArrangement = Arrangement.spacedBy(dimens.pageMargin / 2),
+            ) {
+                Text(
+                    text = MiniPhoneTimeFormat.clock(now),
+                    style = MiniPhoneTheme.typography.caption,
+                    color = colors.textSecondary,
+                    modifier = Modifier.testTag(MiniPhoneTags.STATUS_CLOCK),
+                )
+                Text(
+                    text = stringResource(R.string.ui106_mini_title),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.textPrimary,
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(dimens.pageMargin / 2)) {
+            MiniPhoneApps.launcher.chunked(2).forEach { rowApps ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(dimens.pageMargin / 2),
+                ) {
                     rowApps.forEach { app ->
                         LauncherTile(
                             app = app,
                             modifier = Modifier.weight(1f),
-                            onClick = { onOpen(app.tab) },
+                            onClick = { nav.selectTab(app.tab) },
                         )
-                    }
-                    repeat(MiniPhoneApps.COLUMNS - rowApps.size) {
-                        Spacer(Modifier.weight(1f))
                     }
                 }
             }
         }
-        Spacer(Modifier.weight(1f))
-        // 底部 dock:本阶段留空,只占住高度,后续放常驻入口
-        Spacer(Modifier.height(dimens.dockHeight))
+        if (recent != null) {
+            Column {
+                Ui106MiniSectionTitle(stringResource(R.string.ui106_mini_recent))
+                Ui106MiniPanel {
+                    Box(Modifier.padding(horizontal = dimens.pageMargin)) {
+                        ThreadRow(thread = recent, onOpen = { nav.openThread(recent.id) })
+                    }
+                }
+            }
+        }
     }
 }
 
-/** 桌面上的一个图标:纸片底 + 强调色图标 + 一行标签。 */
 @Composable
 private fun LauncherTile(app: MiniPhoneApp, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
-    val typography = MiniPhoneTheme.typography
-    val shape = RoundedCornerShape(dimens.cardRadius)
-    Column(
+    Row(
         modifier = modifier
-            .clip(shape)
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(dimens.cardRadius))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(role = Role.Button, onClick = onClick)
             .testTag(MiniPhoneTags.launcher(app))
-            .padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .heightIn(min = dimens.settingsRowHeight)
+            .padding(horizontal = dimens.pageMargin / 2, vertical = dimens.pageMargin / 2),
+        horizontalArrangement = Arrangement.spacedBy(dimens.pageMargin / 2),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(dimens.launcherTile)
-                .clip(shape)
-                .background(colors.surface)
-                .border(dimens.hairline, colors.divider, shape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = app.icon,
-                contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier.size(dimens.launcherIcon),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
+        Icon(
+            imageVector = app.icon,
+            contentDescription = null,
+            tint = colors.textPrimary,
+            modifier = Modifier.size(dimens.tabIcon),
+        )
         Text(
             text = stringResource(app.labelRes),
-            style = typography.timestamp.copy(color = colors.textPrimary),
+            style = MiniPhoneTheme.typography.caption,
+            color = colors.textPrimary,
         )
     }
 }
 
-/** 页面外框:标题 + 页头动作 + 回桌面按钮 + 内容。底色用纸色,保证列表文字压得住。 */
 @Composable
 private fun MiniPhonePageFrame(
     title: String,
@@ -452,106 +502,76 @@ private fun MiniPhonePageFrame(
 ) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
-    val typography = MiniPhoneTheme.typography
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background),
-    ) {
+    Column(Modifier.fillMaxSize().background(colors.background)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(dimens.pageHeaderHeight)
-                .padding(horizontal = dimens.pageMargin),
+                .heightIn(min = dimens.pageHeaderHeight)
+                .padding(horizontal = dimens.pageMargin / 2),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Ui106MiniIconButton(
+                imageVector = MiniPhoneIcons.Back,
+                description = stringResource(R.string.mp_home_back_cd),
+                tag = MiniPhoneTags.HOME_BUTTON,
+                onClick = onGoHome,
+            )
             Text(
                 text = title,
-                style = typography.title.copy(color = colors.textPrimary),
-                modifier = Modifier.testTag(MiniPhoneTags.PAGE_TITLE),
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.textPrimary,
+                modifier = Modifier.weight(1f).testTag(MiniPhoneTags.PAGE_TITLE).semantics { heading() },
             )
-            Spacer(Modifier.weight(1f))
-            if (headerAction != null) {
-                headerAction()
-                Spacer(Modifier.width(PageHeaderActionGap))
-            }
-            Box(
-                modifier = Modifier
-                    .size(HomeButtonSize)
-                    .clip(CircleShape)
-                    .clickable(onClick = onGoHome)
-                    .testTag(MiniPhoneTags.HOME_BUTTON),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = MiniPhoneIcons.Home,
-                    contentDescription = stringResource(R.string.mp_home_back_cd),
-                    tint = colors.textSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            headerAction?.invoke()
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            content()
-        }
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
     }
 }
 
-/**
- * 消息页顶栏的建群入口:一枚自己画的加号。
- *
- * 与回桌面按钮同尺寸同形制(圆形轻按区 + 自绘图标),颜色用强调色 ——
- * 它是这一页唯一的主动作,不该和导航图标长成一模一样。
- */
 @Composable
 private fun GroupCreateEntry(onClick: () -> Unit) {
-    val colors = MiniPhoneTheme.colors
-    Box(
-        modifier = Modifier
-            .size(HomeButtonSize)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .testTag(MiniPhoneTags.GROUP_CREATE_ENTRY),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = MiniPhoneIcons.Plus,
-            contentDescription = stringResource(R.string.mp_group_create_cd),
-            tint = colors.accent,
-            modifier = Modifier.size(18.dp),
-        )
-    }
+    Ui106MiniIconButton(
+        imageVector = MiniPhoneIcons.Plus,
+        description = stringResource(R.string.mp_group_create_cd),
+        tag = MiniPhoneTags.GROUP_CREATE_ENTRY,
+        onClick = onClick,
+    )
 }
 
-/** 底部 tab 栏:四项,选中项用强调色。 */
 @Composable
 private fun MiniPhoneTabBar(selected: MiniPhoneTab?, onSelect: (MiniPhoneTab) -> Unit, modifier: Modifier = Modifier) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
-    val typography = MiniPhoneTheme.typography
-    Column(
+    Ui106MiniPanel(
         modifier = modifier
-            .fillMaxWidth()
-            // 手势导航条会压住 tab 文字，底部面板自己负责系统安全区。
             .navigationBarsPadding()
-            .background(colors.surface),
+            .padding(horizontal = dimens.pageMargin, vertical = dimens.pageMargin / 2),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(dimens.hairline)
-                .background(colors.divider),
-        )
-        Row(Modifier.fillMaxWidth().height(dimens.tabBarHeight)) {
+        Row(
+            Modifier.fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(dimens.pageMargin / 4)
+                .selectableGroup(),
+        ) {
             MiniPhoneTab.entries.forEach { tab ->
                 val active = tab == selected
-                val tint = if (active) colors.accent else colors.textSecondary
+                val tint = if (active) colors.textPrimary else colors.textSecondary
+                val shape = RoundedCornerShape(dimens.cardRadius)
+                val tabBackground = if (active) {
+                    Modifier.background(MaterialTheme.colorScheme.surfaceContainer)
+                } else {
+                    Modifier
+                }
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clickable { onSelect(tab) }
-                        .testTag(MiniPhoneTags.tab(tab)),
+                        .heightIn(min = dimens.tabBarHeight)
+                        .clip(shape)
+                        .then(tabBackground)
+                        .selectable(selected = active, onClick = { onSelect(tab) }, role = Role.Tab)
+                        .testTag(MiniPhoneTags.tab(tab))
+                        .padding(vertical = dimens.pageMargin / 4),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -561,10 +581,11 @@ private fun MiniPhoneTabBar(selected: MiniPhoneTab?, onSelect: (MiniPhoneTab) ->
                         tint = tint,
                         modifier = Modifier.size(dimens.tabIcon),
                     )
-                    Spacer(Modifier.height(3.dp))
                     Text(
                         text = stringResource(tab.titleRes),
-                        style = typography.timestamp.copy(color = tint, fontWeight = if (active) FontWeight.Medium else FontWeight.Normal),
+                        style = MiniPhoneTheme.typography.timestamp,
+                        color = tint,
+                        textAlign = TextAlign.Center,
                     )
                 }
             }
@@ -574,11 +595,6 @@ private fun MiniPhoneTabBar(selected: MiniPhoneTab?, onSelect: (MiniPhoneTab) ->
 
 private const val MINUTE_MS: Long = 60_000L
 private const val TICK_SLOP_MS: Long = 40L
-
-private val StatusIconGap = 6.dp
-private val LauncherRowGap = 18.dp
-private val HomeButtonSize = 32.dp
-private val PageHeaderActionGap = 4.dp
 
 /**
  * 模块页的渲染口：调用方给了替身就用替身，否则走真实分派表。

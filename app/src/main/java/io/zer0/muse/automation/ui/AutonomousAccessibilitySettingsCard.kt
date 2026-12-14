@@ -60,9 +60,12 @@ internal fun AutonomousAccessibilitySettingsCard(
     onDraftChange: (AutonomousAccessibilityDraftState) -> Unit,
     onPackageEditorChange: (String) -> Unit,
     onSave: () -> Unit,
-    onConfirmTask: () -> Unit,
+    onConfirmTask: (String) -> Unit,
     onClearTask: () -> Unit,
     installedApps: List<InstalledAppInfo> = emptyList(),
+    busy: Boolean = false,
+    unsaved: Boolean = false,
+    ledgerUnavailable: Boolean = false,
 ) {
     var editingStart by remember { mutableStateOf(false) }
     var editingEnd by remember { mutableStateOf(false) }
@@ -123,6 +126,10 @@ internal fun AutonomousAccessibilitySettingsCard(
             AutonomousTaskSection(
                 taskPreview = taskPreview,
                 grant = grant,
+                packages = matchingTaskPackages(packageEditor, taskPreview?.message),
+                busy = busy,
+                unsaved = unsaved,
+                ledgerUnavailable = ledgerUnavailable,
                 onConfirmTask = onConfirmTask,
                 onClearTask = onClearTask,
             )
@@ -140,6 +147,7 @@ internal fun AutonomousAccessibilitySettingsCard(
     MuseCapsuleButton(
         text = stringResource(R.string.automation_autonomous_save),
         onClick = onSave,
+        enabled = !busy,
         leadingIcon = MuseIcons.check,
     )
 
@@ -256,7 +264,8 @@ private fun DailyRunLimitRow(maxRunsPerDay: Int, onRunsChange: (Int) -> Unit) {
         // 让人一眼看出「中间是当前值、左右能改」，两个图标会让数字失去参照物。
         MuseCapsuleButton(
             text = "-",
-            onClick = { onRunsChange((maxRunsPerDay - 1).coerceAtLeast(1)) },
+            onClick = { onRunsChange((maxRunsPerDay - 1).coerceAtLeast(0)) },
+            enabled = maxRunsPerDay > 0,
             fillWidth = false,
         )
         Spacer(Modifier.width(MuseSpacing.xs))
@@ -273,6 +282,7 @@ private fun DailyRunLimitRow(maxRunsPerDay: Int, onRunsChange: (Int) -> Unit) {
         MuseCapsuleButton(
             text = "+",
             onClick = { onRunsChange((maxRunsPerDay + 1).coerceAtMost(100)) },
+            enabled = maxRunsPerDay < 100,
             fillWidth = false,
         )
     }
@@ -283,8 +293,12 @@ private fun DailyRunLimitRow(maxRunsPerDay: Int, onRunsChange: (Int) -> Unit) {
 private fun AutonomousTaskSection(
     taskPreview: ChatViewModel.AutonomousAccessibilityTaskPreview?,
     grant: AutonomousAccessibilityGrant?,
-    onConfirmTask: () -> Unit,
+    onConfirmTask: (String) -> Unit,
     onClearTask: () -> Unit,
+    packages: List<String>,
+    busy: Boolean,
+    unsaved: Boolean,
+    ledgerUnavailable: Boolean,
 ) {
     Column(
         Modifier
@@ -308,22 +322,38 @@ private fun AutonomousTaskSection(
             if (grant == null) {
                 stringResource(R.string.automation_autonomous_no_grant)
             } else {
-                stringResource(R.string.automation_autonomous_active_until)
+                stringResource(R.string.automation_guard_granted, grant.packageName)
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary,
         )
         Spacer(Modifier.height(MusePaddings.contentGap))
-        MuseCapsuleButton(
-            text = stringResource(R.string.automation_autonomous_confirm_task),
-            onClick = onConfirmTask,
-            enabled = taskPreview != null,
-            leadingIcon = MuseIcons.check,
-        )
+        if (ledgerUnavailable) {
+            Text(stringResource(R.string.automation_guard_ledger), color = MaterialTheme.colorScheme.error)
+        }
+        if (unsaved) Text(stringResource(R.string.automation_guard_save_first), style = MaterialTheme.typography.bodySmall)
+        if (packages.isEmpty()) {
+            MuseCapsuleButton(
+                text = stringResource(R.string.automation_autonomous_confirm_task),
+                onClick = {},
+                enabled = false,
+                leadingIcon = MuseIcons.check,
+            )
+        }
+        packages.forEach { target ->
+            Text(target, style = MaterialTheme.typography.bodySmall)
+            MuseCapsuleButton(
+                text = stringResource(R.string.automation_autonomous_confirm_task),
+                onClick = { onConfirmTask(target) },
+                enabled = !busy && !unsaved && !ledgerUnavailable,
+                leadingIcon = MuseIcons.check,
+            )
+        }
         if (grant != null) {
             Spacer(Modifier.height(MuseSpacing.smTight))
             MuseCapsuleButton(
-                text = stringResource(R.string.common_cancel),
+                text = stringResource(R.string.automation_guard_revoke),
+                enabled = !busy,
                 onClick = onClearTask,
                 variant = IosCapsuleButtonVariant.Secondary,
                 leadingIcon = MuseIcons.x,
@@ -365,7 +395,7 @@ private fun AutonomousPackagesSection(
             )
         }
         Text(
-            text = stringResource(R.string.automation_autonomous_packages_desc),
+            text = stringResource(R.string.automation_guard_packages),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -521,7 +551,9 @@ private fun CardGroupScope.AutonomousActionItems(allowed: Set<AutomationAction>,
         switchItem(
             key = spec.action.name,
             title = stringResource(spec.titleRes),
-            checked = spec.action in allowed,
+            enabled = spec.action != AutomationAction.INPUT,
+            subtitle = if (spec.action == AutomationAction.INPUT) stringResource(R.string.automation_guard_ask) else null,
+            checked = spec.action != AutomationAction.INPUT && spec.action in allowed,
             onCheckedChange = { onToggle(spec.action) },
             leadingContent = { AutonomousLeadingIcon(spec.icon) },
         )

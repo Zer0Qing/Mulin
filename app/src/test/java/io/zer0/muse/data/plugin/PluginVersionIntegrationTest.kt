@@ -147,6 +147,28 @@ class PluginVersionIntegrationTest {
     }
 
     @Test
+    fun disabledPluginAndToolsStayDisabledOnUpgradeAndRollback() = runBlocking {
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, io.zer0.muse.data.session.MuseDb::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val repo = SkillRepository(db.skillDao())
+            val manager = PluginManager(context, repo, appVersionName = appVersion)
+            val publisher = newKeyPair()
+            val id = "disabled-plugin"
+            install(manager, signedPackage(id, "1.0.0", publisher)).getOrThrow()
+            assertTrue(repo.listEnabled().isNotEmpty())
+            manager.setEnabled(id, false).getOrThrow()
+            val updated = install(manager, signedPackage(id, "1.1.0", publisher)).getOrThrow()
+            assertTrue(!updated.enabled && repo.listEnabled().isEmpty())
+            val rolled = manager.rollbackTo(id, "1.0.0").getOrThrow()
+            assertTrue(!rolled.enabled && repo.listEnabled().isEmpty())
+            assertTrue(manager.loadEntryCode(id) == null)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun upgradeKeepsPreviousVersionAvailableForRollback() = runBlocking {
         val trustFile = File(context.cacheDir, "trust_${System.nanoTime()}.json")
         val manager = manager(trustFile)

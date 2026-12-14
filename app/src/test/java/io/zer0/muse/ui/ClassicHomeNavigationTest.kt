@@ -8,14 +8,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.material3.Surface
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -24,8 +29,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
 import androidx.compose.ui.unit.dp
 import io.mockk.coEvery
 import io.mockk.every
@@ -34,11 +39,11 @@ import io.mockk.mockkObject
 import io.mockk.verify
 import io.zer0.memory.fact.FactDao
 import io.zer0.muse.R
-import io.zer0.muse.data.todo.SessionTodoRepository
+import io.zer0.muse.computenode.ComputeNodeSnapshot
 import io.zer0.muse.data.AppearanceSettingsStore
+import io.zer0.muse.data.DailyBriefingRecord
 import io.zer0.muse.data.HomeLaunchPreferences
 import io.zer0.muse.data.HomeLayoutMode
-import io.zer0.muse.data.DailyBriefingRecord
 import io.zer0.muse.data.HomeSummaryRecord
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.agentbot.AgentBotScopeState
@@ -49,27 +54,27 @@ import io.zer0.muse.data.agentbot.AgentTeachRecorder
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_ID
+import io.zer0.muse.data.assistant.UserPersonaSelection
+import io.zer0.muse.data.assistant.UserPersonaStore
+import io.zer0.muse.data.computenode.ComputeNodeStatus
+import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.data.groupchat.GroupChatListEntry
+import io.zer0.muse.data.groupchat.GroupChatListPreview
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.todo.SessionTodoRepository
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.schedule.DailySummaryService
 import io.zer0.muse.schedule.GreetingHintGenerator
-import io.zer0.muse.ui.agentbot.AboutYouProfile
 import io.zer0.muse.ui.agentbot.AGENT_HEADER_AVATAR_TAG
 import io.zer0.muse.ui.agentbot.AGENT_HEADER_NAME_TAG
+import io.zer0.muse.ui.agentbot.AboutYouProfile
 import io.zer0.muse.ui.agentbot.AgentApprovalFeedback
 import io.zer0.muse.ui.agentbot.AgentBotViewModel
 import io.zer0.muse.ui.agentbot.AgentForegroundAvailability
 import io.zer0.muse.ui.agentbot.AgentForegroundStatus
 import io.zer0.muse.ui.agentbot.AgentProfileDestination
-import io.zer0.muse.data.assistant.UserPersonaStore
-import io.zer0.muse.data.assistant.UserPersonaSelection
-import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
-import io.zer0.muse.computenode.ComputeNodeSnapshot
-import io.zer0.muse.data.computenode.ComputeNodeStatus
-import io.zer0.muse.data.groupchat.GroupChatListEntry
-import io.zer0.muse.data.groupchat.GroupChatListPreview
 import io.zer0.muse.ui.agentbot.AgentReconnectFeedback
 import io.zer0.muse.ui.agentbot.AgentWatcherFeedback
 import io.zer0.muse.ui.agentbot.ComputeNodeSetupUiState
@@ -85,11 +90,13 @@ import io.zer0.muse.ui.groupchat.GroupChatUiState
 import io.zer0.muse.ui.groupchat.GroupChatViewModel
 import io.zer0.muse.ui.screen.CLASSIC_HOME_WORDMARK_TAG
 import io.zer0.muse.ui.screen.HomeScreen
+import io.zer0.muse.ui.screen.MUSE_CLASSIC_HOME_TABS_TAG
 import io.zer0.muse.ui.theme.MuseTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import org.junit.Assert.assertTrue
+import kotlinx.coroutines.flow.map
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -138,19 +145,23 @@ class ClassicHomeNavigationTest {
         val composerFlow = MutableStateFlow(AgentBotUiState.Composer(botId = BUILT_IN_ASSISTANT_ID))
         val homeLaunch = MutableStateFlow(HomeLaunchPreferences(layout = layout, defaultPage = 0))
         val briefings = MutableStateFlow(listOf(DailyBriefingRecord(LocalDate.now().toString(), summary)))
-        val homeSummaries = MutableStateFlow(listOf(
-            HomeSummaryRecord("today-fixture", "default", "Assistant", System.currentTimeMillis(), "Inline daily summary"),
-        ))
+        val homeSummaries = MutableStateFlow(
+            listOf(
+                HomeSummaryRecord("today-fixture", "default", "Assistant", System.currentTimeMillis(), "Inline daily summary"),
+            ),
+        )
         val appearance = mockk<AppearanceSettingsStore>(relaxed = true) {
             every { homeLaunchPreferencesFlow } returns homeLaunch
         }
         val settings = mockk<SettingsRepository>(relaxed = true) {
             every { this@mockk.appearance } returns appearance
+            every { homeLayoutModeFlow } returns homeLaunch.map { it.layout }
             every { latestReleaseInfoFlow } returns flowOf(null)
             every { ignoredUpdateVersionFlow } returns flowOf(null)
-            every { dailyBriefingsFlow } returns briefings
+            every { dailyBriefingsForHomeFlow } returns briefings
             every { homeSummariesFlow } returns homeSummaries
             every { dailySummarySlotsFlow } returns flowOf(emptyList())
+            every { scheduleWorkEnabledFlow } returns flowOf(false)
             coEvery { getGreetingHintCache() } returns null
             coEvery { getLastGreetingNotifyDate() } returns null
         }
@@ -196,6 +207,7 @@ class ClassicHomeNavigationTest {
             )
         }
         val botVm = mockk<AgentBotViewModel>(relaxed = true) {
+            every { botActionGate } returns io.zer0.muse.data.agentbot.BotActionGate()
             every { composer } returns composerFlow
             every { transcript } returns MutableStateFlow(
                 if (phaseFour) {
@@ -225,7 +237,7 @@ class ClassicHomeNavigationTest {
             every { scopeState } returns MutableStateFlow<AgentBotScopeState>(
                 if (phaseFour) AgentBotScopeState.Empty else AgentBotScopeState.Loading,
             )
-            every { suggestions } returns MutableStateFlow(emptyList())
+            every { composerPrediction } returns MutableStateFlow(null)
             every { aboutYouProfile } returns MutableStateFlow(AboutYouProfile())
             every { connectorHealth } returns MutableStateFlow(AgentConnectorHealthSnapshot())
             every { computeNodes } returns MutableStateFlow(
@@ -269,6 +281,9 @@ class ClassicHomeNavigationTest {
             every { knowledgeDocsFlow } returns flowOf(emptyList())
             every { asrConfig } returns MutableStateFlow(io.zer0.muse.asr.AsrConfig())
             every { asrState } returns MutableStateFlow(io.zer0.muse.asr.ASRState())
+            every { inputEchoes } returns MutableStateFlow(emptyList())
+            every { agentTextDrafts } returns MutableStateFlow(null)
+            every { agentTextDraftSaving } returns MutableStateFlow(false)
             every { taskVoiceDraft } returns MutableStateFlow(null)
             every { taskSteeringSelection } returns MutableStateFlow(null)
         }
@@ -278,12 +293,16 @@ class ClassicHomeNavigationTest {
             every { activeList } returns MutableStateFlow(
                 GroupChatListState(
                     loading = false,
-                    entries = if (phaseFour) listOf(
-                        GroupChatListEntry(
-                            "group", "设计讨论", "[]", true, now.toEpochMilli(),
-                            GroupChatListPreview("小聆", "ASSISTANT", "TEXT", "已经核对群聊的界面。", false, false, false),
-                        ),
-                    ) else emptyList(),
+                    entries = if (phaseFour) {
+                        listOf(
+                            GroupChatListEntry(
+                                "group", "设计讨论", "[]", true, now.toEpochMilli(),
+                                GroupChatListPreview("小聆", "ASSISTANT", "TEXT", "已经核对群聊的界面。", false, false, false),
+                            ),
+                        )
+                    } else {
+                        emptyList()
+                    },
                 ),
             )
         }
@@ -291,7 +310,7 @@ class ClassicHomeNavigationTest {
             coEvery { getAll(any()) } returns emptyList()
         }
         val knowledgeDao = mockk<KnowledgeDocDao>(relaxed = true) {
-            coEvery { countUserVisible() } returns 12
+            every { observeUserVisibleCount() } returns flowOf(12)
         }
         val notif = mockk<MuseNotificationManager>(relaxed = true)
         val greeting = mockk<GreetingHintGenerator>(relaxed = true) {
@@ -305,6 +324,8 @@ class ClassicHomeNavigationTest {
             modules(
                 module {
                     single { settings }
+                    single { mockk<io.zer0.muse.ui.speech.TtsManager>(relaxed = true) }
+                    single { mockk<io.zer0.muse.ui.speech.VoicePlaybackController>(relaxed = true) }
                     single { chatVm }
                     single { botVm }
                     single { groupVm }
@@ -329,6 +350,150 @@ class ClassicHomeNavigationTest {
             )
         }
         return Fixture(app, chatVm, assistantRepository, homeLaunch, briefings, homeSummaries)
+    }
+
+    @Test
+    fun museClassicUsesTopTabsAndCanReturnToTheExistingLayouts() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(HomeLayoutMode.MUSE_CLASSIC)
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.MUSE_CLASSIC, defaultPage = 2)
+        compose.setContent {
+            MuseTheme {
+                KoinIsolatedContext(fixture.app) { HomeScreen(onOpenSettings = {}) }
+            }
+        }
+
+        compose.onNodeWithTag(MUSE_CLASSIC_HOME_TABS_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(CLASSIC_HOME_WORDMARK_TAG).assertDoesNotExist()
+        tab(R.string.home_tab_group_chat).assertIsSelected()
+        tab(R.string.home_tab_agent).performClick()
+        tab(R.string.home_tab_agent).assertIsSelected()
+        compose.onNodeWithTag(AGENT_HEADER_NAME_TAG, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.agent_hub_open_workbench)).assertIsDisplayed()
+        tab(R.string.home_tab_tasks).performClick()
+        tab(R.string.home_tab_tasks).assertIsSelected()
+        assertEquals(2, fixture.homeLaunch.value.defaultPage)
+
+        compose.runOnIdle { fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.CLASSIC) }
+        compose.onNodeWithTag(MUSE_CLASSIC_HOME_TABS_TAG).assertDoesNotExist()
+        compose.onNodeWithTag(CLASSIC_HOME_WORDMARK_TAG).assertIsDisplayed()
+        tab(R.string.home_classic_tab_bot).assertIsDisplayed()
+
+        compose.runOnIdle { fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.DRAWER) }
+        compose.onNodeWithTag(MUSE_CLASSIC_HOME_TABS_TAG).assertDoesNotExist()
+        tab(R.string.home_classic_tab_bot).assertDoesNotExist()
+    }
+
+    @Test
+    fun museClassicRestoresTheQuickDockAndKeepsTheLiveBriefingEntry() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(HomeLayoutMode.MUSE_CLASSIC)
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        var destination = 0
+        compose.setContent {
+            MuseTheme {
+                KoinIsolatedContext(fixture.app) {
+                    HomeScreen(
+                        onOpenSettings = {},
+                        onOpenProviderSettings = { destination = R.string.model_switch_title },
+                        onOpenBriefing = { destination = R.string.daily_briefing_title },
+                        onOpenScheduledTasks = { destination = R.string.chat_list_scheduled_tasks },
+                        onOpenQuickNotes = { destination = R.string.chat_list_quick_notes },
+                        onOpenQuickTranslate = { destination = R.string.chat_list_quick_translate },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Inline daily summary").assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.daily_briefing_title)).performClick()
+        assertEquals(R.string.daily_briefing_title, destination)
+        listOf(R.string.chat_list_scheduled_tasks, R.string.chat_list_quick_notes, R.string.chat_list_quick_translate).forEach { entry ->
+            compose.onNodeWithText(label(entry)).assertIsDisplayed().performClick()
+            assertEquals(entry, destination)
+        }
+
+        val more = compose.onNodeWithContentDescription(label(R.string.action_more))
+        every { fixture.chatVm.modelPickerOrigin(any()) } returns null
+        more.performClick()
+        compose.onNodeWithText(label(R.string.model_switch_title)).performClick()
+        assertEquals(R.string.model_switch_title, destination)
+
+        val create = compose.onNodeWithText(label(R.string.chat_list_new_task))
+        create.performSemanticsAction(SemanticsActions.OnLongClick) { assertTrue(it()) }
+        val notes = compose.onNodeWithText(label(R.string.chat_list_quick_notes))
+        notes.assertDoesNotExist()
+        tab(R.string.home_tab_group_chat).performClick()
+        more.performClick()
+        compose.onNodeWithText(label(R.string.chat_list_scheduled_tasks)).performClick()
+        assertEquals(R.string.chat_list_scheduled_tasks, destination)
+        tab(R.string.home_tab_tasks).performClick()
+        notes.assertDoesNotExist()
+        create.performSemanticsAction(SemanticsActions.OnLongClick) { assertTrue(it()) }
+        notes.assertIsDisplayed()
+        create.performClick()
+        verify(exactly = 1) { fixture.chatVm.createNewSession(onReady = any()) }
+    }
+
+    @Test
+    fun recentWidgetStartsOnChatsAndDoesNotReplaceTheDefaultPage() = mockkObject(GlobalContext) {
+        val fixture = buildFixture()
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.CLASSIC, defaultPage = 2)
+        compose.setContent {
+            MuseTheme {
+                KoinIsolatedContext(fixture.app) {
+                    HomeScreen(onOpenSettings = {}, openRecentSessions = true)
+                }
+            }
+        }
+        tab(R.string.home_drawer_navigation_title).assertIsSelected()
+        assertEquals(2, fixture.homeLaunch.value.defaultPage)
+        compose.runOnIdle {
+            fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.DRAWER, defaultPage = 1)
+        }
+        compose.onNodeWithText(compose.activity.getString(R.string.home_summary_title)).assertIsDisplayed()
+        assertEquals(1, fixture.homeLaunch.value.defaultPage)
+    }
+
+    @Test
+    fun recentConversationsOverridesTheDefaultTabAndOpensTheDrawer() = mockkObject(GlobalContext) {
+        val fixture = buildFixture()
+        val pending = MutableStateFlow<Int?>(ChatViewModel.RECENT_CONVERSATIONS)
+        fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.CLASSIC, defaultPage = 2)
+        every { fixture.chatVm.pendingHomeTab } returns pending
+        every { fixture.chatVm.consumePendingHomeTab() } answers { pending.value = null }
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        compose.setContent {
+            MuseTheme(darkTheme = false, themeId = "mono") {
+                KoinIsolatedContext(fixture.app) { HomeScreen(onOpenSettings = {}) }
+            }
+        }
+        tab(R.string.home_drawer_navigation_title).assertIsSelected()
+        compose.onNodeWithText("周末的徒步计划").assertExists()
+        compose.runOnIdle { fixture.homeLaunch.value = HomeLaunchPreferences(layout = HomeLayoutMode.DRAWER, defaultPage = 2) }
+        compose.waitForIdle()
+        compose.runOnIdle { pending.value = ChatViewModel.RECENT_CONVERSATIONS }
+        compose.waitForIdle()
+        compose.onNodeWithText(label(R.string.chat_list_section_pinned)).assertExists()
+        compose.onNodeWithText("周末的徒步计划").assertExists()
+    }
+
+    @Test
+    fun switchingCanvasFromResourcesDismissesTheOverlay() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(HomeLayoutMode.DRAWER, phaseFour = true)
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        compose.setContent {
+            MuseTheme(darkTheme = false, themeId = "mono") {
+                KoinIsolatedContext(fixture.app) { HomeScreen(onOpenSettings = {}) }
+            }
+        }
+        compose.onNodeWithContentDescription(label(R.string.action_more)).performClick()
+        compose.onNodeWithText(label(R.string.home_drawer_hub_title)).performScrollTo().performClick()
+        val groups = label(R.string.home_drawer_mode_groups)
+        compose.onNode(hasTestTag("paper_home_resources")).performScrollToNode(hasText(groups))
+        compose.onNodeWithText(groups).performClick()
+        compose.onNode(hasTestTag("paper_home_resources")).assertDoesNotExist()
+        compose.onNodeWithText("设计讨论").assertExists()
     }
 
     @Test
@@ -508,8 +673,9 @@ class ClassicHomeNavigationTest {
         assertEquals(originalBounds, headerButtonBounds())
         assertHeaderCenter(CLASSIC_HOME_WORDMARK_TAG, originalBounds)
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.groupchat_create_cd)).performClick()
-        compose.onNode(hasTestTag("muse-dialog-card") and hasText(compose.activity.getString(R.string.groupchat_create_title)))
-            .assertExists()
+        compose.onNode(
+            hasAnyAncestor(hasTestTag("muse-dialog-card")) and hasText(compose.activity.getString(R.string.groupchat_create_title)),
+        ).assertIsDisplayed()
         compose.onNodeWithText(compose.activity.getString(R.string.common_cancel)).performClick()
         compose.waitForIdle()
         compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
@@ -647,6 +813,22 @@ class ClassicHomeNavigationTest {
     }
 
     @Test
+    fun classicAgentComposeShortcutFocusesTheCurrentConversation() = mockkObject(GlobalContext) {
+        val fixture = buildFixture(phaseFour = true)
+        every { GlobalContext.getOrNull() } returns fixture.app.koin
+        compose.setContent {
+            MuseTheme {
+                KoinIsolatedContext(fixture.app) { HomeScreen(onOpenSettings = {}) }
+            }
+        }
+
+        tab(R.string.home_classic_tab_bot).performClick()
+        compose.onNodeWithContentDescription(label(R.string.classic_home_compose_agent_message)).performClick()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+        verify(exactly = 0) { fixture.chatVm.createNewSession(onReady = any()) }
+    }
+
+    @Test
     fun classicAgentProfileReturnsToAgentAndOpensRealConfigurationActions() = mockkObject(GlobalContext) {
         val fixture = buildFixture(phaseFour = true)
         every { GlobalContext.getOrNull() } returns fixture.app.koin
@@ -668,15 +850,16 @@ class ClassicHomeNavigationTest {
         capture("phase4-agent-classic-light")
         compose.onNodeWithText("小聆").performClick()
         compose.onNodeWithText("Test assistant model").assertExists()
-        compose.onNodeWithText(label(R.string.agent_profile_cloud_live)).assertExists()
+        val computer = onlineProfileComputer().performScrollTo().assertIsDisplayed()
         tab(R.string.home_classic_tab_bot).assertDoesNotExist()
         capture("phase4-profile-light")
-        compose.onNodeWithText(label(R.string.agent_profile_environment)).performScrollTo().performClick()
-        compose.onNodeWithText(label(R.string.agent_profile_local)).assertExists()
-        compose.onNodeWithText(label(R.string.compute_node_section_title)).assertExists()
+        computer.performClick()
+        val environmentSheet = hasAnyAncestor(isDialog())
+        compose.onNode(environmentSheet and hasText(label(R.string.agent_profile_local))).assertExists()
+        compose.onNode(environmentSheet and hasText(label(R.string.compute_node_section_title))).assertExists()
         closeSheet()
 
-        compose.onNodeWithText(label(R.string.agent_profile_mini_phone)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.home_miniphone_cd)).assertDoesNotExist()
         val shortcuts = listOf(
             R.string.agent_profile_channels to AgentProfileDestination.CHANNELS,
             R.string.agent_profile_mcp to AgentProfileDestination.MCP,
@@ -733,9 +916,9 @@ class ClassicHomeNavigationTest {
         assertEquals(AGENT_HEADER_NAME_TAG, screen.center.x, nameBounds.center.x, 1f)
         capture("phase4-agent-drawer-dark-large")
         compose.onNodeWithText("小聆").performClick()
-        compose.onNodeWithText(label(R.string.agent_profile_cloud_live)).assertExists()
+        onlineProfileComputer().performScrollTo().assertIsDisplayed()
         capture("phase4-profile-dark-large")
-        compose.onNodeWithText(label(R.string.agent_profile_permissions)).performScrollTo().assertExists()
+        compose.onNodeWithText(label(R.string.agent_profile_permissions)).performScrollTo().assertIsDisplayed()
         capture("phase4-profile-config-dark-large")
         back()
         compose.onNodeWithText("小聆").assertExists()
@@ -744,6 +927,11 @@ class ClassicHomeNavigationTest {
         compose.onNodeWithText(label(R.string.native_drawer_inbox)).performClick()
         assertTrue(inboxOpened)
     }
+
+    private fun onlineProfileComputer() = compose.onNode(
+        hasText(compose.activity.getString(R.string.agent_profile_computer, "小聆")) and
+            hasText("${label(R.string.agent_profile_cloud_live)} · 工作节点"),
+    )
 
     private fun label(id: Int): String = compose.activity.getString(id)
 

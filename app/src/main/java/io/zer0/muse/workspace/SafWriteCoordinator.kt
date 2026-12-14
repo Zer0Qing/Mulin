@@ -16,6 +16,7 @@ internal interface SafWriteBackend {
     fun openRead(documentId: String): InputStream
     fun openWrite(documentId: String, mode: String): OutputStream
     fun createDocument(name: String): String
+
     /**
      * 发布已完整暂存的文档。成功时目标名必须指向新内容；失败时若旧件已改名保留，
      * 返回其实际文件名，供调用方明确告知用户。
@@ -74,11 +75,13 @@ internal class SafWriteCoordinator(
             is SafWriteBackend.PublishResult.Failed -> {
                 val hint = buildList {
                     val cause = result.cause
-                    add(when {
-                        cause != null && workspaceStorageFull(cause) -> WORKSPACE_STORAGE_FULL
-                        cause is WorkspaceIoException && !cause.message.isNullOrBlank() -> cause.message.orEmpty()
-                        else -> "写入未完成。"
-                    })
+                    add(
+                        when {
+                            cause != null && workspaceStorageFull(cause) -> WORKSPACE_STORAGE_FULL
+                            cause is WorkspaceIoException && !cause.message.isNullOrBlank() -> cause.message.orEmpty()
+                            else -> "写入未完成。"
+                        },
+                    )
                     result.retainedOriginalName?.let { add("原文件保留为 $it。") }
                     result.incompleteName?.let { add("未完成的副本保留为 $it。") }
                     result.stagingName?.let { add("完整暂存文件保留为 $it。") }

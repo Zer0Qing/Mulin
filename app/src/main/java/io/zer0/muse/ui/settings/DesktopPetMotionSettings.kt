@@ -6,12 +6,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +39,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.zer0.common.Logger
 import io.zer0.muse.R
+import io.zer0.muse.desktoppet.BuiltInPet
 import io.zer0.muse.desktoppet.DesktopPetSettings
 import io.zer0.muse.desktoppet.DesktopPetState
 import io.zer0.muse.desktoppet.PET_DEFAULT_DP
@@ -46,15 +49,15 @@ import io.zer0.muse.desktoppet.PetIdleMode
 import io.zer0.muse.desktoppet.PetMotion
 import io.zer0.muse.desktoppet.PetMotionOptions
 import io.zer0.muse.desktoppet.PetSpriteView
-import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseBottomSheet
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
-import io.zer0.muse.ui.common.surface.destructiveItem
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -118,11 +121,7 @@ internal fun PetMotionCard(state: DesktopPetState, store: DesktopPetSettings) {
 }
 
 @Composable
-private fun PetMotionSheet(
-    state: DesktopPetState,
-    update: ((PetMotionOptions) -> PetMotionOptions) -> Unit,
-    onDismiss: () -> Unit,
-) {
+private fun PetMotionSheet(state: DesktopPetState, update: ((PetMotionOptions) -> PetMotionOptions) -> Unit, onDismiss: () -> Unit) {
     val options = state.motionOptions
     val available = PetMotion.entries.filter { it in state.appearance.selectableMotions }
     var preview by remember { mutableStateOf<PetSpriteView?>(null) }
@@ -192,8 +191,9 @@ private fun PetMotionSheet(
 
 @Composable
 internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings) {
-    var restorePrompt by rememberSaveable { mutableStateOf(false) }
-    var frameToRemove by remember { mutableStateOf<PetMotion?>(null) }
+    var showAppearance by rememberSaveable { mutableStateOf(false) }
+    var customToDelete by rememberSaveable { mutableStateOf<String?>(null) }
+    var frameToRemove by remember { mutableStateOf<Pair<PetMotion, String>?>(null) }
     val context = LocalContext.current
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -203,6 +203,23 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
     var targetMotion by rememberSaveable { mutableStateOf<PetMotion?>(null) }
     var expectedBase by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val custom = state.appearance.custom
+    val title = stringResource(R.string.desktop_pet_appearance)
+    val deleteTitle = stringResource(R.string.desktop_pet_delete_custom_art)
+
+    fun saveAppearance(change: () -> Boolean) {
+        if (busy || picking) return
+        busy = true
+        scope.launch {
+            try {
+                if (!withContext(Dispatchers.IO) { change() }) {
+                    MuseToast.show(resources.getString(R.string.desktop_pet_art_save_failed))
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val motion = targetMotion
@@ -222,6 +239,7 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
                         PetArtResult.UNAVAILABLE -> R.string.desktop_pet_art_unavailable
                     }
                     error?.let { MuseToast.show(resources.getString(it)) }
+                    if (outcome == PetArtResult.SAVED && motion == null) showAppearance = false
                 } finally {
                     busy = false
                 }
@@ -232,7 +250,7 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
     fun choose(motion: PetMotion?) {
         if (picking || busy) return
         targetMotion = motion
-        expectedBase = state.appearance.base
+        expectedBase = custom?.base
         picking = true
         try {
             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -245,60 +263,115 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
         }
     }
 
-    CardGroup(title = { Text(stringResource(R.string.desktop_pet_appearance)) }) {
+    CardGroup {
         navigationItem(
-            title = stringResource(R.string.desktop_pet_choose_art),
-            subtitle = stringResource(R.string.desktop_pet_art_format),
+            title = title,
+            subtitle = stringResource(state.appearance.nameRes),
             enabled = !busy && !picking,
-            onClick = { choose(null) },
+            onClick = { showAppearance = true },
         )
-        if (state.appearance.base != null) {
-            navigationItem(
-                title = stringResource(R.string.desktop_pet_art_frames),
-                subtitle = stringResource(R.string.desktop_pet_art_frame_count, state.appearance.frames.size),
-                enabled = !busy && !picking,
-                onClick = { showFrames = true },
-            )
-        }
         if (busy) content { MuseSpinner(Modifier.padding(MusePaddings.cardInner)) }
     }
 
-    if (state.appearance.base != null) {
-        CardGroup(modifier = Modifier.padding(top = MusePaddings.cardGap)) {
-            destructiveItem(
-                title = stringResource(R.string.desktop_pet_restore_art),
-                enabled = !busy && !picking,
-                onClick = { restorePrompt = true },
-            )
-        }
-    }
-    if (restorePrompt) {
-        MuseDialog(
-            title = stringResource(R.string.desktop_pet_restore_art),
-            content = { Text(stringResource(R.string.settings_pet_restore_art_consequence)) },
-            onDismissRequest = { restorePrompt = false },
-            onDismiss = { restorePrompt = false },
-            dismissText = stringResource(R.string.common_cancel),
-            confirmText = stringResource(R.string.desktop_pet_restore_art),
-            destructive = true,
-            onConfirm = {
-                restorePrompt = false
-                scope.launch {
-                    if (!withContext(Dispatchers.IO) { art.restore(store) }) {
-                        MuseToast.show(resources.getString(R.string.desktop_pet_art_save_failed))
+    if (showAppearance) {
+        PetChoiceSheet(title, onDismiss = { showAppearance = false }) {
+            item {
+                Column(Modifier.selectableGroup()) {
+                    BuiltInPet.entries.forEach { pet ->
+                        MuseChoiceRow(
+                            title = stringResource(pet.nameRes),
+                            selected = state.appearance.activeCustom == null && state.appearance.builtIn == pet,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy && !picking,
+                            onClick = {
+                                showAppearance = false
+                                saveAppearance { store.selectBuiltIn(pet) }
+                            },
+                        )
+                    }
+                    if (custom != null) {
+                        MuseChoiceRow(
+                            title = stringResource(R.string.desktop_pet_custom_art),
+                            selected = state.appearance.activeCustom != null,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy && !picking,
+                            onClick = {
+                                showAppearance = false
+                                saveAppearance(store::selectCustom)
+                            },
+                        )
                     }
                 }
+            }
+            item {
+                MuseListItem(
+                    onClick = if (busy || picking) {
+                        null
+                    } else {
+                        { choose(null) }
+                    },
+                    headlineContent = { Text(stringResource(R.string.desktop_pet_choose_art)) },
+                )
+            }
+            if (custom != null) {
+                item {
+                    MuseListItem(
+                        onClick = if (busy || picking) {
+                            null
+                        } else {
+                            {
+                                showAppearance = false
+                                showFrames = true
+                            }
+                        },
+                        headlineContent = { Text(stringResource(R.string.desktop_pet_art_frames)) },
+                        supportingContent = { Text(stringResource(R.string.desktop_pet_art_frame_count, custom.frames.size)) },
+                    )
+                }
+                item {
+                    MuseListItem(
+                        onClick = if (busy || picking) {
+                            null
+                        } else {
+                            {
+                                showAppearance = false
+                                customToDelete = custom.base
+                            }
+                        },
+                        headlineContent = { Text(deleteTitle, color = MaterialTheme.colorScheme.error) },
+                    )
+                }
+            }
+        }
+    }
+
+    customToDelete?.let { base ->
+        MuseDialog(
+            title = deleteTitle,
+            content = { Text(stringResource(R.string.settings_pet_restore_art_consequence)) },
+            onDismissRequest = { customToDelete = null },
+            onDismiss = { customToDelete = null },
+            dismissText = stringResource(R.string.common_cancel),
+            confirmText = stringResource(R.string.common_delete),
+            destructive = true,
+            onConfirm = {
+                customToDelete = null
+                saveAppearance { art.deleteCustom(base, store) }
             },
         )
     }
 
-    if (showFrames && state.appearance.base != null) {
+    if (showFrames && custom != null) {
         PetChoiceSheet(stringResource(R.string.desktop_pet_art_frames), onDismiss = { showFrames = false }) {
             items(PetMotion.entries, key = { it.key }) { motion ->
-                val added = motion in state.appearance.frames
+                val added = motion in custom.frames
                 val label = stringResource(motion.labelRes())
                 MuseListItem(
-                    onClick = if (busy || picking) null else { { choose(motion) } },
+                    onClick = if (busy || picking) {
+                        null
+                    } else {
+                        { choose(motion) }
+                    },
                     headlineContent = { Text(label) },
                     supportingContent = {
                         Text(stringResource(if (added) R.string.desktop_pet_art_frame_added else R.string.desktop_pet_art_frame_pick))
@@ -310,7 +383,7 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
                                 contentDescription = stringResource(R.string.desktop_pet_art_frame_remove, label),
                                 tint = MaterialTheme.colorScheme.error,
                                 enabled = !busy && !picking,
-                                onClick = { frameToRemove = motion },
+                                onClick = { frameToRemove = motion to custom.base },
                             )
                         }
                     } else {
@@ -320,7 +393,7 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
             }
         }
     }
-    frameToRemove?.let { motion ->
+    frameToRemove?.let { (motion, base) ->
         val title = stringResource(R.string.desktop_pet_art_frame_remove, stringResource(motion.labelRes()))
         MuseDialog(
             title = title,
@@ -332,11 +405,7 @@ internal fun PetAppearanceCard(state: DesktopPetState, store: DesktopPetSettings
             destructive = true,
             onConfirm = {
                 frameToRemove = null
-                scope.launch {
-                    if (!withContext(Dispatchers.IO) { art.removeFrame(motion, store) }) {
-                        MuseToast.show(resources.getString(R.string.desktop_pet_art_save_failed))
-                    }
-                }
+                saveAppearance { art.removeFrame(motion, base, store) }
             },
         )
     }

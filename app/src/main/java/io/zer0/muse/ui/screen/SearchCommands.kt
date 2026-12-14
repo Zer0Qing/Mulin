@@ -123,11 +123,7 @@ internal fun rememberSearchCommands(
 }
 
 @Composable
-internal fun SearchCommandResults(
-    state: SearchCommandState,
-    onPick: (String) -> Unit,
-    onExecute: () -> Unit,
-) {
+internal fun SearchCommandResults(state: SearchCommandState, onPick: (String) -> Unit, onExecute: () -> Unit) {
     LazyColumn(
         contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),

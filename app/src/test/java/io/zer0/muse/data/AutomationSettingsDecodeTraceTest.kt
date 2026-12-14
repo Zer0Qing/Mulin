@@ -27,7 +27,7 @@ import org.robolectric.shadows.ShadowLog
  * 而这些失败对用户意味着**不同**的事：
  *
  *  - 授权解不动 → 当成没授权，用户会看到"之前允许的自主行动又停下来问我"；
- *  - 当日账本解不动 → 计数从 1 重启，当日上限因此可能多放行几次；
+ *  - 当日账本解不动 → 暂停自动批准，保留原值；
  *  - 窗口配置解不动 → 回到默认时段，用户会觉得"我明明开过"；
  *  - 清理授权时解不动 → 不敢删（怕删掉新任务的确认），旧值留着等下次覆盖。
  *
@@ -116,29 +116,59 @@ class AutomationSettingsDecodeTraceTest {
     }
 
     @Test
-    fun `账本解不动时按今日零次降级并说明上限会重新起算`() = runTest {
+    fun `账本解不动时阻止自动批准并保留原值`() = runTest {
         putCorrupt(ledgerKey)
         val store = AutomationSettingsStore(context)
 
-        assertEquals(0, store.autonomousAccessibilityLedgerFlow.first().runCount)
+        assertEquals(Int.MAX_VALUE, store.autonomousAccessibilityLedgerFlow.first().countFor("2026-11-04"))
         val log = ourLogs().singleOrNull()
         assertNotNull(log)
-        assertTrue("要说清当日上限会重新起算：${log!!.msg}", log.msg.orEmpty().contains("今日 0 次"))
+        assertTrue(requireNotNull(log).msg.orEmpty().contains("暂停自动批准"))
         assertEquals(Log.WARN, log.type)
     }
 
     @Test
-    fun `计数从一起跳时留下原因日志`() = runTest {
+    fun `计数损坏时拒绝累加并留下原因日志`() = runTest {
         putCorrupt(ledgerKey)
         val store = AutomationSettingsStore(context)
 
         val count = store.incrementAutonomousRunCount("2026-11-04")
 
-        assertEquals("损坏的账本会让今天从 1 重新开始", 1, count)
+        assertEquals(0, count)
+        assertEquals("{ 这不是合法 JSON ", context.museSettingsDataStore.data.first()[ledgerKey])
         assertTrue(
-            "这条重置必须能被日志解释（否则当日上限为何没生效无从查起）：${ourLogs()}",
-            ourLogs().any { it.msg.orEmpty().contains("从 1 重新开始") && it.type == Log.WARN },
+            "这次暂停必须能被日志解释（否则当日上限为何没生效无从查起）：${ourLogs()}",
+            ourLogs().any { it.msg.orEmpty().contains("暂停自动批准") && it.type == Log.WARN },
         )
+    }
+
+    @Test
+    fun malformedFieldsAndFutureCountsDoNotRestoreQuota() = runTest {
+        val store = AutomationSettingsStore(context)
+        for (value in listOf(
+            """{"dateKey":"2026-11-04"}""",
+            """{"dateKey":"2026-11-04","runCount":-1}""",
+            """{"dateKey":"bad","runCount":1}""",
+            """{"dateKey":"2026-11-05","runCount":1}""",
+        )) {
+            context.museSettingsDataStore.edit { it[ledgerKey] = value }
+            assertEquals(Int.MAX_VALUE, store.autonomousAccessibilityLedgerFlow.first().countFor("2026-11-04"))
+            assertEquals(0, store.incrementAutonomousRunCount("2026-11-04"))
+            assertEquals(value, context.museSettingsDataStore.data.first()[ledgerKey])
+        }
+    }
+
+    @Test
+    fun failingGrantTransactionDoesNotMutatePlanOrExistingGrant() = runTest {
+        val store = AutomationSettingsStore(context)
+        val plan = io.zer0.muse.automation.core.AutonomousAccessibilityWindow(allowedPackages = setOf("example.app"))
+        store.saveAutonomousAccessibilityWindow(plan)
+        putCorrupt(grantKey)
+        val grant = io.zer0.muse.automation.core.AutonomousAccessibilityGrant("session", "example.app", "task", 1)
+        val result = runCatching { store.confirmTask(grant, plan, null) }
+        assertTrue(result.isFailure)
+        assertEquals(plan, store.autonomousAccessibilityWindowFlow.first())
+        assertEquals("{ 这不是合法 JSON ", context.museSettingsDataStore.data.first()[grantKey])
     }
 
     @Test

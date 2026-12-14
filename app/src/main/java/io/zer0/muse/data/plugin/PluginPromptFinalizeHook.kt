@@ -10,7 +10,9 @@ import io.zer0.muse.hook.PromptFinalizeResult
 import io.zer0.muse.tools.script.SkillEngineResult
 import io.zer0.muse.tools.script.WebViewSkillEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -53,30 +55,48 @@ internal class PluginPromptFinalizeHook(
     @Suppress("ReturnCount", "TooGenericExceptionCaught")
     override suspend fun beforeFinalizePrompt(event: PromptFinalizeEvent): PromptFinalizeResult {
         if (!isCurrent()) return fallback(event)
+        if (manifest.isToolPkgHost() && ToolPkgFeatures.PROMPT !in
+            PluginCapabilityLedgers.shared(context).grantedCapabilities(pluginId, manifest.capabilities)
+        ) {
+            return fallback(event)
+        }
         val result =
-            runCatching { invokeHook(event) }
+            runCatching {
+                if (manifest.isToolPkgHost() && event.sessionId != null) {
+                    withContext(PluginSessionContext(event.sessionId, assistantId = event.assistantId)) { invokeHook(event) }
+                } else {
+                    invokeHook(event)
+                }
+            }
                 .getOrElse { e ->
                     if (e is CancellationException) throw e
                     Logger.w(TAG, "插件 prompt_finalize 执行失败(保留原历史): ${e.message}")
                     return fallback(event)
                 }
         if (!isCurrent()) return fallback(event)
-        if (result is SkillEngineResult.Error) {
-            Logger.w(TAG, "插件 prompt_finalize 出错(保留原历史): ${result.message}")
-            return fallback(event)
+        val raw = when (result) {
+            is SkillEngineResult.Success -> result.valueJson
+            is SkillEngineResult.Error -> {
+                Logger.w(TAG, "插件 prompt_finalize 出错(保留原历史): ${result.message}")
+                return fallback(event)
+            }
         }
-        val raw = (result as SkillEngineResult.Success).valueJson
-        val parsed = parseHistory(raw)
+        val parsed = if (manifest.isToolPkgHost()) {
+            runCatching { decodeToolPkgHistory(AppJson.parseToJsonElement(raw), event.preparedHistory) }.getOrNull()
+        } else {
+            parseHistory(raw)
+        }
+        val validated = parsed
             ?: run {
                 Logger.d(TAG, "插件 prompt_finalize 无有效返回(保留原历史)")
                 return fallback(event)
             }
-        if (parsed.isEmpty()) {
+        if (validated.isEmpty()) {
             Logger.w(TAG, "插件 prompt_finalize 返回空历史(保留原历史,防空上下文)")
             return fallback(event)
         }
-        Logger.d(TAG, "插件 prompt_finalize 应用: ${event.preparedHistory.size} → ${parsed.size} 条")
-        return PromptFinalizeResult(parsed)
+        Logger.d(TAG, "插件 prompt_finalize 应用: ${event.preparedHistory.size} → ${validated.size} 条")
+        return PromptFinalizeResult(validated)
     }
 
     /**
@@ -106,6 +126,11 @@ internal class PluginPromptFinalizeHook(
 
     /** 子进程调用以单个事件对象作为参数。 */
     private fun buildHookArgs(event: PromptFinalizeEvent): String {
+        if (manifest.isToolPkgHost()) {
+            val grants = PluginCapabilityLedgers.shared(context).grantedCapabilities(pluginId, manifest.capabilities)
+            val sessionId = event.sessionId.takeIf { ToolPkgFeatures.SESSION in grants }
+            return JsonArray(listOf(toolPkgPromptPayload(event.preparedHistory, sessionId))).toString()
+        }
         val history = buildJsonArray {
             event.preparedHistory.forEach { msg ->
                 add(
@@ -138,7 +163,6 @@ internal class PluginPromptFinalizeHook(
         }
     }
 
-    /** 解析插件返回的历史数组；结构不合法返回 null（调用方保留原历史）。 */
     private fun parseHistory(raw: String?): List<UIMessage>? {
         val out = runCatching { AppJson.parseToJsonElement(raw ?: "null") }.getOrNull()
         val arr = (out as? JsonObject)?.get("preparedHistory") as? JsonArray
@@ -175,4 +199,44 @@ internal class PluginPromptFinalizeHook(
         /** 插件入口需要导出的 hook 函数名。 */
         const val HOOK_FUNCTION_NAME = "onPromptFinalize"
     }
+}
+
+internal fun toolPkgPromptPayload(history: List<UIMessage>, sessionId: String?) = buildJsonObject {
+    if (sessionId != null) put("chatId", sessionId)
+    put(
+        "preparedHistory",
+        buildJsonArray {
+            history.forEachIndexed { index, message ->
+                add(
+                    buildJsonObject {
+                        put("sourceIndex", index)
+                        put("role", message.role.name.lowercase())
+                        put("content", message.content)
+                    },
+                )
+            }
+        },
+    )
+}
+
+internal fun decodeToolPkgHistory(value: JsonElement, original: List<UIMessage>): List<UIMessage>? {
+    val turns = (value as? JsonObject)?.get("preparedHistory") as? JsonArray ?: return null
+    if (turns.size > original.size + 32 || turns.isEmpty() && original.isNotEmpty()) return null
+    val seen = mutableSetOf<Int>()
+    val decoded = turns.map { turn ->
+        val data = turn as? JsonObject ?: return null
+        val role = MessageRole.entries.firstOrNull { it.name.equals(data.string("role"), ignoreCase = true) } ?: return null
+        val content = (data["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+        val source = if ("sourceIndex" in data) {
+            val index = data.int("sourceIndex") ?: return null
+            if (!seen.add(index)) return null
+            original.getOrNull(index)?.takeIf { it.role == role } ?: return null
+        } else {
+            if (role == MessageRole.TOOL) return null
+            UIMessage(role = role, content = content)
+        }
+        if (source.content == content) source else source.copy(content = content.takeIf { it.length <= 65_536 } ?: return null)
+    }
+    fun toolTranscript(messages: List<UIMessage>) = messages.filter { it.role == MessageRole.TOOL || !it.toolCalls.isNullOrEmpty() }
+    return decoded.takeIf { toolTranscript(it) == toolTranscript(original) }
 }

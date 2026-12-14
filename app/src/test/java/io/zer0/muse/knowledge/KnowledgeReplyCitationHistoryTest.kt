@@ -16,7 +16,6 @@ import io.zer0.muse.data.session.ToolRoundEntity
 import io.zer0.muse.knowledge.integration.SelectedCitation
 import io.zer0.muse.knowledge.integration.bindKnowledgeCitations
 import io.zer0.muse.ui.chat.replyKnowledgeCitations
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,6 +25,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.uuid.Uuid
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -64,7 +64,11 @@ class KnowledgeReplyCitationHistoryTest {
         }
         withDatabase(path) { database ->
             val repository = SessionRepository(
-                database.sessionDao(), database.messageDao(), database, context, MessageImageStore(folder.root.resolve("images")),
+                database.sessionDao(),
+                database.messageDao(),
+                database,
+                context,
+                MessageImageStore(folder.root.resolve("images")),
             )
             val restored = rows.associate { row -> row.id to requireNotNull(repository.getMessageAsUiMessage(row.sessionId, row.id)) }
             for (row in listOf(oldUnrelated, oldInvented, oldPassive, oldFailed, copiedBranch, editedReply)) {
@@ -107,8 +111,12 @@ class KnowledgeReplyCitationHistoryTest {
         "[K${citation.index}] ${citation.docTitle} (docId=${citation.docId}, chunkId=${citation.chunkId})\n${citation.snippet}"
 
     private fun answer(text: String, citations: List<RagCitation>) = MessageEntity(
-        id = Uuid.random().toString(), sessionId = "knowledge-chat", role = MessageRole.ASSISTANT.name,
-        content = text, createdAt = 2L, ragCitationsJson = AppJson.encodeToString(citations),
+        id = Uuid.random().toString(),
+        sessionId = "knowledge-chat",
+        role = MessageRole.ASSISTANT.name,
+        content = text,
+        createdAt = 2L,
+        ragCitationsJson = AppJson.encodeToString(citations),
     )
 
     private fun citation(index: Int, docId: String, title: String, snippet: String) = RagCitation(

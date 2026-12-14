@@ -1,6 +1,11 @@
 package io.zer0.muse.ui.chat
 
+import android.app.Activity
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,18 +18,50 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33])
 class VisualAttachmentPickerTest {
     @Test
-    fun `document fallback results keep order and detect overflow without accepting other schemes`() {
-        val first = Uri.parse("content://test.picker/first")
-        val second = Uri.parse("content://test.picker/second")
-        val third = Uri.parse("content://test.picker/third")
-        val fourth = Uri.parse("content://test.picker/fourth")
+    fun `both gallery modes open the system document chooser in multiple selection mode`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val contract = OrderedVisualAttachmentContract()
+        val photos = contract.createIntent(context, false)
+        val visualMedia = contract.createIntent(context, true)
+
+        for (intent in listOf(photos, visualMedia)) {
+            assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
+            assertTrue(intent.hasCategory(Intent.CATEGORY_OPENABLE))
+            assertTrue(intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false))
+        }
+        assertEquals("image/*", photos.type)
+        assertEquals(listOf("image/*", "video/*"), visualMedia.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+    }
+
+    @Test
+    fun `clip data sequence wins when a picker also puts a selected item in data`() {
+        val tapped = listOf(4, 1, 3, 2).map { Uri.parse("content://test.picker/$it") }
+        val result = Intent().setData(tapped[2]).apply {
+            clipData = ClipData.newRawUri("selection", tapped.first()).apply {
+                tapped.drop(1).forEach { addItem(ClipData.Item(it)) }
+            }
+        }
+        val contract = OrderedVisualAttachmentContract()
+
+        assertEquals(tapped, contract.parseResult(Activity.RESULT_OK, result))
+        assertEquals(emptyList<Uri>(), contract.parseResult(Activity.RESULT_CANCELED, result))
+        assertEquals(listOf(tapped[2]), contract.parseResult(Activity.RESULT_OK, Intent().setData(tapped[2])))
+    }
+
+    @Test
+    fun `large selection keeps all content URIs in provider order and skips duplicates and other schemes`() {
+        val ordered = (31 downTo 1).map { Uri.parse("content://test.picker/$it") }
         val wrongScheme = Uri.parse("file:///not-granted.jpg")
+        val result = Intent().setData(ordered.last()).apply {
+            clipData = ClipData.newRawUri("selection", ordered.first()).apply {
+                addItem(ClipData.Item(wrongScheme))
+                ordered.drop(1).forEach { addItem(ClipData.Item(it)) }
+                addItem(ClipData.Item(ordered.first()))
+            }
+        }
 
-        val selected = visualAttachmentUris(listOf(first, wrongScheme, second, first, third, fourth), maxItems = 2)
-
-        assertEquals(listOf(first, second, third), selected)
-        assertTrue(selected.size > 2)
-        assertEquals(listOf(first, second), selected.take(2))
+        val returned = OrderedVisualAttachmentContract().parseResult(Activity.RESULT_OK, result)
+        assertEquals(ordered, visualAttachmentUris(returned))
     }
 
     @Test

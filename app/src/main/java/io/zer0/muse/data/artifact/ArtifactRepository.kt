@@ -3,6 +3,7 @@ package io.zer0.muse.data.artifact
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.session.MessageEntity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 
 internal fun artifactLibrarySearchPattern(query: String): String {
     if (query.isBlank()) return ""
@@ -14,7 +15,9 @@ internal fun artifactLibrarySearchPattern(query: String): String {
                 else -> {
                     // SQLite LIKE folds ASCII only; include both cases for ordinary Unicode letters.
                     val variants = setOf(char, char.lowercaseChar(), char.uppercaseChar())
-                    if (variants.size == 1) append(char) else {
+                    if (variants.size == 1) {
+                        append(char)
+                    } else {
                         append('[')
                         variants.forEach { append(it) }
                         append(']')
@@ -51,6 +54,11 @@ class ArtifactRepository(
 
     internal fun observeById(id: String): Flow<ArtifactEntity?> = dao.observeById(id)
 
+    internal fun observeReplyVersions(id: String): Flow<List<ArtifactReplyVersion>> = dao.observeReplyVersions(id)
+
+    internal suspend fun hasReplyVersion(anchorId: String, expected: ArtifactReplyVersion): Boolean =
+        dao.observeReplyVersions(anchorId).first().any { it == expected }
+
     internal fun observeChecklists(): Flow<List<ArtifactEntity>> = dao.observeChecklists()
 
     internal suspend fun workspaceFileReferenceChanges(
@@ -58,13 +66,12 @@ class ArtifactRepository(
         from: String,
         to: String,
         includesChildren: Boolean,
-    ): List<WorkspaceArtifactReferenceUpdate> =
-        dao.listWorkspaceArtifactReferences().mapNotNull { row ->
-            val file = WorkspaceFileArtifact.decode(row.content) ?: return@mapNotNull null
-            if (file.pendingMove != null) return@mapNotNull null
-            val moved = file.afterMove(mountId, from, to, includesChildren) ?: return@mapNotNull null
-            WorkspaceArtifactReferenceUpdate(row.id, row.content, moved.encode())
-        }
+    ): List<WorkspaceArtifactReferenceUpdate> = dao.listWorkspaceArtifactReferences().mapNotNull { row ->
+        val file = WorkspaceFileArtifact.decode(row.content) ?: return@mapNotNull null
+        if (file.pendingMove != null) return@mapNotNull null
+        val moved = file.afterMove(mountId, from, to, includesChildren) ?: return@mapNotNull null
+        WorkspaceArtifactReferenceUpdate(row.id, row.content, moved.encode())
+    }
 
     internal suspend fun updateWorkspaceFileReferences(updates: List<WorkspaceArtifactReferenceUpdate>) =
         dao.updateWorkspaceArtifactReferences(updates, System.currentTimeMillis())
@@ -119,11 +126,7 @@ class ArtifactRepository(
             it.sessionId == sessionId && it.messageId == messageId && it.type == PRESENTATION_ARTIFACT_TYPE
         }
 
-    internal suspend fun createReplyPresentation(
-        source: MessageEntity,
-        deck: PresentationDeck,
-        generation: Long,
-    ): ArtifactEntity? {
+    internal suspend fun createReplyPresentation(source: MessageEntity, deck: PresentationDeck, generation: Long): ArtifactEntity? {
         require(deck.isValid())
         val record = deck.asReplyArtifact(source.sessionId, source.id)
         return dao.insertReplyArtifact(record, source.content, generation, reuseExisting = false)
@@ -134,7 +137,12 @@ class ArtifactRepository(
         require(artifact.type == PRESENTATION_ARTIFACT_TYPE && deck.isValid())
         val updated = artifact.copy(title = deck.title, content = deck.encode(), updatedAt = System.currentTimeMillis())
         val written = dao.updatePresentation(
-            artifact.id, artifact.title, artifact.content, updated.title, updated.content, updated.updatedAt,
+            artifact.id,
+            artifact.title,
+            artifact.content,
+            updated.title,
+            updated.content,
+            updated.updatedAt,
         )
         return updated.takeIf { written == 1 }
     }

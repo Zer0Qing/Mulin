@@ -165,6 +165,5 @@ class AgentModelRouter(context: Context) {
             Role.VISION -> model.id.isNotBlank() && model.supportsVisionInput() &&
                 model.outputModalities.any { it.equals("text", ignoreCase = true) }
         }
-
     }
 }

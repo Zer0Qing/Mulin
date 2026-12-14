@@ -12,7 +12,7 @@ class ChatDisplayPreferencesTest {
         assertFalse(preferences.agentShowModelName)
         assertFalse(preferences.showReasoningReceipt)
         assertTrue(preferences.showReasoning)
-        assertTrue(preferences.agentShowThinking)
+        assertFalse(preferences.agentShowThinking)
         assertTrue(preferences.agentShowMood)
     }
 

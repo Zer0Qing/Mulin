@@ -2,8 +2,8 @@ package io.zer0.muse.workspace
 
 import android.content.Context
 import io.zer0.common.Logger
-import io.zer0.muse.data.AtomicFileStore
 import io.zer0.common.resultOf
+import io.zer0.muse.data.AtomicFileStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -97,7 +97,11 @@ class WorkspaceMountStore(private val context: Context) {
      *
      * @return 成功后返回落盘后的挂载列表；失败返回带原因的错误
      */
-    suspend fun upsert(mount: WorkspaceMount): MountStoreResult = withContext(Dispatchers.IO) {
+    suspend fun upsert(mount: WorkspaceMount): MountStoreResult = storeMount(mount, false)
+
+    internal suspend fun recordGrantCleanup(mount: WorkspaceMount): MountStoreResult = storeMount(mount.copy(removalPending = true), true)
+
+    private suspend fun storeMount(mount: WorkspaceMount, cleanup: Boolean): MountStoreResult = withContext(Dispatchers.IO) {
         if (mount.id in BUILT_IN_MOUNT_IDS) {
             return@withContext MountStoreResult.Error("内置挂载不可修改")
         }
@@ -118,14 +122,16 @@ class WorkspaceMountStore(private val context: Context) {
             }
         }
         mutex.withLock {
-            val stored = try { readStored() } catch (error: Exception) {
+            val stored = try {
+                readStored()
+            } catch (error: Exception) {
                 Logger.w(TAG, "保留无法读取的挂载表，停止新增目录", error)
                 return@withLock MountStoreResult.Error("目录记录无法读取，请先恢复原记录")
             }
             if (stored.any { it.id != mount.id && sameRoot(it, mount) }) {
                 return@withLock MountStoreResult.Error("该目录已经挂载过了")
             }
-            if (mount.removalPending || stored.any { it.id == mount.id && it.removalPending }) {
+            if ((mount.removalPending && !cleanup) || stored.any { it.id == mount.id && it.removalPending }) {
                 return@withLock MountStoreResult.Error("请先完成移除，再添加目录")
             }
             val next = stored.filter { it.id != mount.id } + mount

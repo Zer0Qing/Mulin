@@ -31,8 +31,8 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.put
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -120,6 +120,29 @@ class BackupMergeImporterTest {
     }
 
     @Test
+    fun incompleteTaskMergeRevertsOnlyTheUncommittedFiles() = runBlocking {
+        val path = BackupStreamFiles.inboxPrefix + "d".repeat(64)
+        val file = File(context.filesDir, path)
+        file.parentFile?.mkdirs()
+        val journal = RestoreJournal(context)
+        val staging = RestoreStagingStore(context)
+        for (committed in listOf(false, true)) {
+            val id = "merged-$committed"
+            val tasks = io.zer0.muse.quicktask.QuickTaskStore(context)
+            val entry = journal.begin("merge", "fixture", 7, RestoreJournal.RecoveryFormat.TASK_MERGE)
+            staging.writeTaskMerge(entry, RestoreStagingStore.TaskMergeRecovery(tasks.backupSnapshot(), listOf(path), id))
+            journal.advance(entry, RestoreJournal.Phase.COMMITTING)
+            file.writeText("fixture")
+            if (committed) db.sessionDao().insert(SessionEntity(id, id, 1, 1))
+            assertTrue(service.recoverIncompleteRestore())
+            assertEquals(committed, file.exists())
+            assertTrue(!journal.hasIncompleteRestore())
+        }
+        file.delete()
+        Unit
+    }
+
+    @Test
     fun `merge keeps existing sessions and adds backup chats with fresh ids`() = runBlocking {
         val mine = SessionEntity(id = "mine-s1", title = "我的会话", createdAt = 10L, updatedAt = 20L)
         db.sessionDao().insert(mine)
@@ -180,11 +203,13 @@ class BackupMergeImporterTest {
         val origin = MessageEntity(sourceId.toString(), sessionId, "ASSISTANT", "Original", createdAt = 1)
         val reply = MessageEntity("reply", sessionId, "USER", "> Original\n\nFollow up", createdAt = 2, replyToMessageId = origin.id)
 
-        invokeMerge(ndjson(
-            typeLine("session", SessionEntity.serializer(), session),
-            typeLine("message", MessageEntity.serializer(), reply),
-            typeLine("message", MessageEntity.serializer(), origin),
-        ))
+        invokeMerge(
+            ndjson(
+                typeLine("session", SessionEntity.serializer(), session),
+                typeLine("message", MessageEntity.serializer(), reply),
+                typeLine("message", MessageEntity.serializer(), origin),
+            ),
+        )
 
         val merged = db.sessionDao().observeAll().first().single()
         val messages = db.messageDao().observeBySession(merged.id).first()
@@ -293,8 +318,22 @@ class BackupMergeImporterTest {
         assertEquals(1, db.messagePartDao().getAll().size)
     }
 
-    private suspend fun invokeMerge(lines: Sequence<String>): Pair<Int, Int> =
-        service.importPortableRecords(lines, BackupImportMode.MERGE)
+    @Test
+    fun mergeCountsOnlyLegacySessionsAndTheirOwnMessages() = runBlocking {
+        val legacy = SessionEntity(id = "old", title = "旧会话", createdAt = 1L, updatedAt = 1L, isMiniPhone = true)
+        val oldSession = typeLine("session", SessionEntity.serializer(), legacy)
+        val orphan = message("orphan", "missing", "孤儿")
+        invokeMerge(ndjson(session("normal", "普通"), oldSession, message("a", "old", "一"), message("b", "old", "二"), orphan))
+        assertEquals(1, service.lastImportSummary?.skippedMiniPhoneSessions)
+        assertEquals(2, service.lastImportSummary?.skippedMiniPhoneMessages)
+        invokeMerge(ndjson(session("normal", "普通"), orphan))
+        assertEquals(0, service.lastImportSummary?.skippedMiniPhoneSessions)
+        assertEquals(0, service.lastImportSummary?.skippedMiniPhoneMessages)
+        assertTrue(runCatching { invokeMerge(ndjson(oldSession, orphan)) }.isFailure)
+        assertEquals(null, service.lastImportSummary)
+    }
+
+    private suspend fun invokeMerge(lines: Sequence<String>): Pair<Int, Int> = service.importPortableRecords(lines, BackupImportMode.MERGE)
 
     @Test
     fun `merge copies the packaged voice attachment and leaves the local file intact`() = runBlocking {
@@ -304,7 +343,11 @@ class BackupMergeImporterTest {
             writeText("local bytes")
         }
         val inputMessage = MessageEntity(
-            id = "old-msg", sessionId = "old-session", role = "USER", content = "voice", createdAt = 150,
+            id = "old-msg",
+            sessionId = "old-session",
+            role = "USER",
+            content = "voice",
+            createdAt = 150,
             voiceUri = "file:///data/user/99/${context.packageName}/files/$sourcePath",
         )
         val binary = buildJsonObject {

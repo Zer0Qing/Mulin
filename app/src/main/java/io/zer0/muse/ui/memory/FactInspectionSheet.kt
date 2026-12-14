@@ -1,9 +1,18 @@
 package io.zer0.muse.ui.memory
 
 import android.app.DatePickerDialog
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,11 +25,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import io.zer0.memory.fact.FactRelationship
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseQuoteTokens
 import io.zer0.muse.ui.theme.MuseSpacing
 import java.time.Instant
 import java.time.LocalDate
@@ -44,44 +53,109 @@ internal fun FactInspectionSheet(
     onRelated: (Long) -> Unit,
     onRevert: (Long) -> Unit,
     onDismiss: () -> Unit,
+    onCorrect: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val zone = remember { ZoneId.systemDefault() }
     var day by remember(target) { mutableStateOf<LocalDate?>(null) }
-    MuseBottomSheet(onDismissRequest = onDismiss) {
-        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-            Text(stringResource(R.string.memory_audit_title), style = MaterialTheme.typography.titleMedium)
+    MuseBottomSheet(
+        onDismissRequest = onDismiss,
+        headerContent = { Ui106MemoryHeading(R.string.memory_audit_title) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
             val inspection = history?.inspection
             if (inspection == null) {
-                if (history == null) MuseLoadingState()
-                else Text(stringResource(R.string.memory_audit_unavailable))
+                if (history == null) {
+                    MuseLoadingState()
+                } else {
+                    Text(stringResource(R.string.memory_audit_unavailable))
+                }
                 return@Column
             }
             val fact = inspection.fact
-            assistantName?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.labelMedium) }
-            Text(fact.fact, style = MaterialTheme.typography.bodyLarge)
+            assistantName?.takeIf(String::isNotBlank)?.let {
+                Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            SelectionContainer {
+                Text(fact.fact, style = MaterialTheme.typography.bodyLarge)
+            }
+            if (isMemoryRecallSuppressed(fact.suppressedAt != null, fact.pinnedAt, fact.importance)) {
+                Text(
+                    text = stringResource(R.string.memory_status_suppressed_detail),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
-                stringResource(when (fact.source) {
-                    "user_corrected" -> R.string.memory_audit_corrected
-                    "user_explicit" -> R.string.memory_audit_explicit
-                    "imported" -> R.string.memory_audit_imported
-                    else -> R.string.memory_audit_extracted
-                }),
+                stringResource(
+                    when (fact.source) {
+                        "user_corrected" -> if (fact.entityKey?.startsWith(io.zer0.memory.fact.FactStore.IMPRESSION_KEY_PREFIX) == true) {
+                            R.string.ui107_memory_confirmed
+                        } else {
+                            R.string.memory_audit_corrected
+                        }
+                        "user_explicit" -> R.string.memory_audit_explicit
+                        "imported" -> R.string.memory_audit_imported
+                        else -> R.string.memory_audit_extracted
+                    },
+                ),
                 style = MaterialTheme.typography.labelMedium,
             )
-            fact.evidenceQuote?.takeIf(String::isNotBlank)?.let { quote ->
-                Text(stringResource(R.string.memory_audit_quote, quote), style = MaterialTheme.typography.bodySmall)
-            }
             val source = history.source
-            if (source != null) {
-                MuseCapsuleButton(
-                    text = stringResource(if (source.message != null) R.string.memory_audit_open_message else R.string.memory_open_conversation),
-                    onClick = { onOpenSource(source) },
-                    fillWidth = false,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                )
-            } else if (fact.sessionId != null) {
-                Text(stringResource(R.string.memory_audit_source_unavailable), style = MaterialTheme.typography.bodySmall)
+            val quote = fact.evidenceQuote?.takeIf {
+                it.isNotBlank() && (fact.sessionId == null || source != null) &&
+                    (fact.evidenceMessageId == null || source?.message != null)
+            }
+            if (quote != null || source != null || fact.sessionId != null) {
+                Ui106MemoryHeading(R.string.ui106_memory_evidence)
+                Ui106MemoryPanel {
+                    Column {
+                        if (quote != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(MuseSpacing.md),
+                                horizontalArrangement = Arrangement.spacedBy(MuseQuoteTokens.barGap),
+                            ) {
+                                Box(
+                                    Modifier.width(MuseQuoteTokens.barWidth).fillMaxHeight()
+                                        .background(MaterialTheme.colorScheme.outline),
+                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = quote,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = MuseQuoteTokens.contentAlpha),
+                                    )
+                                }
+                            }
+                        }
+                        if (source != null) {
+                            if (quote != null) MuseDivider(startIndent = MuseSpacing.md)
+                            Ui106MemoryRow(
+                                title = stringResource(
+                                    if (source.message != null) R.string.memory_audit_open_message else R.string.memory_open_conversation,
+                                ),
+                                icon = MuseIcons.messages,
+                                onClick = { onOpenSource(source) },
+                            )
+                        } else if (fact.sessionId != null) {
+                            Text(
+                                text = stringResource(R.string.memory_audit_source_unavailable),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(MuseSpacing.md),
+                            )
+                        }
+                    }
+                }
+            }
+            if (onCorrect != null) {
+                Ui106MemoryPanel {
+                    Ui106MemoryRow(
+                        title = stringResource(R.string.ui106_memory_correct),
+                        icon = MuseIcons.edit,
+                        onClick = { onCorrect(fact.fact) },
+                    )
+                }
             }
             for (link in inspection.relationships) {
                 val title = when (link.kind) {
@@ -90,29 +164,32 @@ internal fun FactInspectionSheet(
                     FactRelationship.Kind.MERGED_INTO -> R.string.memory_audit_merged_into
                     FactRelationship.Kind.INCLUDES -> R.string.memory_audit_includes
                 }
-                MuseCapsuleButton(
-                    text = stringResource(title, memoryItemNameHint(link.content)),
+                Ui106MemoryRow(
+                    title = stringResource(title, memoryItemNameHint(link.content)),
+                    icon = MuseIcons.link,
                     onClick = { onRelated(link.factId) },
-                    variant = IosCapsuleButtonVariant.Secondary,
                 )
             }
             MuseDivider()
-            Text(stringResource(R.string.memory_revision_title), style = MaterialTheme.typography.titleSmall)
+            Ui106MemoryHeading(R.string.memory_revision_title)
             if (inspection.revisions.isEmpty()) {
                 Text(stringResource(R.string.memory_revision_empty), style = MaterialTheme.typography.bodySmall)
             } else {
                 val selectedDay = day
-                MuseCapsuleButton(
-                    text = selectedDay?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+                Ui106MemoryRow(
+                    title = selectedDay?.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
                         ?: stringResource(R.string.memory_audit_select_date),
                     onClick = {
                         val initial = selectedDay ?: LocalDate.now(zone)
-                        DatePickerDialog(context, { _, year, month, date -> day = LocalDate.of(year, month + 1, date) },
-                            initial.year, initial.monthValue - 1, initial.dayOfMonth,
+                        DatePickerDialog(
+                            context,
+                            { _, year, month, date -> day = LocalDate.of(year, month + 1, date) },
+                            initial.year,
+                            initial.monthValue - 1,
+                            initial.dayOfMonth,
                         ).apply { datePicker.maxDate = System.currentTimeMillis() }.show()
                     },
-                    fillWidth = false,
-                    variant = IosCapsuleButtonVariant.Secondary,
+                    icon = MuseIcons.calendar,
                 )
                 if (selectedDay != null) {
                     val endOfDay = selectedDay.plusDays(1).atStartOfDay(zone).toInstant().minusNanos(1)
@@ -130,18 +207,25 @@ internal fun FactInspectionSheet(
                         }.getOrDefault(revision.changedAt)
                         Text(time, style = MaterialTheme.typography.labelSmall)
                         if (revision.changesContent()) {
-                            if (revision.oldContent.isNotBlank()) Text("− ${revision.oldContent}", style = MaterialTheme.typography.bodySmall)
+                            if (revision.oldContent.isNotBlank()) {
+                                Text(
+                                    "− ${revision.oldContent}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
                             Text("+ ${revision.newContent}", style = MaterialTheme.typography.bodyMedium)
                             if (revision.oldContent.isNotBlank() && revision.oldContent != fact.fact) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.memory_audit_restore_before),
+                                Ui106MemoryRow(
+                                    title = stringResource(R.string.memory_audit_restore_before),
                                     onClick = { onRevert(revision.id) },
-                                    fillWidth = false,
-                                    variant = IosCapsuleButtonVariant.Secondary,
+                                    icon = MuseIcons.history,
                                 )
                             }
                         } else if (revision.reason == "conflict_resolved") {
-                            Text(stringResource(R.string.memory_audit_conflict_choice, revision.newContent), style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                stringResource(R.string.memory_audit_conflict_choice, revision.newContent),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
                         }
                     }
                     MuseDivider()

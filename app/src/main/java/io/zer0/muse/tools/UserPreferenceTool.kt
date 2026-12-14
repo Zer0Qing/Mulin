@@ -1,7 +1,7 @@
 package io.zer0.muse.tools
 
-import io.zer0.muse.data.PreferenceStore
 import io.zer0.muse.data.PreferenceEditResult
+import io.zer0.muse.data.PreferenceStore
 
 /**
  * 用户偏好工具 —— 把「以后别…」变成硬约束。
@@ -53,7 +53,13 @@ object UserPreferenceTool {
         val source = args["source"]?.trim().orEmpty()
         if (isAuthorized?.invoke() != true) return "Error: Memory is paused for this turn."
         if (rule.isBlank() || rule.length > PreferenceStore.MAX_RULE_LENGTH) return "Error: Provide one short preference."
-        if (!hasLastingPreference(currentUserText, source)) return "Error: A lasting preference must be explicit in the current user message."
+        if (!hasLastingPreference(
+                currentUserText,
+                source,
+            )
+        ) {
+            return "Error: A lasting preference must be explicit in the current user message."
+        }
         val replaceId = args["replace_id"]?.trim().orEmpty()
         if (replaceId.isNotBlank()) {
             val expected = args["expected_rule"].orEmpty()
@@ -65,8 +71,11 @@ object UserPreferenceTool {
                 PreferenceEditResult.INVALID -> "Error: Provide one short preference."
             }
         }
-        return if (store.add(rule, source, isAuthorized)) "Saved to global reply preferences."
-        else "The preference already exists or memory is paused."
+        return if (store.add(rule, source, isAuthorized)) {
+            "Saved to global reply preferences."
+        } else {
+            "The preference already exists or memory is paused."
+        }
     }
 
     internal fun hasLastingPreference(userText: String?, quote: String): Boolean =

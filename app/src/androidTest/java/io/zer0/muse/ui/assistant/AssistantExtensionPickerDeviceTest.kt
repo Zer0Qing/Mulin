@@ -24,7 +24,6 @@ import io.zer0.muse.data.quickmsg.QuickMessageEntity
 import io.zer0.muse.data.quickmsg.QuickMessageRepository
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -33,6 +32,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class AssistantExtensionPickerDeviceTest {
@@ -50,20 +50,26 @@ class AssistantExtensionPickerDeviceTest {
         val messages = GlobalContext.get().get<QuickMessageRepository>()
         val prefix = UUID.randomUUID().toString()
         val unavailable = "missing-shortcut-$prefix"
-        val north = QuickMessageEntity("$prefix-north", "Extension test North")
-        val south = QuickMessageEntity("$prefix-south", "Extension test South")
-        val west = QuickMessageEntity("$prefix-west", "Extension test West")
+        val north = QuickMessageEntity("$prefix-north", "Extension test North", scope = "assistant", assistantId = prefix)
+        val south = QuickMessageEntity("$prefix-south", "Extension test South", scope = "assistant", assistantId = prefix)
+        val west = QuickMessageEntity("$prefix-west", "Extension test West", scope = "assistant", assistantId = prefix)
+        val other = north.copy(id = "$prefix-other", name = "Extension test Other", assistantId = "$prefix-b")
+        val global = QuickMessageEntity("$prefix-global", "Extension test Global")
         val assistant = AssistantEntity(
-            prefix, "Extension test assistant", quickMessageIdsJson = repo.serializeStringList(listOf(unavailable)),
+            prefix,
+            "Extension test assistant",
+            quickMessageIdsJson = repo.serializeStringList(listOf(unavailable)),
         )
         runBlocking {
-            listOf(north, south, west).forEach { messages.upsert(it) }
+            listOf(north, south, west, other, global).forEach { messages.upsert(it) }
             repo.upsert(assistant)
         }
         try {
             openExtensions(assistant.id, R.string.assistant_detail_ext_quick_message)
             val search = compose.onNode(hasSetTextAction())
             search.performTextReplacement("Extension test")
+            compose.onNodeWithText(other.name).assertDoesNotExist()
+            compose.onNodeWithText(global.name).assertDoesNotExist()
             compose.onNodeWithText(north.name).performClick()
             compose.onNodeWithText(south.name).performClick()
             search.performTextReplacement(west.name)
@@ -80,7 +86,7 @@ class AssistantExtensionPickerDeviceTest {
         } finally {
             runBlocking {
                 repo.delete(assistant.id)
-                listOf(north, south, west).forEach { messages.delete(it.id) }
+                listOf(north, south, west, other, global).forEach { messages.delete(it.id) }
             }
         }
     }

@@ -7,21 +7,21 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import io.zer0.muse.automation.core.AutomationManager
 import io.zer0.muse.automation.core.AutonomousAccessibilityAuthorization
-import io.zer0.muse.automation.core.beforeDeviceAutomationAction
-import io.zer0.muse.automation.core.ScreenInfo
 import io.zer0.muse.automation.core.ScreenAutomationAuthorization
+import io.zer0.muse.automation.core.ScreenInfo
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
 import io.zer0.muse.automation.tools.AutomationTools
 import io.zer0.muse.automation.tools.AutomationWorkflowResumeTest.TestWorkflowResultCipher
 import io.zer0.muse.automation.tools.DeviceWorkflowRecovery
 import io.zer0.muse.automation.tools.DeviceWorkflowResolution
-import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolExecutionContext
+import io.zer0.muse.tools.ToolRegistry
 import io.zer0.muse.tools.ToolRiskLevel
 import io.zer0.muse.tools.ToolRouteExecutionGuard
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -108,7 +108,10 @@ class AutomationMasterSwitchTest {
             val initial = registry.execute("automation_workflow", mapOf("steps" to """[{"action":"home"},{"action":"back"}]"""), owner)
             assertTrue(initial.isError)
             val runId = requireNotNull(initial.details["runId"] as? String)
-            assertEquals(listOf("done", "not_dispatched"), journal.loadForDeviceResume(runId).values.sortedBy { it.nodeSeq }.map { it.status })
+            assertEquals(
+                listOf("done", "not_dispatched"),
+                journal.loadForDeviceResume(runId).values.sortedBy { it.nodeSeq }.map { it.status },
+            )
             coVerify(exactly = 0) { manager.back() }
 
             enabled = true
@@ -132,7 +135,8 @@ class AutomationMasterSwitchTest {
             "ok"
         }
         val context = ToolExecutionContext(
-            "fixture", "fixture",
+            "fixture",
+            "fixture",
             autonomousAccessibility = AutonomousAccessibilityAuthorization(
                 isCurrent = { committed < 1 },
                 recordSuccess = { committed++ },
@@ -201,7 +205,10 @@ class AutomationMasterSwitchTest {
             coEvery { manager.home() } returns true
             AutomationTools(manager, workflowJournal = journal, workflowRecovery = recovery).register(registry)
             val host = io.zer0.muse.tools.ToolExecutionContext(
-                "main", "space", "assistant", "session",
+                "main",
+                "space",
+                "assistant",
+                "session",
                 onDeviceWorkflowStarted = { started += it },
                 onDeviceWorkflowCompleted = { completed += it },
             )
@@ -233,6 +240,7 @@ class AutomationMasterSwitchTest {
             directory.deleteRecursively()
         }
     }
+
     @Test
     fun optInOcrReturnsMatchingTextWithoutCoordinatesWhenTheTreeHasNoLabels() = runBlocking {
         val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>())
@@ -262,7 +270,6 @@ class AutomationMasterSwitchTest {
         assertTrue(result.contains("请用户处理"))
         coVerify(exactly = 0) { manager.screenshot() }
     }
-
 
     private fun registry(enabled: Boolean): ToolRegistry {
         val registry = ToolRegistry(ApplicationProvider.getApplicationContext<Context>(), screenAutomationEnabled = { enabled })

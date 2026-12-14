@@ -24,8 +24,7 @@ private val playbackWrites = CoroutineScope(SupervisorJob() + Dispatchers.Main.i
 private val pendingPositions = MutableStateFlow<Map<String, AudioCheckpoint>>(emptyMap())
 
 private class AudioCheckpoint(val timeMs: Long, val durationMs: Long, val completed: Boolean, val generation: Long) {
-    fun applyTo(previous: WorkspaceAudioReading): WorkspaceAudioReading =
-        previous.savePosition(timeMs, durationMs, completed)
+    fun applyTo(previous: WorkspaceAudioReading): WorkspaceAudioReading = previous.savePosition(timeMs, durationMs, completed)
 }
 
 @Serializable
@@ -62,14 +61,15 @@ internal class WorkspaceAudioStore(context: Context) {
 
     private val data = context.applicationContext.workspaceAudioDataStore
 
-    fun observe(identity: String): Flow<WorkspaceAudioReading> =
-        combine(data.data, pendingPositions) { prefs, pending ->
-            val saved = decode(prefs[stringPreferencesKey(identity)])
-            val checkpoint = pending[identity]
-            if (checkpoint != null && checkpoint.generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring) {
-                checkpoint.applyTo(saved)
-            } else saved
+    fun observe(identity: String): Flow<WorkspaceAudioReading> = combine(data.data, pendingPositions) { prefs, pending ->
+        val saved = decode(prefs[stringPreferencesKey(identity)])
+        val checkpoint = pending[identity]
+        if (checkpoint != null && checkpoint.generation == ProcessWriteGate.generation && !ProcessWriteGate.restoring) {
+            checkpoint.applyTo(saved)
+        } else {
+            saved
         }
+    }
 
     // Checkpoints also run when the preview leaves composition and its coroutine scope is cancelled.
     fun checkpoint(identity: String, timeMs: Long, durationMs: Long, completed: Boolean, generation: Long) {
@@ -86,13 +86,7 @@ internal class WorkspaceAudioStore(context: Context) {
         }
     }
 
-    suspend fun changeChapter(
-        identity: String,
-        timeMs: Long,
-        expectedTitle: String?,
-        newTitle: String?,
-        generation: Long,
-    ): ChapterChange {
+    suspend fun changeChapter(identity: String, timeMs: Long, expectedTitle: String?, newTitle: String?, generation: Long): ChapterChange {
         var result = ChapterChange.CHANGED
         update(identity, generation) { current ->
             if (current.chapters.firstOrNull { it.timeMs == timeMs }?.title != expectedTitle) {
@@ -119,7 +113,9 @@ internal class WorkspaceAudioStore(context: Context) {
         }
     }
 
-    private fun decode(value: String?): WorkspaceAudioReading = if (value == null) WorkspaceAudioReading() else {
+    private fun decode(value: String?): WorkspaceAudioReading = if (value == null) {
+        WorkspaceAudioReading()
+    } else {
         runCatching { AppJson.decodeFromString(WorkspaceAudioReading.serializer(), value) }
             .onFailure { Logger.w("WorkspaceAudio", "Could not read audio position and chapters", it) }
             .getOrElse { WorkspaceAudioReading() }

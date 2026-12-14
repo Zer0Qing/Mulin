@@ -9,8 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -18,26 +18,27 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.form.MuseDropdown
+import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.settings.PresetThemePicker
 import io.zer0.muse.ui.common.settings.SettingsSegmentedRow
 import io.zer0.muse.ui.common.settings.SettingsSliderRow
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -64,8 +65,12 @@ class SettingsPhaseFiveComposeTest {
             }
         }
         listOf(
-            "Ink" to "mono", "Forest" to "forest", "Slate" to "slate", "Amber" to "amber",
-            "Plum" to "mulin.v4.plum", "Terracotta" to "mulin.v4.terracotta",
+            "Ink" to "mono",
+            "Forest" to "forest",
+            "Slate" to "slate",
+            "Amber" to "amber",
+            "Plum" to "mulin.v4.plum",
+            "Terracotta" to "mulin.v4.terracotta",
         ).forEach { (label, id) ->
             compose.onNodeWithText(label).assertIsDisplayed().performClick().assertIsSelected()
             compose.runOnIdle { assertEquals(id, selected) }
@@ -99,7 +104,7 @@ class SettingsPhaseFiveComposeTest {
     }
 
     @Test
-    fun lastChoiceInTallSheetCanScrollClearOfTheBottomAndBeSelected() {
+    fun lastChoiceInTallDropdownCanScrollClearOfTheBottomAndBeSelected() {
         var selected by mutableStateOf("1")
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
@@ -114,9 +119,31 @@ class SettingsPhaseFiveComposeTest {
             }
         }
         compose.onNodeWithText("Option 1").performClick()
+        compose.onNode(isPopup()).assertExists()
         compose.onNodeWithText("Option 16").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Option 16").assertIsDisplayed()
         compose.runOnIdle { assertEquals("16", selected) }
+        compose.onNode(isPopup()).assertDoesNotExist()
+    }
+
+    @Test
+    fun dropdownClosesAndDisablesWhenOptionsDisappear() {
+        var choices by mutableStateOf(listOf("1" to "First", "2" to "Second"))
+        compose.setContent {
+            MuseTheme {
+                MuseDropdown(
+                    value = "",
+                    onValueChange = { error("Changing availability must not select a value") },
+                    label = "Options",
+                    options = choices,
+                )
+            }
+        }
+        compose.onNodeWithText("Options").performClick()
+        compose.onNodeWithText("Second").assertIsDisplayed()
+        compose.runOnIdle { choices = emptyList() }
+        compose.onNodeWithText("Options").assertIsNotEnabled()
+        compose.onNode(isPopup()).assertDoesNotExist()
     }
 
     @Test

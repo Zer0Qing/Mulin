@@ -1,6 +1,8 @@
 package io.zer0.muse.data.assistant
 
 import android.content.Context
+import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.common.Result
 import io.zer0.common.resultOf
 import kotlinx.coroutines.Dispatchers
@@ -13,13 +15,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /**
  * 用户对助手立下的具体规矩：「希望它做的事 / 不希望它做的事」。
  *
- * 参照平台设置页底部那张卡（图 4）就是这个东西；在 Muse 里它是**主动消息与闲聊都能读到**的
- * 一层长期偏好。人设卡粒度太粗（要重写整张卡才能说一句"别叫我宝贝"），
+ * 这是主动消息与闲聊共用的长期偏好，用户可针对单条规则调整。
+ * 人设卡粒度太粗（要重写整张卡才能说一句"别叫我宝贝"），
  * 会话级记忆又太不稳定（用户要的是长期规矩，不是"它可能记得"）。
  */
 @Serializable
@@ -39,6 +43,19 @@ enum class DirectivePolarity {
  * @param position 用户手动排序的序号；相同则按创建时间。
  */
 @Serializable
+enum class ProactiveDeliveryChannel {
+    BOTH,
+    INBOX,
+    CONVERSATION,
+}
+
+@Serializable
+data class ProactiveDeliverySettings(
+    val channel: ProactiveDeliveryChannel = ProactiveDeliveryChannel.BOTH,
+    val notifications: Boolean = true,
+)
+
+@Serializable
 data class AgentDirective(
     val id: String = UUID.randomUUID().toString(),
     val agentId: String,
@@ -47,6 +64,8 @@ data class AgentDirective(
     val position: Int = 0,
     val enabled: Boolean = true,
     val createdAt: Long = 0L,
+    val deliveryCondition: String = "",
+    val deliveryChannel: ProactiveDeliveryChannel? = null,
 )
 
 /**
@@ -60,7 +79,8 @@ data class AgentDirective(
  */
 @Serializable
 private data class AgentDirectiveFile(
-    val directives: List<AgentDirective> = emptyList(),
+    val directives: List<AgentDirective>,
+    val delivery: ProactiveDeliverySettings = ProactiveDeliverySettings(),
 )
 
 class AgentDirectiveStore private constructor(context: Context) {
@@ -75,6 +95,8 @@ class AgentDirectiveStore private constructor(context: Context) {
     }
 
     private val _all = MutableStateFlow(emptyList<AgentDirective>())
+    private val _delivery = MutableStateFlow(ProactiveDeliverySettings())
+    val delivery: StateFlow<ProactiveDeliverySettings> = _delivery.asStateFlow()
 
     /** 全部约定（未按助手过滤）；界面用 [directivesFor] 取自己那一份。 */
     val all: StateFlow<List<AgentDirective>> = _all.asStateFlow()
@@ -82,43 +104,79 @@ class AgentDirectiveStore private constructor(context: Context) {
     init {
         // 读文件是 IO，但构造点在 UI 线程；这里只把结果塞进内存镜像，失败留空表
         // （空表 = 与改动前逐字相同的提示词，不会因读盘失败而乱加内容）。
-        runCatching { _all.value = readFromDisk() }
+        _all.value = readForPrompt()
     }
 
     /** 某个助手的约定，已按「不希望在前 + position + 创建时间」排好装配顺序。 */
     suspend fun directivesFor(agentId: String): List<AgentDirective> = withContext(Dispatchers.IO) {
-        mutex.withLock { current() }.filter { it.agentId == agentId }.sortedWith(
+        mutex.withLock { _all.value.ifEmpty { readForPrompt().also { _all.value = it } } }.filter { it.agentId == agentId }.sortedWith(
             compareByDescending<AgentDirective> { it.polarity == DirectivePolarity.MUST_NOT }
                 .thenBy { it.position }
                 .thenBy { it.createdAt },
         )
     }
 
-    /** 追加一条。空文本与超长文本都在这里拒掉，界面才不用再判一遍。 */
-    suspend fun add(agentId: String, polarity: DirectivePolarity, text: String) = withContext(Dispatchers.IO) {
+    /** 写入前复核编辑目标和长度，避免无效约定落盘。 */
+    suspend fun add(
+        agentId: String,
+        polarity: DirectivePolarity,
+        text: String,
+        condition: String = "",
+        channel: ProactiveDeliveryChannel? = null,
+    ) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val trimmed = text.trim()
             when {
+                agentId.isBlank() -> Result.Error("缺少助手")
                 trimmed.isEmpty() -> Result.Error("内容不能为空")
                 trimmed.length > MAX_TEXT_CHARS ->
                     Result.Error("单条最多 $MAX_TEXT_CHARS 字")
 
-                else -> {
-                    val list = current()
+                else -> resultOf<Unit> {
+                    check(!ProcessWriteGate.restoring)
+                    val list = readFromDisk()
+                    val rule = normalizedDelivery(polarity, condition, channel)
                     val next = list + AgentDirective(
                         agentId = agentId,
                         polarity = polarity,
                         text = trimmed,
-                        position = nextPosition(list, polarity),
+                        position = nextPosition(list.filter { it.agentId == agentId }, polarity),
                         createdAt = System.currentTimeMillis(),
+                        deliveryCondition = rule.first,
+                        deliveryChannel = rule.second,
                     )
-                    return@withLock resultOf<Unit> {
-                        writeToDisk(next)
-                        _all.value = next
-                    }
+                    writeToDisk(next)
+                    _all.value = next
                 }
             }
         }
+    }
+
+    suspend fun rewrite(
+        original: AgentDirective,
+        text: String,
+        condition: String,
+        channel: ProactiveDeliveryChannel?,
+    ): Result<Unit> = mutate { list ->
+        val current = list.firstOrNull { it.id == original.id && it.agentId == original.agentId }
+        val rule = normalizedDelivery(original.polarity, condition, channel)
+        val cleaned = text.trim()
+        check(cleaned.length in 1..MAX_TEXT_CHARS)
+        checkNotNull(current)
+        val updated = current.copy(text = cleaned, deliveryCondition = rule.first, deliveryChannel = rule.second)
+        check(current == original || current == updated)
+        list.map { if (it.id == original.id) updated else it }
+    }
+
+    private fun normalizedDelivery(
+        polarity: DirectivePolarity,
+        condition: String,
+        channel: ProactiveDeliveryChannel?,
+    ): Pair<String, ProactiveDeliveryChannel?> {
+        val phrase = condition.trim()
+        check(phrase.length <= MAX_CONDITION_CHARS)
+        check(phrase.isEmpty() || polarity == DirectivePolarity.SHOULD)
+        return phrase to channel.takeIf { phrase.isNotEmpty() }
     }
 
     suspend fun setEnabled(id: String, enabled: Boolean): Result<Unit> = mutate { list ->
@@ -133,7 +191,13 @@ class AgentDirectiveStore private constructor(context: Context) {
      */
     suspend fun move(id: String, delta: Int): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val list = current()
+            if (ProcessWriteGate.restoring) return@withLock Result.Error("Restore in progress")
+            val list = try {
+                readFromDisk()
+            } catch (error: Exception) {
+                Logger.w("AgentDirectives", "约定读取失败，已取消移动", error)
+                return@withLock Result.Error("无法读取约定")
+            }
             val target = list.firstOrNull { it.id == id }
                 ?: return@withLock Result.Error("约定不存在")
             val same = list.filter { it.agentId == target.agentId && it.polarity == target.polarity }
@@ -155,30 +219,65 @@ class AgentDirectiveStore private constructor(context: Context) {
     private suspend fun mutate(block: (List<AgentDirective>) -> List<AgentDirective>): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
             resultOf<Unit> {
-                val next = block(current())
-                writeToDisk(next)
+                check(!ProcessWriteGate.restoring)
+                val current = readFromDisk()
+                val next = block(current)
+                if (next != current) writeToDisk(next)
                 _all.value = next
             }
         }
     }
 
-    private suspend fun current(): List<AgentDirective> = _all.value.ifEmpty { readFromDisk().also { _all.value = it } }
-
-    private fun readFromDisk(): List<AgentDirective> {
-        if (!file.isFile) return emptyList()
-        return runCatching { json.decodeFromString(AgentDirectiveFile.serializer(), file.readText()).directives }
-            .getOrDefault(emptyList())
+    private fun readForPrompt(): List<AgentDirective> = try {
+        readFromDisk()
+    } catch (error: Exception) {
+        Logger.w("AgentDirectives", "约定读取失败，本轮不注入", error)
+        emptyList()
     }
 
-    private fun writeToDisk(directives: List<AgentDirective>) {
-        // 先写临时文件再原子替换：进程被杀不该留下半截 JSON
-        val tmp = File(file.parentFile, "$FILE_NAME.tmp")
-        tmp.writeText(json.encodeToString(AgentDirectiveFile.serializer(), AgentDirectiveFile(directives)))
-        if (file.exists() && !file.delete() && !tmp.delete()) {
-            error("旧文件删不掉，约定未保存")
+    private fun readSettingsFile(): AgentDirectiveFile {
+        val state = if (file.exists()) json.decodeFromString(AgentDirectiveFile.serializer(), file.readText())
+        else AgentDirectiveFile(emptyList())
+        _delivery.value = state.delivery
+        return state
+    }
+
+    internal suspend fun <T> withDelivery(
+        agentId: String,
+        block: suspend (ProactiveDeliverySettings, List<AgentDirective>) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val state = readSettingsFile()
+            block(state.delivery, state.directives.filter { it.agentId == agentId })
         }
-        if (!tmp.renameTo(file)) {
-            error("写入失败")
+    }
+
+    suspend fun updateDelivery(transform: (ProactiveDeliverySettings) -> ProactiveDeliverySettings): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                resultOf {
+                    check(!ProcessWriteGate.restoring)
+                    val current = readSettingsFile()
+                    val next = transform(current.delivery)
+                    if (next != current.delivery) writeToDisk(current.directives, next)
+                    _delivery.value = next
+                }
+            }
+        }
+
+    private fun readFromDisk(): List<AgentDirective> = readSettingsFile().directives
+
+    private fun writeToDisk(directives: List<AgentDirective>, delivery: ProactiveDeliverySettings = _delivery.value) {
+        val tmp = File(file.parentFile, "$FILE_NAME.tmp")
+        try {
+            tmp.outputStream().use { output ->
+                output.write(json.encodeToString(AgentDirectiveFile.serializer(), AgentDirectiveFile(directives, delivery)).encodeToByteArray())
+                output.fd.sync()
+            }
+            // 同目录原子替换，失败时保留原文件。
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            if (tmp.exists() && !tmp.delete()) Logger.w("AgentDirectives", "无法清理临时文件")
         }
     }
 
@@ -190,6 +289,7 @@ class AgentDirectiveStore private constructor(context: Context) {
 
         /** 单条与总量的上限。超量的条目由装配层挑出来并让界面说清"哪几条没生效"。 */
         const val MAX_TEXT_CHARS = 200
+        const val MAX_CONDITION_CHARS = 100
         const val MAX_TOTAL_CHARS = 600
 
         @Volatile

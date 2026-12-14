@@ -3,8 +3,9 @@ package io.zer0.muse.ui.assistant
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -39,6 +40,7 @@ import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantExtensionKind
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.assistant.hasKnowledgeSelection
 import io.zer0.muse.data.knowledge.KnowledgeBaseDao
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.knowledge.KnowledgeFolderDao
@@ -88,12 +90,18 @@ internal val AssistantExtensionKind.defaultRes: Int?
     }
 
 @Composable
-internal fun extensionCountLabel(count: Int, defaultRes: Int?): String =
-    if (count == 0 && defaultRes != null) stringResource(defaultRes)
-    else stringResource(R.string.assistant_detail_selected_count, count)
+internal fun extensionCountLabel(count: Int, defaultRes: Int?): String = if (count == 0 && defaultRes != null) {
+    stringResource(defaultRes)
+} else {
+    stringResource(R.string.assistant_detail_selected_count, count)
+}
 
-private data class ExtensionOption(val id: String, val name: String, val enabled: Boolean = true)
+internal fun AssistantEntity.hasUnavailableKnowledgeSelection(kind: AssistantExtensionKind, count: Int): Boolean =
+    kind == AssistantExtensionKind.KNOWLEDGE_BASE && count == 0 && hasKnowledgeSelection
 
+internal data class ExtensionOption(val id: String, val name: String, val enabled: Boolean = true)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AssistantExtensionPicker(
     assistant: AssistantEntity,
@@ -101,7 +109,7 @@ internal fun AssistantExtensionPicker(
     repo: AssistantRepository,
     onClose: () -> Unit,
 ) {
-    val source = extensionOptions(kind)
+    val source = extensionOptions(kind, assistant.id)
     val result by source.collectAsStateWithLifecycle(initialValue = null)
     val options = result?.getOrNull()
     val currentIds = remember(assistant, kind) { repo.extensionIds(assistant, kind) }
@@ -109,8 +117,7 @@ internal fun AssistantExtensionPicker(
     var baseline by rememberSaveable { mutableStateOf(ArrayList(currentFields)) }
     var restoreGeneration by rememberSaveable { mutableStateOf(ProcessWriteGate.generation) }
     var selection by rememberSaveable { mutableStateOf(ArrayList(currentIds)) }
-    val lostKnowledgeSelection = kind == AssistantExtensionKind.KNOWLEDGE_BASE &&
-        currentIds.isEmpty() && io.zer0.muse.data.assistant.MISSING_KNOWLEDGE_SELECTION in currentFields
+    val lostKnowledgeSelection = assistant.hasUnavailableKnowledgeSelection(kind, currentIds.size)
     var defaultChosen by rememberSaveable { mutableStateOf(currentIds.isEmpty() && !lostKnowledgeSelection) }
     var query by rememberSaveable { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
@@ -160,9 +167,11 @@ internal fun AssistantExtensionPicker(
                             saving = true
                             failed = false
                             scope.launch {
-                                when (val saved = resultOf {
-                                    repo.saveExtensionIds(assistant.id, kind, baseline, selection, restoreGeneration)
-                                }) {
+                                when (
+                                    val saved = resultOf {
+                                        repo.saveExtensionIds(assistant.id, kind, baseline, selection, restoreGeneration)
+                                    }
+                                ) {
                                     is Result.Success -> if (saved.data) onClose() else rejected = true
                                     is Result.Error -> {
                                         Logger.w("AssistantExtensions", "Could not save extension selection", saved.throwable)
@@ -179,8 +188,11 @@ internal fun AssistantExtensionPicker(
     ) { padding ->
         if (options == null) {
             val body = Modifier.fillMaxSize().padding(padding)
-            if (result?.isFailure == true) MuseEmptyState(title = stringResource(R.string.common_load_failed), modifier = body)
-            else MuseLoadingState(modifier = body)
+            if (result?.isFailure == true) {
+                MuseEmptyState(title = stringResource(R.string.common_load_failed), modifier = body)
+            } else {
+                MuseLoadingState(modifier = body)
+            }
         } else {
             Column(
                 Modifier.fillMaxSize().padding(padding).padding(horizontal = MuseSpacing.lg),
@@ -195,7 +207,9 @@ internal fun AssistantExtensionPicker(
                 Text(
                     if (lostKnowledgeSelection && selection.isEmpty() && !defaultChosen) {
                         stringResource(R.string.knowledge_selection_unavailable)
-                    } else extensionCountLabel(selection.size, defaultRes.takeIf { defaultChosen }),
+                    } else {
+                        extensionCountLabel(selection.size, defaultRes.takeIf { defaultChosen })
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -216,26 +230,33 @@ internal fun AssistantExtensionPicker(
                         },
                     )
                 } else {
-                    Row(
+                    FlowRow(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                     ) {
                         MuseCapsuleButton(
                             text = stringResource(
-                                if (query.isBlank()) R.string.assistant_detail_select_all
-                                else R.string.assistant_extension_select_results,
+                                if (query.isBlank()) {
+                                    R.string.assistant_detail_select_all
+                                } else {
+                                    R.string.assistant_extension_select_results
+                                },
                             ),
-                            modifier = Modifier.weight(1f),
+                            fillWidth = false,
                             variant = IosCapsuleButtonVariant.Secondary,
                             enabled = editable && bulk != selection,
                             onClick = { choose(bulk) },
                         )
                         MuseCapsuleButton(
                             text = stringResource(
-                                if (defaultRes == null) R.string.assistant_extension_clear
-                                else R.string.assistant_extension_restore_default,
+                                if (defaultRes == null) {
+                                    R.string.assistant_extension_clear
+                                } else {
+                                    R.string.assistant_extension_restore_default
+                                },
                             ),
-                            modifier = Modifier.weight(1f),
+                            fillWidth = false,
                             variant = IosCapsuleButtonVariant.Secondary,
                             enabled = editable && (selection.isNotEmpty() || !allowSaveEmpty),
                             onClick = { choose(emptyList(), useDefault = defaultRes != null) },
@@ -258,7 +279,12 @@ internal fun AssistantExtensionPicker(
                     key(query) {
                         LazyColumn(contentPadding = PaddingValues(bottom = MuseSpacing.lg)) {
                             items(missing, key = { "missing:$it" }) { id ->
-                                ExtensionRow(id, R.string.assistant_extension_unavailable, true, editable) {
+                                val label = if (kind == AssistantExtensionKind.SKILL) {
+                                    id.removePrefix(io.zer0.muse.tools.ToolSchemaRules.UNRESOLVED_SKILL_PREFIX)
+                                } else {
+                                    id
+                                }
+                                ExtensionRow(label, R.string.assistant_extension_unavailable, true, editable) {
                                     choose(selection - id)
                                 }
                             }
@@ -310,14 +336,28 @@ private fun keepWholeLibraries(kind: AssistantExtensionKind, ids: List<String>):
 }
 
 @Composable
-private fun extensionOptions(kind: AssistantExtensionKind): Flow<kotlin.Result<List<ExtensionOption>>> = when (kind) {
+private fun extensionOptions(kind: AssistantExtensionKind, assistantId: String): Flow<kotlin.Result<List<ExtensionOption>>> = when (kind) {
     AssistantExtensionKind.QUICK_MESSAGE -> {
         val repo = koinInject<QuickMessageRepository>()
-        remember(repo) { repo.observeAll().map { list -> list.map { ExtensionOption(it.id, it.name, it.enabled) } }.asOptions() }
+        // 全局消息始终可见，白名单只控制本助手的专属消息。
+        remember(repo, assistantId) {
+            repo.observeAll().map { list ->
+                list.filter { it.scope == "assistant" && it.assistantId == assistantId }
+                    .map { ExtensionOption(it.id, it.name, it.enabled) }
+            }.asOptions()
+        }
     }
     AssistantExtensionKind.LOREBOOK -> {
         val repo = koinInject<LorebookRepository>()
-        remember(repo) { repo.observeAll().map { list -> list.map { ExtensionOption(it.id, it.name, it.enabled) } }.asOptions() }
+        val volumeLabel = stringResource(R.string.ui107_rolebook_volume_title)
+        remember(repo, volumeLabel) {
+            repo.observeCatalog().map { list ->
+                list.map {
+                    val title = if (LorebookRepository.isVolume(it.id)) "$volumeLabel · ${it.name}" else it.name
+                    ExtensionOption(it.id, title, it.enabled)
+                }
+            }.asOptions()
+        }
     }
     AssistantExtensionKind.MODE_INJECTION -> {
         val repo = koinInject<PromptInjectionRepository>()
@@ -339,7 +379,7 @@ private fun extensionOptions(kind: AssistantExtensionKind): Flow<kotlin.Result<L
 }
 
 @Composable
-private fun knowledgeScopeOptions(): Flow<kotlin.Result<List<ExtensionOption>>> {
+internal fun knowledgeScopeOptions(): Flow<kotlin.Result<List<ExtensionOption>>> {
     val bases = koinInject<KnowledgeBaseDao>()
     val folders = koinInject<KnowledgeFolderDao>()
     val docs = koinInject<KnowledgeDocDao>()

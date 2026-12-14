@@ -42,8 +42,13 @@ class PluginTrustStore internal constructor(
 
     private val lock = Any()
 
-    @Volatile
-    private var cached: List<TrustedPublisher> = load()
+    private val publishers = kotlinx.coroutines.flow.MutableStateFlow(load())
+    internal val changes: kotlinx.coroutines.flow.StateFlow<List<TrustedPublisher>> get() = publishers
+    private var cached: List<TrustedPublisher>
+        get() = publishers.value
+        set(value) {
+            publishers.value = value
+        }
 
     /** 返回当前信任根的公开摘要；不会返回任何私钥材料。 */
     fun list(): List<TrustedPublisher> = cached

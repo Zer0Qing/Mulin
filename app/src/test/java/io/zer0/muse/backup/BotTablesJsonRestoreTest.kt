@@ -1,5 +1,11 @@
 package io.zer0.muse.backup
 
+import io.zer0.muse.data.agentbot.ApprovalRequestEntity
+import io.zer0.muse.data.agentbot.ApprovalStatus
+import io.zer0.muse.data.agentbot.BotTaskEntity
+import io.zer0.muse.data.agentbot.BotTaskStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -53,12 +59,43 @@ class BotTablesJsonRestoreTest {
             "db.taskRunDao().upsertAll(backup.botTaskRuns.map",
             "db.taskStepDao().upsertAll(backup.botTaskSteps)",
             "db.botEventDao().upsertAll(backup.botEvents)",
-            "db.approvalRequestDao().upsertAll(backup.botApprovals)",
+            "db.approvalRequestDao().upsertAll(backup.botApprovals.map { normalizeBotApprovalForRestore(it, restoreAt) })",
             "db.publicationOutboxDao().upsertAll(backup.botPublications)",
             "db.botAnnotationDao().upsertAll(backup.botAnnotations)",
         ).forEach { call ->
             assertTrue("缺写回：" + call + " —— 导出了但导不回", body.contains(call))
         }
+    }
+
+    @Test
+    fun portableRestoreKeepsNativeTaskHistoryAndDisablesLiveExecution() {
+        val task = BotTaskEntity(taskId = "task", goal = "Check the saved sample", nativeLive = true)
+        for (status in BotTaskStatus.NON_TERMINAL) {
+            val restored = normalizeBotTaskForRestore(task.copy(status = status), 100)
+            assertFalse(restored.nativeLive)
+            assertEquals(BotTaskStatus.UNKNOWN, restored.status)
+            assertEquals(task.goal, restored.goal)
+        }
+        val completed = normalizeBotTaskForRestore(task.copy(status = BotTaskStatus.SUCCEEDED), 100)
+        assertEquals(BotTaskStatus.SUCCEEDED, completed.status)
+        assertFalse(completed.nativeLive)
+        val pendingLegacy = task.copy(nativeLive = false, status = BotTaskStatus.WAITING_APPROVAL)
+        assertEquals(pendingLegacy, normalizeBotTaskForRestore(pendingLegacy, 100))
+    }
+
+    @Test
+    fun portableRestoreInvalidatesNativeApprovalsThatCouldStillAuthorizeWork() {
+        for (status in listOf(ApprovalStatus.PENDING, ApprovalStatus.APPROVED)) {
+            val before = ApprovalRequestEntity(approvalId = "approval", status = status, nativeLiveStateVersion = 7)
+            val restored = normalizeBotApprovalForRestore(before, 100)
+            assertEquals(ApprovalStatus.INVALIDATED, restored.status)
+            assertEquals(100L, restored.resolvedAt)
+            assertEquals(before.approvalId, restored.approvalId)
+        }
+        val denied = ApprovalRequestEntity(approvalId = "denied", status = ApprovalStatus.DENIED, nativeLiveStateVersion = 7)
+        assertEquals(denied, normalizeBotApprovalForRestore(denied, 100))
+        val legacy = ApprovalRequestEntity(approvalId = "legacy", status = ApprovalStatus.APPROVED)
+        assertEquals(legacy, normalizeBotApprovalForRestore(legacy, 100))
     }
 
     @Test

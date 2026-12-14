@@ -17,14 +17,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -32,7 +35,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -44,9 +50,6 @@ import io.zer0.muse.workspace.WorkspaceLocation
 import io.zer0.muse.workspace.WorkspaceManager
 import io.zer0.muse.workspace.WorkspaceMountStore
 import io.zer0.muse.workspace.WorkspaceTreeGrants
-import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -63,6 +66,9 @@ import org.koin.compose.KoinIsolatedContext
 import org.koin.core.context.GlobalContext
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceNavigationDeviceTest {
@@ -140,40 +146,172 @@ class WorkspaceNavigationDeviceTest {
         val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
         val confirmationDialog = hasAnyAncestor(isDialog() and hasAnyDescendant(hasText(confirmation)))
         val confirm = hasText(removeLabel) and button and confirmationDialog
+        val currentFolder = hasText(label) and hasClickAction() and !hasAnyAncestor(isDialog())
+        val mountsDialog = hasAnyAncestor(isDialog() and hasAnyDescendant(hasText(mountsLabel)))
         try {
-            assertTrue(runBlocking {
-                workspace.registerSafDirectory(Uri.parse("content://workspace.test/tree/folder"), mountId, label)
-            } is WorkspaceMountStore.MountStoreResult.Success)
+            assertTrue(
+                runBlocking {
+                    workspace.registerSafDirectory(Uri.parse("content://workspace.test/tree/folder"), mountId, label)
+                } is WorkspaceMountStore.MountStoreResult.Success,
+            )
             compose.setContent {
                 KoinIsolatedContext(koin) {
                     MuseTheme { WorkspaceScreen(onBack = {}, initialPath = "$mountId:/") }
                 }
             }
             compose.waitUntil(5_000) {
-                compose.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodes(currentFolder).fetchSemanticsNodes().size == 1
             }
             compose.onNodeWithContentDescription(context.getString(R.string.action_more)).performClick()
             compose.onNodeWithText(mountsLabel).performClick()
-            compose.onNode(hasText(removeLabel) and button).performClick()
+            compose.onNode(hasText(removeLabel) and button and mountsDialog).performClick()
             compose.onNode(confirm).performClick()
             compose.waitUntil(5_000) {
                 compose.onAllNodes(hasText(error)).fetchSemanticsNodes().isNotEmpty()
             }
             assertTrue(runBlocking { workspace.findMount(mountId)?.removalPending == true })
-            compose.onNode(hasText(label) and hasClickAction()).assertExists()
+            compose.onNode(currentFolder).assertExists()
 
             val cancel = hasText(context.getString(R.string.common_cancel)) and button and confirmationDialog
             compose.onNode(cancel).performClick()
             compose.waitUntil(5_000) { compose.onAllNodes(hasText(pending)).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText(pending).assertIsDisplayed()
+            compose.onNode(hasText(pending) and hasText(label) and mountsDialog).assertIsDisplayed()
+            compose.onNode(currentFolder).assertExists()
             grants.allowRelease.set(true)
-            compose.onNode(hasText(removeLabel) and button).performClick()
+            compose.onNode(hasText(removeLabel) and button and mountsDialog).performClick()
             compose.onNode(confirm).performClick()
             compose.waitUntil(5_000) {
                 compose.onAllNodes(hasText(label)).fetchSemanticsNodes().isEmpty()
             }
             assertNull(runBlocking { workspace.findMount(mountId) })
-            compose.onNode(hasText(label) and hasClickAction()).assertDoesNotExist()
+            compose.onNode(currentFolder).assertDoesNotExist()
+        } finally {
+            koin.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun emptyDirectoryDistinguishesBlankAndClearedQueriesFromNoResults() = withSearchDirectory {
+        val empty = compose.onNodeWithText(context.getString(R.string.workspace_empty))
+        val noMatch = compose.onNodeWithText(context.getString(R.string.workspace_search_no_results))
+        compose.waitUntil(5_000) {
+            compose.onAllNodes(hasText(context.getString(R.string.workspace_empty))).fetchSemanticsNodes().isNotEmpty()
+        }
+        empty.assertIsDisplayed()
+        openDirectorySearch()
+        empty.assertIsDisplayed()
+        val query = compose.onNode(hasSetTextAction())
+        query.performTextReplacement("   ")
+        empty.assertIsDisplayed()
+        noMatch.assertDoesNotExist()
+
+        query.performTextReplacement("absent")
+        noMatch.assertIsDisplayed()
+        empty.assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.audit_log_clear_search)).performClick()
+        empty.assertIsDisplayed()
+        noMatch.assertDoesNotExist()
+        query.assertIsDisplayed()
+    }
+
+    @Test
+    fun blankAndClearedQueriesRestoreTheSameNonEmptyFolderListing() = withSearchDirectory("notes.txt") {
+        val file = compose.onNodeWithText("notes.txt")
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("notes.txt")).fetchSemanticsNodes().isNotEmpty() }
+        openDirectorySearch()
+        val query = compose.onNode(hasSetTextAction())
+        query.performTextReplacement("  ")
+        file.assertIsDisplayed()
+        query.performTextReplacement(" SEARCH-FIXTURE/NOTES ")
+        file.assertIsDisplayed()
+        query.performTextReplacement("other")
+        file.assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.workspace_search_no_results)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.audit_log_clear_search)).performClick()
+        file.assertIsDisplayed()
+    }
+
+    private fun withSearchDirectory(fileName: String? = null, verify: () -> Unit) {
+        val directory = newTestDirectory()
+        val workspace = WorkspaceManager(isolatedContext(directory))
+        val koin = workspaceKoin(workspace)
+        try {
+            val folder = File(workspace.rootDir, "search-fixture").apply { check(mkdirs()) }
+            if (fileName != null) File(folder, fileName).writeText("Fixture")
+            compose.setContent {
+                KoinIsolatedContext(koin) {
+                    MuseTheme { WorkspaceScreen(onBack = {}, initialPath = folder.name) }
+                }
+            }
+            verify()
+        } finally {
+            koin.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun openDirectorySearch() {
+        compose.onNodeWithContentDescription(context.getString(R.string.action_more)).performClick()
+        compose.onNodeWithText(context.getString(R.string.workspace_search_placeholder)).performClick()
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+    }
+
+    @Test
+    fun searchRevealsTheEditorAfterScrollingAwayFromTheFirstFile() {
+        val directory = newTestDirectory()
+        val workspace = WorkspaceManager(isolatedContext(directory))
+        val koin = workspaceKoin(workspace)
+        try {
+            val folder = File(workspace.rootDir, "search-folder")
+            check(folder.mkdirs())
+            repeat(80) { index ->
+                File(folder, "item-${index.toString().padStart(2, '0')}.txt").writeText("Fixture")
+            }
+            compose.setContent {
+                KoinIsolatedContext(koin) {
+                    MuseTheme { WorkspaceScreen(onBack = {}, initialPath = folder.name) }
+                }
+            }
+            compose.waitUntil(5_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().size == 1 }
+            val list = compose.onNode(hasScrollAction())
+            val first = compose.onNodeWithText("item-00.txt")
+            compose.waitUntil(5_000) { compose.onAllNodes(hasText("item-00.txt")).fetchSemanticsNodes().isNotEmpty() }
+            first.assertIsDisplayed()
+            repeat(3) { list.performTouchInput { swipeUp() } }
+            first.assertIsNotDisplayed()
+            compose.onNodeWithContentDescription(context.getString(R.string.action_more)).performClick()
+            compose.onNodeWithText(context.getString(R.string.workspace_search_placeholder)).performClick()
+            compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 1 }
+            compose.onNode(hasSetTextAction()).assertIsDisplayed().performTextReplacement("item-04")
+            compose.onNodeWithText("item-04.txt").assertIsDisplayed()
+        } finally {
+            koin.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun searchOpensOnScreenAfterScrollingThroughALongFolder() {
+        val directory = newTestDirectory()
+        val workspace = WorkspaceManager(isolatedContext(directory))
+        val koin = workspaceKoin(workspace)
+        try {
+            val folder = File(workspace.rootDir, "long-list").apply { mkdirs() }
+            repeat(65) { File(folder, "note-$it.txt").writeText("fixture") }
+            compose.setContent {
+                KoinIsolatedContext(koin) {
+                    MuseTheme { WorkspaceScreen(onBack = {}, initialPath = folder.name) }
+                }
+            }
+            compose.waitUntil(5_000) {
+                compose.onAllNodes(hasText("note-", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(60)
+            compose.onNodeWithContentDescription(context.getString(R.string.action_more)).performClick()
+            compose.onNodeWithText(context.getString(R.string.workspace_search_placeholder)).performClick()
+            compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasSetTextAction()).assertIsDisplayed()
         } finally {
             koin.close()
             directory.deleteRecursively()
@@ -269,18 +407,19 @@ class WorkspaceNavigationDeviceTest {
         java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "workspace-navigation").toFile()
 
     private fun workspaceKoin(workspace: WorkspaceManager) = koinApplication {
-        modules(module {
-            single { workspace }
-            single { GlobalContext.get().get<CoroutineScope>() }
-        })
+        modules(
+            module {
+                single { workspace }
+                single { GlobalContext.get().get<CoroutineScope>() }
+            },
+        )
     }
 
     private fun isolatedContext(directory: File): Context = object : ContextWrapper(context) {
         override fun getApplicationContext(): Context = this
         override fun getFilesDir(): File = directory
         override fun getNoBackupFilesDir(): File = directory
-        override fun getSharedPreferences(name: String, mode: Int) =
-            super.getSharedPreferences("${directory.name}-$name", mode)
+        override fun getSharedPreferences(name: String, mode: Int) = super.getSharedPreferences("${directory.name}-$name", mode)
     }
 
     private class ImportPicker : ActivityResultRegistryOwner {

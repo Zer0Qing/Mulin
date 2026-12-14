@@ -37,9 +37,8 @@ data class AssistantRoleProfile(
         roleVoiceSettingsJson = voiceSettingsJson,
     )
 
-    fun spokenInstructions(): String =
-        listOf(name, summary, personaDefinition, systemPrompt)
-            .map(String::trim).filter(String::isNotEmpty).distinct().joinToString("\n\n")
+    fun spokenInstructions(): String = listOf(name, summary, personaDefinition, systemPrompt)
+        .map(String::trim).filter(String::isNotEmpty).distinct().joinToString("\n\n")
 }
 
 fun AssistantEntity.roleProfile() = AssistantRoleProfile(

@@ -17,16 +17,17 @@ import io.zer0.muse.ui.chat.ChatTaskCardCoordinator
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.taskcard.TaskStepStatus
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -40,6 +41,9 @@ import java.util.concurrent.TimeUnit
  * 都不得留下迟到结果的痕迹,状态保持 TIMED_OUT 不被迟到完成覆盖。
  */
 class ToolOrchestratorTimeoutAbandonTest {
+
+    @get:Rule
+    val checkpoint = ToolCheckpointRule()
 
     private lateinit var registry: ToolRegistry
     private lateinit var skillRepository: SkillRepository

@@ -1,10 +1,10 @@
 package io.zer0.muse.channel
 
-import okhttp3.Response
 import io.zer0.common.AppJson
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.Response
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -12,7 +12,11 @@ internal class ChannelHttpFailure(val status: Int, val retryAfterMillis: Long?, 
     IllegalStateException("HTTP $status" + if (body.isBlank()) "" else ": $body")
 
 internal fun channelHttpFailure(response: Response, body: String = "", includeBody: Boolean = false): ChannelHttpFailure =
-    ChannelHttpFailure(response.code, parseChannelRetryAfter(response.header("Retry-After")), if (includeBody) channelErrorCode(body) else "")
+    ChannelHttpFailure(
+        response.code,
+        parseChannelRetryAfter(response.header("Retry-After")),
+        if (includeBody) channelErrorCode(body) else "",
+    )
 
 private fun channelErrorCode(body: String): String = runCatching {
     val response = AppJson.parseToJsonElement(body) as? JsonObject

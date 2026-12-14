@@ -69,7 +69,8 @@ object SpeechProviderResolver {
     fun canFollowAsr(provider: AsrProviderType): Boolean = when (provider) {
         AsrProviderType.SYSTEM, AsrProviderType.LOCAL_SENSEVOICE, AsrProviderType.DASHSCOPE -> false
         AsrProviderType.DASHSCOPE_FILE, AsrProviderType.STEP, AsrProviderType.OPENAI_WHISPER,
-        AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES -> true
+        AsrProviderType.OPENAI_REALTIME, AsrProviderType.AGNES,
+        -> true
     }
 
     /** 解析 TTS(云端引擎)的实际连接参数。 */

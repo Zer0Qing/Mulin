@@ -214,10 +214,9 @@ private fun AttachmentPreviewBody(excerpt: ChannelAttachmentExcerpt, mime: Strin
     }
 }
 
-private fun ChannelAttachmentSelection.isCurrent(manager: ChannelManager): Boolean =
-    !ProcessWriteGate.restoring &&
-        manager.channels.value.any { it.id == channelId && it.replyScope == replyScope } &&
-        hasSource(ChannelConversationStore.conversation(replyScope, from), ProcessWriteGate.generation)
+private fun ChannelAttachmentSelection.isCurrent(manager: ChannelManager): Boolean = !ProcessWriteGate.restoring &&
+    manager.channels.value.any { it.id == channelId && it.replyScope == replyScope } &&
+    hasSource(ChannelConversationStore.conversation(replyScope, from), ProcessWriteGate.generation)
 
 private sealed interface AttachmentPreview {
     data object Loading : AttachmentPreview
@@ -225,10 +224,9 @@ private sealed interface AttachmentPreview {
     data class Ready(val excerpt: ChannelAttachmentExcerpt) : AttachmentPreview
 }
 
-private fun currentChannelFile(context: Context, selection: ChannelAttachmentSelection, manager: ChannelManager): File? =
-    resultOf {
-        if (selection.isCurrent(manager)) resolveChannelAttachment(context.filesDir, selection.path) else null
-    }.onError { _, cause -> Logger.w("ChannelAttachment", "Unable to resolve the selected channel file", cause) }.getOrNull()
+private fun currentChannelFile(context: Context, selection: ChannelAttachmentSelection, manager: ChannelManager): File? = resultOf {
+    if (selection.isCurrent(manager)) resolveChannelAttachment(context.filesDir, selection.path) else null
+}.onError { _, cause -> Logger.w("ChannelAttachment", "Unable to resolve the selected channel file", cause) }.getOrNull()
 
 private fun channelFileUri(context: Context, file: File): Uri? =
     resultOf { FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file) }

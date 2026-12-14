@@ -133,6 +133,7 @@ class LlmDedupJudgeIntegrationTest {
         assertEquals("Noop 下精确重复仍由算法层合并", 1L, id2)
         assertEquals(1, store.getByScopeAndSpace("main", "default").size)
     }
+
     @Test
     fun sameIncomingTextIsJudgedAgainstEachSpaceCandidate() = runTest {
         val calls = mutableListOf<String>()
@@ -170,5 +171,4 @@ class LlmDedupJudgeIntegrationTest {
         assertTrue(newId > 0L && newId != targetId)
         assertEquals("edited while the model was running", store.getById(targetId)?.fact)
     }
-
 }

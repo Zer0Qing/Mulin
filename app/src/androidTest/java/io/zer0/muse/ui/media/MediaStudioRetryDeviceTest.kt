@@ -5,9 +5,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.ai.core.Model
@@ -22,6 +25,14 @@ import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
 import io.zer0.muse.data.media.StudioImageRequest
 import io.zer0.muse.ui.theme.MuseTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.File
@@ -32,14 +43,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
-import org.junit.Rule
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.koin.core.context.GlobalContext
 
 @RunWith(AndroidJUnit4::class)
 class MediaStudioRetryDeviceTest {
@@ -65,10 +68,16 @@ class MediaStudioRetryDeviceTest {
         try {
             RetryImageServer().use { server ->
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        id = providerId, displayName = "Retry fixture", type = ProviderType.OPENAI,
-                        apiKey = "fixture", baseUrl = server.baseUrl, models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Retry fixture",
+                            type = ProviderType.OPENAI,
+                            apiKey = "fixture",
+                            baseUrl = server.baseUrl,
+                            models = listOf(model),
+                        ),
+                    )
                     dao.upsertTask(task)
                 }
                 compose.setContent {
@@ -88,6 +97,16 @@ class MediaStudioRetryDeviceTest {
                 compose.runOnIdle {
                     click()
                     click()
+                }
+                compose.waitForIdle()
+                assertEquals(0, server.requests.get())
+                val confirm = compose.activity.getString(R.string.ui107_media_submit_generation)
+                val confirmClick = requireNotNull(
+                    compose.onNodeWithText(confirm).fetchSemanticsNode().config[SemanticsActions.OnClick].action,
+                )
+                compose.runOnIdle {
+                    confirmClick()
+                    confirmClick()
                 }
                 compose.waitUntil(12_000) { server.requests.get() >= 1 }
                 assertEquals(listOf(id), runBlocking { dao.observeAllTasks().first().filter { it.providerId == providerId }.map { it.id } })
@@ -110,6 +129,60 @@ class MediaStudioRetryDeviceTest {
         }
     }
 
+    @Test
+    fun failureShowsItsRecoveryAndOpensOnlyFilteredDiagnosticsInTaskDetails() {
+        val koin = GlobalContext.get()
+        val dao = koin.get<MediaGenDao>()
+        val manager = koin.get<MediaGenerationManager>()
+        val storage = koin.get<MediaAssetStorage>()
+        val id = UUID.randomUUID().toString()
+        val time = System.currentTimeMillis()
+        val privateDetail = "synthetic-private-detail"
+        val task = MediaGenTaskEntity(
+            id = id,
+            kind = MediaGenTaskEntity.KIND_IMAGE,
+            status = MediaGenTaskEntity.STATUS_FAILED,
+            prompt = "Diagnostics fixture",
+            providerId = "fixture",
+            modelId = "fixture",
+            errorMessage = "HTTP 429: $privateDetail",
+            createdAt = time,
+            updatedAt = time,
+        )
+        try {
+            runBlocking { dao.upsertTask(task) }
+            compose.setContent {
+                MuseTheme {
+                    MediaStudioGalleryTab(
+                        tasks = listOf(task), assets = emptyList(), storage = storage, manager = manager,
+                        scope = rememberCoroutineScope(), onGoCreateImage = {}, onGoCreateVideo = {},
+                        onReuseImageParams = {}, onUseImageForVideo = {},
+                    )
+                }
+            }
+            val summary = compose.activity.getString(R.string.media_studio_task_generation_failed)
+            val code = compose.activity.getString(R.string.media_studio_task_http_status, 429)
+            val details = compose.activity.getString(R.string.media_studio_view_task)
+            val hide = compose.activity.getString(R.string.media_studio_task_hide)
+            val close = compose.activity.getString(R.string.common_close)
+            compose.onNodeWithText(summary).assertIsDisplayed()
+            compose.onNodeWithText(compose.activity.getString(R.string.media_studio_task_retry)).assertExists()
+            compose.onNode(hasContentDescription(hide)).assertExists()
+            compose.onNodeWithText(code).assertDoesNotExist()
+            compose.onNodeWithText(privateDetail, substring = true).assertDoesNotExist()
+
+            compose.onNodeWithText(details).performClick()
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText(code)).fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText(code).assertIsDisplayed()
+            compose.onNodeWithText(privateDetail, substring = true).assertDoesNotExist()
+            compose.onNodeWithText(close).performClick()
+            compose.onNodeWithText(code).assertDoesNotExist()
+            compose.onNodeWithText(details).assertIsDisplayed()
+        } finally {
+            runBlocking { dao.deleteTask(id) }
+        }
+    }
+
     private class RetryImageServer : Closeable {
         private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         private val listener = Executors.newSingleThreadExecutor()
@@ -127,7 +200,9 @@ class MediaStudioRetryDeviceTest {
                     val image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
                     val bytes = """{"data":[{"b64_json":"$image"}]}""".toByteArray()
                     connection.getOutputStream().apply {
-                        write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                        write(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray(),
+                        )
                         write(bytes)
                         flush()
                     }
@@ -144,7 +219,9 @@ class MediaStudioRetryDeviceTest {
             input.readFully(ByteArray(length))
         }
 
-        fun allowResponse() { release.countDown() }
+        fun allowResponse() {
+            release.countDown()
+        }
 
         override fun close() {
             release.countDown()

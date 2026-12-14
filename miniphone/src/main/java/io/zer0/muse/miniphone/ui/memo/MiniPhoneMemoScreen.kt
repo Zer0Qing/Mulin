@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -12,11 +13,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,10 +31,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownMenu
+import io.zer0.material3.MuseDropdownOption
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.data.db.entity.MpMemoEntity
 import io.zer0.muse.miniphone.ui.icons.MiniPhoneIcons
@@ -125,7 +131,12 @@ internal fun MiniPhoneMemoScreen(
             Text(stringResource(R.string.mp_memo_title), style = typography.body, color = colors.textPrimary)
         }
 
-        FlowRow(modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.pageMargin)) {
+        val actionGap = dimens.pageMargin / 2
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.pageMargin),
+            horizontalArrangement = Arrangement.spacedBy(actionGap),
+            verticalArrangement = Arrangement.spacedBy(actionGap),
+        ) {
             MemoOwnerMenu(
                 owner = owner,
                 owners = owners,
@@ -167,8 +178,11 @@ internal fun MiniPhoneMemoScreen(
             onCancel = ::resetDraft,
         )
         error?.let {
-            Text(stringResource(it), color = androidx.compose.material3.MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = dimens.pageMargin))
+            Text(
+                stringResource(it),
+                color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = dimens.pageMargin),
+            )
         }
 
         MemoList(
@@ -204,7 +218,13 @@ private fun MemoEditorActions(
     onSave: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    FlowRow(modifier = Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin)) {
+    val dimens = MiniPhoneTheme.dimens
+    val gap = dimens.pageMargin / 2
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.pageMargin),
+        horizontalArrangement = Arrangement.spacedBy(gap),
+        verticalArrangement = Arrangement.spacedBy(gap),
+    ) {
         Button(
             onClick = onSave,
             enabled = canSave,
@@ -224,18 +244,46 @@ private fun MemoOwnerMenu(
     enabled: Boolean,
     onSelect: (String) -> Unit,
 ) {
-    var showOwners by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Box {
+    val available = enabled && owners.isNotEmpty()
+    var showOwners by remember(available) { mutableStateOf(false) }
+    val dimens = MiniPhoneTheme.dimens
+    Box {
         TextButton(
-            onClick = { showOwners = true },
-            enabled = enabled,
+            onClick = { showOwners = !showOwners },
+            enabled = available,
+            modifier = Modifier.semantics {
+                if (available) {
+                    if (showOwners) {
+                        collapse {
+                            showOwners = false
+                            true
+                        }
+                    } else {
+                        expand {
+                            showOwners = true
+                            true
+                        }
+                    }
+                }
+            },
         ) {
-            Text(ownerLabel(owner))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(dimens.pageMargin / 2),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(ownerLabel(owner), modifier = Modifier.weight(1f, fill = false))
+                Icon(
+                    imageVector = MiniPhoneIcons.Chevron,
+                    contentDescription = null,
+                    modifier = Modifier.size(dimens.statusIcon).rotate(if (showOwners) -90f else 90f),
+                )
+            }
         }
-        DropdownMenu(expanded = showOwners, onDismissRequest = { showOwners = false }) {
+        MuseDropdownMenu(expanded = showOwners, onDismissRequest = { showOwners = false }) {
             owners.forEach { id ->
-                DropdownMenuItem(
+                MuseDropdownOption(
                     text = { Text(ownerLabel(id)) },
+                    selected = id == owner,
                     onClick = {
                         showOwners = false
                         onSelect(id)

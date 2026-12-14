@@ -35,13 +35,22 @@ object ShareIntentHelper {
      * @param chooserTitle chooser 标题(可空)
      */
     fun startChooserSafely(context: Context, shareIntent: Intent, chooserTitle: String? = null) {
-        runCatching {
-            context.startActivity(buildChooserIntent(context, shareIntent, chooserTitle))
-        }.onFailure { error ->
-            // 没有可处理分享的应用或 URI 授权失败时，分享入口不能再次让应用崩溃。
-            Logger.w("ShareIntentHelper", "无法启动分享 chooser: ${error.message}", error)
+        if (!tryStartChooser(context, shareIntent, chooserTitle)) {
             MuseToast.show(context.getString(R.string.tool_share_failed))
         }
+    }
+
+    /** 只报告选择器是否启动，用户取消或最终是否发送均不可由此推断。 */
+    internal fun tryStartChooser(context: Context, shareIntent: Intent, chooserTitle: String?): Boolean = try {
+        if (shareIntent.action == Intent.ACTION_SENDTO && shareIntent.resolveActivity(context.packageManager) == null) {
+            false
+        } else {
+            context.startActivity(buildChooserIntent(context, shareIntent, chooserTitle))
+            true
+        }
+    } catch (error: RuntimeException) {
+        Logger.w("ShareIntentHelper", "Chooser unavailable: " + error.javaClass.simpleName)
+        false
     }
 
     /**
@@ -107,6 +116,22 @@ object ShareIntentHelper {
     internal fun buildChooserIntent(context: Context, shareIntent: Intent, chooserTitle: String? = null): Intent {
         // 分享文件需授予读取权限(EXTRA_STREAM 场景)
         if (shareIntent.hasExtra(Intent.EXTRA_STREAM)) {
+            if (shareIntent.action == Intent.ACTION_SEND) {
+                val source = androidx.core.content.IntentCompat.getParcelableExtra(
+                    shareIntent,
+                    Intent.EXTRA_STREAM,
+                    android.net.Uri::class.java,
+                )
+                if (source != null && source.scheme == "file") {
+                    val file = File(requireNotNull(source.path))
+                    require(file.isFile)
+                    val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+                    shareIntent.putExtra(Intent.EXTRA_STREAM, uri)
+                    shareIntent.clipData = ClipData.newRawUri(file.name, uri)
+                } else if (source != null && shareIntent.clipData == null) {
+                    shareIntent.clipData = ClipData.newRawUri("file", source)
+                }
+            }
             shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = if (chooserTitle != null) {

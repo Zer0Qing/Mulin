@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +45,7 @@ import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
@@ -103,7 +105,8 @@ internal fun AssistantRegexRulesSection(assistant: AssistantEntity, scope: Corou
                 onClick = if (writing) null else open,
                 headlineContent = { Text(rule.displayName(), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                 supportingContent = {
-                    val destination = stringResource(if (rule.visualOnly) R.string.assistant_regex_chat_display else R.string.assistant_regex_model_input)
+                    val destination =
+                        stringResource(if (rule.visualOnly) R.string.assistant_regex_chat_display else R.string.assistant_regex_model_input)
                     val role = stringResource(regexScopeLabel(rule.affectingScope))
                     val replacement = rule.replaceString.ifEmpty { stringResource(R.string.assistant_regex_remove_matches) }
                     Column {
@@ -116,8 +119,12 @@ internal fun AssistantRegexRulesSection(assistant: AssistantEntity, scope: Corou
                         MuseSwitch(
                             checked = rule.enabled,
                             contentDescription = stringResource(R.string.assistant_regex_toggle, rule.displayName()),
-                            onCheckedChange = if (writing) null else { enabled ->
-                                write(AssistantRegexEdit.Change(rule, rule.copy(enabled = enabled)), ProcessWriteGate.generation)
+                            onCheckedChange = if (writing) {
+                                null
+                            } else {
+                                { enabled ->
+                                    write(AssistantRegexEdit.Change(rule, rule.copy(enabled = enabled)), ProcessWriteGate.generation)
+                                }
                             },
                         )
                         RegexRuleMenu(rule, enabled = !writing, onEdit = open) {
@@ -129,7 +136,9 @@ internal fun AssistantRegexRulesSection(assistant: AssistantEntity, scope: Corou
         }
         if (rules.isEmpty()) item(headlineContent = { Text(stringResource(R.string.assistant_regex_empty)) })
         item(
-            onClick = if (writing) null else {
+            onClick = if (writing) {
+                null
+            } else {
                 { editing = RegexSelection(AssistantRegex(), ProcessWriteGate.generation, adding = true) }
             },
             headlineContent = { Text(stringResource(R.string.assistant_detail_regex_add), color = MaterialTheme.colorScheme.primary) },
@@ -171,7 +180,8 @@ private fun RegexRuleMenu(rule: AssistantRegex, enabled: Boolean, onEdit: () -> 
                 onEdit()
             }
             MuseActionSheetRow(
-                text = stringResource(R.string.common_delete), icon = MuseIcons.trash,
+                text = stringResource(R.string.common_delete),
+                icon = MuseIcons.trash,
                 contentColor = MaterialTheme.colorScheme.error,
             ) {
                 expanded = false
@@ -183,12 +193,7 @@ private fun RegexRuleMenu(rule: AssistantRegex, enabled: Boolean, onEdit: () -> 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RegexRuleEditor(
-    selection: RegexSelection,
-    writing: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (AssistantRegex) -> Unit,
-) {
+private fun RegexRuleEditor(selection: RegexSelection, writing: Boolean, onDismiss: () -> Unit, onSave: (AssistantRegex) -> Unit) {
     val initial = selection.rule
     var name by rememberSaveable(initial.id) { mutableStateOf(initial.name) }
     var pattern by rememberSaveable(initial.id) { mutableStateOf(initial.findRegex) }
@@ -205,8 +210,12 @@ private fun RegexRuleEditor(
     val previewRunning = remember(pattern, replacement, sample) { mutableStateOf(false) }
     val replacementRejected = remember(pattern, replacement) { mutableStateOf(false) }
     val draft = initial.copy(
-        name = name.trim(), findRegex = pattern, replaceString = replacement, affectingScope = role,
-        visualOnly = visualOnly, enabled = enabled,
+        name = name.trim(),
+        findRegex = pattern,
+        replaceString = replacement,
+        affectingScope = role,
+        visualOnly = visualOnly,
+        enabled = enabled,
     )
     if (showSample) {
         MuseDialog(
@@ -232,7 +241,13 @@ private fun RegexRuleEditor(
             },
             content = {
                 Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
-                    MuseTextField(sample, { sample = it }, label = { Text(stringResource(R.string.assistant_regex_sample)) }, minLines = 2, maxLines = 4)
+                    MuseTextField(
+                        sample,
+                        { sample = it },
+                        label = { Text(stringResource(R.string.assistant_regex_sample)) },
+                        minLines = 2,
+                        maxLines = 4,
+                    )
                     RegexPreviewResult(preview.value)
                 }
             },
@@ -247,7 +262,12 @@ private fun RegexRuleEditor(
         onConfirm = { onSave(draft) },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.md)) {
-                MuseTextField(name, { name = it }, label = { Text(stringResource(R.string.assistant_detail_regex_name_label)) }, singleLine = true)
+                MuseTextField(
+                    name,
+                    { name = it },
+                    label = { Text(stringResource(R.string.assistant_detail_regex_name_label)) },
+                    singleLine = true,
+                )
                 MuseTextField(
                     value = pattern,
                     onValueChange = { pattern = it },
@@ -267,7 +287,11 @@ private fun RegexRuleEditor(
                     onValueChange = { replacement = it },
                     label = { Text(stringResource(R.string.assistant_detail_regex_replace_label)) },
                     supportingText = {
-                        Text(stringResource(if (invalidReplacement) R.string.assistant_regex_replacement_invalid else R.string.assistant_regex_replacement_hint))
+                        Text(
+                            stringResource(
+                                if (invalidReplacement) R.string.assistant_regex_replacement_invalid else R.string.assistant_regex_replacement_hint,
+                            ),
+                        )
                     },
                     isError = invalidReplacement,
                     singleLine = true,
@@ -283,9 +307,18 @@ private fun RegexRuleEditor(
                     fillWidth = false,
                 )
                 Text(stringResource(R.string.assistant_detail_regex_scope_label), style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                FlowRow(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                ) {
                     listOf("both", "user", "assistant").forEach { option ->
-                        MuseChip(selected = role == option, onClick = { role = option }, label = stringResource(regexScopeLabel(option)))
+                        MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
+                            selected = role == option,
+                            onClick = { role = option },
+                            label = stringResource(regexScopeLabel(option)),
+                        )
                     }
                 }
                 RegexEditorToggle(stringResource(R.string.assistant_regex_chat_display), visualOnly) { visualOnly = it }

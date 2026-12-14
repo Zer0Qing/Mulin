@@ -17,12 +17,6 @@ import io.zer0.muse.quicktask.QuickTaskInboxMaterial
 import io.zer0.muse.quicktask.QuickTaskInput
 import io.zer0.muse.quicktask.QuickTaskReceipt
 import io.zer0.muse.quicktask.QuickTaskStore
-import java.io.File
-import java.security.KeyPairGenerator
-import java.security.Signature
-import java.security.spec.ECGenParameterSpec
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -39,6 +33,12 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], application = Application::class)
@@ -60,8 +60,10 @@ class MaterialSyncCoordinatorTest {
             var pairing = node
             fun coordinator() = MaterialSyncCoordinator(
                 lookupNode = { id -> pairing.takeIf { it.nodeId == id } },
-                client = MuseNodeClient(baseClient = OkHttpClient(),
-                    endpointOverride = NodeEndpointOverride(server.url("/").toString(), "fixture-token")),
+                client = MuseNodeClient(
+                    baseClient = OkHttpClient(),
+                    endpointOverride = NodeEndpointOverride(server.url("/").toString(), "fixture-token"),
+                ),
                 tasks = tasks,
                 queue = MaterialSyncQueue(directory),
                 signer = signer,
@@ -75,6 +77,13 @@ class MaterialSyncCoordinatorTest {
             val job = first.enqueue(node, other.materialSyncFingerprint(), material.id, null, generation)
             assertEquals(job, first.enqueue(node, other.materialSyncFingerprint(), material.id, null, generation))
             val frozen = MaterialSyncQueue(directory).archive(job.id)
+            assertTrue(frozen.delete())
+            val broken = first.enqueue(node, other.materialSyncFingerprint(), material.id, null, generation)
+            assertEquals(MaterialSyncTransferIssue.MissingArchive, broken.issue)
+            first.stopSending(job.id)
+            val requeued = first.enqueue(node, other.materialSyncFingerprint(), material.id, null, generation)
+            assertEquals(MaterialSyncSendState.Pending, requeued.state)
+            assertTrue(frozen.isFile)
             val originalBytes = frozen.readBytes()
             first.runCycle { false }
             assertEquals(0, server.requestCount)
@@ -90,7 +99,7 @@ class MaterialSyncCoordinatorTest {
             val beforeRecovery = scheduled.get()
             restarted.recoverScheduling()
             assertEquals(beforeRecovery + 1, scheduled.get())
-            server.enqueue(MockResponse().setBody(AppJson.encodeToString(job.delivery.receipt)))
+            server.enqueue(MockResponse().setBody(AppJson.encodeToString(requeued.delivery.receipt)))
             restarted.runCycle()
             val retry = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             assertEquals(failed.path, retry.path)
@@ -106,8 +115,10 @@ class MaterialSyncCoordinatorTest {
             restarted.runCycle()
             assertEquals("/material-sync/${receipt.recipient}", server.takeRequest(2, TimeUnit.SECONDS)?.path)
             val candidate = restarted.snapshot().incoming.single()
-            server.enqueue(MockResponse().setHeader("Content-Type", MaterialResultPackage.MIME)
-                .setBody(Buffer().write(incomingArchive.readBytes())))
+            server.enqueue(
+                MockResponse().setHeader("Content-Type", MaterialResultPackage.MIME)
+                    .setBody(Buffer().write(incomingArchive.readBytes())),
+            )
             val review = restarted.review(candidate)
             assertEquals(path, server.takeRequest(2, TimeUnit.SECONDS)?.path)
             assertTrue(runCatching { restarted.confirm(review, signer.materialSyncFingerprint()) }.isFailure)
@@ -151,12 +162,21 @@ class MaterialSyncCoordinatorTest {
     private suspend fun remoteArchive(signer: MaterialPackageSigner): File {
         val bytes = "Original from the other device".encodeToByteArray()
         val file = QuickTaskInboxFile(Hashing.sha256Hex(bytes), "source.txt", "text/plain", bytes.size)
-        val material = requireNotNull(QuickTaskInboxMaterial.capture(QuickTaskInput.Content("Remote material", fromFile = true),
-            20L, files = listOf(file)))
+        val material = requireNotNull(
+            QuickTaskInboxMaterial.capture(
+                QuickTaskInput.Content("Remote material", fromFile = true),
+                20L,
+                files = listOf(file),
+            ),
+        )
         val receipt = QuickTaskReceipt(
-            id = "source-task", action = QuickTaskAction.CHECKLIST, source = material.text,
-            draft = QuickTaskDraft(title = "Original title", items = listOf("One")), reminderMinutes = 0,
-            savedRuleApplied = false, materialId = material.id,
+            id = "source-task",
+            action = QuickTaskAction.CHECKLIST,
+            source = material.text,
+            draft = QuickTaskDraft(title = "Original title", items = listOf("One")),
+            reminderMinutes = 0,
+            savedRuleApplied = false,
+            materialId = material.id,
         )
         val archive = files.newFile()
         archive.outputStream().use { output ->

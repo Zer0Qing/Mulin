@@ -59,6 +59,7 @@ class LicenseRepository(private val context: Context) {
     suspend fun loadLicenseText(licenseId: String): String? = withContext(Dispatchers.IO) {
         val manifest = loadManifest()
         val relPath = manifest.licenseTexts[licenseId] ?: return@withContext null
+        if ('\n' in relPath) return@withContext relPath.trim().takeIf { it.isNotBlank() }
         resultOf {
             context.assets.open(relPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
         }.onError { msg, t ->

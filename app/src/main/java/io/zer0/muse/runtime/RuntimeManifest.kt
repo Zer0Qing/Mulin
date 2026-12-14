@@ -101,6 +101,10 @@ data class RuntimeManifestDocument(
         sourceTrust = version.sourceTrust,
     )
 
+    internal fun matchingArchive(revision: String, sha256: String?): RuntimeManifest? = versionsOrLegacy().firstOrNull {
+        it.revision == revision && (sha256 == null || sha256.equals(it.archive.sha256, ignoreCase = true))
+    }?.let(::toManifest)
+
     fun validateFor(targetAbi: String): ManifestValidation = validateFor(targetAbi, resolveHosts = true)
 
     internal fun validateFor(targetAbi: String, resolveHosts: Boolean): ManifestValidation {
@@ -185,7 +189,6 @@ data class RuntimeManifestDocument(
                 uri.rawFragment == null &&
                 uri.rawPath == "/api/runtime/rootfs-$abi-$revision.tar.gz"
         }.getOrDefault(false)
-
     }
 }
 
@@ -225,7 +228,7 @@ sealed interface RuntimeState {
     data object NotInstalled : RuntimeState
 
     /** 装了且自检通过。 */
-    data class Ready(val revision: String, val installedBytes: Long) : RuntimeState
+    data class Ready(val revision: String, val installedBytes: Long, val hasPython: Boolean = false) : RuntimeState
 
     /** 装了但指针指向的目录不完整（被清理、被中断），需要重装。 */
     data class Broken(val reason: String) : RuntimeState

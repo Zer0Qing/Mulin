@@ -28,10 +28,8 @@ import io.zer0.muse.rag.KnowledgeSourceChanged
 import io.zer0.muse.rag.RagConfig
 import io.zer0.muse.rag.RagService
 import io.zer0.muse.ui.knowledge.KnowledgeParsedArtifact
-import java.io.File
-import java.util.UUID
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -43,6 +41,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class KnowledgeIndexPublicationDeviceTest {
@@ -88,7 +88,9 @@ class KnowledgeIndexPublicationDeviceTest {
         val doc = KnowledgeDocEntity(id = "legacy-source", title = "Previous title", fileType = "txt")
         docs.upsert(doc)
         val chunk = KnowledgeChunkEntity(
-            id = "chunk-legacy-source-0", docId = doc.id, content = "Published quote and surrounding details.",
+            id = "chunk-legacy-source-0",
+            docId = doc.id,
+            content = "Published quote and surrounding details.",
             metadataJson = """{"locator":"p3s2"}""",
         )
         chunks.insertAll(listOf(chunk))
@@ -122,9 +124,11 @@ class KnowledgeIndexPublicationDeviceTest {
         val generation = publisher.stageGeneration(id, revisionId, listOf(LocatedChunk(passage, "p5s2", "paragraph")))
         val hash = KnowledgeContentStore.hashOf(passage.toByteArray())
         database.knowledgeV2Dao().insertRevision(KnowledgeV2RevisionEntity(revisionId, id, 1, hash, fullContent = passage))
-        assertNull(publisher.validate(generation, revisionId, hash) { texts ->
-            KnowledgeContentStore.hashOf(texts.joinToString("").toByteArray())
-        })
+        assertNull(
+            publisher.validate(generation, revisionId, hash) { texts ->
+                KnowledgeContentStore.hashOf(texts.joinToString("").toByteArray())
+            },
+        )
         publisher.publish(generation, revisionId)
         val citation = RagCitation(
             1, id, "Indexed source", "$generation#0", 0, "north stair", 1f, "knowledge_v2",
@@ -163,7 +167,11 @@ class KnowledgeIndexPublicationDeviceTest {
     fun mixedEmbeddingVersionsStayVisibleAfterTheNewestDocumentIsReindexed() = runBlocking {
         val active = "embed:local_keyword"
         val stale = KnowledgeDocEntity(
-            id = "stale", title = "Old index", fileType = "txt", chunkCount = 2, embeddingModel = "embed:cloud:old:model",
+            id = "stale",
+            title = "Old index",
+            fileType = "txt",
+            chunkCount = 2,
+            embeddingModel = "embed:cloud:old:model",
         )
         docs.upsert(stale)
         docs.upsert(stale.copy(id = "current", embeddingModel = active))
@@ -216,8 +224,12 @@ class KnowledgeIndexPublicationDeviceTest {
         val full = "x".repeat(65_535) + "🙂 " + "notes ".repeat(74_000) + " beyondpreviewtail"
         val source = File(directory, "original.txt").apply { writeText(full) }
         val doc = KnowledgeDocEntity(
-            id = "long-text", title = "Long text", fileType = "txt", filePath = source.toUri().toString(),
-            content = full.take(KNOWLEDGE_DOCUMENT_PREVIEW_CHARS), contentHash = RagService.computeContentHash(full),
+            id = "long-text",
+            title = "Long text",
+            fileType = "txt",
+            filePath = source.toUri().toString(),
+            content = full.take(KNOWLEDGE_DOCUMENT_PREVIEW_CHARS),
+            contentHash = RagService.computeContentHash(full),
         )
         docs.upsert(doc)
         assertTrue(rag.reindexAllInKbs(listOf(doc.kbId), config).isEmpty())
@@ -249,9 +261,12 @@ class KnowledgeIndexPublicationDeviceTest {
         )
         val artifact = KnowledgeParsedArtifact.of("pdf", "original", ParseCoverage.COMPLETE, blocks)
         val doc = KnowledgeDocEntity(
-            id = "pdf", title = "Imported PDF", fileType = "pdf",
+            id = "pdf",
+            title = "Imported PDF",
+            fileType = "pdf",
             filePath = File(directory, "not-present.pdf").toUri().toString(),
-            content = KnowledgeParsedArtifact.joinedText(blocks), contentHash = artifact.contentHash,
+            content = KnowledgeParsedArtifact.joinedText(blocks),
+            contentHash = artifact.contentHash,
             metadataJson = KnowledgeParsedArtifact.attach("{}", artifact),
         )
         docs.upsert(doc)

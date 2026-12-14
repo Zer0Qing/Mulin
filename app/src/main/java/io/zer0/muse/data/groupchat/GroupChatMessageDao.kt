@@ -15,6 +15,17 @@ data class GroupChatMessageCount(
     val cnt: Int,
 )
 
+data class PublicGroupMessageMatch(
+    val id: String,
+    val chatId: String,
+    val groupName: String,
+    val senderName: String,
+    val senderType: String,
+    val messageType: String,
+    val body: String,
+    val timestamp: Long,
+)
+
 /**
  * 群聊消息数据访问对象。
  *
@@ -95,6 +106,7 @@ interface GroupChatMessageDao {
     @Query(
         "SELECT senderName, SUBSTR(body, 1, 2000) AS body, senderType, messageType FROM group_chat_messages " +
             "WHERE chatId = :chatId AND whisper_target_id IS NULL " +
+            "AND messageType != '$GROUP_MISSING_REPLY' " +
             "AND (timestamp < :timestamp OR (timestamp = :timestamp AND id < :id)) " +
             "ORDER BY timestamp DESC, id DESC LIMIT :limit",
     )
@@ -103,14 +115,35 @@ interface GroupChatMessageDao {
     @Query("SELECT chatId FROM group_chat_messages WHERE id = :id")
     suspend fun getChatIdForMessage(id: String): String?
 
-    @Query("SELECT id, chatId, fileAttachmentsJson FROM group_chat_messages WHERE id IN (:ids)")
+    @Query(
+        "SELECT id, chatId, fileAttachmentsJson, senderType, senderId, whisper_target_id AS whisperTargetId FROM group_chat_messages WHERE id IN (:ids)",
+    )
     suspend fun getDeletionEntries(ids: List<String>): List<GroupMessageDeletionEntry>
 
-    @Query("SELECT id, chatId, fileAttachmentsJson FROM group_chat_messages WHERE chatId = :chatId")
+    @Query(
+        "SELECT id, chatId, fileAttachmentsJson, senderType, senderId, whisper_target_id AS whisperTargetId FROM group_chat_messages WHERE chatId = :chatId",
+    )
     suspend fun getDeletionEntriesInGroup(chatId: String): List<GroupMessageDeletionEntry>
+
+    @Query(
+        "SELECT senderType, body FROM group_chat_messages WHERE chatId = :chatId AND messageType != '$GROUP_MISSING_REPLY' AND " +
+            "((senderType = 'user' AND whisper_target_id = :memberId) OR " +
+            "(senderType = 'assistant' AND senderId = :memberId AND whisper_target_id = 'local_user')) " +
+            "ORDER BY timestamp ASC, rowid ASC",
+    )
+    suspend fun whisperHistory(chatId: String, memberId: String): List<GroupWhisperLine>
 
     @Query("DELETE FROM group_chat_messages WHERE chatId = :chatId AND id IN (:ids)")
     suspend fun deleteInGroup(chatId: String, ids: List<String>)
+
+    @Query("DELETE FROM group_chat_messages WHERE chatId = :chatId AND messageType = '$GROUP_MISSING_REPLY' AND reply_to_id IN (:ids)")
+    suspend fun deleteMissingRepliesForSources(chatId: String, ids: List<String>)
+
+    @Query(
+        "SELECT EXISTS(SELECT 1 FROM group_chat_messages WHERE chatId = :chatId AND messageType = '$GROUP_MISSING_REPLY' " +
+            "AND whisper_target_id IS NULL AND reply_to_id = :sourceId AND senderId = :memberId)",
+    )
+    suspend fun hasMissingDiscussionReply(chatId: String, sourceId: String, memberId: String): Boolean
 
     @Query("SELECT EXISTS(SELECT 1 FROM group_chat_messages WHERE chatId = :chatId AND instr(fileAttachmentsJson, :storageToken) > 0)")
     suspend fun referencesAttachment(chatId: String, storageToken: String): Boolean
@@ -118,7 +151,14 @@ interface GroupChatMessageDao {
     @Query("SELECT imageBase64Json FROM group_chat_messages WHERE instr(imageBase64Json, 'file://') > 0")
     suspend fun getImageFileReferences(): List<String>
 
-    @Query("SELECT * FROM group_chat_messages WHERE chatId = :chatId AND id IN (:ids) AND whisper_target_id IS NULL")
+    @Query(
+        "SELECT COUNT(*) FROM group_chat_messages WHERE chatId = :chatId AND id IN (:ids) AND whisper_target_id IS NULL AND messageType != '$GROUP_MISSING_REPLY'",
+    )
+    suspend fun countPublicMessages(chatId: String, ids: List<String>): Int
+
+    @Query(
+        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND id IN (:ids) AND whisper_target_id IS NULL AND messageType != '$GROUP_MISSING_REPLY'",
+    )
     suspend fun getPublicMessages(chatId: String, ids: List<String>): List<GroupChatMessageEntity>
 
     @Query(
@@ -127,7 +167,9 @@ interface GroupChatMessageDao {
     )
     suspend fun getInlineAttachmentMessageIds(chatId: String): List<String>
 
-    @Query("SELECT DISTINCT chatId FROM group_chat_messages WHERE instr(replace(fileAttachmentsJson, '\"base64\":\"\"', ''), '\"base64\"') > 0")
+    @Query(
+        "SELECT DISTINCT chatId FROM group_chat_messages WHERE instr(replace(fileAttachmentsJson, '\"base64\":\"\"', ''), '\"base64\"') > 0",
+    )
     suspend fun getGroupsWithInlineAttachments(): List<String>
 
     @Query("UPDATE group_chat_messages SET fileAttachmentsJson = :json WHERE chatId = :chatId AND id = :messageId")
@@ -138,6 +180,7 @@ interface GroupChatMessageDao {
 
     @Query(
         "SELECT SUBSTR(body, 1, 50) FROM group_chat_messages WHERE chatId = :chatId AND whisper_target_id IS NULL " +
+            "AND messageType != '$GROUP_MISSING_REPLY' " +
             "ORDER BY timestamp DESC, id DESC LIMIT 1",
     )
     suspend fun getLatestPublicBodySnippet(chatId: String): String?
@@ -159,6 +202,7 @@ interface GroupChatMessageDao {
 
     @Query(
         "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND whisper_target_id IS NULL " +
+            "AND messageType != '$GROUP_MISSING_REPLY' " +
             "ORDER BY timestamp DESC, id DESC LIMIT :limit",
     )
     suspend fun getRecentPublicMessages(chatId: String, limit: Int): List<GroupChatMessageEntity>
@@ -172,10 +216,32 @@ interface GroupChatMessageDao {
 
     /** v1.0.72: 群聊内搜索消息(关键词 LIKE 匹配正文,按时间倒序)。 */
     @Query(
-        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND instr(lower(body), lower(:query)) > 0 " +
+        "SELECT * FROM group_chat_messages WHERE chatId = :chatId AND messageType != '$GROUP_MISSING_REPLY' AND instr(lower(body), lower(:query)) > 0 " +
             "ORDER BY timestamp DESC, id DESC LIMIT :limit",
     )
     suspend fun searchMessages(chatId: String, query: String, limit: Int = 100): List<GroupChatMessageEntity>
+
+    @Query(
+        """
+        SELECT m.id, m.chatId, g.name AS groupName, m.senderName, m.senderType, m.messageType,
+               SUBSTR(m.body, 1, 32768) AS body, m.timestamp
+        FROM group_chat_messages m JOIN group_chats g ON g.id = m.chatId
+        WHERE g.isArchived = 0 AND m.whisper_target_id IS NULL
+            AND m.messageType != '$GROUP_MISSING_REPLY'
+            AND (instr(lower(m.body), lower(:query)) > 0 OR instr(lower(m.senderName), lower(:query)) > 0)
+        ORDER BY m.timestamp DESC, m.id DESC LIMIT 120
+        """,
+    )
+    fun observePublicSearchMatches(query: String): Flow<List<PublicGroupMessageMatch>>
+
+    @Query(
+        """
+        SELECT EXISTS(SELECT 1 FROM group_chat_messages m JOIN group_chats g ON g.id = m.chatId
+          WHERE m.chatId = :chatId AND m.id = :id AND g.isArchived = 0
+            AND m.whisper_target_id IS NULL AND m.messageType != '$GROUP_MISSING_REPLY')
+        """,
+    )
+    suspend fun isPublicSearchResult(chatId: String, id: String): Boolean
 
     /** 按 chatId 分组统计消息数,取 Top N 活跃群聊(降序)。 */
     @Query("SELECT chatId, COUNT(*) as cnt FROM group_chat_messages GROUP BY chatId ORDER BY cnt DESC LIMIT :limit")

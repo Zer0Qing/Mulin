@@ -1,16 +1,14 @@
 package io.zer0.muse.automation.tools
 
-import io.zer0.muse.automation.core.DeviceAutomationDispatch
-import io.zer0.muse.automation.core.DeviceDispatchDenied
-import io.zer0.muse.automation.core.beforeDeviceAutomationAction
-import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
-import kotlinx.coroutines.currentCoroutineContext
-
 import io.zer0.common.AppJson
 import io.zer0.muse.automation.appcontrol.AppControlCore
 import io.zer0.muse.automation.core.AutomationManager
+import io.zer0.muse.automation.core.DeviceAutomationDispatch
 import io.zer0.muse.automation.core.DeviceCommandPolicy
+import io.zer0.muse.automation.core.DeviceDispatchDenied
 import io.zer0.muse.automation.core.ScreenInfo
+import io.zer0.muse.automation.core.beforeDeviceAutomationAction
+import io.zer0.muse.automation.core.checkDeviceAutomationDispatch
 import io.zer0.muse.automation.vdisplay.VirtualDisplayClient
 import io.zer0.muse.automation.vdisplay.VirtualDisplayInputCommand
 import io.zer0.muse.automation.vdisplay.VirtualDisplayLeaseRegistry
@@ -21,6 +19,7 @@ import io.zer0.muse.tools.ToolOutcome
 import io.zer0.muse.tools.WorkflowJournal
 import io.zer0.muse.tools.script.SkillEngineResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -134,11 +133,13 @@ class AutomationWorkflow(
         val success = results.size == steps.size && completed == steps.size
         val content = buildString {
             val recovered = results.any { it.resolution != null }
-            append(when {
-                success && recovered -> "工作流完成（含人工补录或跳过）"
-                success -> "工作流完成"
-                else -> "工作流在第 ${completed + 1} 步停止"
-            })
+            append(
+                when {
+                    success && recovered -> "工作流完成（含人工补录或跳过）"
+                    success -> "工作流完成"
+                    else -> "工作流在第 ${completed + 1} 步停止"
+                },
+            )
             append("($completed/${steps.size})")
             append("，run_id=$runId")
             if (!success && requireRecoveryDecision) append("。若有待核对步骤，请先在自动化设置处理，再用此编号续跑。")
@@ -312,7 +313,9 @@ class AutomationWorkflow(
     }
 
     private fun missingDisplayAfterManualSetup(
-        input: AutomationWorkflowStep, runId: String, prior: List<AutomationWorkflowStepResult>,
+        input: AutomationWorkflowStep,
+        runId: String,
+        prior: List<AutomationWorkflowStepResult>,
     ): Boolean {
         val action = input.action.trim().lowercase()
         if (action !in DISPLAY_REQUIRED_VIRTUAL_ACTIONS || displayLeases.displayFor(runId) != null) return false
@@ -320,7 +323,12 @@ class AutomationWorkflow(
     }
 
     private suspend fun recordBlockedStep(
-        journal: WorkflowJournal, runId: String, index: Int, key: String, step: AutomationWorkflowStep, reason: String,
+        journal: WorkflowJournal,
+        runId: String,
+        index: Int,
+        key: String,
+        step: AutomationWorkflowStep,
+        reason: String,
     ): AutomationWorkflowStepResult {
         val failed = failure(index, step.action, reason)
         return try {
@@ -410,7 +418,8 @@ class AutomationWorkflow(
             if (error is DeviceDispatchDenied) {
                 val notDispatched = error.actionsStarted == actionCountBefore
                 failure(
-                    index, action,
+                    index,
+                    action,
                     if (notDispatched) "${error.reason.message} 本步未派发。" else "${error.reason.message} 已停止后续动作。",
                     outcomeUnknown = !notDispatched,
                 ).copy(notDispatched = notDispatched)
@@ -491,7 +500,13 @@ class AutomationWorkflow(
         return result(index, action, true, "等待 ${ms}ms")
     }
 
-    private fun readResult(index: Int, action: String, step: AutomationWorkflowStep, screen: ScreenInfo, maxNodes: Int): AutomationWorkflowStepResult {
+    private fun readResult(
+        index: Int,
+        action: String,
+        step: AutomationWorkflowStep,
+        screen: ScreenInfo,
+        maxNodes: Int,
+    ): AutomationWorkflowStepResult {
         if (screen.requiresUserAction()) return failure(index, action, "当前界面需要本人处理")
         val viewId = step.outputViewId ?: return result(index, action, true, screen.toSummary(maxNodes))
         val id = viewId.trim().removePrefix("@").removePrefix("id/")

@@ -159,8 +159,7 @@ object ConfigBundleCodec {
     fun personaFingerprint(card: PersonaCard): String = sha256(encodeCanonical(PersonaCard.serializer(), card))
 
     /** 世界书条目内容摘要；调用方用同 ID 的两份摘要区分同内容与不同内容。 */
-    fun worldBookFingerprint(entry: BundleWorldBookEntry): String =
-        sha256(encodeCanonical(BundleWorldBookEntry.serializer(), entry))
+    fun worldBookFingerprint(entry: BundleWorldBookEntry): String = sha256(encodeCanonical(BundleWorldBookEntry.serializer(), entry))
 
     /**
      * 结构校验：任何一条不满足就返回带字段路径的原因，调用方据此告诉用户改哪一项。
@@ -168,13 +167,12 @@ object ConfigBundleCodec {
      * 拆成若干段而不是一个大函数：每段只负责一类字段，字段路径的前缀稳定，
      * 新增字段时只需改对应那段，不会把整条校验链的复杂度堆到一个方法里。
      */
-    private fun validate(bundle: MuseConfigBundle): ConfigBundleParse.Invalid? =
-        validateEnvelope(bundle)
-            ?: validatePersona(bundle)
-            ?: validateCollections(bundle)
-            ?: validateWorldBook(bundle)
-            ?: validatePluginRequirements(bundle)
-            ?: validateSkillRefs(bundle)
+    private fun validate(bundle: MuseConfigBundle): ConfigBundleParse.Invalid? = validateEnvelope(bundle)
+        ?: validatePersona(bundle)
+        ?: validateCollections(bundle)
+        ?: validateWorldBook(bundle)
+        ?: validatePluginRequirements(bundle)
+        ?: validateSkillRefs(bundle)
 
     // 校验函数用「逐条早返回」表达：每条规则一条 return，读起来就是规则清单本身。
     // 改写成嵌套 if/else 会把字段路径与判定条件搅在一起，反而更容易漏检。
@@ -201,18 +199,17 @@ object ConfigBundleCodec {
         return null
     }
 
-    private fun validatePersona(bundle: MuseConfigBundle): ConfigBundleParse.Invalid? =
-        when (
-            val personaResult =
-                PersonaCardCodec.decode(encodeCanonical(PersonaCard.serializer(), bundle.assistant.persona))
-        ) {
-            is PersonaParse.Ok -> null
-            is PersonaParse.Invalid ->
-                ConfigBundleParse.Invalid(
-                    "助手人设不符合结构要求：${personaResult.reason}",
-                    "assistant.persona.${personaResult.field.orEmpty()}",
-                )
-        }
+    private fun validatePersona(bundle: MuseConfigBundle): ConfigBundleParse.Invalid? = when (
+        val personaResult =
+            PersonaCardCodec.decode(encodeCanonical(PersonaCard.serializer(), bundle.assistant.persona))
+    ) {
+        is PersonaParse.Ok -> null
+        is PersonaParse.Invalid ->
+            ConfigBundleParse.Invalid(
+                "助手人设不符合结构要求：${personaResult.reason}",
+                "assistant.persona.${personaResult.field.orEmpty()}",
+            )
+    }
 
     @Suppress("ReturnCount")
     private fun validateCollections(bundle: MuseConfigBundle): ConfigBundleParse.Invalid? {
@@ -333,12 +330,10 @@ object ConfigBundleCodec {
         return null
     }
 
-
     private fun <T> encodeCanonical(serializer: kotlinx.serialization.KSerializer<T>, value: T): String =
         strict.encodeToString(serializer, value)
 
-    private fun sha256(text: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(text.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+    private fun sha256(text: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(text.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
 }

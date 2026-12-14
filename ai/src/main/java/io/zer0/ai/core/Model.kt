@@ -136,7 +136,9 @@ fun Model.withModelEdits(edited: Model): Model {
             .useEditedItem(ModelAbility.REASONING, edited.abilities, ModelEditField.REASONING),
         supportsStreaming = if (manual(ModelEditField.STREAMING)) edited.supportsStreaming else supportsStreaming,
         supportsVision = if (manual(ModelEditField.VISION)) edited.supportsVisionInput() else supportsVision,
-        inputModalities = if (!manual(ModelEditField.VISION)) inputModalities else {
+        inputModalities = if (!manual(ModelEditField.VISION)) {
+            inputModalities
+        } else {
             if (edited.supportsVisionInput()) inputModalities + "image" else inputModalities - "image"
         },
         outputModalities = outputModalities

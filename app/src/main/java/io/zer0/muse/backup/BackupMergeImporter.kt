@@ -38,6 +38,13 @@ internal class BackupMergeImporter(
     /** 本次导入的唯一盐：决定"同名再导一次"是新增副本而不是覆盖。 */
     private val salt: String = UUID.randomUUID().toString().take(8)
 
+    var skippedMiniPhoneSessions: Int = 0
+        private set
+    var skippedMiniPhoneMessages: Int = 0
+        private set
+    var transactionSession: String? = null
+        private set
+
     var skippedRecords: Int = 0
         private set
 
@@ -51,14 +58,19 @@ internal class BackupMergeImporter(
         readRecords: suspend (String, suspend (JsonObject) -> Unit) -> Unit,
         attachments: BackupMergeAttachments,
     ): Pair<Int, Int> {
+        val legacySessionIds = mutableSetOf<String>()
         var sessions = 0
         var messages = 0
         readRecords("session") { record ->
             val source = json.decodeFromJsonElement(SessionEntity.serializer(), record.getValue("data"))
             if (source.isMiniPhone) {
+                legacySessionIds += source.id
+                skippedMiniPhoneSessions++
                 skippedRecords++
             } else {
-                db.sessionDao().insert(rekey(source))
+                val imported = rekey(source)
+                db.sessionDao().insert(imported)
+                if (transactionSession == null) transactionSession = imported.id
                 sessions++
             }
         }
@@ -66,6 +78,7 @@ internal class BackupMergeImporter(
             val source = json.decodeFromJsonElement(MessageEntity.serializer(), record.getValue("data"))
             if (importedSessionId(source.sessionId) == null) {
                 skippedRecords++
+                if (source.sessionId in legacySessionIds) skippedMiniPhoneMessages++
             } else {
                 db.messageDao().upsert(attachments.message(remapMessage(source)))
                 messages++
@@ -102,7 +115,9 @@ internal class BackupMergeImporter(
         val newId = newSessionId(source.id)
         val draft = ChatInputDraft.decode(source.inputDraft)
         val reply = draft.reply
-        val inputDraft = if (reply == null) source.inputDraft else {
+        val inputDraft = if (reply == null) {
+            source.inputDraft
+        } else {
             draft.copy(reply = reply.copy(sourceId = Uuid.parse(newMessageId(reply.sourceId.toString())))).encode()
         }
         return source.copy(
@@ -146,13 +161,11 @@ internal class BackupMergeImporter(
     private fun newMessageId(original: String): String =
         if (original.isBlank()) "" else UUID.nameUUIDFromBytes("muse-merge/$salt/$original".encodeToByteArray()).toString()
 
-    private fun newTurnId(original: String): String =
-        if (original.isBlank()) "" else "mergedt-$salt-${stableToken(original)}"
+    private fun newTurnId(original: String): String = if (original.isBlank()) "" else "mergedt-$salt-${stableToken(original)}"
 
     private fun newMessageSessionRef(original: String): String = if (original.isBlank()) "" else newSessionId(original)
 
-    private fun stableToken(original: String): String =
-        UUID.nameUUIDFromBytes("muse-merge/$salt/$original".encodeToByteArray()).toString()
+    private fun stableToken(original: String): String = UUID.nameUUIDFromBytes("muse-merge/$salt/$original".encodeToByteArray()).toString()
 
     private companion object {
         const val TAG = "BackupMergeImporter"

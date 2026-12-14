@@ -1,14 +1,22 @@
 package io.zer0.muse.diagnostic
 
+import android.app.Application
 import android.content.Context
+import android.content.ContextWrapper
 import androidx.test.core.app.ApplicationProvider
+import io.zer0.muse.R
+import io.zer0.muse.ui.common.feedback.MuseToast
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.zip.ZipFile
@@ -26,6 +34,7 @@ import java.util.zip.ZipFile
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class DiagnosticExporterZipTest {
+    @get:Rule val temporary = TemporaryFolder()
 
     private val context: Context = ApplicationProvider.getApplicationContext()
 
@@ -89,6 +98,24 @@ class DiagnosticExporterZipTest {
             }
         } finally {
             GenerationTrace.clearForTest()
+        }
+    }
+
+    @Test
+    fun `archive write failure shows export error without opening a chooser`() = runBlocking {
+        val application = ApplicationProvider.getApplicationContext<Application>()
+        val blockedCache = temporary.newFile()
+        val blockedContext = object : ContextWrapper(application) {
+            override fun getCacheDir(): File = blockedCache
+        }
+        MuseToast.clear()
+        try {
+            DiagnosticExporter.share(blockedContext, mapOf("device-info.txt" to "fixture"))
+            assertEquals(context.getString(R.string.settings_diagnostics_export_failed), MuseToast.message.value?.text)
+            assertNull(shadowOf(application).nextStartedActivity)
+            assertEquals(0L, blockedCache.length())
+        } finally {
+            MuseToast.clear()
         }
     }
 }

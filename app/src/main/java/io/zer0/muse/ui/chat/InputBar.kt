@@ -2,13 +2,11 @@
 
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
-import io.zer0.muse.ui.theme.MuseInlineTextStyles
 import android.view.KeyEvent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -18,29 +16,28 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -51,9 +48,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,19 +60,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.Ref
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.util.lerp
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -87,29 +84,35 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import io.zer0.ai.core.MessageRole
 import io.zer0.muse.R
 import io.zer0.muse.asr.ASRStatus
+import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.ui.assistant.reasoningLevelLabelRes
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.PendingImageOrderPreview
+import io.zer0.muse.ui.common.media.PendingImagesShelf
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseCornerRadius
-import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseComposerSizes
-import io.zer0.muse.ui.theme.composer
+import io.zer0.muse.ui.theme.MuseCornerRadius
+import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseInlineTextStyles
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.composer
 
 /**
  * v1.131: @mention 高亮正则 — 文件级常量,避免每次 [MentionHighlightTransformation.filter]
@@ -121,7 +124,7 @@ private val MENTION_HIGHLIGHT_REGEX = Regex("@[\\u4e00-\\u9fa5\\w]+")
 /**
  * v0.22 极简胶囊输入栏 — 极简胶囊设计。
  *
- * 设计(对标图片):
+ * 输入栏把附件入口、编辑区和提交动作放在同一块区域。
  *  - 整体:浅色圆角长条(圆角 24dp),背景 surfaceVariant
  *  - 左侧:圆形 + 号按钮 → 展开附件/图片/绘图/联网搜索菜单
  *  - 中间:无边框 TextField,占位文字"发送消息…"
@@ -134,15 +137,13 @@ private val MENTION_HIGHLIGHT_REGEX = Regex("@[\\u4e00-\\u9fa5\\w]+")
  *  - 边缘到边缘安全区由 Chat 页面 bottom bar 统一处理
  */
 
-/** 待发送缩略图上移除按钮的外溢偏移：让按钮角标压在缩略图圆角外，不撑高预览行。 */
-private val REMOVE_BUTTON_OVERHANG = 12.dp
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun InputBar(
     state: MuseInputState = MuseInputState(),
     callbacks: InputBarCallbacks = InputBarCallbacks(),
     host: ComposerHostOptions = ComposerHostOptions(),
+    voiceAmplitudes: State<List<Float>>? = null,
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     // B7-07: 从聚合状态/回调中解包,保持函数体原有逻辑不变
@@ -155,7 +156,8 @@ internal fun InputBar(
     val isWebSearchEnabled = state.isWebSearchEnabled
     val isDeepThinkingEnabled = state.isDeepThinkingEnabled
     val deepThinkingLevel = state.deepThinkingLevel
-    var showReasoningSelector by rememberSaveable { mutableStateOf(false) }
+    val canSelectReasoning = state.canSelectReasoning() && host.stopProgressLabel == null
+    var showReasoningSelector by rememberSaveable(canSelectReasoning, state.reasoningSessionId) { mutableStateOf(false) }
     val showExpandButton = state.showExpandButton
     val imageGenParams = state.imageGenParams
     val showRestartContext = state.showRestartContext
@@ -175,7 +177,7 @@ internal fun InputBar(
     val isRecording = state.isRecording
     val asrStatus = state.asrStatus
     val asrErrorMessage = state.asrErrorMessage
-    val recordingAmplitudes = state.recordingAmplitudes
+    val recordingAmplitudes = voiceAmplitudes ?: rememberUpdatedState(state.recordingAmplitudes)
     val showMic = state.showMic
     val autoFocus = state.autoFocus
     val pasteAsFileEnabled = state.pasteAsFileEnabled
@@ -185,7 +187,6 @@ internal fun InputBar(
     val onSend = callbacks.onSend
     val onStop = callbacks.onStop
     val onInterject = callbacks.onInterject
-    val onEnqueuePending = callbacks.onEnqueuePending
     val onNavigateInputHistory = callbacks.onNavigateInputHistory
     val onPickDocument = callbacks.onPickDocument
     val onToggleDrawMode = callbacks.onToggleDrawMode
@@ -210,7 +211,7 @@ internal fun InputBar(
     val onCancelRecording = callbacks.onCancelRecording
     val hasSendableContent = text.isNotBlank() || pendingImages.isNotEmpty() ||
         pendingDocuments.isNotEmpty() || pendingVideo != null || host.hasAttachments
-    val canSend = hasSendableContent && !isStreaming && !isRecording && !isQueueSaving && host.sendEnabled
+    val drawingInputReady = !isDrawMode || canSubmitDrawing(text, pendingImages.size, pendingDocuments.size)
     var pendingPaste by remember(text) { mutableStateOf<ComposerTextChange?>(null) }
     fun editText(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
         if (pendingPaste != null || isQueueSaving || !host.inputEnabled) return previous
@@ -241,17 +242,14 @@ internal fun InputBar(
     val toolCallCompleted = state.toolCallCompleted
     val toolCallTotal = state.toolCallTotal
     val localizedResources = LocalResources.current
-    var isSlideCancelling by remember { mutableStateOf(false) }
-    var voiceCancelApproach by remember { mutableFloatStateOf(0f) }
-    val captureReady = hasVoiceCapture(asrStatus, recordingAmplitudes)
-    val voiceExpansion = rememberVoiceComposerExpansion(captureReady)
-    val voiceStatusActive = isRecording ||
-        asrStatus == ASRStatus.Stopping ||
-        asrStatus == ASRStatus.Connecting ||
-        asrStatus == ASRStatus.Reconnecting
-    LaunchedEffect(isRecording) {
-        if (!isRecording) isSlideCancelling = false
+    val canChooseReasoning = !isStreaming && !isDrawMode && !isRecording && state.allowReasoningSelection
+    LaunchedEffect(canChooseReasoning) {
+        if (!canChooseReasoning) showReasoningSelector = false
     }
+    var isSlideCancelling by remember(recordingAmplitudes) { mutableStateOf(false) }
+    var voiceCancelApproach by remember(recordingAmplitudes) { mutableFloatStateOf(0f) }
+    val voiceStatusActive = asrStatus.showsVoiceStatus(isRecording)
+    val canSend = drawingInputReady && hasSendableContent && !isStreaming && !voiceStatusActive && !isQueueSaving && host.sendEnabled
     LaunchedEffect(asrStatus, asrErrorMessage) {
         if (asrStatus == ASRStatus.Error) {
             val message = asrErrorMessage?.takeIf { it.isNotBlank() }
@@ -299,12 +297,40 @@ internal fun InputBar(
     val voiceWidthExpansion = rememberComposerExpansion(voiceStatusActive)
     val hasExpansion by remember(composerExpansion) { derivedStateOf { composerExpansion.value > 0f } }
     val expandedControls = (composerExpanded || hasExpansion) && !voiceStatusActive
-    val hasToolbarRoom = LocalConfiguration.current.screenWidthDp >= io.zer0.muse.ui.theme.MuseQuickActionSizes.singleRowMinWidth.value
+    val visibleDraftActions = callbacks.draftActions?.takeIf {
+        hasSendableContent && !isDrawMode && pendingVideo == null
+    }
+    val draftActionWidth = if (visibleDraftActions == null) 0f else MuseIconSizes.touchTarget.value
+    val hasToolbarRoom = LocalConfiguration.current.screenWidthDp >=
+        io.zer0.muse.ui.theme.MuseQuickActionSizes.singleRowMinWidth.value + draftActionWidth
 
-    var annotation by remember { mutableStateOf<Pair<String, suspend (String) -> Boolean>?>(null) }
+    var annotation by remember(state.reasoningSessionId) {
+        mutableStateOf<Pair<String, suspend (String) -> Boolean>?>(null)
+    }
     val annotationUnavailable = stringResource(R.string.chat_annotation_unavailable)
+    fun annotateImage(image: String) {
+        val save = callbacks.beginImageAnnotation(image)
+        if (save != null) annotation = image to save else MuseToast.show(annotationUnavailable)
+    }
+    var pendingPreviewIndex by remember(state.reasoningSessionId, pendingImages.isEmpty()) { mutableStateOf<Int?>(null) }
+    pendingPreviewIndex?.let { index ->
+        PendingImageOrderPreview(
+            images = pendingImages,
+            initialIndex = index,
+            onDismiss = { pendingPreviewIndex = null },
+            onMove = callbacks.onMovePendingImage,
+            onAnnotate = { image ->
+                pendingPreviewIndex = null
+                annotateImage(image)
+            },
+        )
+    }
     annotation?.let { (image, saveCopy) ->
-        ChatImageAnnotationDialog(image, saveCopy) { annotation = null }
+        if (image in pendingImages) {
+            ChatImageAnnotationDialog(image, saveCopy) { annotation = null }
+        } else {
+            LaunchedEffect(image) { annotation = null }
+        }
     }
     // v1.0.74 fix: 等一帧再请求焦点,避免焦点系统未就绪崩溃(华为 Android 10 实测)
     io.zer0.muse.ui.common.focus.SafeAutoFocusEffect({ autoFocus && text.isEmpty() }, focusRequester)
@@ -313,7 +339,7 @@ internal fun InputBar(
             .fillMaxWidth()
             // v1.99: 大R角/曲面屏设备横向安全区避让(displayCutout 在非 cutout 设备上返回 0,安全)
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-            // v2.4.5: 输入岛收窄并抬高(参考图对齐)。
+            // 为输入岛保留横向和纵向外边距。
             .padding(
                 horizontal = MusePaddings.inputIslandHorizontal,
                 vertical = MusePaddings.inputIslandVertical,
@@ -322,7 +348,7 @@ internal fun InputBar(
             .padding(bottom = MusePaddings.inputIslandBottomGap),
         verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
     ) {
-        if (showReasoningSelector && !isStreaming && !isDrawMode && !isRecording) {
+        if (showReasoningSelector && canSelectReasoning) {
             state.reasoningDecision?.let { decision ->
                 io.zer0.muse.ui.common.chat.ReasoningSelector(
                     decision = decision,
@@ -341,6 +367,7 @@ internal fun InputBar(
             ) {
                 quickMessages.forEach { qm ->
                     MuseChip(
+                        chipRole = MuseChipRole.Button,
                         selected = false,
                         onClick = { onInsertQuickMessage(qm) },
                         label = qm.name.ifBlank { stringResource(R.string.chat_unnamed) },
@@ -408,57 +435,12 @@ internal fun InputBar(
                 )
             }
         }
-        // 待发送图片预览
-        // 行高由缩略图本体决定:移除按钮是 48dp 触摸区,直接放进 Box 会把行撑高,
-        // 让预览条侵入上方消息列表。按钮改为绝对定位叠放,不参与行高测量。
-        if (pendingImages.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(MusePaddings.previewThumb)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                pendingImages.forEachIndexed { index, b64 ->
-                    val isAnnotated = remember(b64) { AnnotatedChatImage.isCopy(b64) }
-                    Box(
-                        modifier = Modifier
-                            .size(MusePaddings.previewThumb)
-                            .clip(MuseShapes.medium)
-                            .clickable(onClickLabel = stringResource(R.string.chat_annotation_title)) {
-                                val save = callbacks.beginImageAnnotation(b64)
-                                if (save != null) annotation = b64 to save else MuseToast.show(annotationUnavailable)
-                            },
-                    ) {
-                        SmartImage(
-                            model = "data:image/jpeg;base64,$b64",
-                            contentDescription = stringResource(R.string.chat_pending_image_cd, index + 1),
-                            // 竖图在方框内按 Fit 会缩成中间一条,改 Crop 填满缩略图。
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.matchParentSize(),
-                        )
-                        if (isAnnotated) {
-                            Text(
-                                text = stringResource(R.string.chat_annotation_copy),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .padding(horizontal = MuseSpacing.xs),
-                            )
-                        }
-                        io.zer0.muse.ui.common.media.AttachmentRemoveButton(
-                            contentDescription = stringResource(R.string.chat_remove_image_cd),
-                            onClick = { onRemovePendingImage(index) },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = REMOVE_BUTTON_OVERHANG, y = -REMOVE_BUTTON_OVERHANG),
-                        )
-                    }
-                }
-            }
-        }
+        PendingImagesShelf(
+            images = pendingImages,
+            onPreview = { pendingPreviewIndex = it },
+            onRemove = onRemovePendingImage,
+            isAnnotated = AnnotatedChatImage::isCopy,
+        )
 
         // v1.136 T10: 待发送文档预览(可移除的文件芯片)
         if (pendingDocuments.isNotEmpty()) {
@@ -688,6 +670,9 @@ internal fun InputBar(
 
         // v0.34: 绘图模式参数面板(临时覆盖设置默认值)
         if (isDrawMode) {
+            if (pendingImages.isNotEmpty() || pendingDocuments.isNotEmpty()) {
+                Text(stringResource(R.string.media_draw_input_hint), style = MaterialTheme.typography.bodySmall)
+            }
             ImageGenParamsPanel(
                 params = imageGenParams,
                 onParamsChange = onImageGenParamsChange,
@@ -717,529 +702,512 @@ internal fun InputBar(
             Modifier
         }
         ComposerWidth(composerExpansion, voiceExpansion = voiceWidthExpansion) { width ->
-        Surface(
-            color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = MuseShapes.composer,
-            border = if (glassEnabled) null else BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = if (glassEnabled) MuseElevation.none else MuseElevation.medium,
-            modifier = width.then(islandModifier),
-        ) {
-            // v0.52: @mention 高亮转换(把 @文档名 染为 primary 色,提示引用了知识库)
-            val mentionColor = MaterialTheme.colorScheme.primary
-            val mentionTransform = remember(mentionColor) { MentionHighlightTransformation(mentionColor) }
-            var showToolSheet by remember { mutableStateOf(false) }
-            LaunchedEffect(voiceStatusActive) {
-                if (voiceStatusActive) showToolSheet = false
-            }
-            host.anchoredContent?.invoke()
-            ComposerLayout(
-                expanded = composerExpanded,
-                expansion = composerExpansion,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = MuseComposerSizes.height)
-                    .padding(
-                        horizontal = MusePaddings.inputIslandInnerHorizontal,
-                        vertical = MusePaddings.inputIslandRowVertical,
-                    )
-                    .voiceComposerWave(
-                        expansion = voiceExpansion,
-                        amplitudes = recordingAmplitudes,
-                        cancelApproach = { voiceCancelApproach },
-                        cancelling = isSlideCancelling,
-                    ),
+            Surface(
+                color = if (glassEnabled) Color.Transparent else MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shape = MuseShapes.composer,
+                border = if (glassEnabled) null else BorderStroke(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant),
+                shadowElevation = if (glassEnabled) MuseElevation.none else MuseElevation.medium,
+                modifier = width.then(islandModifier),
             ) {
-                if (voiceStatusActive) {
-                    VoiceRecordingInlineBar(
-                        asrStatus = asrStatus,
-                        reserveWaveform = captureReady,
-                        isSlideCancelling = isSlideCancelling,
-                        modifier = Modifier.composerSlot(ComposerSlot.Input),
-                    )
+                // v0.52: @mention 高亮转换(把 @文档名 染为 primary 色,提示引用了知识库)
+                val mentionColor = MaterialTheme.colorScheme.primary
+                val mentionTransform = remember(mentionColor) { MentionHighlightTransformation(mentionColor) }
+                var showToolSheet by remember { mutableStateOf(false) }
+                LaunchedEffect(voiceStatusActive) {
+                    if (voiceStatusActive) showToolSheet = false
                 }
-                if (!voiceStatusActive) {
-                    Box(modifier = Modifier.composerSlot(ComposerSlot.Start).size(MuseIconSizes.touchTarget)) {
-                        if (isStreaming && !isRecording) {
-                        StopComposerGeneration(progressLabel = host.stopProgressLabel ?: host.sendProgressLabel) {
-                            MuseHaptics.medium(hapticFeedback)
-                            onStop()
-                        }
-                    } else {
-                        // 左侧: + 号按钮 → 点击弹工具底部栏;长按展开/收起快捷工具栏(F-3)
-                        // F-3: 用 combinedClickable 同时承载单击(弹 Sheet)与长按(切快捷工具栏)。
-                        Box(
-                            modifier = Modifier
-                                .size(MuseIconSizes.touchTarget)
-                                .combinedClickable(
-                                    enabled = !isStreaming && host.toolsEnabled,
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        val openTools = host.onOpenTools
-                                        if (openTools == null) showToolSheet = true else openTools()
-                                    },
-                                    onLongClick = if (usesConversationTools) {
-                                        {
-                                            MuseHaptics.medium(hapticFeedback)
-                                            quickBarExpanded = !quickBarExpanded
-                                            MuseToast.show(
-                                                localizedResources.getString(
-                                                    if (quickBarExpanded) R.string.chat_quickbar_hint_on else R.string.chat_quickbar_hint_off,
-                                                ),
-                                            )
-                                        }
-                                    } else null,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = MuseIcons.plus,
-                                contentDescription = stringResource(R.string.chat_tools_cd),
-                                // v1.79 (L-I7): 禁用态降低 alpha,提供视觉反馈
-                                // F-3: 快捷工具栏展开时加号高亮为 primary 色,提供可见反馈
-                                tint = when {
-                                    isStreaming || !host.toolsEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                                    quickBarExpanded -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(MuseIconSizes.iconMedium),
-                            )
-                        }
-                    }
-                    if (usesConversationTools && showToolSheet) {
-                        val deepThinkingLabel = stringResource(R.string.chat_deep_thinking_cd)
-                        val decision = state.reasoningDecision
-                        val thinkingLevelLabel = if (decision != null) {
-                            io.zer0.muse.ui.common.chat.reasoningEffectiveLabel(decision)
-                        } else if (isDeepThinkingEnabled) {
-                            stringResource(reasoningLevelLabelRes(deepThinkingLevel))
-                        } else null
-                        val thinkingActive = decision?.effective?.let { it != io.zer0.ai.core.ReasoningLevel.OFF }
-                            ?: isDeepThinkingEnabled
-                        val toolEntries = buildList {
-                            add(
-                                ToolEntry(
-                                    // v2.x: 联网搜索图标修正为 globe(原 languages 是翻译语义)
-                                    icon = MuseIcons.globe,
-                                    title = stringResource(R.string.chat_web_search_cd),
-                                    titleRes = R.string.chat_web_search_cd,
-                                    isActive = isWebSearchEnabled,
-                                    showArrow = false,
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        onToggleWebSearch()
-                                    },
-                                ),
-                            )
-                            if (state.allowReasoningSelection) {
-                                add(
-                                    ToolEntry(
-                                        icon = MuseIcons.brain,
-                                        title = deepThinkingLabel,
-                                        titleRes = R.string.chat_deep_thinking_cd,
-                                        subtitle = thinkingLevelLabel,
-                                        isActive = thinkingActive,
-                                        showArrow = decision != null,
-                                        onClick = {
-                                            MuseHaptics.light(hapticFeedback)
-                                            if (decision == null) {
-                                                onToggleDeepThinking()
-                                            } else {
-                                                showToolSheet = false
-                                                showReasoningSelector = true
-                                            }
-                                        },
-                                    ),
-                                )
-                            }
-                            callbacks.onOpenModelSelection?.let { open ->
-                                add(ComposerTool.MODEL.entry(
-                                    onClick = { showToolSheet = false; open() },
-                                ))
-                            }
-                            // 全屏输入：原来挂在「长按输入栏」上，会和麦克风长按抢手势，
-                            // 移到「+」菜单后既保留了入口，也不再干扰录音。
-                            add(
-                                ComposerTool.FULLSCREEN.entry(
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        showToolSheet = false
-                                        expanded = true
-                                    },
-                                ),
-                            )
-                            callbacks.onScheduleMessage?.let { scheduleMessage ->
-                                add(
-                                    ToolEntry(
-                                        icon = MuseIcons.calendarTime,
-                                        title = stringResource(R.string.chat_schedule_message_action),
-                                        titleRes = R.string.chat_schedule_message_action,
-                                        onClick = {
-                                            showToolSheet = false
-                                            scheduleMessage()
-                                        },
-                                    ),
-                                )
-                            }
-                            add(
-                                ComposerTool.ATTACHMENT.entry(
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        showToolSheet = false
-                                        onPickDocument()
-                                    },
-                                ),
-                            )
-                            add(
-                                ComposerTool.KNOWLEDGE.entry(
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        showToolSheet = false
-                                        onPickKnowledge()
-                                    },
-                                ),
-                            )
-                            add(
-                                ComposerTool.PROMPT_TEMPLATES.entry(
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        showToolSheet = false
-                                        onOpenPromptTemplates()
-                                    },
-                                ),
-                            )
-                            callbacks.promptInjectionModeAction?.let { action ->
-                                add(
-                                    ToolEntry(
-                                        icon = MuseIcons.sliders,
-                                        title = stringResource(R.string.chat_prompt_mode_title),
-                                        titleRes = R.string.chat_prompt_mode_title,
-                                        subtitle = action.currentLabel,
-                                        onClick = {
-                                            showToolSheet = false
-                                            action.onOpen()
-                                        },
-                                    ),
-                                )
-                            }
-                            add(
-                                ComposerTool.SKILLS.entry(
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        showToolSheet = false
-                                        onOpenSkills()
-                                    },
-                                ),
-                            )
-                            add(
-                                ToolEntry(
-                                    icon = MuseIcons.brush,
-                                    title = stringResource(R.string.chat_tool_draw_mode),
-                                    titleRes = R.string.chat_tool_draw_mode,
-                                    subtitle = if (isDrawMode) {
-                                        stringResource(
-                                            R.string.chat_tool_draw_mode_subtitle_on,
-                                        )
-                                    } else {
-                                        stringResource(R.string.chat_tool_draw_mode_subtitle)
-                                    },
-                                    isActive = isDrawMode,
-                                    showArrow = !isDrawMode,
-                                    onClick = {
-                                        MuseHaptics.light(hapticFeedback)
-                                        showToolSheet = false
-                                        onToggleDrawMode()
-                                    },
-                                ),
-                            )
-                            if (assistants.isNotEmpty()) {
-                                add(
-                                    ToolEntry(
-                                        // 委托是把活儿交给另一个助手,与"群组/成员"不是一回事;
-                                        // 进程列表里 delegate/subagent/agent 早已画成 robot,这里同一口径。
-                                        icon = MuseIcons.robot,
-                                        title = stringResource(R.string.chat_delegate_action),
-                                        onClick = {
-                                            MuseHaptics.light(hapticFeedback)
-                                            showToolSheet = false
-                                            onDelegateToAssistant()
-                                        },
-                                    ),
-                                )
-                            }
-                            if (showRestartContext) {
-                                add(
-                                    ToolEntry(
-                                        icon = MuseIcons.refresh,
-                                        title = stringResource(R.string.chat_tool_restart_context),
-                                        onClick = {
-                                            MuseHaptics.light(hapticFeedback)
-                                            showToolSheet = false
-                                            onRestartContext()
-                                        },
-                                    ),
-                                )
-                            }
-                        }
-                        MuseToolSheet(
-                            hapticFeedback = hapticFeedback,
-                            onPickImage = { asOcr ->
-                                showToolSheet = false
-                                onPickImage(asOcr)
-                            },
-                            onPickGalleryImages = { uris ->
-                                showToolSheet = false
-                                callbacks.onPickGalleryImages(uris)
-                            },
-                            onCapturePhoto = {
-                                showToolSheet = false
-                                callbacks.onCapturePhoto()
-                            },
-                            entries = toolEntries,
-                            onDismiss = { showToolSheet = false },
-                        )
-                    }
-                    }
-
-                    // v1.0.47 P5-4: 抽取 MessageInputField 子组件,隔离输入框高频重组,
-                    // 避免 onValueChange 触发整个 InputBar(含工具 Sheet/图片预览等)重组。
-                }
-                MessageInputField(
-                    text = text,
+                host.anchoredContent?.invoke()
+                ComposerLayout(
+                    expanded = composerExpanded,
                     expansion = composerExpansion,
-                    visible = !voiceStatusActive,
-                    onFocusChanged = { composerFocused.value = it },
-                    placeholderColor = if (glassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                    canSend = canSend,
-                    enabled = host.inputEnabled || isQueueSaving,
-                    readOnly = isQueueSaving,
-                    caretAtEndTick = host.caretAtEndTick,
-                    canExpand = showExpandButton && !isStreaming,
-                    isDrawMode = isDrawMode,
-                    enterToSend = enterToSend,
-                    focusRequester = focusRequester,
-                    mentionTransform = if (usesConversationTools) mentionTransform else VisualTransformation.None,
-                    onTextChanged = onTextChanged,
-                    onTextEdit = ::editText,
-                    onSend = onSend,
-                    onNavigateInputHistory = onNavigateInputHistory,
-                    onExpand = { expanded = true },
-                )
-                if (expandedControls && !isStreaming && host.expandedLeadingAction != null) {
-                    Box(
-                        modifier = Modifier.composerSlot(ComposerSlot.Tools)
-                            .graphicsLayer { alpha = composerExpansion.value },
-                    ) {
-                        host.expandedLeadingAction.invoke(composerExpanded)
-                    }
-                }
-                if (expandedControls && !isStreaming && usesConversationTools && hasToolbarRoom) {
-                    Row(
-                        modifier = Modifier.composerSlot(ComposerSlot.Tools)
-                            .graphicsLayer { alpha = composerExpansion.value },
-                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                    ) {
-                        MuseTactileButton(
-                            icon = MuseIcons.bookOpen,
-                            contentDescription = stringResource(R.string.chat_tool_knowledge),
-                            onClick = onPickKnowledge,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = MuseComposerSizes.height)
+                        .padding(
+                            horizontal = MusePaddings.inputIslandInnerHorizontal,
+                            vertical = MusePaddings.inputIslandRowVertical,
+                        ),
+                ) {
+                    if (voiceStatusActive) {
+                        VoiceRecordingInlineBar(
+                            asrStatus = asrStatus,
+                            amplitudes = recordingAmplitudes,
+                            isSlideCancelling = isSlideCancelling,
+                            cancelApproach = { voiceCancelApproach },
+                            modifier = Modifier.composerSlot(ComposerSlot.Input),
                         )
-                        MuseTactileButton(
-                            icon = MuseIcons.wand,
-                            contentDescription = stringResource(R.string.chat_tool_skills),
-                            onClick = onOpenSkills,
-                        )
-                        callbacks.onOpenModelSelection?.let { open ->
-                            MuseTactileButton(
-                                icon = MuseIcons.memoryChip,
-                                contentDescription = stringResource(R.string.model_switch_title),
-                                onClick = open,
-                            )
-                        }
                     }
-                }
-                var lastStreamActionMs by remember { mutableStateOf(0L) }
-                if (isStreaming && !isRecording) {
-                    if (hasSendableContent && usesConversationTools) {
-                        // A8 + B2: 流式中输入非空时,右侧为「入队」+「插话」双按钮 —
-                        // 入队不打断生成,插话打断当前生成并重定向。
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            // B2 入队按钮:把当前输入加入待发送队列(不打断生成),发送按钮位左侧新增。
-                            val enqueueInteractionSource = remember { MutableInteractionSource() }
-                            val enqueuePressed by enqueueInteractionSource.collectIsPressedAsState()
-                            val enqueueScale by animateFloatAsState(
-                                targetValue = if (enqueuePressed) 0.9f else 1f,
-                                animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                                label = "enqueueScale",
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(MuseIconSizes.touchTarget)
-                                    .clickable(
-                                        interactionSource = enqueueInteractionSource,
-                                        indication = null,
-                                        enabled = !isQueueSaving,
-                                        onClick = {
-                                            val now = android.os.SystemClock.uptimeMillis()
-                                            if (now - lastStreamActionMs < 350L) return@clickable
-                                            lastStreamActionMs = now
-                                            MuseHaptics.medium(hapticFeedback)
-                                            onEnqueuePending()
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(MuseIconSizes.stopButton)
-                                        .graphicsLayer {
-                                            scaleX = enqueueScale
-                                            scaleY = enqueueScale
-                                        }
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = MuseIcons.stack,
-                                        contentDescription = stringResource(R.string.chat_pending_enqueue_cd),
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                    )
-                                }
-                            }
-                            // A8 插话按钮:打断当前生成并重定向(发送按钮位置,主色纸飞机)。
-                            val interjectInteractionSource = remember { MutableInteractionSource() }
-                            val interjectPressed by interjectInteractionSource.collectIsPressedAsState()
-                            val interjectScale by animateFloatAsState(
-                                targetValue = if (interjectPressed) 0.9f else 1f,
-                                animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                                label = "interjectScale",
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(MuseIconSizes.touchTarget)
-                                    .clickable(
-                                        interactionSource = interjectInteractionSource,
-                                        indication = null,
-                                        enabled = !isQueueSaving,
-                                        onClick = {
-                                            val now = android.os.SystemClock.uptimeMillis()
-                                            if (now - lastStreamActionMs < 350L) return@clickable
-                                            lastStreamActionMs = now
-                                            MuseHaptics.medium(hapticFeedback)
-                                            onInterject()
-                                        },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(MuseIconSizes.stopButton)
-                                        .graphicsLayer {
-                                            scaleX = interjectScale
-                                            scaleY = interjectScale
-                                        }
-                                        .clip(CircleShape)
-                                        .background(MuseActionColors.container),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = MuseIcons.send,
-                                        contentDescription = stringResource(R.string.chat_interject_cd),
-                                        tint = MuseActionColors.content,
-                                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if ((!isStreaming || isRecording) && (isRecording || (showMic && (expandedControls || !hasSendableContent)))) {
-                    ComposerVoiceButton(
-                        isRecording = isRecording,
-                        status = asrStatus,
-                        cancelling = isSlideCancelling,
-                        expansion = { voiceExpansion.value },
-                        onSlide = { cancelling, progress ->
-                            isSlideCancelling = cancelling
-                            voiceCancelApproach = progress
-                        },
-                        onStart = onStartRecording,
-                        onStop = onStopRecording,
-                        onCancel = onCancelRecording,
-                        modifier = if (isRecording || !hasSendableContent) Modifier else Modifier
-                            .composerSlot(ComposerSlot.ExpandedEnd)
-                            .graphicsLayer { alpha = composerExpansion.value },
-                    )
-                }
-                if (!isStreaming && !voiceStatusActive && (expandedControls || hasSendableContent || !showMic)) {
-                    val sendInteractionSource = remember { MutableInteractionSource() }
-                    val sendPressed by sendInteractionSource.collectIsPressedAsState()
-                    val sendScale by animateFloatAsState(
-                        targetValue = if (sendPressed) 0.9f else 1f,
-                        animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
-                        label = "sendScale",
-                    )
-                    Box(
-                        modifier = (if (hasSendableContent || !showMic) Modifier else Modifier
-                            .composerSlot(ComposerSlot.ExpandedEnd)
-                            .graphicsLayer { alpha = composerExpansion.value })
-                            .size(MuseIconSizes.touchTarget)
-                            .clickable(
-                                interactionSource = sendInteractionSource,
-                                indication = null,
-                                enabled = canSend,
-                                onClick = {
+                    if (!voiceStatusActive) {
+                        Box(modifier = Modifier.composerSlot(ComposerSlot.Start).size(MuseIconSizes.touchTarget)) {
+                            if (isStreaming && !isRecording) {
+                                StopComposerGeneration(progressLabel = host.stopProgressLabel ?: host.sendProgressLabel) {
                                     MuseHaptics.medium(hapticFeedback)
-                                    onSend()
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier =
-                            Modifier
-                                .size(MuseComposerSizes.iconButtonSize)
-                                .graphicsLayer {
-                                    scaleX = sendScale
-                                    scaleY = sendScale
+                                    onStop()
                                 }
-                                .clip(CircleShape)
-                                .background(
-                                    // UI-FIX A: 可发送=实心，不可发送=不透明中性底（不再用 38% 半透明主色）
-                                    if (canSend || host.sendProgressLabel != null) {
-                                        MuseActionColors.container
-                                    } else {
-                                        MuseActionColors.neutralContainer
+                            } else {
+                                // 左侧: + 号按钮 → 点击弹工具底部栏;长按展开/收起快捷工具栏(F-3)
+                                // F-3: 用 combinedClickable 同时承载单击(弹 Sheet)与长按(切快捷工具栏)。
+                                Box(
+                                    modifier = Modifier
+                                        .size(MuseIconSizes.touchTarget)
+                                        .combinedClickable(
+                                            enabled = !isStreaming && host.toolsEnabled,
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                val openTools = host.onOpenTools
+                                                if (openTools == null) showToolSheet = true else openTools()
+                                            },
+                                            onLongClick = if (usesConversationTools) {
+                                                {
+                                                    MuseHaptics.medium(hapticFeedback)
+                                                    quickBarExpanded = !quickBarExpanded
+                                                    MuseToast.show(
+                                                        localizedResources.getString(
+                                                            if (quickBarExpanded) R.string.chat_quickbar_hint_on else R.string.chat_quickbar_hint_off,
+                                                        ),
+                                                    )
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = MuseIcons.plus,
+                                        contentDescription = stringResource(R.string.chat_tools_cd),
+                                        // v1.79 (L-I7): 禁用态降低 alpha,提供视觉反馈
+                                        // F-3: 快捷工具栏展开时加号高亮为 primary 色,提供可见反馈
+                                        tint = when {
+                                            isStreaming || !host.toolsEnabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                alpha = 0.38f,
+                                            )
+                                            quickBarExpanded -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                    )
+                                }
+                            }
+                            if (usesConversationTools && showToolSheet) {
+                                val deepThinkingLabel = stringResource(R.string.chat_deep_thinking_cd)
+                                val decision = state.reasoningDecision
+                                val thinkingLevelLabel = if (decision != null) {
+                                    io.zer0.muse.ui.common.chat.reasoningEffectiveLabel(decision)
+                                } else if (isDeepThinkingEnabled) {
+                                    stringResource(reasoningLevelLabelRes(deepThinkingLevel))
+                                } else {
+                                    null
+                                }
+                                val thinkingActive = decision?.effective?.let { it != io.zer0.ai.core.ReasoningLevel.OFF }
+                                    ?: isDeepThinkingEnabled
+                                val toolEntries = buildList {
+                                    add(
+                                        ToolEntry(
+                                            // v2.x: 联网搜索图标修正为 globe(原 languages 是翻译语义)
+                                            icon = MuseIcons.globe,
+                                            title = stringResource(R.string.chat_web_search_cd),
+                                            titleRes = R.string.chat_web_search_cd,
+                                            isActive = isWebSearchEnabled,
+                                            showArrow = false,
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                onToggleWebSearch()
+                                            },
+                                        ),
+                                    )
+                                    if (state.allowReasoningSelection) {
+                                        add(
+                                            ToolEntry(
+                                                icon = MuseIcons.brain,
+                                                title = deepThinkingLabel,
+                                                titleRes = R.string.chat_deep_thinking_cd,
+                                                subtitle = thinkingLevelLabel,
+                                                isActive = thinkingActive,
+                                                enabled = canSelectReasoning,
+                                                showArrow = decision != null && canSelectReasoning,
+                                                onClick = {
+                                                    MuseHaptics.light(hapticFeedback)
+                                                    if (!canChooseReasoning) {
+                                                        MuseToast.show(
+                                                            localizedResources.getString(
+                                                                if (isDrawMode) R.string.bot_exit_draw_first else R.string.bot_chat_busy,
+                                                            ),
+                                                        )
+                                                    } else if (decision == null) {
+                                                        onToggleDeepThinking()
+                                                    } else {
+                                                        showToolSheet = false
+                                                        showReasoningSelector = true
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    }
+                                    callbacks.onOpenModelSelection?.let { open ->
+                                        add(
+                                            ComposerTool.MODEL.entry(
+                                                onClick = {
+                                                    showToolSheet = false
+                                                    open()
+                                                },
+                                            ),
+                                        )
+                                    }
+                                    // 全屏输入：原来挂在「长按输入栏」上，会和麦克风长按抢手势，
+                                    // 移到「+」菜单后既保留了入口，也不再干扰录音。
+                                    add(
+                                        ComposerTool.FULLSCREEN.entry(
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                showToolSheet = false
+                                                expanded = true
+                                            },
+                                        ),
+                                    )
+                                    callbacks.onScheduleMessage?.let { scheduleMessage ->
+                                        add(
+                                            ToolEntry(
+                                                icon = MuseIcons.calendarTime,
+                                                title = stringResource(R.string.chat_schedule_message_action),
+                                                titleRes = R.string.chat_schedule_message_action,
+                                                onClick = {
+                                                    showToolSheet = false
+                                                    scheduleMessage()
+                                                },
+                                            ),
+                                        )
+                                    }
+                                    add(
+                                        ComposerTool.ATTACHMENT.entry(
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                showToolSheet = false
+                                                onPickDocument()
+                                            },
+                                        ),
+                                    )
+                                    add(
+                                        ComposerTool.KNOWLEDGE.entry(
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                showToolSheet = false
+                                                onPickKnowledge()
+                                            },
+                                        ),
+                                    )
+                                    add(
+                                        ComposerTool.PROMPT_TEMPLATES.entry(
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                showToolSheet = false
+                                                onOpenPromptTemplates()
+                                            },
+                                        ),
+                                    )
+                                    callbacks.promptInjectionModeAction?.let { action ->
+                                        add(
+                                            ToolEntry(
+                                                icon = MuseIcons.sliders,
+                                                title = stringResource(R.string.chat_prompt_mode_title),
+                                                titleRes = R.string.chat_prompt_mode_title,
+                                                subtitle = action.currentLabel,
+                                                onClick = {
+                                                    showToolSheet = false
+                                                    action.onOpen()
+                                                },
+                                            ),
+                                        )
+                                    }
+                                    add(
+                                        ComposerTool.SKILLS.entry(
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                showToolSheet = false
+                                                onOpenSkills()
+                                            },
+                                        ),
+                                    )
+                                    add(
+                                        ToolEntry(
+                                            icon = MuseIcons.brush,
+                                            title = stringResource(R.string.chat_tool_draw_mode),
+                                            titleRes = R.string.chat_tool_draw_mode,
+                                            subtitle = if (isDrawMode) {
+                                                stringResource(
+                                                    R.string.chat_tool_draw_mode_subtitle_on,
+                                                )
+                                            } else {
+                                                stringResource(R.string.chat_tool_draw_mode_subtitle)
+                                            },
+                                            isActive = isDrawMode,
+                                            showArrow = !isDrawMode,
+                                            onClick = {
+                                                MuseHaptics.light(hapticFeedback)
+                                                showToolSheet = false
+                                                onToggleDrawMode()
+                                            },
+                                        ),
+                                    )
+                                    if (assistants.isNotEmpty()) {
+                                        add(
+                                            ToolEntry(
+                                                // 委托是把活儿交给另一个助手,与"群组/成员"不是一回事;
+                                                // 进程列表里 delegate/subagent/agent 早已画成 robot,这里同一口径。
+                                                icon = MuseIcons.robot,
+                                                title = stringResource(R.string.chat_delegate_action),
+                                                onClick = {
+                                                    MuseHaptics.light(hapticFeedback)
+                                                    if (isDrawMode) {
+                                                        MuseToast.show(localizedResources.getString(R.string.bot_exit_draw_first))
+                                                    } else {
+                                                        showToolSheet = false
+                                                        onDelegateToAssistant()
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    }
+                                    if (showRestartContext) {
+                                        add(
+                                            ToolEntry(
+                                                icon = MuseIcons.refresh,
+                                                title = stringResource(R.string.chat_tool_restart_context),
+                                                onClick = {
+                                                    MuseHaptics.light(hapticFeedback)
+                                                    showToolSheet = false
+                                                    onRestartContext()
+                                                },
+                                            ),
+                                        )
+                                    }
+                                }
+                                MuseToolSheet(
+                                    galleryActionLabel = stringResource(R.string.settings_common_add),
+                                    hapticFeedback = hapticFeedback,
+                                    onPickImage = { asOcr ->
+                                        showToolSheet = false
+                                        onPickImage(asOcr)
+                                    },
+                                    onPickGalleryImages = { uris ->
+                                        showToolSheet = false
+                                        callbacks.onPickGalleryImages(uris)
+                                    },
+                                    onCapturePhoto = {
+                                        showToolSheet = false
+                                        callbacks.onCapturePhoto()
+                                    },
+                                    entries = toolEntries,
+                                    onDismiss = { showToolSheet = false },
+                                )
+                            }
+                        }
+
+                        // v1.0.47 P5-4: 抽取 MessageInputField 子组件,隔离输入框高频重组,
+                        // 避免 onValueChange 触发整个 InputBar(含工具 Sheet/图片预览等)重组。
+                    }
+                    MessageInputField(
+                        text = text,
+                        expansion = composerExpansion,
+                        visible = !voiceStatusActive,
+                        onFocusChanged = { composerFocused.value = it },
+                        placeholderColor = if (glassEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                        canSend = canSend,
+                        enabled = host.inputEnabled || isQueueSaving,
+                        readOnly = isQueueSaving,
+                        caretAtEndTick = host.caretAtEndTick,
+                        canExpand = showExpandButton && !isStreaming,
+                        isDrawMode = isDrawMode,
+                        enterToSend = enterToSend,
+                        focusRequester = focusRequester,
+                        mentionTransform = if (usesConversationTools) mentionTransform else VisualTransformation.None,
+                        onTextChanged = onTextChanged,
+                        onTextEdit = ::editText,
+                        onSend = onSend,
+                        onNavigateInputHistory = onNavigateInputHistory,
+                        onExpand = { expanded = true },
+                    )
+                    if (expandedControls && !isStreaming && host.expandedLeadingAction != null) {
+                        Box(
+                            modifier = Modifier.composerSlot(ComposerSlot.Tools)
+                                .graphicsLayer { alpha = composerExpansion.value },
+                        ) {
+                            host.expandedLeadingAction.invoke(composerExpanded)
+                        }
+                    }
+                    if (expandedControls && !isStreaming && usesConversationTools && hasToolbarRoom) {
+                        Row(
+                            modifier = Modifier.composerSlot(ComposerSlot.Tools)
+                                .graphicsLayer { alpha = composerExpansion.value },
+                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                        ) {
+                            MuseTactileButton(
+                                icon = MuseIcons.bookOpen,
+                                contentDescription = stringResource(R.string.chat_tool_knowledge),
+                                onClick = onPickKnowledge,
+                            )
+                            MuseTactileButton(
+                                icon = MuseIcons.wand,
+                                contentDescription = stringResource(R.string.chat_tool_skills),
+                                onClick = onOpenSkills,
+                            )
+                            callbacks.onOpenModelSelection?.let { open ->
+                                MuseTactileButton(
+                                    icon = MuseIcons.memoryChip,
+                                    contentDescription = stringResource(R.string.model_switch_title),
+                                    onClick = open,
+                                )
+                            }
+                        }
+                    }
+                    if (visibleDraftActions != null && !voiceStatusActive) {
+                        DraftComposerActions(
+                            actions = visibleDraftActions,
+                            sessionId = state.reasoningSessionId,
+                            canSplit = text.isNotBlank(),
+                            saving = isQueueSaving,
+                        )
+                    }
+                    var lastStreamActionMs by remember { mutableStateOf(0L) }
+                    if (isStreaming && !isRecording) {
+                        if (hasSendableContent && usesConversationTools && !isDrawMode) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                // A8 插话按钮:打断当前生成并重定向(发送按钮位置,主色纸飞机)。
+                                val interjectInteractionSource = remember { MutableInteractionSource() }
+                                val interjectPressed by interjectInteractionSource.collectIsPressedAsState()
+                                val interjectScale by animateFloatAsState(
+                                    targetValue = if (interjectPressed) 0.9f else 1f,
+                                    animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+                                    label = "interjectScale",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(MuseIconSizes.touchTarget)
+                                        .clickable(
+                                            interactionSource = interjectInteractionSource,
+                                            indication = null,
+                                            enabled = !isQueueSaving,
+                                            onClick = {
+                                                val now = android.os.SystemClock.uptimeMillis()
+                                                if (now - lastStreamActionMs < 350L) return@clickable
+                                                lastStreamActionMs = now
+                                                MuseHaptics.medium(hapticFeedback)
+                                                onInterject()
+                                            },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(MuseIconSizes.stopButton)
+                                            .graphicsLayer {
+                                                scaleX = interjectScale
+                                                scaleY = interjectScale
+                                            }
+                                            .clip(CircleShape)
+                                            .background(MuseActionColors.container),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = MuseIcons.send,
+                                            contentDescription = stringResource(R.string.chat_interject_cd),
+                                            tint = MuseActionColors.content,
+                                            modifier = Modifier.size(MuseIconSizes.iconSmall),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (voiceStatusActive || (showMic && !isStreaming)) {
+                        key(recordingAmplitudes) {
+                            ComposerVoiceButton(
+                                isRecording = isRecording,
+                                status = asrStatus,
+                                cancelling = isSlideCancelling,
+                                cancelApproach = { voiceCancelApproach },
+                                onSlide = { cancelling, progress ->
+                                    isSlideCancelling = cancelling
+                                    voiceCancelApproach = progress
+                                },
+                                onStart = onStartRecording,
+                                onStop = onStopRecording,
+                                onCancel = onCancelRecording,
+                                enabled = host.inputEnabled && !isQueueSaving && !voiceStatusActive,
+                            )
+                        }
+                    }
+                    if (!isStreaming && !voiceStatusActive && (expandedControls || hasSendableContent || !showMic)) {
+                        val sendInteractionSource = remember { MutableInteractionSource() }
+                        val sendPressed by sendInteractionSource.collectIsPressedAsState()
+                        val sendScale by animateFloatAsState(
+                            targetValue = if (sendPressed) 0.9f else 1f,
+                            animationSpec = MuseMotion.tween(MuseAnimation.FAST_MS),
+                            label = "sendScale",
+                        )
+                        Box(
+                            modifier = (
+                                if (hasSendableContent || !showMic) {
+                                    Modifier
+                                } else {
+                                    Modifier
+                                        .composerSlot(ComposerSlot.ExpandedEnd)
+                                        .graphicsLayer { alpha = composerExpansion.value }
+                                }
+                                )
+                                .size(MuseIconSizes.touchTarget)
+                                .clickable(
+                                    interactionSource = sendInteractionSource,
+                                    indication = null,
+                                    enabled = canSend,
+                                    onClick = {
+                                        MuseHaptics.medium(hapticFeedback)
+                                        onSend()
                                     },
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
-                            val progressLabel = host.sendProgressLabel
-                            if (progressLabel != null) {
-                                MuseSpinner(
-                                    size = MuseIconSizes.iconSmall,
-                                    color = MuseActionColors.content,
-                                    modifier = Modifier.semantics { contentDescription = progressLabel },
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = MuseIcons.arrowUp,
-                                    contentDescription = stringResource(R.string.action_send),
-                                    tint = if (canSend) MuseActionColors.content else MuseActionColors.mutedContent,
-                                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                )
+                            Box(
+                                modifier =
+                                Modifier
+                                    .size(MuseComposerSizes.iconButtonSize)
+                                    .graphicsLayer {
+                                        scaleX = sendScale
+                                        scaleY = sendScale
+                                    }
+                                    .clip(CircleShape)
+                                    .background(
+                                        // UI-FIX A: 可发送=实心，不可发送=不透明中性底（不再用 38% 半透明主色）
+                                        if (canSend || host.sendProgressLabel != null) {
+                                            MuseActionColors.container
+                                        } else {
+                                            MuseActionColors.neutralContainer
+                                        },
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                val progressLabel = host.sendProgressLabel
+                                if (progressLabel != null) {
+                                    MuseSpinner(
+                                        size = MuseIconSizes.iconSmall,
+                                        color = MuseActionColors.content,
+                                        modifier = Modifier.semantics { contentDescription = progressLabel },
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = MuseIcons.arrowUp,
+                                        contentDescription = stringResource(R.string.action_send),
+                                        tint = if (canSend) MuseActionColors.content else MuseActionColors.mutedContent,
+                                        modifier = Modifier.size(MuseIconSizes.iconSmall),
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
     }
 }
 
@@ -1272,7 +1240,7 @@ internal class MentionHighlightTransformation(
         for (label in labels) {
             append(text.text.substring(read, label.range.first), read)
             val start = written
-            append("@"+label.groupValues[1], label.range.first)
+            append("@" + label.groupValues[1], label.range.first)
             builder.addStyle(style, start, written)
             read = label.range.last + 1
             for (hidden in label.range.first + 1 + label.groupValues[1].length..read) {

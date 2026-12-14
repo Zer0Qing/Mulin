@@ -102,6 +102,19 @@ interface ProactiveOutcomeDao {
     suspend fun retireNotification(id: String): Int
 
     @Query(
+        "UPDATE proactive_outcome SET notificationState = 'NONE', notificationError = NULL, " +
+            "notificationNextAttemptAt = 0 WHERE id = :id AND sessionId = :sessionId " +
+            "AND notificationState IN ('PENDING', 'FAILED')",
+    )
+    suspend fun retirePendingNotification(id: String, sessionId: String): Int
+
+    @Query(
+        "UPDATE proactive_outcome SET notificationNextAttemptAt = MAX(notificationNextAttemptAt, :nextAttemptAt) " +
+            "WHERE id = :id AND sessionId = :sessionId AND notificationState IN ('PENDING', 'FAILED')",
+    )
+    suspend fun deferPendingNotification(id: String, sessionId: String, nextAttemptAt: Long): Int
+
+    @Query(
         "UPDATE proactive_outcome SET state = :nextState, " +
             "openedAt = CASE WHEN :nextState = 'OPENED' THEN :at ELSE openedAt END, " +
             "repliedAt = CASE WHEN :nextState = 'REPLIED' THEN :at ELSE repliedAt END, " +

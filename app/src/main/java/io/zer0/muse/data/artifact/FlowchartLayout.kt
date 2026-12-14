@@ -42,7 +42,9 @@ internal data class FlowchartLayout(
         val height = positions.values.maxOf { it.y } + FLOW_NODE_HEIGHT + FLOW_CANVAS_MARGIN
         return buildString {
             appendLine("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $width $height\" width=\"$width\" height=\"$height\">")
-            appendLine("<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\"><path d=\"M0 0L10 5L0 10z\" fill=\"#475569\"/></marker></defs>")
+            appendLine(
+                "<defs><marker id=\"arrow\" viewBox=\"0 0 10 10\" refX=\"10\" refY=\"5\" markerWidth=\"6\" markerHeight=\"6\" orient=\"auto\"><path d=\"M0 0L10 5L0 10z\" fill=\"#475569\"/></marker></defs>",
+            )
             appendLine("<rect width=\"100%\" height=\"100%\" fill=\"white\"/>")
             edges.forEach { edge ->
                 val (startX, startY) = attachment(edge.from, edge.to)
@@ -59,7 +61,9 @@ internal data class FlowchartLayout(
                 val centerY = y + FLOW_NODE_HEIGHT / 2
                 val colors = "fill=\"#eef2ff\" stroke=\"#4338ca\""
                 if (node.shape == FlowchartShape.Decision) {
-                    appendLine("<path d=\"M$centerX $y L${x + FLOW_NODE_WIDTH} $centerY L$centerX ${y + FLOW_NODE_HEIGHT} L$x $centerY Z\" $colors/>")
+                    appendLine(
+                        "<path d=\"M$centerX $y L${x + FLOW_NODE_WIDTH} $centerY L$centerX ${y + FLOW_NODE_HEIGHT} L$x $centerY Z\" $colors/>",
+                    )
                 } else {
                     val radius = if (node.shape == FlowchartShape.Rounded) FLOW_NODE_HEIGHT / 2 else 4
                     appendLine("<rect x=\"$x\" y=\"$y\" width=\"$FLOW_NODE_WIDTH\" height=\"$FLOW_NODE_HEIGHT\" rx=\"$radius\" $colors/>")
@@ -116,7 +120,9 @@ private fun StringBuilder.appendSvgLabel(label: String, x: Int, y: Int, edge: Bo
     val limit = if (edge) 24 else 10
     val short = if (count > limit) label.substring(0, label.offsetByCodePoints(0, limit)) + "…" else label
     val outline = if (edge) " stroke=\"white\" stroke-width=\"4\" paint-order=\"stroke\"" else ""
-    appendLine("<text x=\"$x\" y=\"$y\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#0f172a\"$outline><title>${label.xmlText()}</title>${short.xmlText()}</text>")
+    appendLine(
+        "<text x=\"$x\" y=\"$y\" text-anchor=\"middle\" dominant-baseline=\"central\" font-family=\"sans-serif\" font-size=\"12\" fill=\"#0f172a\"$outline><title>${label.xmlText()}</title>${short.xmlText()}</text>",
+    )
 }
 
 private fun String.xmlText(): String = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -198,7 +204,8 @@ private class CanvasFlowchartParser {
 
     companion object {
         private val HEADER = Regex("(?:flowchart|graph)(?:\\s+(TD|TB|BT|LR|RL))?\\s*;?")
-        private val NODE = Regex("""\s*([A-Za-z_][A-Za-z0-9_]{0,63})(?:\[([^\[\]<>`\p{Cntrl}]+)\]|\(([^()<>`\p{Cntrl}]+)\)|\{([^{}<>`\p{Cntrl}]+)\})?""")
+        private val NODE =
+            Regex("""\s*([A-Za-z_][A-Za-z0-9_]{0,63})(?:\[([^\[\]<>`\p{Cntrl}]+)\]|\(([^()<>`\p{Cntrl}]+)\)|\{([^{}<>`\p{Cntrl}]+)\})?""")
         private val LINK = Regex("""\s*(-->|---)(?:\s*\|([^|<>`\p{Cntrl}]+)\|)?""")
         private val RESERVED = setOf("end", "subgraph", "click", "style", "class", "classDef", "linkStyle", "direction")
     }

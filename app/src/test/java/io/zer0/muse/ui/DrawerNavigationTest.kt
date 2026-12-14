@@ -4,62 +4,78 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
-import io.zer0.muse.ui.screen.rememberDrawerResumeMotion
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
-import androidx.compose.material3.Text
 import io.mockk.every
 import io.mockk.mockk
-import io.zer0.muse.channel.ChannelManager
-import io.zer0.muse.data.skill.SkillRepository
-import io.zer0.muse.mcp.McpRegistry
-import io.zer0.muse.ui.chat.ChatUiState
-import io.zer0.muse.ui.chat.ChatSessionState
-import io.zer0.muse.ui.navigation.FolderDetailRoute
-import io.zer0.muse.ui.navigation.chatNavGraph
-import io.zer0.muse.ui.chat.ChatViewModel
-import io.zer0.muse.ui.navigation.openDrawerDestination
-import io.zer0.muse.ui.navigation.settingsNavGraph
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
-import org.koin.compose.KoinIsolatedContext
-import org.koin.dsl.koinApplication
-import org.koin.dsl.module
 import io.zer0.muse.R
+import io.zer0.muse.channel.ChannelManager
 import io.zer0.muse.data.assistant.AssistantEntity
-import io.zer0.muse.ui.screen.drawerTools
-import org.junit.Assert.assertEquals
-import androidx.compose.ui.test.onNodeWithText
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.mcp.McpRegistry
+import io.zer0.muse.ui.chat.ChatSessionState
+import io.zer0.muse.ui.chat.ChatUiState
+import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.chat.ConversationListActions
+import io.zer0.muse.ui.navigation.FolderDetailRoute
+import io.zer0.muse.ui.navigation.chatNavGraph
+import io.zer0.muse.ui.navigation.openDrawerDestination
+import io.zer0.muse.ui.navigation.settingsNavGraph
 import io.zer0.muse.ui.screen.DrawerHomeCanvas
 import io.zer0.muse.ui.screen.DrawerHomeNavigationOverlay
-import io.zer0.muse.ui.theme.MuseTheme
+import io.zer0.muse.ui.screen.drawerHomeCanvasShift
+import io.zer0.muse.ui.screen.drawerTools
+import io.zer0.muse.ui.screen.rememberDrawerResumeMotion
 import io.zer0.muse.ui.theme.MuseDrawerSizes
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseMotion
+import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.compose.KoinIsolatedContext
+import org.koin.dsl.koinApplication
+import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -72,10 +88,12 @@ class DrawerNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun light() = showDrawer("light")
+
     @Test fun dark() = showDrawer("dark")
 
     @Config(qualifiers = "zh-rCN-w320dp-h640dp-mdpi")
-    @Test fun narrowLargeText() = showDrawer("narrow-large")
+    @Test
+    fun narrowLargeText() = showDrawer("narrow-large")
 
     @Test fun primaryDestinationsAndEveryAssistantUseTheirOwnNavigationCallbacks() {
         showDrawer("destinations")
@@ -128,22 +146,26 @@ class DrawerNavigationTest {
     }
 
     private val services = koinApplication {
-        modules(module {
-            single { mockk<ChannelManager> { every { channels } returns MutableStateFlow(emptyList()) } }
-            single { mockk<McpRegistry> {
-                every { servers } returns MutableStateFlow(emptyList())
-                every { serverStatuses } returns MutableStateFlow(emptyMap())
-            } }
-            single { mockk<SkillRepository> { every { observeAll } returns flowOf(emptyList()) } }
-            single {
-                mockk<io.zer0.muse.data.SettingsRepository> {
-                    every { homeSummariesFlow } returns flowOf(emptyList())
+        modules(
+            module {
+                single { mockk<ChannelManager> { every { channels } returns MutableStateFlow(emptyList()) } }
+                single {
+                    mockk<McpRegistry> {
+                        every { servers } returns MutableStateFlow(emptyList())
+                        every { serverStatuses } returns MutableStateFlow(emptyMap())
+                    }
                 }
-            }
-            single {
-                io.zer0.muse.devicecontext.DeviceContextStore(mockk(relaxed = true), mockk(relaxed = true))
-            }
-        })
+                single { mockk<SkillRepository> { every { observeAll } returns flowOf(emptyList()) } }
+                single {
+                    mockk<io.zer0.muse.data.SettingsRepository> {
+                        every { homeSummariesFlow } returns flowOf(emptyList())
+                    }
+                }
+                single {
+                    io.zer0.muse.devicecontext.DeviceContextStore(mockk(relaxed = true), mockk(relaxed = true))
+                }
+            },
+        )
     }
     private val chats = mockk<ChatViewModel> {
         every { state } returns MutableStateFlow(
@@ -195,6 +217,17 @@ class DrawerNavigationTest {
         compose.onNodeWithText("读书摘记").assertExists()
     }
 
+    @Test fun drawerSearchReceivesFocusAndReturnsToItsButtonOnBack() {
+        showDrawer("focus")
+        val search = compose.onNodeWithContentDescription(label(R.string.classic_home_search_sessions))
+        search.assertIsFocused()
+        search.performClick()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+        back()
+        search.assertIsFocused()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
     @Test fun newFolderSettingsAndNewChatUseTheirOwnActions() {
         showDrawer("controls")
         compose.onNode(hasScrollAction()).performScrollToNode(hasContentDescription(label(R.string.chat_list_new_folder)))
@@ -211,6 +244,57 @@ class DrawerNavigationTest {
         compose.runOnIdle {
             assertEquals(listOf("new-folder:摄影", "folder:project", "settings", "new-chat"), visits)
         }
+    }
+
+    @Test fun cancelledPredictiveCloseKeepsFocusInTheDrawer() {
+        showDrawer("predictive-cancel")
+        val search = compose.onNodeWithContentDescription(label(R.string.classic_home_search_sessions))
+        search.assertIsFocused()
+
+        compose.runOnIdle {
+            val dispatcher = compose.activity.onBackPressedDispatcher
+            dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 0f, 0f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(0f, 0f, 0.65f, BackEventCompat.EDGE_LEFT))
+            dispatcher.dispatchOnBackProgressed(BackEventCompat(0f, 0f, 0.3f, BackEventCompat.EDGE_LEFT))
+        }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.dispatchOnBackCancelled() }
+
+        search.assertIsFocused()
+        compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd)).assertExists()
+    }
+
+    @Test fun closingDrawerLetsTheFirstTouchReachTheCanvas() {
+        showDrawer("exit-touch")
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd)).performClick()
+            compose.mainClock.advanceTimeByFrame()
+            compose.mainClock.advanceTimeByFrame()
+            compose.onRoot().performTouchInput { click(center) }
+            compose.runOnIdle { assertEquals(listOf("canvas-touch"), visits) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun originalOpenerPositionStillWorksDuringDrawerExit() {
+        showDrawer("reopen-touch")
+        back()
+        val close = compose.onNodeWithContentDescription(label(R.string.home_drawer_close_cd))
+        val openerCenter = compose.onNodeWithTag("drawer-opener").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { click(openerCenter) }
+        close.assertExists()
+
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            compose.mainClock.advanceTimeBy(60)
+            compose.onRoot().performTouchInput { click(openerCenter) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        close.assertExists()
+        compose.runOnIdle { assertEquals(listOf("canvas-open", "canvas-open"), visits) }
     }
 
     private fun showDrawer(variant: String) {
@@ -235,9 +319,29 @@ class DrawerNavigationTest {
                                     var query by rememberSaveable { mutableStateOf("") }
                                     var currentSession by rememberSaveable { mutableStateOf("travel") }
                                     val motion = rememberDrawerResumeMotion(visible, !visible) { visible = true }
-                                    if (!visible) Text("session:$currentSession")
+                                    if (variant == "exit-touch") {
+                                        Box(Modifier.fillMaxSize().clickable(enabled = !visible) { visits += "canvas-touch" })
+                                    } else if (variant == "reopen-touch") {
+                                        Box(
+                                            Modifier.fillMaxSize().drawerHomeCanvasShift(
+                                                motion, LocalLayoutDirection.current, MuseMotion.isReducedMotion(),
+                                            ),
+                                        ) {
+                                            Box(
+                                                Modifier.padding(MusePaddings.screen)
+                                                    .size(MuseIconSizes.touchTarget)
+                                                    .testTag("drawer-opener")
+                                                    .clickable {
+                                                        visits += "canvas-open"
+                                                        visible = true
+                                                    },
+                                            )
+                                        }
+                                    } else if (!visible) {
+                                        Text("session:$currentSession")
+                                    }
                                     DrawerHomeNavigationOverlay(
-                                        drawerTransition = motion.transition,
+                                        drawerMotion = motion,
                                         resumedTitleId = currentSession, visible = visible, drawerWidth = maxWidth * MuseDrawerSizes.widthFraction,
                                         latestBriefingDate = "2026-12-10".takeIf { captureWithBriefing },
                                         briefingUnread = captureWithBriefing,
@@ -246,9 +350,13 @@ class DrawerNavigationTest {
                                             emptyList()
                                         } else {
                                             listOf(AssistantEntity(id = "default", name = "小聆")) +
-                                                if (variant == "destinations") (1..24).map {
-                                                    AssistantEntity(id = "fixture-$it", name = "助手 $it", enabled = it != 24)
-                                                } else emptyList()
+                                                if (variant == "destinations") {
+                                                    (1..24).map {
+                                                        AssistantEntity(id = "fixture-$it", name = "助手 $it", enabled = it != 24)
+                                                    }
+                                                } else {
+                                                    emptyList()
+                                                }
                                         },
                                         activeAssistantId = if (variant == "destinations") "default" else null,
                                         onOpenAssistant = { visit("assistant:${it.id}") },
@@ -260,9 +368,13 @@ class DrawerNavigationTest {
                                             SessionEntity("notes", "读书摘记", 1, 3, "第三章值得再读一次"),
                                             SessionEntity("draft", "调整访谈提纲", 1, 2),
                                             SessionEntity("map", "城市散步路线", 1, 1),
-                                        ) + if (variant == "restore") (1..40).map {
-                                            SessionEntity(it.toString(), "Scroll target $it", 1, 1)
-                                        } else emptyList(),
+                                        ) + if (variant == "restore") {
+                                            (1..40).map {
+                                                SessionEntity(it.toString(), "Scroll target $it", 1, 1)
+                                            }
+                                        } else {
+                                            emptyList()
+                                        },
                                         folders = listOf(FolderEntity("project", "写作素材")), searchQuery = query,
                                         onSearchQueryChange = { query = it }, onClose = { visible = false },
                                         onCreateNewTask = { visit("new-chat") },
@@ -297,11 +409,22 @@ class DrawerNavigationTest {
                                             visits += "folder:$id"
                                             nav.navigate(FolderDetailRoute(id))
                                         },
-                                        onCreateFolder = { visits += "new-folder:$it"; true }, onRenameFolder = { _, _ -> true },
+                                        onCreateFolder = {
+                                            visits += "new-folder:$it"
+                                            true
+                                        }, onRenameFolder = { _, _ -> true },
                                         onMoveFolder = { _, _ -> true }, onDeleteFolder = { true },
-                                        conversationActions = ConversationListActions({ _, _ -> true }, { _, _ -> true },
-                                            { _, _, _ -> true }, { _, _ -> true }, { true }),
-                                        onOpenSession = { currentSession = it; visible = false },
+                                        conversationActions = ConversationListActions(
+                                            { _, _ -> true },
+                                            { _, _ -> true },
+                                            { _, _, _ -> true },
+                                            { _, _ -> true },
+                                            { true },
+                                        ),
+                                        onOpenSession = {
+                                            currentSession = it
+                                            visible = false
+                                        },
                                         onOpenSettings = { visit("settings") },
                                     )
                                 }

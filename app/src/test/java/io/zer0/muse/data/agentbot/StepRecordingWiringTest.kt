@@ -53,7 +53,14 @@ class StepRecordingWiringTest {
     fun `callback failure does not break the tool loop`() {
         val startAt = runner.indexOf("params.onToolStarted")
         val body = runner.substring(startAt, minOf(startAt + 600, runner.length))
-        assertTrue("回调异常不能拖垮整个工具循环", body.contains("runCatching"))
+        assertTrue(body.contains("toolCallback(live,") && body.contains("STEP_LEDGER_FAILED"))
+        val helper = runner.substringAfter("private suspend fun <T> toolCallback(")
+            .substringBefore("private suspend fun recordRunAndMaybeClose(")
+        assertTrue(helper.contains("catch (e: CancellationException)") && helper.contains("throw e"))
+        assertTrue(helper.contains("live?.check()") && helper.contains("Logger.w("))
+        assertTrue(helper.trim().substringBefore("/**").trimEnd().endsWith("default\n    }"))
+        val guard = runner.indexOf("if (stepId == STEP_LEDGER_FAILED)", startAt)
+        assertTrue(guard > startAt && guard < runner.indexOf("executeAllowedTool(", startAt))
     }
 
     @Test

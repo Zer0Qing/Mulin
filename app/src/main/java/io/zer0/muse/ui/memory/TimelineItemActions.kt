@@ -15,33 +15,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.theme.MuseSpacing
 
-/**
- * 时间轴卡片长按后的动作面板与删除二次确认。
- *
- * 时间轴卡片此前只有「点击展开全文」一个入口,记忆删不掉 —— 列表模式早就有了
- * 「更多 → 删除 → 二次确认」,时间轴这边长按还被多选占用,用户只能切回列表视图逐条删。
- *
- * 面板本身只有两个动作:进多选(仅事实)、删除。删除不直接落库,而是先换成
- * [ConfirmDeleteDialog] 的二次确认 —— 删完不可撤销,点错一下就没法找回来。
- *
- * @param target 长按的那张卡片
- * @param onDelete 用户在确认框里确认后回调(传入已还原成可路由形态的条目)
- * @param onSelectMultiple 仅事实卡片提供;回调后由调用方关闭面板并进入多选态
- * @param onDismiss 取消/点外部关闭
- */
 @Composable
 internal fun TimelineItemActions(
     target: TimelineItem,
     onDelete: (MemoryItem) -> Unit,
     onDismiss: () -> Unit,
     onSelectMultiple: ((MemoryItem) -> Unit)? = null,
+    onInspect: (() -> Unit)? = null,
 ) {
     var confirming by remember(target.id) { mutableStateOf(false) }
     // 同一次长按里的删除目标固定不变,确认框与面板共用同一份还原结果
@@ -67,29 +54,43 @@ internal fun TimelineItemActions(
         )
         return
     }
-    MuseBottomSheet(onDismissRequest = onDismiss, bottomContentSpacing = 0.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    MuseBottomSheet(
+        onDismissRequest = onDismiss,
+        headerContent = {
             Text(
                 text = memoryItemNameHint(target.content),
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 8.dp),
+                modifier = Modifier.padding(bottom = MuseSpacing.sm),
             )
-            onSelectMultiple?.let { select ->
-                MuseActionSheetRow(
-                    icon = MuseIcons.circleCheck,
-                    text = stringResource(R.string.memory_menu_multi_select),
-                    onClick = { select(routable) },
+        },
+    ) {
+        Ui106MemoryPanel {
+            Column(verticalArrangement = Arrangement.Top) {
+                onInspect?.let { inspect ->
+                    Ui106MemoryRow(
+                        icon = MuseIcons.fileText,
+                        title = stringResource(R.string.memory_audit_title),
+                        onClick = inspect,
+                    )
+                    MuseDivider(startIndent = MuseSpacing.md)
+                }
+                onSelectMultiple?.let { select ->
+                    Ui106MemoryRow(
+                        icon = MuseIcons.circleCheck,
+                        title = stringResource(R.string.memory_menu_multi_select),
+                        onClick = { select(routable) },
+                    )
+                    MuseDivider(startIndent = MuseSpacing.md)
+                }
+                Ui106MemoryRow(
+                    icon = MuseIcons.trash,
+                    title = stringResource(R.string.common_delete),
+                    destructive = true,
+                    onClick = { confirming = true },
                 )
             }
-            MuseActionSheetRow(
-                icon = MuseIcons.trash,
-                text = stringResource(R.string.common_delete),
-                contentColor = MaterialTheme.colorScheme.error,
-                onClick = { confirming = true },
-            )
         }
     }
 }

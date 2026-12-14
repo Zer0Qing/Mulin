@@ -7,7 +7,9 @@ import androidx.test.core.app.ApplicationProvider
 import io.mockk.mockk
 import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebSearchMode
+import io.zer0.muse.web.withCustomEngines
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -154,5 +156,31 @@ class WebSearchConfigFlowMigrationTest {
         settings.saveWebSearchConfig(enabled.copy(mode = WebSearchMode.OFF, enabled = false))
         assertFalse(repo().webSearchConfigFlow.first().enabled)
         assertEquals(WebSearchMode.OFF, repo().webSearchConfigFlow.first().mode)
+    }
+
+    @Test
+    fun concurrentEditsMergeWithPersistedEnginesAndMalformedConfigIsPreserved() = runBlocking {
+        writeLegacy(
+            """{"policyVersion":3,"customEngines":[{"id":"a","name":"one"},{"id":"b","name":"two"}]}""",
+        )
+        val settings = repo()
+        kotlinx.coroutines.coroutineScope {
+            launch { settings.updateWebSearchConfig { it.copy(maxResults = 8) } }
+            launch { settings.updateWebSearchConfig { it.copy(maxSearchesPerTurn = 20) } }
+            listOf("a", "b").forEach { id ->
+                launch {
+                    settings.updateWebSearchConfig { cfg ->
+                        cfg.withCustomEngines(cfg.customEngines.map { if (it.id == id) it.copy(enabled = false) else it })
+                    }
+                }
+            }
+        }
+        val current = settings.webSearchConfigFlow.first()
+        assertEquals(20, current.maxSearchesPerTurn)
+        assertEquals(8, current.maxResults)
+        assertEquals(listOf(false, false), current.customEngines.map { it.enabled })
+        writeLegacy("broken")
+        assertTrue(runCatching { settings.updateWebSearchConfig { it.copy(enabled = true) } }.isFailure)
+        assertEquals("broken", context().museSettingsDataStore.data.first()[legacyKey])
     }
 }

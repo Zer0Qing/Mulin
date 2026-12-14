@@ -4,7 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Looper
 import android.webkit.ConsoleMessage
-import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -14,10 +14,11 @@ import android.webkit.WebViewClient
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.data.plugin.PluginCapabilityLedgers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -30,27 +31,10 @@ import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.resume
 
 /**
- * JavaScript 执行沙盒(单例)。
- *
- * Android 无内置 JS 引擎且不能新增大型依赖,
- * 改用 WebView 的 V8 引擎执行 JS,让 AI Agent 能跑数学计算/数据处理/简单算法。
- *
- * 设计要点:
- *  - 持有单个 WebView 实例,必须在主线程创建和访问([Dispatchers.Main] 切换)
- *  - 用 [WebView.evaluateJavascript] 执行代码,回调中拿到 JSON 字符串返回值
- *  - [WebChromeClient.onConsoleMessage] 拦截 console.log/warn/error 收集日志
- *  - 安全边界(v2.x 已放开网络):JS 可直接用 fetch/XHR/WebSocket;
- *    仅拦截**页面导航**(window.open)与本地 file://content:// 读取;
- *    不加载任何外部 URL(只 loadDataWithBaseURL("about:blank", ...))
- *  - 超时机制:[withTimeoutOrNull] 包裹 evaluateJavascript 回调;JS 本身无法中断,
- *    但 Kotlin 侧会返回超时错误,避免无限挂起
- *  - 线程安全:所有 WebView 访问都在 [Dispatchers.Main] 协程上下文中,
- *    日志收集用 synchronized 保护
- *
- * 使用前必须先调用 [init] 注入 Application Context(由 [CodeExecutionTool] / [SkillExecutor] 桥接)。
+ * WebView 的创建、租用和销毁都在主线程。不同作用域不共享页面和执行凭证。
+ * 启动与脚本执行共用调用方的时间预算，只有脚本本身超时才计入熔断。
  */
 object JsSandbox {
 
@@ -59,24 +43,12 @@ object JsSandbox {
     /** 联网能力名（与插件清单、能力总线同一词汇）。 */
     private const val CAPABILITY_NETWORK = "network"
 
-    /**
-     * 每个 scope（插件 id / 内置默认）一个沙盒实例。
-     *
-     * 为什么必须分实例（P0-4，解 B-10）：旧实现是**应用级共享单个 WebView + 一把全局锁**，
-     * 于是插件 A 死循环时 A 的超时把 B 一起堵在锁外，超时销毁还会连带清掉 A 的状态影响 B
-     * —— "一个插件卡住全体"就是这么来的。V8 中断不了脚本，那就**销毁整个实例**：只杀 A。
-     *
-     * 身份用一次性 token：token → 实例 的映射只写在 Kotlin 侧，脚本伪造不了别人的身份，
-     * 也不再需要调用方记得设置全局变量（旧代码里的 `currentPluginId` 从没被赋值过）。
-     */
     private class Instance(val scopeKey: String) {
-        @Volatile var webView: WebView? = null
-
-        @Volatile var lastUsedMs: Long = System.currentTimeMillis()
+        var webView: WebView? = null
+        var loading: CompletableDeferred<String?>? = null
+        var execution: Execution? = null
         val logs = mutableListOf<String>()
         val logsLock = Any()
-        val mutex = Mutex()
-        val deliver = java.util.concurrent.atomic.AtomicReference<((String) -> Unit)?>(null)
 
         /**
          * 追加一条日志，并按**行数 + 字节**双上限裁剪。
@@ -102,10 +74,39 @@ object JsSandbox {
         }
     }
 
-    private val instances = ConcurrentHashMap<String, Instance>()
+    private val instances by lazy { JsSandboxPool(MAX_INSTANCES, ::Instance) { destroyInstance(it) } }
 
-    /** token → 实例。只存在于执行期间，结束即摘除（迟到的回调因此打不进别人的会话）。 */
-    private val tokenIndex = ConcurrentHashMap<String, Instance>()
+    // 结果回调绑定到单次执行。桥线程即使在撤销凭证前查到了对象，也碰不到下一次执行。
+    private class Execution(val instance: Instance) {
+        val scopeKey: String get() = instance.scopeKey
+        val token = java.util.UUID.randomUUID().toString()
+        val result = CompletableDeferred<String>()
+        private val calls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+
+        @Volatile private var closed = false
+
+        fun <T> request(call: okhttp3.Call, read: (okhttp3.Response) -> T): T {
+            calls.add(call)
+            try {
+                check(!closed) { "JS execution ended" }
+                return call.execute().use(read)
+            } finally {
+                calls.remove(call)
+            }
+        }
+
+        fun close() {
+            closed = true
+            tokenIndex.remove(token)
+            calls.forEach { it.cancel() }
+        }
+    }
+
+    private val tokenIndex = ConcurrentHashMap<String, Execution>()
+
+    // 设备回归需要等到脚本真的运行，固定延时可能把并发用例跑成串行。
+    internal fun hasActiveLogForTest(scopeKey: String, marker: String): Boolean =
+        tokenIndex.values.any { it.scopeKey == scopeKey && it.instance.snapshotLogs().any { line -> marker in line } }
 
     /**
      * 沙盒环境不可用。
@@ -155,15 +156,15 @@ object JsSandbox {
             // ── 网络垫片 ──
             // 沙盒页面是 about:blank，origin=null：直接 fetch 会被同源策略拦成 CORS 错误。
             // 这里把 fetch / XMLHttpRequest 改走 __museHttp（Kotlin 侧 OkHttp），彻底绕开 CORS。
-            function __museDoHttp(method, url, headers, body) {
+            async function __museDoHttp(method, url, headers, body) {
                 var payload = {
                     method: method, url: url, headers: headers || {}, body: body,
                     token: window.__museExecToken || null
                 };
-                var raw = __museHttp.httpRequest(JSON.stringify(payload));
+                var raw = await __museHttp.httpRequest(JSON.stringify(payload));
                 try { return JSON.parse(raw); } catch (e) { return { error: 'bad response: ' + raw }; }
             }
-            window.fetch = function(input, init) {
+            window.fetch = async function(input, init) {
                 var url = (typeof input === 'string') ? input : (input && input.url) || '';
                 var opts = init || {};
                 var headers = {};
@@ -176,7 +177,7 @@ object JsSandbox {
                         for (var k in opts.headers) { headers[k] = opts.headers[k]; }
                     }
                 }
-                var res = __museDoHttp((opts.method || 'GET').toUpperCase(), url, headers,
+                var res = await __museDoHttp((opts.method || 'GET').toUpperCase(), url, headers,
                     opts.body == null ? null : String(opts.body));
                 if (res.error) return Promise.reject(new TypeError(res.error));
                 return Promise.resolve({
@@ -205,8 +206,8 @@ object JsSandbox {
             };
             MuseXHR.prototype.send = function(body) {
                 var self = this;
-                setTimeout(function() {
-                    var res = __museDoHttp(self._method, self._url, self._headers,
+                setTimeout(async function() {
+                    var res = await __museDoHttp(self._method, self._url, self._headers,
                         body == null ? null : String(body));
                     self.readyState = 4;
                     if (res.error) {
@@ -229,7 +230,9 @@ object JsSandbox {
             if (typeof host === 'undefined') {
                 window.host = {
                     getConfig: function(key) {
-                        var v = window.__musePluginConfig && window.__musePluginConfig[key];
+                        var config = window.__musePluginConfig;
+                        if (config == null || !Object.prototype.hasOwnProperty.call(config, key)) return null;
+                        var v = config[key];
                         return v !== undefined ? JSON.stringify(v) : null;
                     },
                     getPluginId: function() {
@@ -241,12 +244,14 @@ object JsSandbox {
     """
 
     /**
-     * v2.x（沙盒放开）:验证仅检查导航防护生效；网络 API 已放开，不再要求 "必抛错"。
-     * 覆盖两类：window.open 被覆盖 + document.write 被禁用。
+     * 建页后确认注入已完成、结果与 HTTP 桥可用且导航仍被阻断。
      */
     internal const val VERIFY_JS = """
         (function() {
             var issues = [];
+            if (window.__museSandboxDisabled !== 'muse-js-sandbox-open-v2') issues.push('initialization incomplete');
+            if (typeof __museHttp === 'undefined' || typeof __museHttp.httpRequest !== 'function') issues.push('HTTP bridge missing');
+            if (typeof __museAsync === 'undefined' || typeof __museAsync.deliverAsyncResult !== 'function') issues.push('result bridge missing');
             if (typeof window.open !== 'function') { issues.push('window.open missing'); }
             else { try { var r = window.open('about:blank'); if (r !== null) issues.push('window.open not blocked'); } catch (e) { /* 抛错也视为已阻断 */ } }
             // 必须显式 return：evaluateJavascript 取的是整个表达式的值，
@@ -265,14 +270,13 @@ object JsSandbox {
     /** 沙盒 HTTP 响应体上限：2 MB，超出即截断并标记。 */
     private const val MAX_HTTP_BYTES = 2 * 1024 * 1024
 
-    /** 供 JS 调用的异步回传入口（注册为 `__museAsync`）。 */
     /**
      * 异步结果回传（`__museAsync`）。带 token 是因为接口方法本身不知道是哪个 WebView 调的：
      * 多实例并发时没有 token 就会把 A 的结果投给 B。
      */
     @android.webkit.JavascriptInterface
     fun deliverAsyncResult(token: String, payload: String) {
-        tokenIndex[token]?.deliver?.getAndSet(null)?.invoke(payload)
+        tokenIndex[token]?.result?.complete(payload)
     }
 
     /**
@@ -283,9 +287,7 @@ object JsSandbox {
      *    绕过了 fetch/XHR 垫片（直接调 `__museHttp`），不能让它逃过授权；
      *  - **授权**：只有插件执行才查账本，且以「上次批准的声明集合」为准 —— 改包内清单不会自动扩权。
      */
-    private fun networkGateDenialReason(tokenValue: JsonPrimitive?): String? {
-        val token = tokenValue?.contentOrNull
-        val instance = token?.let { tokenIndex[it] }
+    private fun networkGateDenialReason(instance: Execution?): String? {
         return when {
             // 凭证缺失/失效：脚本绕过了 fetch/XHR 垫片，或这次执行已经结束 —— 一律按未授权处理
             instance == null ->
@@ -321,7 +323,7 @@ object JsSandbox {
      */
     @android.webkit.JavascriptInterface
     fun httpRequest(requestJson: String): String {
-        val request = runCatching { AppJson.parseToJsonElement(requestJson) as JsonObject }
+        val request = runCatching { AppJson.parseToJsonElement(requestJson) as? JsonObject }
             .getOrNull() ?: return """{"error":"bad request json"}"""
         val url = (request["url"] as? JsonPrimitive)?.contentOrNull.orEmpty()
         val method = (request["method"] as? JsonPrimitive)?.contentOrNull?.uppercase() ?: "GET"
@@ -334,7 +336,8 @@ object JsSandbox {
         val host = runCatching { java.net.URI(url).host }.getOrNull() ?: "?"
         // 授权门：`fetch / XMLHttpRequest` 是插件唯一的网络出口（JS 拿不到原始 socket）。
         // 非插件执行（scope 为 null，如 execute_javascript 这类用户显式工具）不受此门限制。
-        networkGateDenialReason(request["token"] as? JsonPrimitive)?.let { denial ->
+        val execution = (request["token"] as? JsonPrimitive)?.contentOrNull?.let { tokenIndex[it] }
+        networkGateDenialReason(execution)?.let { denial ->
             Logger.w(TAG, "沙盒网络被拒 | host=$host | $denial")
             return errorJson(denial)
         }
@@ -348,15 +351,13 @@ object JsSandbox {
                 val mediaType = "application/octet-stream".toMediaTypeOrNull()
                 builder.method(method, okhttp3.RequestBody.create(mediaType, bodyText))
             }
-            httpClient.newCall(builder.build()).execute().use { response ->
-                val bytes = response.body?.bytes() ?: ByteArray(0)
-                val truncated = bytes.size > MAX_HTTP_BYTES
-                // 审计（收尾）：记下状态码与体积，脚本侧拿到的就是这份。
+            requireNotNull(execution).request(httpClient.newCall(builder.build())) { response ->
+                // 最多多读一个字节来区分恰好达到上限与真正截断，避免先读完整个响应。
+                val source = response.body.source()
+                val truncated = source.request(MAX_HTTP_BYTES + 1L)
+                val bytes = source.readByteArray(minOf(source.buffer.size, MAX_HTTP_BYTES.toLong()))
                 Logger.i(TAG, "沙盒外发完成 | host=$host | status=${response.code} | bytes=${bytes.size}")
-                val text = String(
-                    if (truncated) bytes.copyOf(MAX_HTTP_BYTES) else bytes,
-                    Charsets.UTF_8,
-                )
+                val text = String(bytes, Charsets.UTF_8)
                 val headers = buildJsonObject {
                     response.headers.forEach { (name, value) ->
                         put(name.lowercase(), JsonPrimitive(value))
@@ -402,7 +403,7 @@ object JsSandbox {
     /**
      * C-30: 熔断状态按 scopeKey(插件 id)维度隔离,避免一个插件死循环熔断连坐全部 JS 工具。
      * key == null 代表内置/非插件工具(保留原有全局语义)。
-     * 改用 [ConcurrentHashMap] 支持并发读写(每个周期的状态更新在同一主线程 mutex 内串行,
+     * 改用 [ConcurrentHashMap] 支持并发读写(每个周期的状态更新在主线程串行,
      * 但读取 [isCircuitBroken] 可能来自其他线程)。
      */
     private class CircuitState(
@@ -449,8 +450,7 @@ object JsSandbox {
     /**
      * 注入 Application Context。幂等,可多次调用。
      *
-     * 在 [CodeExecutionTool] / [SkillExecutor] 第一次执行前调用,
-     * 让单例 WebView 能拿到 applicationContext 创建。
+     * 在第一次执行前调用，避免池中页面持有 Activity。
      */
     fun init(context: Context) {
         if (appContext == null) {
@@ -466,7 +466,7 @@ object JsSandbox {
      * @param timeoutMs 超时毫秒数,默认 10 秒
      * @param scopeKey C-30: 执行归属的插件 id(插件工具传 pluginId;内置工具不传使用 null 全局 scope)。
      *   熔断状态按此隔离,一个插件的死循环超时只熔断自身,不会连坐其他插件/内置工具。
-     * @param pluginConfigJson B7-01: 插件配置 JSON 字符串,用于注入 host.getConfig() 桥接。null 时跳过注入。
+     * @param pluginConfigJson 插件配置，缺省时显式清空上次配置。
      * @return [Result] 包裹的 [JsResult];Kotlin 侧异常返回 failure(JS 执行错误封装在 JsResult.error 中)
      */
     suspend fun execute(
@@ -475,151 +475,138 @@ object JsSandbox {
         scopeKey: String? = null,
         pluginConfigJson: String? = null,
     ): Result<JsResult> = withContext(Dispatchers.Main) {
-        // 审计修复 (4.4): execute 加互斥 — 原实现无并发控制,多个工具同时 execute
-        // 会并发进入 WebView JS 执行,console 日志缓冲区互相污染、超时销毁与回调交错;
-        // 用 Mutex 串行化,同一时刻只允许一个 JS 执行。锁内等待是挂起而非阻塞主线程。
-        val instance = instanceFor(scopeKey)
-        instance.mutex.withLock {
-            // token 在锁内颁发：同一实例一次只有一个执行，映射不会串台。
-            val token = java.util.UUID.randomUUID().toString()
-            tokenIndex[token] = instance
-            instance.lastUsedMs = System.currentTimeMillis()
-            try {
-                // C-30: 熔断状态按 scopeKey 隔离读取
-                val state = stateFor(scopeKey)
-                if (System.currentTimeMillis() < state.circuitBrokenUntil) {
-                    return@withContext Result.failure(
-                        IllegalStateException("JS 沙盒已熔断，请稍后重试(scope=${scopeKey ?: "default"})"),
-                    )
-                }
-                val webView = ensureWebView(instance)
-                // C-30: 每次执行前清理 localStorage / 缓存 / 表单数据,防止跨插件(以及跨执行)残留
-                //   泄漏到下一次执行。WebView 是全局共享单例,无法按插件隔离实例;
-                //   用"执行前清空数据"保证插件 A 写入的 localStorage 不会被插件 B 读到。
-                clearPerExecutionData(webView)
-                // 清空当前日志
-                instance.clearLogs()
-
-                val wrappedCode = buildString {
-                    append("(function() {\n")
-                    append("    var __executionToken = window.__museExecToken;\n")
-                    append("    try {\n")
-                    append("        var __result__ = eval(")
-                    append(quoteJs(code))
-                    append(");\n")
-                    append("        // 脚本返回 Promise 时必须等它 settle：evaluateJavascript 只会拿到 {},\n")
-                    append("        // 成功和失败都变成空对象 —— 那是静默失败，比报错更难查。\n")
-                    append("        if (__result__ && typeof __result__.then === 'function') {\n")
-                    append("            try {\n")
-                    append("                __result__.then(\n")
-                    append("                    function(v){ __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({\n")
-                    append("                        ok: true,\n")
-                    append("                        value: v === undefined ? null : (function(){\n")
-                    append("                            try { return JSON.stringify(v); } catch (e) { return String(v); }\n")
-                    append("                        })()\n")
-                    append("                    })); },\n")
-                    append("                    function(e){ __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({\n")
-                    append("                        ok: false,\n")
-                    append("                        error: (e && e.message) || String(e)\n")
-                    append("                    })); }\n")
-                    append("                );\n")
-                    append("            } catch (e) {\n")
-                    append("                __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({ ok: false, ")
-                    append("error: 'await failed: ' + ((e && e.message) || String(e)) }));\n")
-                    append("            }\n")
-                    append("            return '")
-                    append(ASYNC_SENTINEL)
-                    append("';\n")
-                    append("        }\n")
-                    append("        // JSON.stringify 包装返回值,undefined → null\n")
-                    append("        if (__result__ === undefined) {\n")
-                    append("            return { ok: true, value: null };\n")
-                    append("        }\n")
-                    append("        try {\n")
-                    append("            return { ok: true, value: JSON.stringify(__result__) };\n")
-                    append("        } catch (e) {\n")
-                    append("            // 不可序列化(如函数/DOM 节点):降级到 String()\n")
-                    append("            return { ok: true, value: String(__result__), stringifyError: e.message };\n")
-                    append("        }\n")
-                    append("    } catch (e) {\n")
-                    append("        return { ok: false, error: (e && e.message) || String(e) };\n")
-                    append("    }\n")
-                    append("})();\n")
-                }
-
-                val raw = withTimeoutOrNull(timeoutMs) {
-                    suspendCancellableCoroutine { cont ->
-                        // B7-01: 在执行前注入当前插件的配置到 window.__musePluginConfig
-                        // pluginConfigJson 已经是安全的 JSON 字符串；即使为空也必须显式
-                        // 覆盖旧值，避免共享 WebView 的全局状态跨插件泄漏。
-                        val done = java.util.concurrent.atomic.AtomicBoolean(false)
-                        fun finish(value: String?) {
-                            if (done.compareAndSet(false, true) && cont.isActive) cont.resume(value)
-                        }
-                        val callback: (String) -> Unit = { payload -> finish(payload) }
-                        instance.deliver.set(callback)
-                        cont.invokeOnCancellation { instance.deliver.set(null) }
-                        // INIT_JS 必须在**每次执行前**重新注入：WebView 只加载一次 about:blank，
-                        // 但 loadDataWithBaseURL 会换掉整个 document，window 上的 fetch/XHR 垫片
-                        // 与 host 对象会被一起清掉 —— 只在建 WebView 时注入一次等于没注入。
-                        val pluginScope = instance.scopeKey.takeIf { it != DEFAULT_SCOPE_KEY }
-                        val injection = buildHostInjectionScript(pluginScope, pluginConfigJson, token)
-                        webView.evaluateJavascript(INIT_JS + "\n" + injection) { }
-                        webView.evaluateJavascript(wrappedCode) { result ->
-                            // 异步脚本：包装脚本返回哨兵，真实结果稍后由 __museAsync 回传，别在这里结束。
-                            if (result == quoteJs(ASYNC_SENTINEL)) return@evaluateJavascript
-                            // withTimeout 取消后回调仍可能触发;用 isActive 守卫避免 resume 已取消的 cont
-                            finish(result)
-                        }
-                    }
-                }
-
-                if (raw == null) {
-                    // 超时:JS 仍在 V8 中跑(无法中断),但 Kotlin 侧返回超时错误
-                    val logs = instance.snapshotLogs()
-                    // R-SVC-04 + C-30: 超时后销毁 WebView 真正终止 JS,并累计熔断状态。
-                    //   熔断计数按 scopeKey 隔离,避免一个插件死循环连坐其他 JS 工具。
-                    state.consecutiveTimeouts++
-                    state.totalTimedOutMs += timeoutMs
-                    if (state.consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS || state.totalTimedOutMs >= MAX_TOTAL_TIMED_OUT_MS) {
-                        state.circuitBrokenUntil = System.currentTimeMillis() + CIRCUIT_COOLDOWN_MS
-                        Logger.e(
-                            TAG,
-                            "JS 沙盒超时熔断(scope=${scopeKey ?: "default"}): " +
-                                "consecutive=${state.consecutiveTimeouts} total=${state.totalTimedOutMs}",
+        val key = scopeKey ?: DEFAULT_SCOPE_KEY
+        var running = false
+        var logs = emptyList<String>()
+        try {
+            withTimeoutOrNull(timeoutMs) {
+                instances.use(key) { instance ->
+                    if (isCircuitBrokenFor(scopeKey)) {
+                        return@use Result.failure<JsResult>(
+                            IllegalStateException("JS 沙盒已熔断，请稍后重试(scope=${scopeKey ?: "default"})"),
                         )
                     }
-                    destroyInstance(instance)
-                    return@withContext Result.success(
-                        JsResult(
-                            value = null,
-                            consoleLogs = logs,
-                            error = "执行超时(${timeoutMs}ms)",
-                        ),
-                    )
+                    var reusable = false
+                    try {
+                        val webView = ensureWebView(instance)
+                        instance.clearLogs()
+                        val execution = Execution(instance)
+                        instance.execution = execution
+                        val script = executionScript(code, scopeKey, pluginConfigJson, execution.token, timeoutMs)
+                        currentCoroutineContext().ensureActive()
+                        tokenIndex[execution.token] = execution
+                        running = true
+                        webView.evaluateJavascript(script) { value ->
+                            // Promise 与工作线程通过桥回传。旧回调只持有旧的结果对象。
+                            if (value != quoteJs(ASYNC_SENTINEL)) execution.result.complete(value ?: "null")
+                        }
+                        val raw = execution.result.await()
+                        currentCoroutineContext().ensureActive()
+                        running = false
+                        val (value, error) = parseRawResult(raw)
+                        // 只有发生超时的作用域才需要留存熔断状态。
+                        circuitStates[key]?.let { state ->
+                            state.consecutiveTimeouts = 0
+                            state.totalTimedOutMs /= 2
+                            if (state.totalTimedOutMs == 0L) circuitStates.remove(key, state)
+                        }
+                        reusable = raw != "null"
+                        Result.success(JsResult(value, instance.snapshotLogs(), error))
+                    } finally {
+                        instance.execution?.close()
+                        instance.execution = null
+                        if (!reusable) {
+                            logs = instance.snapshotLogs()
+                            destroyInstance(instance)
+                        }
+                    }
                 }
-
-                val logs = instance.snapshotLogs()
-                val (value, error) = parseRawResult(raw)
-                state.consecutiveTimeouts = 0
-                // B-16a: totalTimedOutMs 原单调不减,熔断冷却结束后累计量仍逼近上限,
-                //   导致任意一次新超时就立即再次熔断(直至手动复位才恢复)。成功执行时
-                //   按固定 window 衰减(减半),熔断后允许逐步恢复;不彻底清零以保留对
-                //   连续超时的保守记忆(fixed-window 衰减的保守实现)。
-                state.totalTimedOutMs /= 2
-                Result.success(JsResult(value = value, consoleLogs = logs, error = error))
-            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
-                // B-16a: 协程取消信号必须向上传播,不能被 catch(Exception) 吞掉
-                throw e
-            } catch (e: Exception) {
-                Logger.e(TAG, "JsSandbox execute 异常: ${e.message}", e)
-                Result.failure(e)
-            } finally {
-                // 摘 token：销毁实例后仍可能迟到的回调，既投不进结果也发不出请求。
-                tokenIndex.remove(token)
-                instance.deliver.set(null)
+            } ?: run {
+                // 排队或建页用尽预算时脚本尚未提交，不能因此自动禁用插件。
+                if (running) {
+                    val state = stateFor(scopeKey)
+                    state.consecutiveTimeouts++
+                    state.totalTimedOutMs += timeoutMs
+                    if (state.consecutiveTimeouts >= MAX_CONSECUTIVE_TIMEOUTS ||
+                        state.totalTimedOutMs >= MAX_TOTAL_TIMED_OUT_MS
+                    ) {
+                        state.circuitBrokenUntil = System.currentTimeMillis() + CIRCUIT_COOLDOWN_MS
+                        Logger.e(TAG, "JS 沙盒超时熔断(scope=${scopeKey ?: "default"})")
+                    }
+                }
+                Result.success(JsResult(null, logs, "执行超时(${timeoutMs}ms)"))
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e(TAG, "JsSandbox execute 异常: ${e.message}", e)
+            Result.failure(e)
         }
+    }
+
+    private fun executionScript(code: String, scopeKey: String?, config: String?, token: String, timeoutMs: Long): String {
+        val injection = buildHostInjectionScript(scopeKey, config, token)
+        val wrapped = wrapScript(code)
+        if (JsSandboxWorker.requiresPage(code)) return "$INIT_JS\n$injection\n$wrapped"
+
+        val sentinel = quoteJs(ASYNC_SENTINEL)
+        val source = """
+            const logLimits = {lines:$MAX_LOG_LINES, chars:$MAX_LOG_TOTAL_CHARS, line:$MAX_LOG_LINE_CHARS};
+            ${JsSandboxWorker.PRELUDE}
+            $INIT_JS
+            WorkerGlobalScope.prototype.fetch = self.fetch;
+            $injection
+            var reply = $wrapped
+            if (reply !== $sentinel) __museAsync.deliverAsyncResult(null, JSON.stringify(reply));
+        """
+        return "$injection\n${JsSandboxWorker.DISPATCH}(${quoteJs(source)}, $timeoutMs, $sentinel);"
+    }
+
+    private fun wrapScript(code: String) = buildString {
+        append("(function() {\n")
+        append("    var __executionToken = window.__museExecToken;\n")
+        append("    try {\n")
+        append("        var __result__ = eval(")
+        append(quoteJs(code))
+        append(");\n")
+        append("        // 脚本返回 Promise 时必须等它 settle：evaluateJavascript 只会拿到 {},\n")
+        append("        // 成功和失败都变成空对象 —— 那是静默失败，比报错更难查。\n")
+        append("        if (__result__ && typeof __result__.then === 'function') {\n")
+        append("            try {\n")
+        append("                __result__.then(\n")
+        append("                    function(v){ __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({\n")
+        append("                        ok: true,\n")
+        append("                        value: v === undefined ? null : (function(){\n")
+        append("                            try { return JSON.stringify(v); } catch (e) { return String(v); }\n")
+        append("                        })()\n")
+        append("                    })); },\n")
+        append("                    function(e){ __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({\n")
+        append("                        ok: false,\n")
+        append("                        error: (e && e.message) || String(e)\n")
+        append("                    })); }\n")
+        append("                );\n")
+        append("            } catch (e) {\n")
+        append("                __museAsync.deliverAsyncResult(__executionToken,JSON.stringify({ ok: false, ")
+        append("error: 'await failed: ' + ((e && e.message) || String(e)) }));\n")
+        append("            }\n")
+        append("            return '")
+        append(ASYNC_SENTINEL)
+        append("';\n")
+        append("        }\n")
+        append("        // JSON.stringify 包装返回值,undefined → null\n")
+        append("        if (__result__ === undefined) {\n")
+        append("            return { ok: true, value: null };\n")
+        append("        }\n")
+        append("        try {\n")
+        append("            return { ok: true, value: JSON.stringify(__result__) };\n")
+        append("        } catch (e) {\n")
+        append("            // 不可序列化(如函数/DOM 节点):降级到 String()\n")
+        append("            return { ok: true, value: String(__result__), stringifyError: e.message };\n")
+        append("        }\n")
+        append("    } catch (e) {\n")
+        append("        return { ok: false, error: (e && e.message) || String(e) };\n")
+        append("    }\n")
+        append("})();\n")
     }
 
     /**
@@ -639,67 +626,34 @@ object JsSandbox {
      * C-30: 默认复位内置 scope;插件复位传对应 pluginId。
      */
     fun resetCircuitBreaker(scopeKey: String? = null) {
-        val state = stateFor(scopeKey)
-        state.circuitBrokenUntil = 0L
-        state.consecutiveTimeouts = 0
-        state.totalTimedOutMs = 0L
+        circuitStates.remove(scopeKey ?: DEFAULT_SCOPE_KEY)
         Logger.i(TAG, "JsSandbox 熔断已复位(scope=${scopeKey ?: "default"})")
     }
 
-    /**
-     * C-30: 每次执行前清理沙箱 WebView 的持久数据,防止跨插件残留。必须在主线程调用
-     * (execute 在 Main 线程串行执行,安全)。
-     *
-     * P2-20: 不再调用 WebStorage.deleteAllData() — 沙箱只加载 about:blank(opaque
-     * origin,自带 localStorage 不可用),而 WebStorage 是应用级全局存储,删除会同时
-     * 清掉 BrowserManager/浏览器已登录站点的 localStorage(登录态丢失)。
-     */
-    private fun clearPerExecutionData(webView: WebView) {
-        runCatching {
-            webView.clearCache(true)
-            webView.clearFormData()
-            webView.clearHistory()
-        }.onFailure { e ->
-            // 清理失败不影响 JS 执行本身(沙盒权限仍有限制),记录日志便于排查
-            Logger.w(TAG, "JsSandbox 每次执行数据清理失败: ${e.message}")
-        }
-    }
-
-    /**
-     * 取该 scope 的沙盒实例；超过上限时按最久未用回收一个**空闲**实例。
-     *
-     * 回收只挑没在跑的实例：正在等结果的 WebView 一销毁，那次执行就只能靠超时收尾，
-     * 白白让调用方多等 10s。
-     */
-    private fun instanceFor(scopeKey: String?): Instance {
-        if (instances.size >= MAX_INSTANCES) evictIdleInstance()
-        return instances.getOrPut(scopeKey ?: DEFAULT_SCOPE_KEY) { Instance(scopeKey ?: DEFAULT_SCOPE_KEY) }
-    }
-
-    private fun evictIdleInstance() {
-        val victim = instances.values
-            .filter { it.webView == null || !it.mutex.isLocked }
-            .minByOrNull { it.lastUsedMs } ?: return
-        instances.remove(victim.scopeKey)
-        destroyInstance(victim)
-        Logger.i(TAG, "沙盒实例已回收(scope=${victim.scopeKey.takeUnless { it == DEFAULT_SCOPE_KEY } ?: "default"})")
-    }
-
-    /** 只销毁这一个 scope 的实例 —— 这正是"不连坐"的关键。 */
-    private fun destroyInstance(instance: Instance) {
-        if (Looper.myLooper() != Looper.getMainLooper()) {
-            Logger.w(TAG, "destroyInstance 必须在主线程调用,已忽略")
-            return
-        }
-        instance.webView?.let { wv ->
-            wv.stopLoading()
-            wv.removeAllViews()
-            (wv.parent as? android.view.ViewGroup)?.removeView(wv)
-            runCatching { wv.destroy() }
-                .onFailure { Logger.w(TAG, "WebView 销毁失败: ${it.message}") }
-        }
+    // 页面不共享，也不清理应用级 WebView 缓存，避免影响浏览器等其他页面。
+    private fun destroyInstance(instance: Instance, rendererGone: Boolean = false) {
+        val view = instance.webView
         instance.webView = null
+        val error: Exception = if (rendererGone) {
+            JsSandboxUnavailableException("JavaScript 环境已关闭")
+        } else {
+            CancellationException("JS sandbox closed")
+        }
+        instance.loading?.completeExceptionally(error)
+        instance.loading = null
+        instance.execution?.let {
+            it.close()
+            it.result.completeExceptionally(error)
+        }
+        instance.execution = null
         instance.clearLogs()
+        if (view == null) return
+        if (!rendererGone) {
+            runCatching { view.stopLoading() }
+                .onFailure { Logger.w(TAG, "WebView 停止加载失败: ${it.message}") }
+        }
+        runCatching { view.destroy() }
+            .onFailure { Logger.w(TAG, "WebView 销毁失败: ${it.message}") }
     }
 
     /**
@@ -711,9 +665,7 @@ object JsSandbox {
             Logger.w(TAG, "destroy 必须在主线程调用,已忽略")
             return
         }
-        instances.values.toList().forEach { destroyInstance(it) }
         instances.clear()
-        tokenIndex.clear()
         Logger.i(TAG, "JsSandbox 全部实例已销毁")
     }
 
@@ -729,14 +681,16 @@ object JsSandbox {
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "JsSandbox WebView 必须在主线程创建和访问"
         }
-        instance.webView?.let {
-            instance.lastUsedMs = System.currentTimeMillis()
-            return it
-        }
+        instance.webView?.let { return it }
         val ctx = appContext
             ?: error("JsSandbox 未初始化,请先调用 init(context) 注入 Application Context")
 
-        val wv = WebView(ctx).apply {
+        val loading = CompletableDeferred<String?>()
+        instance.loading = loading
+        val wv = WebView(ctx)
+        // 设置接口或页面加载也可能抛异常。自检前先登记，任何失败都由租用方回收。
+        instance.webView = wv
+        wv.apply {
             // 异步返回值通道（脚本 return Promise 时用）。只暴露一个回传方法，不提供任何读取能力。
             @Suppress("AddJavascriptInterface")
             addJavascriptInterface(JsSandbox, "__museAsync")
@@ -761,6 +715,24 @@ object JsSandbox {
 
             // ── WebViewClient:仅拦页面导航;网络请求放行（保留底线） ──
             webViewClient = object : WebViewClient() {
+                private var verifying = false
+
+                override fun onPageFinished(view: WebView, url: String?) {
+                    if (view !== instance.webView || instance.loading !== loading || verifying) return
+                    verifying = true
+                    // 导航提交后再注入；两段脚本在同一文档、同一次回调中完成。
+                    try {
+                        view.evaluateJavascript(INIT_JS + "\n" + VERIFY_JS) { raw -> loading.complete(raw) }
+                    } catch (e: Exception) {
+                        loading.completeExceptionally(e)
+                    }
+                }
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (view === instance.webView) destroyInstance(instance, rendererGone = true)
+                    return true
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true // 阻止任何页面跳转
 
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -778,6 +750,7 @@ object JsSandbox {
             // ── WebChromeClient:拦截 console.log 收集日志 + 阻止弹窗 ──
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                    if (instance.webView !== wv || instance.execution == null) return true
                     val level = when (consoleMessage.messageLevel()) {
                         ConsoleMessage.MessageLevel.ERROR -> "error"
                         ConsoleMessage.MessageLevel.WARNING -> "warn"
@@ -792,13 +765,13 @@ object JsSandbox {
 
                 override fun onJsAlert(view: WebView?, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
                     // 收集 alert 日志并阻止弹窗
-                    instance.appendLog("[alert] ${message ?: ""}")
+                    if (view === instance.webView) instance.appendLog("[alert] ${message ?: ""}")
                     result.cancel()
                     return true
                 }
 
                 override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: android.webkit.JsResult): Boolean {
-                    instance.appendLog("[confirm] ${message ?: ""}")
+                    if (view === instance.webView) instance.appendLog("[confirm] ${message ?: ""}")
                     result.cancel()
                     return true
                 }
@@ -807,20 +780,14 @@ object JsSandbox {
 
         // 加载空白页(不加载任何外部 URL)
         wv.loadDataWithBaseURL("about:blank", "<html><body></body></html>", "text/html", "utf-8", null)
-        // evaluateJavascript 是异步的；必须等 INIT_JS 回调完成后再验证，避免竞态。
-        suspendCancellableCoroutine<Unit> { cont ->
-            wv.evaluateJavascript(INIT_JS) { if (cont.isActive) cont.resume(Unit) }
-        }
-        val raw = suspendCancellableCoroutine<String?> { cont ->
-            wv.evaluateJavascript(VERIFY_JS) { result -> if (cont.isActive) cont.resume(result) }
-        }
+        val raw = loading.await()
+        instance.loading = null
+        if (instance.webView !== wv) throw JsSandboxUnavailableException("JavaScript 环境已关闭")
         val verifiedResult = parseVerificationResult(raw)
         if (!verifiedResult.first) {
             Logger.w(TAG, "JsSandbox 劫持验证失败: ${verifiedResult.second.joinToString(", ")}")
-            wv.destroy()
             throw JsSandboxUnavailableException("沙盒环境自检未通过: ${verifiedResult.second.joinToString(", ").ifBlank { "未知原因" }}")
         }
-        instance.webView = wv
         Logger.i(TAG, "WebView 沙盒已初始化")
         return wv
     }

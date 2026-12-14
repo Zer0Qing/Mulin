@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
@@ -29,9 +31,6 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.ui.screen.LorebookScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.IOException
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -42,6 +41,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(AndroidJUnit4::class)
 class LorebookManagementDeviceTest {
@@ -77,7 +79,9 @@ class LorebookManagementDeviceTest {
             await(R.string.lorebook_load_failed)
             click(R.string.common_retry)
             await(R.string.lorebook_empty_title)
+            compose.onNode(hasText(label(R.string.lorebook_activation_help))).assertDoesNotExist()
             click(R.string.lorebook_new_cd)
+            await(R.string.lorebook_activation_help)
             click(R.string.common_save)
             await(R.string.lorebook_content_required)
             field(0).performTextReplacement("Harbor fixture")
@@ -124,10 +128,11 @@ class LorebookManagementDeviceTest {
         val boundChat = "$prefix-bound-chat"
         val unboundChat = "$prefix-unbound-chat"
         val providerId = "$prefix-provider"
-        val model = Model(id = "lorebook-fixture", providerId = providerId)
+        val model = Model(id = "$prefix-model", providerId = providerId)
         val assistantName = "AA Lorebook fixture " + prefix.take(8)
         val entry = LorebookEntity(
-            "$prefix-entry", "AA Lorebook entry " + prefix.take(8),
+            "$prefix-entry",
+            "AA Lorebook entry " + prefix.take(8),
             keywordsJson = LorebookRepository.encodeKeywords(listOf("C++")),
             content = "The fixture library is painted bright orange.",
             priority = Int.MAX_VALUE,
@@ -138,17 +143,19 @@ class LorebookManagementDeviceTest {
         try {
             ChatReplyTestServer(List(8) { "Fixture answer" }).use { server ->
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        id = providerId,
-                        displayName = "Lorebook fixture",
-                        type = ProviderType.OPENAI,
-                        baseUrl = server.baseUrl,
-                        apiKey = "fixture",
-                        models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Lorebook fixture",
+                            type = ProviderType.OPENAI,
+                            baseUrl = server.baseUrl,
+                            apiKey = "fixture",
+                            models = listOf(model),
+                        ),
+                    )
                     dao.upsert(entry)
-                    assistants.upsert(AssistantEntity(bound, assistantName))
-                    assistants.upsert(AssistantEntity(unbound, "Other lorebook fixture"))
+                    assistants.upsert(AssistantEntity(bound, assistantName, providerId = providerId, modelId = model.id))
+                    assistants.upsert(AssistantEntity(unbound, "Other lorebook fixture", providerId = providerId, modelId = model.id))
                     listOf(boundChat to bound, unboundChat to unbound).forEach { (id, assistantId) ->
                         settings.saveSessionProviderOverride(id, providerId)
                         settings.saveSessionModelOverride(id, model.id)
@@ -157,12 +164,15 @@ class LorebookManagementDeviceTest {
                 }
                 compose.setContent {
                     MuseTheme {
-                        if (showChat.value) ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel)
-                        else LorebookScreen(onBack = {})
+                        if (showChat.value) {
+                            ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel)
+                        } else {
+                            LorebookScreen(onBack = {})
+                        }
                     }
                 }
-                await(R.string.lorebook_activation_help)
                 click(R.string.lorebook_bind_assistant)
+                await(R.string.lorebook_binding_pick)
                 awaitText(assistantName)
                 clickText(assistantName)
                 awaitText(entry.name)
@@ -175,14 +185,30 @@ class LorebookManagementDeviceTest {
                 compose.runOnIdle { showChat.value = true }
 
                 fun send(session: String, question: String): String {
-                    compose.runOnIdle { viewModel.switchSession(session) }
-                    compose.waitUntil(15_000) {
-                        effectiveChatSessionId(viewModel.snapshot) == session && !viewModel.snapshot.isSwitchingSession
+                    val assistantId = if (session == boundChat) bound else unbound
+                    compose.runOnIdle {
+                        if (effectiveChatSessionId(viewModel.snapshot) != session) viewModel.switchSession(session)
                     }
+                    compose.waitUntil(15_000) {
+                        val state = viewModel.snapshot
+                        effectiveChatSessionId(state) == session && !state.isSwitchingSession &&
+                            state.currentAssistant?.id == assistantId && state.activeProviderId == providerId &&
+                            state.selectedModelId == model.id && state.providers.any { it.id == providerId } &&
+                            !state.isStreaming && compose.runOnIdle { viewModel.composerRecipient() != null }
+                    }
+                    val start = server.requests.size
+                    val previousReply = viewModel.messages.value.lastOrNull()?.id
                     compose.runOnIdle { viewModel.updateInput(question) }
-                    compose.onNodeWithContentDescription(label(R.string.action_send)).performClick()
-                    compose.waitUntil(15_000) { server.requests.any { it.contains(question) } && !viewModel.snapshot.isStreaming }
-                    return server.requests.first { it.contains(question) }
+                    compose.waitUntil(10_000) { viewModel.snapshot.input == question }
+                    compose.onNodeWithContentDescription(label(R.string.action_send))
+                        .assertIsDisplayed().assertIsEnabled().performClick()
+                    compose.waitUntil(15_000) { server.requests.drop(start).any { it.contains(question) } }
+                    compose.waitUntil(15_000) {
+                        val last = viewModel.messages.value.lastOrNull()
+                        !viewModel.snapshot.isStreaming && last != null && last.id != previousReply &&
+                            last.role == MessageRole.ASSISTANT && last.content.trim() == "Fixture answer"
+                    }
+                    return server.requests.drop(start).first { it.contains(question) }
                 }
                 assertFalse(send(unboundChat, "Unbound assistant asks about C++!").contains(entry.content))
                 assertTrue(send(boundChat, "Bound assistant asks about C++!").contains(entry.content))

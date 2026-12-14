@@ -42,12 +42,7 @@ internal object KnowledgeParsedArtifact {
         append('s').append(block.section.coerceAtLeast(1))
     }
 
-    fun of(
-        docId: String,
-        revisionId: String,
-        coverage: ParseCoverage,
-        blocks: List<ParsedBlock>,
-    ): ParsedBlockArtifact {
+    fun of(docId: String, revisionId: String, coverage: ParseCoverage, blocks: List<ParsedBlock>): ParsedBlockArtifact {
         val canonicalBlocks = blocks.map { block ->
             block.copy(
                 page = block.page.coerceAtLeast(0),

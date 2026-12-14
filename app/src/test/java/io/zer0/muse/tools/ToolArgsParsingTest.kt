@@ -58,4 +58,16 @@ class ToolArgsParsingTest {
         val text = args["data"] as String
         assertTrue("嵌套对象应以 JSON 文本透传", text.contains("\"labels\""))
     }
+
+    @Test
+    fun browserArgumentsDecodeExactlyOnce() {
+        val original = "a\\b\n\"quoted end\""
+        val obj = kotlinx.serialization.json.buildJsonObject {
+            put("text", kotlinx.serialization.json.JsonPrimitive(original))
+            put("selector", kotlinx.serialization.json.JsonPrimitive("[attr=\"test\"]"))
+        }
+        val args = registry.parseArgumentsLenient(obj.toString()).mapValues { registry.jsonArgValue(it.value) }
+        assertEquals(original, args["text"])
+        assertEquals("[attr=\"test\"]", args["selector"])
+    }
 }

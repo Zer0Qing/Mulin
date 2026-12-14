@@ -10,8 +10,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.zer0.muse.tools.reminder.ReminderStore
-import java.time.Clock
-import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -23,6 +21,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.Clock
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = 33)
@@ -31,8 +31,12 @@ class QuickTaskPermissionDeviceTest {
     fun preservesReceiptAndRetriesAcrossNotificationPermissionChanges() = runBlocking<Unit> {
         val args = InstrumentationRegistry.getArguments()
         val phase = args.getString("notificationPhase")
-        assumeTrue("Run with the isolated permission fixture", phase != null)
-        val id = UUID.fromString(requireNotNull(args.getString("notificationReceipt"))).toString()
+        assumeTrue("Run granted, revoked, restored and cleanup with the same notificationReceipt", phase != null)
+        val id = UUID.fromString(
+            requireNotNull(args.getString("notificationReceipt")) {
+                "Pass a dedicated notificationReceipt UUID for the four notificationPhase runs"
+            },
+        ).toString()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = QuickTaskStore(context)
         val reminders = ReminderStore(context)
@@ -51,6 +55,7 @@ class QuickTaskPermissionDeviceTest {
                 val at = System.currentTimeMillis() + 86_400_000L
                 val receipt = QuickTaskDrafts.build(QuickTaskAction.CALENDAR, "Permission fixture", Clock.systemUTC(), null)
                     .copy(id = id, reminderAt = at)
+                check(store.library.first().receipts.none { it.id == id }) { "Use a fresh notificationReceipt UUID" }
                 store.add(receipt)
                 assertTrue(platform.scheduleReminder(receipt, at))
                 assertEquals(at, reminders.get("quick-task-$id")?.triggerAtMillis)
@@ -88,6 +93,9 @@ class QuickTaskPermissionDeviceTest {
                 platform.cancelReminder(id)
                 platform.cancelReminder("$id-while-revoked")
                 store.remove(id)
+                assertTrue(store.library.first().receipts.none { it.id == id })
+                assertNull(reminders.get("quick-task-$id"))
+                assertNull(reminders.get("quick-task-$id-while-revoked"))
             }
             else -> error("Unknown permission fixture phase")
         }

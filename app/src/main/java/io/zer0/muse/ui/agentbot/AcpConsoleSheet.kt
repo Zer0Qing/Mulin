@@ -4,9 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -117,7 +115,7 @@ internal fun AcpConsoleSheet(node: RemoteComputeNodeEntity, botId: String, origi
         subtitle = node.name.ifBlank { node.host },
         onDismissRequest = onDismiss,
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
             val protocolMessage = selected?.issue?.let(::acpIssue)
             val connectionLabel = when (selected?.state) {
                 AcpSessionState.CONNECTING -> R.string.acp_console_connecting

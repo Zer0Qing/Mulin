@@ -2,12 +2,12 @@ package io.zer0.muse.miniphone.ui.roleplay
 
 import android.widget.Toast
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
-import io.zer0.muse.miniphone.R
-import io.zer0.muse.miniphone.api.MiniPhoneModelBindingException
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.api.MiniPhoneHost
+import io.zer0.muse.miniphone.api.MiniPhoneModelBindingException
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.roleplay.MpRoleplayStore
@@ -28,33 +28,40 @@ internal fun MiniPhoneRoleplayFeature(characters: List<MpCharacter>, onBack: () 
     val host = koinInject<MiniPhoneHost>()
     val store = remember(db, host) { MpRoleplayStore(db, host) }
     val scope = rememberCoroutineScope()
+    val scripts = remember(store) { store.observeScripts() }
+    val write = io.zer0.muse.miniphone.ui.rememberMiniWrite()
     val context = LocalContext.current
     val reportBindingError: suspend (Throwable) -> Unit = { error ->
-        if (error is MiniPhoneModelBindingException) {
-            Toast.makeText(context, R.string.mp_role_model_unavailable, Toast.LENGTH_SHORT).show()
-        }
+        val message = if (error is MiniPhoneModelBindingException) R.string.mp_role_model_unavailable else R.string.mp_generation_failed
+        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
     }
     MiniPhoneRoleplayScreen(
-        scripts = store.observeScripts(),
+        scripts = scripts,
         characters = characters,
         savesFor = { scriptId -> store.observeSaves(scriptId) },
         endingsFor = { scriptId -> store.observeEndings(scriptId) },
-        onCreateScript = { title, body -> scope.launchGuarded(TAG_ROLEPLAY, "新建剧本") { store.createScript(title, body) } },
+        onCreateScript = { title, body -> checkNotNull(store.createScript(title, body)) },
         onUpdateScript = { id, title, body ->
-            scope.launchGuarded(TAG_ROLEPLAY, "修改剧本") { store.updateScript(id, title, body) }
+            check(store.updateScript(id, title, body))
         },
-        onDeleteScript = { id -> scope.launchGuarded(TAG_ROLEPLAY, "删除剧本") { store.deleteScript(id) } },
+        onDeleteScript = store::deleteScript,
         onStartRun = { scriptId, characterId, title ->
-            scope.launchGuarded(TAG_ROLEPLAY, "开一局") { store.startRun(scriptId = scriptId, characterId = characterId, title = title) }
+            write { checkNotNull(store.startRun(scriptId = scriptId, characterId = characterId, title = title)) }
         },
         onAdvance = { saveId, action ->
-            scope.launchGuarded(TAG_ROLEPLAY, "推进回合", onError = reportBindingError) { store.advance(saveId, action) }
+            scope.launchGuarded(TAG_ROLEPLAY, "推进回合", onError = reportBindingError) { check(store.advance(saveId, action)) }
         },
-        onConclude = { saveId -> scope.launchGuarded(TAG_ROLEPLAY, "生成结局", onError = reportBindingError) { store.conclude(saveId) } },
-        onDeleteSave = { saveId -> scope.launchGuarded(TAG_ROLEPLAY, "删除存档") { store.deleteSave(saveId) } },
+        onConclude = { saveId ->
+            scope.launchGuarded(
+                TAG_ROLEPLAY,
+                "生成结局",
+                onError = reportBindingError,
+            ) { checkNotNull(store.conclude(saveId)) }
+        },
+        onDeleteSave = store::deleteSave,
         onBack = onBack,
         onFork = { saveId, turn, title ->
-            scope.launchGuarded(TAG_ROLEPLAY, "创建剧情分支") { store.fork(saveId, turn, title) }
+            write { checkNotNull(store.fork(saveId, turn, title)) }
         },
     )
 }

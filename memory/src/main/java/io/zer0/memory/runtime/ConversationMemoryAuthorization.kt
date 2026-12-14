@@ -27,7 +27,9 @@ object ConversationMemoryAuthorization {
         val session = sessionId?.let(sessions::get)
         if (global.changing > 0 || (assistant?.changing ?: 0) > 0 || (session?.changing ?: 0) > 0 ||
             ProcessWriteGate.restoring
-        ) return null
+        ) {
+            return null
+        }
         return Ticket(
             assistantId,
             sessionId,

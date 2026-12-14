@@ -147,36 +147,20 @@ class TeamWorkflowPersistenceTest {
             return "recorded-run"
         }
 
-        override suspend fun beginStep(
-            workflowRunId: String,
-            nodeId: String,
-            nodeIndex: Int,
-            assistantId: String,
-            task: String,
-        ): String {
+        override suspend fun beginStep(workflowRunId: String, nodeId: String, nodeIndex: Int, assistantId: String, task: String): String {
             val id = "step-$nodeIndex"
             steps[id] = StepRecord(nodeId = nodeId)
             return id
         }
 
-        override suspend fun finishStep(
-            stepId: String,
-            status: String,
-            summary: String,
-            childThreadId: String,
-        ) {
+        override suspend fun finishStep(stepId: String, status: String, summary: String, childThreadId: String) {
             steps[stepId]?.let {
                 it.status = status
                 it.childThreadId = childThreadId
             }
         }
 
-        override suspend fun finishWorkflow(
-            workflowRunId: String,
-            status: String,
-            summary: String,
-            error: String,
-        ) {
+        override suspend fun finishWorkflow(workflowRunId: String, status: String, summary: String, error: String) {
             finalStatus = status
         }
     }

@@ -1,13 +1,5 @@
 package io.zer0.muse.quicktask
 
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
-import io.zer0.muse.diagnostics.WorkflowCode
-import io.zer0.muse.diagnostics.WorkflowKind
-import io.zer0.muse.diagnostics.WorkflowSource
-import io.zer0.muse.diagnostics.WorkflowStage
-import io.zer0.muse.diagnostics.WorkflowTraceRecorder
-
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,11 +28,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,12 +40,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -66,6 +60,11 @@ import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
 import io.zer0.muse.data.session.SessionRepository
+import io.zer0.muse.diagnostics.WorkflowCode
+import io.zer0.muse.diagnostics.WorkflowKind
+import io.zer0.muse.diagnostics.WorkflowSource
+import io.zer0.muse.diagnostics.WorkflowStage
+import io.zer0.muse.diagnostics.WorkflowTraceRecorder
 import io.zer0.muse.notification.MuseNotificationManager
 import io.zer0.muse.notification.ReminderNotificationAccess
 import io.zer0.muse.notification.reminderNotificationAccess
@@ -85,15 +84,17 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.workspace.WorkspaceAudioPreview
+import io.zer0.muse.util.launchSafely
 import io.zer0.muse.workspace.WorkspaceAudioSource
 import io.zer0.muse.workspace.WorkspaceManager
-import java.time.Clock
-import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import org.koin.compose.koinInject
+import java.time.Clock
+import java.time.LocalDate
 
 internal val QuickTaskAction.titleResource: Int
     get() = when (this) {
@@ -212,14 +213,12 @@ internal fun QuickTaskScreen(
     fun receive(input: QuickTaskInput) {
         when (input) {
             is QuickTaskInput.Content -> {
-                if (input.text.isNotBlank()) {
-                    source = input.text
-                    sourceFromFile = input.fromFile
-                    sample = false
-                    selectedReceipt = null
-                    selectedMaterialId = null
-                    showInbox = false
-                }
+                source = input.text
+                sourceFromFile = input.fromFile
+                sample = false
+                selectedReceipt = null
+                selectedMaterialId = null
+                showInbox = false
                 missing = input.missing
             }
             is QuickTaskInput.Template -> importedTemplate = input.template
@@ -332,8 +331,11 @@ internal fun QuickTaskScreen(
         }
     }
 
-    LaunchedEffect(initialIntent) {
+    var pickingMaterial by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(initialIntent, pickingMaterial) {
+        if (pickingMaterial) return@LaunchedEffect
         val intent = initialIntent ?: return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { busy }.first { !it }
         val generation = ProcessWriteGate.generation
         templateRequest = intent.getStringExtra(QuickTaskActivity.EXTRA_TEMPLATE_ID)
         receiptRequest = intent.getStringExtra(QuickTaskActivity.EXTRA_RECEIPT_ID)
@@ -344,7 +346,16 @@ internal fun QuickTaskScreen(
         }
         val shared = intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE ||
             intent.action == Intent.ACTION_VIEW
-        if (shared || showInbox || receiptRequest != null || templateRequest != null || materialRequest != null) {
+        if (shared && intent.type != QuickTaskTemplateFile.MIME) {
+            if (source.isNotBlank() || selectedReceipt != null || selectedMaterialId != null || showInbox) {
+                rememberOrigin()
+            }
+            receive(QuickTaskInput.Content(""))
+            draftScroll.scrollTo(0)
+            templateRequest = null
+            receiptRequest = null
+            materialRequest = null
+        } else if (showInbox || receiptRequest != null || templateRequest != null || materialRequest != null) {
             pageHistory = emptyList()
         }
         if (shared) {
@@ -360,32 +371,47 @@ internal fun QuickTaskScreen(
             error = null
             try {
                 val input = platform.receive(intent)
-                trace.record(stage, when {
-                    input !is QuickTaskInput.Content -> WorkflowCode.OK
-                    input.missing > 0 -> WorkflowCode.PARTIAL
-                    input.text.isBlank() && input.originals.isEmpty() -> WorkflowCode.EMPTY
-                    else -> WorkflowCode.OK
-                })
-                receive(input)
+                trace.record(
+                    stage,
+                    when {
+                        input !is QuickTaskInput.Content -> WorkflowCode.OK
+                        input.missing > 0 -> WorkflowCode.PARTIAL
+                        input.text.isBlank() && input.originals.isEmpty() -> WorkflowCode.EMPTY
+                        else -> WorkflowCode.OK
+                    },
+                )
                 if (input is QuickTaskInput.Content) {
                     stage = WorkflowStage.ARCHIVE
-                    val material = store.captureMaterial(input, clock.millis(), generation)
+                    val material = try {
+                        store.captureMaterial(input, clock.millis(), generation)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        receive(input)
+                        throw failure
+                    }
+                    receive(input)
                     trace.record(stage, if (material != null) WorkflowCode.OK else WorkflowCode.EMPTY)
                     if (material != null) {
                         openMaterial(material)
                     } else if (input.missing == 0) {
                         error = R.string.quick_task_read_failed
                     }
+                } else {
+                    receive(input)
                 }
             } catch (cancelled: CancellationException) {
                 trace.record(stage, WorkflowCode.CANCELLED)
                 throw cancelled
             } catch (failure: Exception) {
-                trace.record(stage, when (failure) {
-                    is QuickTaskInboxFull -> WorkflowCode.CAPACITY
-                    is SecurityException -> WorkflowCode.ACCESS_DENIED
-                    else -> WorkflowCode.FAILED
-                })
+                trace.record(
+                    stage,
+                    when (failure) {
+                        is QuickTaskInboxFull -> WorkflowCode.CAPACITY
+                        is SecurityException -> WorkflowCode.ACCESS_DENIED
+                        else -> WorkflowCode.FAILED
+                    },
+                )
                 Logger.w("QuickTask", "读取分享内容失败", failure)
                 error = when {
                     failure is QuickTaskInboxFull -> R.string.quick_task_inbox_full
@@ -433,20 +459,17 @@ internal fun QuickTaskScreen(
     }
 
     val chooseMaterial = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) perform(R.string.quick_task_read_failed) {
-            val generation = ProcessWriteGate.generation
-            val input = platform.pickContent(uri)
-            val entry = store.captureMaterial(input, clock.millis(), generation)
-            if (entry == null) {
-                error = R.string.quick_task_read_failed
-            } else if (missing > 0 && entry.text.isNotBlank()) {
-                source = listOf(source, entry.text).filter(String::isNotBlank).joinToString("\n")
-                    .take(QuickTaskDrafts.SOURCE_LIMIT)
-                sourceFromFile = true
-                sample = false
-                missing--
-            } else {
-                openMaterial(entry)
+        pickingMaterial = false
+        if (uri != null) {
+            perform(R.string.quick_task_read_failed) {
+                val generation = ProcessWriteGate.generation
+                val input = platform.pickContent(uri)
+                val entry = if (missing > 0) {
+                    store.completeMaterial(input, source, missing, selectedMaterialId, clock.millis(), generation)
+                } else {
+                    store.captureMaterial(input, clock.millis(), generation)
+                }
+                if (entry == null) error = R.string.quick_task_read_failed else openMaterial(entry)
             }
         }
     }
@@ -464,8 +487,10 @@ internal fun QuickTaskScreen(
         if (reminderAccess != ReminderNotificationAccess.AVAILABLE) return
         perform(R.string.quick_task_reminder_failed) {
             store.change(next.id, request.generation) { current ->
-                check(current.reminderAt == next.reminderAt && current.reminderCancelled == next.reminderCancelled &&
-                    current.reminderNeedsReview == next.reminderNeedsReview)
+                check(
+                    current.reminderAt == next.reminderAt && current.reminderCancelled == next.reminderCancelled &&
+                        current.reminderNeedsReview == next.reminderNeedsReview,
+                )
                 current.copy(
                     draft = next.draft,
                     reminderMinutes = next.reminderMinutes,
@@ -619,7 +644,10 @@ internal fun QuickTaskScreen(
                                 ) {
                                     TaskTextButton(linkedAction.titleResource, !busy) {
                                         val draft = QuickTaskDrafts.build(
-                                            linkedAction, linked.text, clock, current.calendarLead,
+                                            linkedAction,
+                                            linked.text,
+                                            clock,
+                                            current.calendarLead,
                                         )
                                         val origin = pageOrigin()
                                         perform {
@@ -632,419 +660,438 @@ internal fun QuickTaskScreen(
                         }
                     }
                 }
-                    val reminderFlow = remember(receipt.id, receipt.reminderAt) { platform.observeReminder(receipt.id) }
-                    val alarm by reminderFlow.collectAsStateWithLifecycle(initialValue = null)
-                    pageState.SaveableStateProvider("receipt:${receipt.id}") {
-                        QuickTaskReceiptContent(
-                            receipt = receipt,
-                            alarm = alarm,
-                            reminderAccess = reminderAccess,
-                            clock = clock,
-                            busy = busy,
-                            onUpdate = { next -> perform { store.change(receipt.id) { next } } },
-                            onSaveList = { expected, items ->
-                                store.change(receipt.id) { currentReceipt ->
-                                    check(currentReceipt.draft.items == expected)
-                                    currentReceipt.withListItems(items)
+                val reminderFlow = remember(receipt.id, receipt.reminderAt) { platform.observeReminder(receipt.id) }
+                val alarm by reminderFlow.collectAsStateWithLifecycle(initialValue = null)
+                pageState.SaveableStateProvider("receipt:${receipt.id}") {
+                    QuickTaskReceiptContent(
+                        receipt = receipt,
+                        alarm = alarm,
+                        reminderAccess = reminderAccess,
+                        clock = clock,
+                        busy = busy,
+                        onUpdate = { next -> perform { store.change(receipt.id) { next } } },
+                        onSaveList = { expected, items ->
+                            store.change(receipt.id) { currentReceipt ->
+                                check(currentReceipt.draft.items == expected)
+                                currentReceipt.withListItems(items)
+                            }
+                        },
+                        onHandoff = { next, start, end ->
+                            perform(R.string.quick_task_calendar_unavailable) {
+                                val editor = platform.calendarEditor(next.draft, start, end)
+                                store.change(next.id) {
+                                    it.copy(
+                                        draft = next.draft,
+                                        reminderMinutes = next.reminderMinutes,
+                                        savedRuleApplied = next.savedRuleApplied,
+                                        status = QuickTaskStatus.NEEDS_CHECK,
+                                    )
                                 }
-                            },
-                            onHandoff = { next, start, end ->
-                                perform(R.string.quick_task_calendar_unavailable) {
-                                    val editor = platform.calendarEditor(next.draft, start, end)
-                                    store.change(next.id) {
-                                        it.copy(
-                                            draft = next.draft, reminderMinutes = next.reminderMinutes,
-                                            savedRuleApplied = next.savedRuleApplied, status = QuickTaskStatus.NEEDS_CHECK,
-                                        )
-                                    }
-                                    try {
-                                        context.startActivity(editor)
-                                    } catch (failure: Exception) {
-                                        store.change(next.id) { it.copy(status = QuickTaskStatus.REVIEW) }
-                                        throw failure
-                                    }
-                                    store.change(next.id) { it.copy(status = QuickTaskStatus.HANDED_OFF) }
+                                try {
+                                    context.startActivity(editor)
+                                } catch (failure: Exception) {
+                                    store.change(next.id) { it.copy(status = QuickTaskStatus.REVIEW) }
+                                    throw failure
                                 }
-                            },
-                            onOpenLocation = { location ->
-                                perform(R.string.quick_task_map_unavailable) {
-                                    val point = "geo:0,0?q=${Uri.encode(location)}".toUri()
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, point))
+                                store.change(next.id) { it.copy(status = QuickTaskStatus.HANDED_OFF) }
+                            }
+                        },
+                        onOpenLocation = { location ->
+                            perform(R.string.quick_task_map_unavailable) {
+                                val point = "geo:0,0?q=${Uri.encode(location)}".toUri()
+                                context.startActivity(Intent(Intent.ACTION_VIEW, point))
+                            }
+                        },
+                        onOpenReminderSettings = {
+                            perform(R.string.quick_task_reminder_settings_unavailable) {
+                                val access = reminderNotificationAccess(context)
+                                val settings = if (access == ReminderNotificationAccess.CHANNEL_BLOCKED) {
+                                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_CHANNEL_ID, MuseNotificationManager.CHANNEL_PROACTIVE_MESSAGE)
+                                } else {
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                                 }
-                            },
-                            onOpenReminderSettings = {
-                                perform(R.string.quick_task_reminder_settings_unavailable) {
-                                    val access = reminderNotificationAccess(context)
-                                    val settings = if (access == ReminderNotificationAccess.CHANNEL_BLOCKED) {
-                                        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                                            .putExtra(Settings.EXTRA_CHANNEL_ID, MuseNotificationManager.CHANNEL_PROACTIVE_MESSAGE)
-                                    } else {
-                                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                    }
-                                    context.startActivity(settings.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                                }
-                            },
-                            onRemind = { next, at, saveRule ->
-                                if (!busy && pendingReminder == null) {
-                                    val request = QuickTaskReminderRequest(next, at, saveRule, ProcessWriteGate.generation)
-                                    reminderAccess = reminderNotificationAccess(context)
-                                    if (reminderAccess == ReminderNotificationAccess.APP_BLOCKED &&
-                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        pendingReminder = request
-                                        requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    } else scheduleReminder(request)
-                                }
-                            },
-                            onCancelReminder = {
-                                perform {
-                                    platform.cancelReminder(receipt.id)
-                                    store.change(receipt.id) {
-                                        it.copy(reminderAt = null, reminderNeedsReview = false, reminderCancelled = true)
-                                    }
-                                }
-                            },
-                            onRetryReminder = { at ->
+                                context.startActivity(settings.putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                            }
+                        },
+                        onRemind = { next, at, saveRule ->
+                            if (!busy && pendingReminder == null) {
+                                val request = QuickTaskReminderRequest(next, at, saveRule, ProcessWriteGate.generation)
                                 reminderAccess = reminderNotificationAccess(context)
-                                if (reminderAccess == ReminderNotificationAccess.AVAILABLE) {
-                                    perform(R.string.quick_task_reminder_delivery_failed) { check(platform.retryReminder(receipt.id, at)) }
+                                if (reminderAccess == ReminderNotificationAccess.APP_BLOCKED &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    pendingReminder = request
+                                    requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    scheduleReminder(request)
                                 }
-                            },
-                            onSaveRule = { minutes -> perform { store.setCalendarLead(minutes) } },
-                            onSaveTemplate = { name, options ->
-                                store.saveTemplate(name, receipt.action, options)
-                            },
-                            onShareResult = { title, body, notice ->
-                                perform { context.startActivity(Intent.createChooser(platform.shareResultCard(title, body, notice), null)) }
-                            },
-                            onTryOwn = {
-                                pageHistory = emptyList()
-                                selectedReceipt = null
-                                source = ""
-                                sample = false
-                                selectedMaterialId = null
-                                sourceFromFile = false
-                                missing = 0
-                            },
-                            onRemove = {
-                                perform {
-                                    platform.cancelReminder(receipt.id)
-                                    store.remove(receipt.id)
-                                    pageState.removeState("receipt:${receipt.id}")
-                                    pageHistory = pageHistory.filterNot { it.receiptId == receipt.id }
-                                    if (selectedReceipt == receipt.id) back()
-                                }
-                            },
-                        )
-                    }
-                } else if (showInbox && current != null) {
-                    pageState.SaveableStateProvider("inbox") {
-                        QuickTaskInboxContent(
-                            materials = current.materials,
-                            busy = busy,
-                            onOpen = ::visitMaterial,
-                            onRemove = { removed ->
-                                perform {
-                                    store.removeMaterial(removed.id)
-                                    if (selectedMaterialId == removed.id) selectedMaterialId = null
-                                }
-                            },
-                        )
-                        MuseSurface(shape = MuseShapes.extraLarge) {
-                            @OptIn(ExperimentalLayoutApi::class)
-                            FlowRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(MusePaddings.cardInner),
-                                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                            ) {
-                                MaterialPackageImportAction(current, store, enabled = !busy) { imported ->
-                                    imported.library.materials.firstOrNull { it.id == imported.materialId }?.let(::visitMaterial)
-                                    imported.receiptId?.let(::visitReceipt)
-                                }
-                                MaterialSyncInboxAction(current, enabled = !busy) { imported ->
-                                    imported.library.materials.firstOrNull { it.id == imported.materialId }?.let(::visitMaterial)
-                                    imported.receiptId?.let(::visitReceipt)
-                                }
-                                MaterialOriginalArchiveAction(current.materials, enabled = !busy, onOpen = ::visitMaterial)
-                                PickMaterialHandoffAction(enabled = !busy)
                             }
-                        }
-                    }
-                } else if (current != null) {
-                    current.templates.firstOrNull { it.id == activeTemplateId }?.let { template ->
-                        MuseSurface(
-                            shape = MuseShapes.large,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.quick_task_using_template, template.name),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TaskTextButton(R.string.quick_task_exit_template, !busy) { selectAction(null) }
+                        },
+                        onCancelReminder = {
+                            perform {
+                                platform.cancelReminder(receipt.id)
+                                store.change(receipt.id) {
+                                    it.copy(reminderAt = null, reminderNeedsReview = false, reminderCancelled = true)
+                                }
                             }
-                        }
-                    }
-
-                    // ── 材料输入与来源卡片 ──
+                        },
+                        onRetryReminder = { at ->
+                            reminderAccess = reminderNotificationAccess(context)
+                            if (reminderAccess == ReminderNotificationAccess.AVAILABLE) {
+                                perform(R.string.quick_task_reminder_delivery_failed) { check(platform.retryReminder(receipt.id, at)) }
+                            }
+                        },
+                        onSaveRule = { minutes -> perform { store.setCalendarLead(minutes) } },
+                        onSaveTemplate = { name, options ->
+                            store.saveTemplate(name, receipt.action, options)
+                        },
+                        onShareResult = { title, body, notice ->
+                            perform { context.startActivity(Intent.createChooser(platform.shareResultCard(title, body, notice), null)) }
+                        },
+                        onTryOwn = {
+                            pageHistory = emptyList()
+                            selectedReceipt = null
+                            source = ""
+                            sample = false
+                            selectedMaterialId = null
+                            sourceFromFile = false
+                            missing = 0
+                        },
+                        onRemove = {
+                            perform {
+                                platform.cancelReminder(receipt.id)
+                                store.remove(receipt.id)
+                                pageState.removeState("receipt:${receipt.id}")
+                                pageHistory = pageHistory.filterNot { it.receiptId == receipt.id }
+                                if (selectedReceipt == receipt.id) back()
+                            }
+                        },
+                    )
+                }
+            } else if (showInbox && current != null) {
+                pageState.SaveableStateProvider("inbox") {
+                    QuickTaskInboxContent(
+                        materials = current.materials,
+                        busy = busy,
+                        onOpen = ::visitMaterial,
+                        onRemove = { removed ->
+                            perform {
+                                store.removeMaterial(removed.id)
+                                if (selectedMaterialId == removed.id) selectedMaterialId = null
+                            }
+                        },
+                    )
                     MuseSurface(shape = MuseShapes.extraLarge) {
-                        Column(
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(MusePaddings.cardInner),
-                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                         ) {
-                            if (material != null) {
-                                @OptIn(ExperimentalLayoutApi::class)
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                                ) {
-                                    QuickTaskDocumentSources(material, store, platform, enabled = !busy)
-                                    material.audio?.let { reference ->
-                                        AudioReferenceButton(reference, !busy) { playAudio(material) }
-                                    }
-                                    TaskTextButton(R.string.quick_task_inbox_share, !busy) {
-                                        perform(R.string.quick_task_inbox_material_unavailable) {
-                                            val originals = material.files.map { original ->
-                                                original to checkNotNull(store.readableOriginal(material.id, original))
-                                            }
-                                            context.startActivity(Intent.createChooser(platform.shareMaterial(material, originals), null))
-                                        }
-                                    }
-                                    MaterialHandoffAction(material, store, enabled = !busy)
-                                    MaterialPackageExportAction(material, null, store, enabled = !busy)
-                                    MaterialSyncSendAction(material, null, enabled = !busy)
-                                    material.chatSessionId?.let { session ->
-                                        TaskTextButton(R.string.quick_task_inbox_open_chat, !busy) {
-                                            val uri = Uri.Builder().scheme("muse").authority("session").appendPath(session).build()
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, uri, context, MainActivity::class.java))
-                                        }
-                                    }
-                                    material.files.forEach { original ->
-                                        MuseCapsuleButton(
-                                            text = stringResource(R.string.quick_task_inbox_original, original.title),
-                                            enabled = !busy,
-                                            variant = IosCapsuleButtonVariant.Text,
-                                            size = MuseButtonSize.Compact,
-                                            fillWidth = false,
-                                            onClick = {
-                                                perform(R.string.quick_task_inbox_material_unavailable) {
-                                                    val owner = checkNotNull(material)
-                                                    val file = checkNotNull(store.readableOriginal(owner.id, original))
-                                                    context.startActivity(platform.openOriginal(original, file))
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
+                            MaterialPackageImportAction(current, store, enabled = !busy) { imported ->
+                                imported.library.materials.firstOrNull { it.id == imported.materialId }?.let(::visitMaterial)
+                                imported.receiptId?.let(::visitReceipt)
                             }
-                            if (missing > 0) {
-                                Text(
-                                    text = androidx.compose.ui.res.pluralStringResource(R.plurals.quick_task_share_incomplete, missing, missing),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
+                            MaterialSyncInboxAction(current, enabled = !busy) { imported ->
+                                imported.library.materials.firstOrNull { it.id == imported.materialId }?.let(::visitMaterial)
+                                imported.receiptId?.let(::visitReceipt)
                             }
-                            if (sample) {
-                                Text(
-                                    text = stringResource(R.string.quick_task_sample_label),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                            MuseTextField(
-                                value = source,
-                                onValueChange = {
-                                    source = it.take(QuickTaskDrafts.SOURCE_LIMIT)
-                                    if (source.isBlank()) sourceFromFile = false
-                                    sample = false
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = !busy,
-                                label = { Text(stringResource(R.string.quick_task_source)) },
-                                minLines = 3,
-                                maxLines = 7,
+                            MaterialOriginalArchiveAction(current.materials, enabled = !busy, onOpen = ::visitMaterial)
+                            PickMaterialHandoffAction(enabled = !busy)
+                        }
+                    }
+                }
+            } else if (current != null) {
+                current.templates.firstOrNull { it.id == activeTemplateId }?.let { template ->
+                    MuseSurface(
+                        shape = MuseShapes.large,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.quick_task_using_template, template.name),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
                             )
-                            val draftMaterial = material?.takeIf { it.matchesSource(source) }
-                            if (draftMaterial == null && material != null && source.isNotBlank() && !sample) {
-                                Text(
-                                    text = stringResource(R.string.quick_task_edited_source_hint),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+                            TaskTextButton(R.string.quick_task_exit_template, !busy) { selectAction(null) }
+                        }
+                    }
+                }
+
+                // ── 材料输入与来源卡片 ──
+                MuseSurface(shape = MuseShapes.extraLarge) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(MusePaddings.cardInner),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    ) {
+                        if (material != null) {
                             @OptIn(ExperimentalLayoutApi::class)
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
                             ) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.quick_task_choose_file),
-                                    onClick = {
-                                        chooseMaterial.launch(
-                                            arrayOf("image/*", "text/*", "application/pdf") +
-                                                io.zer0.muse.doc.OfficePreviewFormat.entries.map { it.mimeType },
-                                        )
-                                    },
-                                    enabled = !busy,
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    size = MuseButtonSize.Compact,
-                                    leadingIcon = MuseIcons.folderOpen,
-                                    fillWidth = false,
-                                )
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.quick_task_try_sample),
-                                    onClick = { loadSample() },
-                                    enabled = !busy,
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    size = MuseButtonSize.Compact,
-                                    leadingIcon = MuseIcons.sparkle,
-                                    fillWidth = false,
-                                )
-                                if (draftMaterial == null) {
+                                QuickTaskDocumentSources(material, store, platform, enabled = !busy)
+                                material.audio?.let { reference ->
+                                    AudioReferenceButton(reference, !busy) { playAudio(material) }
+                                }
+                                TaskTextButton(R.string.quick_task_inbox_share, !busy) {
+                                    perform(R.string.quick_task_inbox_material_unavailable) {
+                                        val originals = material.files.map { original ->
+                                            original to checkNotNull(store.readableOriginal(material.id, original))
+                                        }
+                                        context.startActivity(Intent.createChooser(platform.shareMaterial(material, originals), null))
+                                    }
+                                }
+                                MaterialHandoffAction(material, store, enabled = !busy)
+                                MaterialPackageExportAction(material, null, store, enabled = !busy)
+                                MaterialSyncSendAction(material, null, enabled = !busy)
+                                material.chatSessionId?.let { session ->
+                                    TaskTextButton(R.string.quick_task_inbox_open_chat, !busy) {
+                                        val uri = Uri.Builder().scheme("muse").authority("session").appendPath(session).build()
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri, context, MainActivity::class.java))
+                                    }
+                                }
+                                material.files.forEach { original ->
                                     MuseCapsuleButton(
-                                        text = stringResource(R.string.quick_task_inbox_save),
-                                        onClick = {
-                                            val input = QuickTaskInput.Content(source, missing, sourceFromFile)
-                                            val entry = QuickTaskInboxMaterial.capture(input, clock.millis()) ?: return@MuseCapsuleButton
-                                            perform {
-                                                store.saveMaterial(entry)
-                                                selectedMaterialId = entry.id
-                                            }
-                                        },
-                                        enabled = !sample && !busy && source.isNotBlank(),
+                                        text = stringResource(R.string.quick_task_inbox_original, original.title),
+                                        enabled = !busy,
                                         variant = IosCapsuleButtonVariant.Text,
                                         size = MuseButtonSize.Compact,
-                                        leadingIcon = MuseIcons.inbox,
                                         fillWidth = false,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // ── 处理动作卡片组 ──
-                    val draftMaterial = material?.takeIf { it.matchesSource(source) }
-                    CardGroup {
-                        (listOfNotNull(preferredAction) + QuickTaskAction.entries).distinct().forEach { action ->
-                            val useTemplate = action == preferredAction
-                            val expected = if (useTemplate) preferredMaterial else QuickTaskMaterial.ANY
-                            val matchesMaterial = when (expected) {
-                                QuickTaskMaterial.ANY -> true
-                                QuickTaskMaterial.TEXT -> !sourceFromFile
-                                QuickTaskMaterial.FILE -> sourceFromFile
-                            }
-                            val existing = draftMaterial?.let { current.receiptForMaterial(it, action) }
-                            val label = if (existing == null) action.titleResource else action.existingReceiptResource
-                            val canExecute = !busy && (existing != null ||
-                                (source.isNotBlank() && matchesMaterial && current.receipts.size < QuickTaskStore.MAX_RECEIPTS))
-                            val actionIcon = when (action) {
-                                QuickTaskAction.CALENDAR -> MuseIcons.calendar
-                                QuickTaskAction.TODO -> MuseIcons.check
-                                QuickTaskAction.CHECKLIST -> MuseIcons.fileText
-                            }
-                            content(key = action.name) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
-                                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                                ) {
-                                    if (!matchesMaterial && source.isNotBlank()) {
-                                        Text(
-                                            text = stringResource(expected.labelResource),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    MuseCapsuleButton(
-                                        text = stringResource(label),
-                                        enabled = canExecute,
-                                        variant = if (useTemplate || action == QuickTaskAction.CALENDAR && preferredAction == null) {
-                                            IosCapsuleButtonVariant.Primary
-                                        } else {
-                                            IosCapsuleButtonVariant.Secondary
-                                        },
-                                        leadingIcon = actionIcon,
                                         onClick = {
-                                            val options = QuickTaskTemplateOptions(expected, useTemplate && preferredShowSource)
-                                            val next = QuickTaskDrafts.build(action, source, clock, current.calendarLead, sample, options)
-                                            val origin = pageOrigin()
-                                            perform {
-                                                val id = store.add(next, origin.materialId)
-                                                if (pageOrigin() == origin) visitReceipt(id)
+                                            perform(R.string.quick_task_inbox_material_unavailable) {
+                                                val owner = checkNotNull(material)
+                                                val file = checkNotNull(store.readableOriginal(owner.id, original))
+                                                context.startActivity(platform.openOriginal(original, file))
                                             }
                                         },
                                     )
                                 }
                             }
                         }
-                    }
-                    if (current.receipts.size >= QuickTaskStore.MAX_RECEIPTS) {
-                        Text(
-                            text = stringResource(R.string.quick_task_history_full),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
+                        if (missing > 0) {
+                            Text(
+                                text = androidx.compose.ui.res.pluralStringResource(
+                                    R.plurals.quick_task_share_incomplete,
+                                    missing,
+                                    missing,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (sample) {
+                            Text(
+                                text = stringResource(R.string.quick_task_sample_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        MuseTextField(
+                            value = source,
+                            onValueChange = {
+                                source = it.take(QuickTaskDrafts.SOURCE_LIMIT)
+                                if (source.isBlank()) sourceFromFile = false
+                                sample = false
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy,
+                            label = { Text(stringResource(R.string.quick_task_source)) },
+                            minLines = 3,
+                            maxLines = 7,
                         )
+                        val draftMaterial = material?.takeIf { it.matchesSource(source) }
+                        if (draftMaterial == null && material != null && source.isNotBlank() && !sample) {
+                            Text(
+                                text = stringResource(R.string.quick_task_edited_source_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                        ) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.quick_task_choose_file),
+                                onClick = {
+                                    pickingMaterial = true
+                                    if (!chooseMaterial.launchSafely(
+                                            arrayOf("image/*", "text/*", "application/pdf") +
+                                                io.zer0.muse.doc.OfficePreviewFormat.entries.map { it.mimeType },
+                                            context,
+                                        )
+                                    ) {
+                                        pickingMaterial = false
+                                    }
+                                },
+                                enabled = !busy,
+                                variant = IosCapsuleButtonVariant.Secondary,
+                                size = MuseButtonSize.Compact,
+                                leadingIcon = MuseIcons.folderOpen,
+                                fillWidth = false,
+                            )
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.quick_task_try_sample),
+                                onClick = { loadSample() },
+                                enabled = !busy,
+                                variant = IosCapsuleButtonVariant.Secondary,
+                                size = MuseButtonSize.Compact,
+                                leadingIcon = MuseIcons.sparkle,
+                                fillWidth = false,
+                            )
+                            if (draftMaterial == null) {
+                                MuseCapsuleButton(
+                                    text = stringResource(R.string.quick_task_inbox_save),
+                                    onClick = {
+                                        val input = QuickTaskInput.Content(source, missing, sourceFromFile)
+                                        val entry = QuickTaskInboxMaterial.capture(input, clock.millis()) ?: return@MuseCapsuleButton
+                                        perform {
+                                            store.saveMaterial(entry)
+                                            selectedMaterialId = entry.id
+                                        }
+                                    },
+                                    enabled = !sample && !busy && source.isNotBlank(),
+                                    variant = IosCapsuleButtonVariant.Text,
+                                    size = MuseButtonSize.Compact,
+                                    leadingIcon = MuseIcons.inbox,
+                                    fillWidth = false,
+                                )
+                            }
+                        }
                     }
+                }
 
-                    QuickTaskTemplatesContent(
-                        library = current,
-                        busy = busy,
-                        widgetAdded = widgetAdded,
-                        widgetNotice = widgetNotice,
-                        onImport = { chooseTemplate.launch(arrayOf("*/*")) },
-                        onUse = {
-                            selectAction(it.action, it.options, it.id)
-                            scope.launch { draftScroll.animateScrollTo(0) }
-                        },
-                        onEdit = { editingTemplateId = it.id },
-                        onWidgetTemplate = { id ->
-                            perform {
-                                store.setWidgetTemplate(id)
-                                platform.updateWidget()
+                // ── 处理动作卡片组 ──
+                val draftMaterial = material?.takeIf { it.matchesSource(source) }
+                CardGroup {
+                    (listOfNotNull(preferredAction) + QuickTaskAction.entries).distinct().forEach { action ->
+                        val useTemplate = action == preferredAction
+                        val expected = if (useTemplate) preferredMaterial else QuickTaskMaterial.ANY
+                        val matchesMaterial = when (expected) {
+                            QuickTaskMaterial.ANY -> true
+                            QuickTaskMaterial.TEXT -> !sourceFromFile
+                            QuickTaskMaterial.FILE -> sourceFromFile
+                        }
+                        val existing = draftMaterial?.let { current.receiptForMaterial(it, action) }
+                        val label = if (existing == null) action.titleResource else action.existingReceiptResource
+                        val canExecute = !busy && (
+                            existing != null ||
+                                (source.isNotBlank() && matchesMaterial && current.receipts.size < QuickTaskStore.MAX_RECEIPTS)
+                            )
+                        val actionIcon = when (action) {
+                            QuickTaskAction.CALENDAR -> MuseIcons.calendar
+                            QuickTaskAction.TODO -> MuseIcons.check
+                            QuickTaskAction.CHECKLIST -> MuseIcons.fileText
+                        }
+                        content(key = action.name) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
+                                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                            ) {
+                                if (!matchesMaterial && source.isNotBlank()) {
+                                    Text(
+                                        text = stringResource(expected.labelResource),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                MuseCapsuleButton(
+                                    text = stringResource(label),
+                                    enabled = canExecute,
+                                    variant = if (useTemplate || action == QuickTaskAction.CALENDAR && preferredAction == null) {
+                                        IosCapsuleButtonVariant.Primary
+                                    } else {
+                                        IosCapsuleButtonVariant.Secondary
+                                    },
+                                    leadingIcon = actionIcon,
+                                    onClick = {
+                                        val options = QuickTaskTemplateOptions(expected, useTemplate && preferredShowSource)
+                                        val next = QuickTaskDrafts.build(action, source, clock, current.calendarLead, sample, options)
+                                        val origin = pageOrigin()
+                                        perform {
+                                            val id = store.add(next, origin.materialId)
+                                            if (pageOrigin() == origin) visitReceipt(id)
+                                        }
+                                    },
+                                )
                             }
-                        },
-                        onAddWidget = {
-                            perform(R.string.quick_task_widget_unavailable) {
-                                widgetAdded = platform.hasQuickWidget()
-                                widgetNotice = if (widgetAdded) null else if (platform.requestQuickWidget()) {
-                                    R.string.quick_task_widget_confirm_add
-                                } else R.string.quick_task_widget_unavailable
-                            }
-                        },
-                        onShare = { template ->
-                            perform { context.startActivity(Intent.createChooser(platform.shareTemplate(template), null)) }
-                        },
-                        onRemove = { template ->
-                            perform {
-                                store.removeTemplate(template.id)
-                                if (activeTemplateId == template.id) selectAction(null)
-                                platform.updateWidget()
-                            }
-                        },
-                    )
-                    QuickTaskLibraryContent(
-                        library = current,
-                        busy = busy,
-                        onOpenReceipt = { visitReceipt(it.id) },
-                        onSaveRule = { minutes -> perform { store.setCalendarLead(minutes) } },
+                        }
+                    }
+                }
+                if (current.receipts.size >= QuickTaskStore.MAX_RECEIPTS) {
+                    Text(
+                        text = stringResource(R.string.quick_task_history_full),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
+
+                QuickTaskTemplatesContent(
+                    library = current,
+                    busy = busy,
+                    widgetAdded = widgetAdded,
+                    widgetNotice = widgetNotice,
+                    onImport = { chooseTemplate.launchSafely(arrayOf("*/*"), context) },
+                    onUse = {
+                        selectAction(it.action, it.options, it.id)
+                        scope.launch { draftScroll.animateScrollTo(0) }
+                    },
+                    onEdit = { editingTemplateId = it.id },
+                    onWidgetTemplate = { id ->
+                        perform {
+                            store.setWidgetTemplate(id)
+                            platform.updateWidget()
+                        }
+                    },
+                    onAddWidget = {
+                        perform(R.string.quick_task_widget_unavailable) {
+                            widgetAdded = platform.hasQuickWidget()
+                            widgetNotice = if (widgetAdded) {
+                                null
+                            } else if (platform.requestQuickWidget()) {
+                                R.string.quick_task_widget_confirm_add
+                            } else {
+                                R.string.quick_task_widget_unavailable
+                            }
+                        }
+                    },
+                    onShare = { template ->
+                        perform { context.startActivity(Intent.createChooser(platform.shareTemplate(template), null)) }
+                    },
+                    onRemove = { template ->
+                        perform {
+                            store.removeTemplate(template.id)
+                            if (activeTemplateId == template.id) selectAction(null)
+                            platform.updateWidget()
+                        }
+                    },
+                )
+                QuickTaskLibraryContent(
+                    library = current,
+                    busy = busy,
+                    onOpenReceipt = { visitReceipt(it.id) },
+                    onSaveRule = { minutes -> perform { store.setCalendarLead(minutes) } },
+                )
+            }
             Spacer(Modifier.height(MuseSpacing.lg))
         }
     }

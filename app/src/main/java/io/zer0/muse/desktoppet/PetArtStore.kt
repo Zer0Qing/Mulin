@@ -5,17 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import io.zer0.common.Logger
-import io.zer0.muse.R
 import java.io.File
 import java.io.IOException
 import java.util.UUID
-
-internal data class PetAppearance(val base: String? = null, val frames: Map<PetMotion, String> = emptyMap()) {
-    val selectableMotions: Set<PetMotion>
-        get() = if (base == null) PetMotion.entries.toSet() else frames.keys
-
-    val fileIds: Set<String> get() = (frames.values + listOfNotNull(base)).toSet()
-}
 
 internal enum class PetArtResult { SAVED, TOO_LARGE, UNSUPPORTED, UNAVAILABLE }
 
@@ -27,12 +19,17 @@ internal class PetArtStore(private val context: Context) {
         var obsolete = emptySet<String>()
         var accepted = false
         val saved = settings.update { state ->
-            val previous = state.appearance
-            if (motion != null && (previous.base == null || previous.base != expectedBase)) return@update state
-            val next = if (motion == null) PetAppearance(base = encoded) else previous.copy(frames = previous.frames + (motion to encoded))
+            val previous = state.appearance.custom
+            if (previous?.base != expectedBase) return@update state
+            val next = if (motion == null) {
+                PetCustomArt(base = encoded)
+            } else {
+                if (previous == null) return@update state
+                previous.copy(frames = previous.frames + (motion to encoded))
+            }
             accepted = true
-            obsolete = previous.fileIds - next.fileIds
-            state.copy(appearance = next)
+            obsolete = previous?.fileIds.orEmpty() - next.fileIds
+            state.copy(appearance = state.appearance.copy(custom = next, useCustom = motion == null || state.appearance.useCustom))
         }
         (if (accepted && saved) obsolete else setOf(encoded)).forEach(::remove)
         if (accepted && saved) PetArtResult.SAVED else PetArtResult.UNAVAILABLE
@@ -46,23 +43,28 @@ internal class PetArtStore(private val context: Context) {
         PetArtResult.UNAVAILABLE
     }
 
-    fun restore(settings: DesktopPetSettings): Boolean {
+    fun deleteCustom(expectedBase: String, settings: DesktopPetSettings): Boolean {
         var obsolete = emptySet<String>()
         val saved = settings.update {
-            obsolete = it.appearance.fileIds
-            it.copy(appearance = PetAppearance())
+            val previous = it.appearance.custom
+            if (previous?.base != expectedBase) return@update it
+            obsolete = previous.fileIds
+            it.copy(appearance = it.appearance.copy(custom = null, useCustom = false))
         }
         if (saved) obsolete.forEach(::remove)
         return saved
     }
 
-    fun removeFrame(motion: PetMotion, settings: DesktopPetSettings): Boolean {
-        var obsolete: String? = null
+    fun removeFrame(motion: PetMotion, expectedBase: String, settings: DesktopPetSettings): Boolean {
+        var obsolete = emptySet<String>()
         val saved = settings.update {
-            obsolete = it.appearance.frames[motion]
-            it.copy(appearance = it.appearance.copy(frames = it.appearance.frames - motion))
+            val previous = it.appearance.custom
+            if (previous?.base != expectedBase) return@update it
+            val next = previous.copy(frames = previous.frames - motion)
+            obsolete = previous.fileIds - next.fileIds
+            it.copy(appearance = it.appearance.copy(custom = next))
         }
-        if (saved) obsolete?.let(::remove)
+        if (saved) obsolete.forEach(::remove)
         return saved
     }
 
@@ -120,10 +122,17 @@ internal class PetArtStore(private val context: Context) {
     }
 
     fun load(appearance: PetAppearance): Map<PetPose, Bitmap> {
-        val baseId = appearance.base ?: return loadBuiltIn()
-        val stand = decode(baseId) ?: return mapOf(PetPose.STAND to loadBuiltIn(PetPose.STAND))
+        val builtIn = appearance.builtIn
+        val custom = appearance.activeCustom
+        if (custom == null) {
+            return when (builtIn) {
+                BuiltInPet.XIAOMU -> XiaomuSpriteFrames.create(loadBuiltIn(builtIn, PetPose.STAND))
+                BuiltInPet.XIAOLING -> PetPose.entries.associateWith { loadBuiltIn(builtIn, it) }
+            }
+        }
+        val stand = decode(custom.base) ?: return mapOf(PetPose.STAND to loadBuiltIn(builtIn, PetPose.STAND))
         val images = mutableMapOf(PetPose.STAND to stand)
-        appearance.frames.forEach { (motion, id) ->
+        custom.frames.forEach { (motion, id) ->
             val image = decode(id) ?: return@forEach
             images[motion.pose] = image
             if (motion == PetMotion.WAVE) images[PetPose.WAVE_OUT] = image
@@ -136,20 +145,15 @@ internal class PetArtStore(private val context: Context) {
         return BitmapFactory.decodeFile(directory.resolve("$id.png").path)
     }
 
-    private fun loadBuiltIn(): Map<PetPose, Bitmap> = PetPose.entries.associateWith(::loadBuiltIn)
-
-    private fun loadBuiltIn(pose: PetPose): Bitmap {
-        val id = when (pose) {
-            PetPose.STAND -> R.drawable.desktop_pet_xiaoling
-            PetPose.BLINK -> R.drawable.desktop_pet_xiaoling_blink
-            PetPose.WAVE_IN -> R.drawable.desktop_pet_xiaoling_wave_in
-            PetPose.WAVE_OUT -> R.drawable.desktop_pet_xiaoling_wave_out
-            PetPose.LISTEN -> R.drawable.desktop_pet_xiaoling_listen
-            PetPose.IDEA -> R.drawable.desktop_pet_xiaoling_idea
-            PetPose.STRETCH -> R.drawable.desktop_pet_xiaoling_stretch
-            PetPose.TIPTOE -> R.drawable.desktop_pet_xiaoling_tiptoe
-        }
-        return BitmapFactory.decodeResource(context.resources, id, BitmapFactory.Options().apply { inScaled = false })
+    private fun loadBuiltIn(pet: BuiltInPet, pose: PetPose): Bitmap {
+        return BitmapFactory.decodeResource(
+            context.resources,
+            pet.drawableRes(pose),
+            BitmapFactory.Options().apply {
+                inScaled = false
+                if (pet == BuiltInPet.XIAOMU) inSampleSize = 2
+            },
+        )
     }
 
     private fun remove(id: String) {

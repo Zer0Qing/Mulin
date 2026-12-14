@@ -4,7 +4,6 @@ import io.zer0.ai.ChatService
 import io.zer0.ai.ProviderConfigStore
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
@@ -16,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class PrivateChatFactsRequestTest {
     private val messages = listOf(
@@ -36,7 +36,12 @@ class PrivateChatFactsRequestTest {
             val context: suspend () -> String? = { facts.takeIf { allowed } }
             server.enqueue(completion())
             service.completeText(
-                messages, model(), tools = tools, providerConfig = config, mode = ChatRequestMode.CHAT, privateFacts = context,
+                messages,
+                model(),
+                tools = tools,
+                providerConfig = config,
+                mode = ChatRequestMode.CHAT,
+                privateFacts = context,
             )
             val first = AppJson.parseToJsonElement(takeBody(server)).jsonObject
             assertFalse("tools" in first)
@@ -48,7 +53,12 @@ class PrivateChatFactsRequestTest {
             allowed = false
             server.enqueue(completion())
             service.completeText(
-                messages, model(), tools = tools, providerConfig = config, mode = ChatRequestMode.CHAT, privateFacts = context,
+                messages,
+                model(),
+                tools = tools,
+                providerConfig = config,
+                mode = ChatRequestMode.CHAT,
+                privateFacts = context,
             )
             val second = takeBody(server)
             assertFalse(second.contains("device_context"))
@@ -64,7 +74,10 @@ class PrivateChatFactsRequestTest {
             val service = service(config)
             var allowed = false
             val output = service.streamChat(
-                messages, model(), providerConfig = config, privateFacts = { facts.takeIf { allowed } },
+                messages,
+                model(),
+                providerConfig = config,
+                privateFacts = { facts.takeIf { allowed } },
             )
             allowed = true
             val capturedLogs = mutableListOf<String>()
@@ -92,7 +105,10 @@ class PrivateChatFactsRequestTest {
             val config = config(server)
             server.enqueue(completion())
             service(config).completeText(
-                messages, model(), providerConfig = config, privateFacts = { error("Utility accessed device facts") },
+                messages,
+                model(),
+                providerConfig = config,
+                privateFacts = { error("Utility accessed device facts") },
             )
             assertFalse(takeBody(server).contains("device_context"))
         }
@@ -106,7 +122,10 @@ class PrivateChatFactsRequestTest {
             server.enqueue(MockResponse().setResponseCode(503))
             server.enqueue(completion())
             val events = service(config).streamChat(
-                messages, model(), providerConfig = config, privateFacts = { facts },
+                messages,
+                model(),
+                providerConfig = config,
+                privateFacts = { facts },
             ).toList()
             assertTrue(events.any { it is ChatStreamEvent.Error })
             assertTrue(takeBody(server).contains("Singapore"))
@@ -122,7 +141,10 @@ class PrivateChatFactsRequestTest {
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n"))
             server.enqueue(completion())
             val events = service(config).streamChat(
-                messages, model(), providerConfig = config, privateFacts = { facts },
+                messages,
+                model(),
+                providerConfig = config,
+                privateFacts = { facts },
             ).toList()
             assertTrue(events.any { it is ChatStreamEvent.Error })
             assertTrue(takeBody(server).contains("device_context"))
@@ -138,8 +160,12 @@ class PrivateChatFactsRequestTest {
             var mayRead = true
             server.enqueue(completion())
             service(config).completeText(
-                messages, model(), providerConfig = config, mode = ChatRequestMode.CHAT,
-                requireCurrentBinding = true, beforeDispatch = { mayRead = false },
+                messages,
+                model(),
+                providerConfig = config,
+                mode = ChatRequestMode.CHAT,
+                requireCurrentBinding = true,
+                beforeDispatch = { mayRead = false },
                 privateFacts = { facts.takeIf { mayRead } },
             )
             assertFalse(takeBody(server).contains("device_context"))
@@ -166,6 +192,5 @@ class PrivateChatFactsRequestTest {
         """{"id":"test","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}""",
     )
 
-    private fun takeBody(server: MockWebServer): String =
-        checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
+    private fun takeBody(server: MockWebServer): String = checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)).body.readUtf8()
 }

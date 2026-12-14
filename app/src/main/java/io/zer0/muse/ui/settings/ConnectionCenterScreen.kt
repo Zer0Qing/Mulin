@@ -1,36 +1,42 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
+import io.zer0.muse.channel.ChannelManager
+import io.zer0.muse.data.plugin.PluginManager
+import io.zer0.muse.data.plugin.market.CatalogSnapshot
+import io.zer0.muse.data.plugin.market.PluginCatalogRepository
+import io.zer0.muse.data.plugin.market.PluginMarketTrustRoots
+import io.zer0.muse.data.skill.SkillRepository
+import io.zer0.muse.mcp.McpRegistry
+import io.zer0.muse.extension.ExtensionRunHistory
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
-import io.zer0.muse.ui.theme.MuseActionColors
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
 import org.koin.compose.koinInject
 
-/**
- * 扩展与连接中心 — 一页看全「MUSE 接了什么、能干什么」
- * （渠道 / MCP / 插件 / 技能与技能包 / 工具权限）。
- *
- * 为什么把技能放进来：用户想"给 Muse 加点东西"时，原本要先自己判断该去插件页还是技能页，
- * 而技能在设置里根本没有入口 —— 中枢页缺哪一类，那一类就只能靠背路径名找到。
- *
- * 这里只做"可见 + 跳转"，各类详情仍在原来的页面：把两套列表并成一套的收益是"找得到"，
- * 代价是重写两个千行页面并让老深链失效 —— 不划算。
- */
 @Composable
 fun ConnectionCenterScreen(
     onBack: () -> Unit,
@@ -39,70 +45,212 @@ fun ConnectionCenterScreen(
     onOpenPlugins: () -> Unit,
     onOpenSkills: () -> Unit,
     onOpenToolPermissions: () -> Unit,
+    onOpenMcpDetails: ((String) -> Unit)? = null,
 ) {
-    val channelManager: io.zer0.muse.channel.ChannelManager = koinInject()
-    val mcpRegistry: io.zer0.muse.mcp.McpRegistry = koinInject()
-    val skillRepository: io.zer0.muse.data.skill.SkillRepository = koinInject()
-    val channels by channelManager.channels.collectAsStateWithLifecycle(initialValue = emptyList())
-    val mcpServers by mcpRegistry.servers.collectAsStateWithLifecycle(initialValue = emptyList())
-    val mcpStatuses by mcpRegistry.serverStatuses.collectAsStateWithLifecycle()
-    val mcpReadyCount = mcpServers.count { mcpStatuses[it.id]?.tools?.isNotEmpty() == true }
+    val channelManager: ChannelManager = koinInject()
+    val registry: McpRegistry = koinInject()
+    val skillRepository: SkillRepository = koinInject()
+    val pluginManager: PluginManager = koinInject()
+    val catalog: PluginCatalogRepository = koinInject()
+    val trustRoots: PluginMarketTrustRoots = koinInject()
+    val channels by channelManager.channels.collectAsStateWithLifecycle()
+    val servers by registry.servers.collectAsStateWithLifecycle()
+    val statuses by registry.serverStatuses.collectAsStateWithLifecycle()
+    val readFailed by registry.readFailed.collectAsStateWithLifecycle()
     val skills by skillRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pluginRevision by pluginManager.revisionFlow.collectAsStateWithLifecycle()
+    val plugins = remember(pluginManager, pluginRevision) { pluginManager.list() }
+    val mcpHistory by registry.runHistory.state.collectAsStateWithLifecycle()
+    var catalogSnapshot by remember { mutableStateOf<CatalogSnapshot?>(null) }
+    LaunchedEffect(catalog, trustRoots) {
+        trustRoots.reload()
+        catalogSnapshot = catalog.loadCache()
+    }
+    val updates = connectionPluginUpdateCount(catalogSnapshot, plugins)
+    val fault = servers.firstOrNull { it.enabled && ui106ExtensionMcpState(it, statuses[it.id]) == Ui106ExtensionMcpState.Issue }
+    val runFaults = servers.filter { server ->
+        if (!server.enabled) return@filter false
+        mcpHistory.recentMcpIssue(ExtensionRunHistory.key(server.id)) != null
+    }
+    val affected = fault ?: runFaults.firstOrNull()
+    val states = servers.map { server ->
+        if (server in runFaults) Ui106ExtensionMcpState.Issue else ui106ExtensionMcpState(server, statuses[server.id])
+    }
+    val ready = states.count { it == Ui106ExtensionMcpState.Available }
     val (skillCount, packageCount) = skillAndPackageCounts(skills)
-
-    // 有限高度收口与状态栏/导航栏避让由 SettingsSubPageScaffold 统一承担：
-    // 此前这里自己拼 MusePageScaffold + BoxWithConstraints，同一套边到边防抖在两处各写一遍，
-    // 迟早会有一处漏改。
-    SettingsSubPageScaffold(
-        title = stringResource(R.string.connection_center_title),
-        onBack = onBack,
-    ) {
+    val entries = listOf(
+        ConnectionEntry(
+            "mcp", R.string.connection_mcp_title,
+            stringResource(R.string.mcp_connection_summary, ready, servers.size), MuseIcons.share, onOpenMcp,
+            issues = if (readFailed) 1 else states.count { it == Ui106ExtensionMcpState.Issue },
+            setup = if (readFailed) 0 else if (servers.isEmpty()) 1 else states.count { it == Ui106ExtensionMcpState.Setup },
+            available = ready,
+        ),
+        ConnectionEntry(
+            "channels", R.string.connection_channels_title,
+            stringResource(R.string.connection_channels_subtitle, channels.size), MuseIcons.chat, onOpenChannels,
+            issues = if (channelManager.configReadFailed) 1 else 0,
+            setup = if (channels.isEmpty() && !channelManager.configReadFailed) 1 else 0,
+        ),
+        ConnectionEntry(
+            "plugins",
+            if (updates == null) R.string.connection_plugins_view else R.string.connection_plugins_title,
+            if (updates == null) stringResource(R.string.connection_plugins_updates_unknown, plugins.size)
+            else stringResource(R.string.connection_plugins_subtitle, plugins.size),
+            MuseIcons.puzzle,
+            onOpenPlugins,
+            updates = updates ?: 0,
+        ),
+        ConnectionEntry(
+            "skills", R.string.connection_skills_title,
+            stringResource(R.string.connection_skills_subtitle, skillCount, packageCount), MuseIcons.bolt, onOpenSkills,
+        ),
+    )
+    var savedFilter by rememberSaveable { mutableStateOf(ConnectionFilter.ALL) }
+    val filters = ConnectionFilter.available(updates)
+    val filter = savedFilter.takeIf { it in filters } ?: ConnectionFilter.ALL
+    val shown = entries.filter { it.countFor(filter) > 0 }
+    val title = stringResource(R.string.connection_center_title)
+    SettingsSubPageScaffold(title = title, onBack = onBack) {
+        item(key = "connection_center_overview") {
+            CardGroup {
+                content(key = "overview") {
+                    Column(
+                        modifier = Modifier.padding(MuseSpacing.lg),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+                    ) {
+                        val overview = stringResource(R.string.ui106_extension_overview)
+                        Text(overview, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+                        MusePropertyOptions(
+                            title = overview,
+                            options = filters.map { option ->
+                                when (option) {
+                                    ConnectionFilter.ALL -> stringResource(R.string.common_all)
+                                    ConnectionFilter.ISSUES ->
+                                        stringResource(R.string.ui106_extension_issues_count, entries.sumOf { it.issues })
+                                    ConnectionFilter.SETUP ->
+                                        stringResource(R.string.ui106_extension_setup_count, entries.sumOf { it.setup })
+                                    ConnectionFilter.AVAILABLE ->
+                                        stringResource(R.string.ui106_extension_available_count, entries.sumOf { it.available })
+                                    ConnectionFilter.UPDATES ->
+                                        stringResource(R.string.ui106_extension_update_count, entries.sumOf { it.updates })
+                                }
+                            },
+                            selectedIndex = filters.indexOf(filter),
+                            onSelect = { savedFilter = filters[it] },
+                        )
+                    }
+                }
+            }
+        }
+        if (affected != null && (filter == ConnectionFilter.ALL || filter == ConnectionFilter.ISSUES)) {
+            item(key = "connection_center_mcp_fault") {
+                CardGroup {
+                    val recentFailure = mcpHistory.recentMcpIssue(ExtensionRunHistory.key(affected.id))
+                    navigationItem(
+                        key = "mcp_check",
+                        title = affected.name.ifBlank { affected.id },
+                        subtitle = recentFailure?.let { stringResource(it.label()) }
+                            ?: stringResource(R.string.ui106_extension_check_connection),
+                        onClick = { if (onOpenMcpDetails == null) onOpenMcp() else onOpenMcpDetails(affected.id) },
+                        leadingContent = { ConnectionEntryIcon(MuseIcons.alertCircle) },
+                    )
+                }
+            }
+        }
         item(key = "connection_center_entries") {
             CardGroup {
-                navigationItem(
-                    key = "channels",
-                    title = stringResource(R.string.connection_channels_title),
-                    subtitle = stringResource(R.string.connection_channels_subtitle, channels.size),
-                    onClick = onOpenChannels,
-                    leadingContent = { ConnectionEntryIcon(MuseIcons.chat) },
-                )
-                navigationItem(
-                    key = "mcp",
-                    title = stringResource(R.string.connection_mcp_title),
-                    subtitle = stringResource(R.string.mcp_connection_summary, mcpReadyCount, mcpServers.size),
-                    onClick = onOpenMcp,
-                    leadingContent = { ConnectionEntryIcon(MuseIcons.share) },
-                )
-                navigationItem(
-                    key = "plugins",
-                    title = stringResource(R.string.connection_plugins_title),
-                    subtitle = stringResource(
-                        R.string.connection_plugins_subtitle,
-                        pluginInstalledCount(skills),
-                    ),
-                    onClick = onOpenPlugins,
-                    leadingContent = { ConnectionEntryIcon(MuseIcons.puzzle) },
-                )
-                navigationItem(
-                    key = "skills",
-                    title = stringResource(R.string.connection_skills_title),
-                    subtitle = stringResource(
-                        R.string.connection_skills_subtitle,
-                        skillCount,
-                        packageCount,
-                    ),
-                    onClick = onOpenSkills,
-                    leadingContent = { ConnectionEntryIcon(MuseIcons.bolt) },
-                )
-                navigationItem(
-                    key = "tools",
-                    title = stringResource(R.string.connection_tools_title),
-                    onClick = onOpenToolPermissions,
-                    leadingContent = { ConnectionEntryIcon(MuseIcons.shield) },
-                )
+                if (shown.isEmpty()) {
+                    content(key = "status_empty") {
+                        Text(
+                            stringResource(R.string.ui106_extension_no_status_matches),
+                            modifier = Modifier.padding(MuseSpacing.lg),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+                shown.sortedByDescending { it.issues > 0 }.forEach { entry ->
+                    val status = when {
+                        filter == ConnectionFilter.ISSUES || filter == ConnectionFilter.ALL && entry.issues > 0 ->
+                            stringResource(R.string.ui106_extension_issues_count, entry.issues)
+                        filter == ConnectionFilter.SETUP -> stringResource(R.string.ui106_extension_setup_count, entry.setup)
+                        filter == ConnectionFilter.AVAILABLE -> stringResource(R.string.ui106_extension_available_count, entry.available)
+                        filter == ConnectionFilter.UPDATES || filter == ConnectionFilter.ALL && entry.updates > 0 ->
+                            stringResource(R.string.ui106_extension_update_count, entry.updates)
+                        else -> entry.summary
+                    }
+                    navigationItem(
+                        key = entry.key,
+                        title = stringResource(entry.title),
+                        subtitle = status,
+                        titleMaxLines = 2,
+                        onClick = entry.onOpen,
+                        leadingContent = { ConnectionEntryIcon(entry.icon) },
+                    )
+                }
+            }
+        }
+        if (filter == ConnectionFilter.ALL) {
+            item(key = "connection_center_access") {
+                CardGroup {
+                    navigationItem(
+                        key = "tools",
+                        title = stringResource(R.string.connection_tools_title),
+                        onClick = onOpenToolPermissions,
+                        leadingContent = { ConnectionEntryIcon(MuseIcons.shield) },
+                    )
+                }
             }
         }
     }
+}
+
+internal fun connectionPluginUpdateCount(
+    catalog: CatalogSnapshot?,
+    plugins: List<PluginManager.InstalledPlugin>,
+): Int? = catalog?.takeIf { it.signedCatalog != null }?.let { ui106ExtensionPluginUpdates(it.entries, plugins).size }
+
+internal enum class ConnectionFilter {
+    ALL,
+    ISSUES,
+    SETUP,
+    AVAILABLE,
+    UPDATES;
+
+    companion object {
+        fun available(updateCount: Int?): List<ConnectionFilter> =
+            if (updateCount == null) entries.filterNot { it == UPDATES } else entries
+    }
+}
+
+private data class ConnectionEntry(
+    val key: String,
+    val title: Int,
+    val summary: String,
+    val icon: ImageVector,
+    val onOpen: () -> Unit,
+    val issues: Int = 0,
+    val setup: Int = 0,
+    val available: Int = 0,
+    val updates: Int = 0,
+) {
+    fun countFor(filter: ConnectionFilter): Int = when (filter) {
+        ConnectionFilter.ALL -> 1
+        ConnectionFilter.ISSUES -> issues
+        ConnectionFilter.SETUP -> setup
+        ConnectionFilter.AVAILABLE -> available
+        ConnectionFilter.UPDATES -> updates
+    }
+}
+
+@Composable
+private fun ConnectionEntryIcon(icon: ImageVector) {
+    Icon(
+        imageVector = icon,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(MuseIconSizes.iconMedium),
+    )
 }
 
 /**
@@ -129,22 +277,3 @@ internal fun skillAndPackageCounts(skills: List<io.zer0.muse.data.skill.SkillEnt
  * 为了一个数字把 PluginManager 的注册表加载逻辑复制进来，只会多一处会过期的真相。
  */
 internal fun pluginInstalledCount(skills: List<io.zer0.muse.data.skill.SkillEntity>): Int = skills.count { it.id.startsWith("plugin_") }
-
-/** 连接中心导航行的前置图标块 — 圆底 + 主题内容色，与设置族其余导航行同一档尺寸。 */
-@Composable
-private fun ConnectionEntryIcon(icon: ImageVector) {
-    Box(
-        modifier = Modifier
-            .size(MuseIconSizes.topBarSolid)
-            .clip(CircleShape)
-            .background(MuseActionColors.tonalContainer),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = MuseActionColors.tonalContent,
-            modifier = Modifier.size(MuseIconSizes.iconMedium),
-        )
-    }
-}

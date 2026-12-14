@@ -62,6 +62,7 @@ class ChatMessageWriterTest {
         deleted: MutableList<String> = mutableListOf(),
         offlineQueue: MpOfflineQueueStore? = null,
     ): ChatMessageWriter = ChatMessageWriter(
+        db = db,
         threadId = OWN,
         messageDao = db.messageDao(),
         threadDao = db.threadDao(),
@@ -81,6 +82,25 @@ class ChatMessageWriterTest {
         content = content,
         status = MpMessageStatus.SENDING,
     )
+
+    @Test
+    fun deletingMessagesRestoresPreviewsAndSettlesOnlyTheDeletedId() = runBlocking {
+        val queue = MpOfflineQueueStore(db.offlineMessageDao())
+        val writer = writer(offlineQueue = queue)
+        db.messageDao().insert(outgoing(content = "更早").toEntity("first", 100L))
+        db.messageDao().insert(outgoing(content = "上条").toEntity("middle", 200L))
+        writer.append(outgoing(content = "删除这条"))
+        queue.enqueue("other", OTHER, CHAR, "独立消息", 100L)
+        writer.delete("first")
+        assertEquals("删除这条", db.threadDao().getThread(OWN)?.lastMessagePreview)
+        writer.delete("m-1")
+        assertEquals("上条", db.threadDao().getThread(OWN)?.lastMessagePreview)
+        assertEquals(200L, db.threadDao().getThread(OWN)?.lastMessageAt)
+        assertEquals(listOf("other"), queue.observeAll().first().map { it.id })
+        writer.delete("middle")
+        assertNull(db.threadDao().getThread(OWN)?.lastMessagePreview)
+        assertEquals(0L, db.threadDao().getThread(OWN)?.lastMessageAt)
+    }
 
     @Test
     fun `落一条消息要同时改库里 会话预览 和界面列表`() = runBlocking {
@@ -134,7 +154,7 @@ class ChatMessageWriterTest {
     }
 
     @Test
-    fun `删除只动消息表 界面同步收掉那一行`() = runBlocking {
+    fun `删除消息后保留会话 界面同步收掉那一行`() = runBlocking {
         val deleted = mutableListOf<String>()
         targetWriter(deleted = deleted).append(outgoing())
 

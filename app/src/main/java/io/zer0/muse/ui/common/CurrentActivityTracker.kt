@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * v2.6.0: 应用级 Activity 追踪。
@@ -20,24 +21,30 @@ object CurrentActivityTracker : Application.ActivityLifecycleCallbacks {
 
     @Volatile
     private var resumed: WeakReference<Activity>? = null
+    private val generation = AtomicLong()
 
     /** 最近一次 resumed 的 Activity（可能为 null，如全后台）。 */
     fun current(): Activity? = resumed?.get()
+    internal fun foregroundGeneration(): Long = generation.get()
 
     fun install(app: Application) {
         app.registerActivityLifecycleCallbacks(this)
     }
 
     override fun onActivityResumed(activity: Activity) {
+        generation.incrementAndGet()
         resumed = WeakReference(activity)
     }
 
     override fun onActivityPaused(activity: Activity) {
-        if (resumed?.get() === activity) resumed = null
+        if (resumed?.get() === activity) {
+            resumed = null
+            generation.incrementAndGet()
+        }
     }
 
     override fun onActivityDestroyed(activity: Activity) {
-        if (resumed?.get() === activity) resumed = null
+        onActivityPaused(activity)
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

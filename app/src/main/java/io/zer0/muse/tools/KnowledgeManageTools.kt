@@ -18,8 +18,10 @@ import io.zer0.muse.knowledge.storage.KnowledgeLibraryUnavailable
 import io.zer0.muse.knowledge.storage.requireKnowledgeLibraryGeneration
 import io.zer0.muse.rag.KnowledgeFolderBrowser
 import io.zer0.muse.rag.RagService
+import io.zer0.muse.rag.SessionAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
@@ -77,6 +79,7 @@ class KnowledgeCascade(
         kbId: String,
         expectedName: String? = null,
         generation: Long = ProcessWriteGate.generation,
+        authorize: suspend (List<KnowledgeDocEntity>) -> Boolean = { true },
     ): io.zer0.common.Result<DeleteKbResult> {
         if (kbId.isBlank()) {
             return io.zer0.common.Result.Error("kbId 不能为空")
@@ -95,6 +98,7 @@ class KnowledgeCascade(
                     val current = kbDao.getById(kbId) ?: throw KnowledgeLibraryUnavailable()
                     if (expectedName != null && expectedName != current.name) throw KnowledgeLibraryChanged()
                     val userDocs = docDao.getByKbIds(listOf(kbId))
+                    check(authorize(userDocs)) { "Knowledge base access changed" }
                     val internalDocs = docDao.getInternalByKb(kbId)
                     requireKnowledgeLibraryGeneration(generation)
                     val userDocIds = userDocs.map { it.id }
@@ -254,7 +258,7 @@ class KnowledgeManageTools(
     private val ragService: RagService,
     /**
      * 删库级联（文档/分块/文件夹/助手引用）。未注入时从容器按需解析；
-     * 容器也不可用时才退化为只删文档+库行（并留 WARN 日志）。
+     * 无法组装时禁止执行不完整的删除。
      */
     private val cascade: KnowledgeCascade? = null,
     private val knowledgeAccess: io.zer0.muse.knowledge.retrieval.KnowledgeToolAccess? = null,
@@ -313,13 +317,15 @@ class KnowledgeManageTools(
             val docs = when {
                 kbId != null -> docDao.getLibraryDocumentsByKbIds(listOf(kbId))
                 scoped != null -> scoped.toList().chunked(900).flatMap { docDao.getByIds(it) }
-                else -> docDao.getLibraryDocumentsByKbIds(listOf("default"))
-            }.filter(access::allows)
+                else -> docDao.observeLibraryDocuments().first()
+            }.filter(access::allows).filter {
+                it.fileType != SessionAttachment.FILE_TYPE && !SessionAttachment.isSessionAttachmentDocId(it.id)
+            }
             if (docs.isEmpty()) {
                 "当前范围没有可读取的文档。"
             } else {
                 docs.joinToString("\n") { doc ->
-                    "${doc.id} | ${doc.title} | kbId=${doc.kbId} | ${doc.fileType}"
+                    "${doc.id} | ${doc.title} | kbId=${doc.kbId} | ${doc.fileType} | chunks=${doc.chunkCount} | updatedAt=${doc.updatedAt}"
                 }
             }
         }
@@ -327,7 +333,7 @@ class KnowledgeManageTools(
 
     /** 删除一篇知识库文档（HIGH，走审批）。 */
     private fun registerDeleteDoc(registry: ToolRegistry) {
-        registry.register(
+        registry.registerWithContext(
             ToolRegistry.ToolDef(
                 name = "knowledge_delete_doc",
                 description = "从知识库中删除一篇文档（连带其分块与向量索引）。" +
@@ -338,23 +344,17 @@ class KnowledgeManageTools(
                 required = setOf("doc_id"),
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
+        ) { args, host ->
             val docId = args["doc_id"]?.trim().orEmpty()
-            if (docId.isBlank()) {
-                errorJson("参数 doc_id 缺失或为空")
+            val doc = docId.takeIf(String::isNotBlank)?.let { docDao.getLibraryDocument(it) }
+            val access = knowledgeAccess
+            if (doc == null || access == null || !access.allowsDeletion(host) { it.permitsDeletion(doc) }) {
+                errorJson("找不到文档或无权删除。")
             } else {
-                kotlinx.coroutines.runBlocking {
-                    val doc = docDao.getById(docId)
-                    when {
-                        doc == null -> errorJson("未找到文档 $docId")
-                        doc.isInternal -> errorJson("文档 $docId 是内部开发文档，不允许通过工具删除")
-                        else -> {
-                            ragService.deleteDocument(docId)
-                            Logger.i(TAG, "工具删除知识库文档: $docId (${doc.title})")
-                            okJson("已删除文档 ${doc.title}（$docId），分块与向量索引一并清理。")
-                        }
-                    }
+                ragService.deleteDocumentIfAllowed(docId) { current ->
+                    current == doc && access.allowsDeletion(host) { it.permitsDeletion(current) }
                 }
+                okJson("已删除文档 ${doc.title}（$docId），分块与向量索引一并清理。")
             }
         }
     }
@@ -381,7 +381,7 @@ class KnowledgeManageTools(
             } else {
                 val id = args["kb_id"]?.trim().takeUnless { it.isNullOrBlank() }
                     ?: "kb-${System.currentTimeMillis()}"
-                kotlinx.coroutines.runBlocking {
+                runBlocking {
                     val existing = kbDao.getById(id)
                     if (existing != null) {
                         errorJson("知识库 id=$id 已存在（名称：${existing.name}），请换一个 id 或直接使用它")
@@ -403,7 +403,7 @@ class KnowledgeManageTools(
 
     /** 删除知识库（HIGH，连带删其全部文档与文件夹）。 */
     private fun registerDeleteKb(registry: ToolRegistry) {
-        registry.register(
+        registry.registerWithContext(
             ToolRegistry.ToolDef(
                 name = "knowledge_delete_kb",
                 description = "删除一个知识库及其全部文档、文件夹与向量索引。不可撤销。" +
@@ -414,46 +414,29 @@ class KnowledgeManageTools(
                 required = setOf("kb_id"),
                 riskLevel = ToolRiskLevel.HIGH,
             ),
-        ) { args ->
+        ) { args, host ->
             val kbId = args["kb_id"]?.trim().orEmpty()
-            when {
-                kbId.isBlank() -> errorJson("参数 kb_id 缺失或为空")
-                kbId == "default" -> errorJson("默认知识库不可删除（与 UI 层保护一致）")
-                else -> {
-                    kotlinx.coroutines.runBlocking {
-                        val kb = kbDao.getById(kbId)
-                        if (kb == null) {
-                            errorJson("未找到知识库 $kbId")
-                        } else {
-                            // 与 UI 删库走同一实现：文档/分块/文件夹/助手引用一次清完
-                            val removed = effectiveCascade?.deleteKnowledgeBase(kbId)
-                            if (removed == null) {
-                                docDao.getByKbIds(listOf(kbId)).forEach { doc -> ragService.deleteDocument(doc.id) }
-                                kbDao.delete(kbId)
-                                Logger.w(TAG, "未注入级联实现，删库 $kbId 只清理了文档与库行")
-                                okJson("已删除知识库「${kb.name}」（$kbId）。")
-                            } else {
-                                removed.onError { message, t ->
-                                    Logger.w(TAG, "工具删除知识库失败: $kbId: $message", t)
-                                }
-                                removed.getOrNull()?.let { result ->
-                                    Logger.i(
-                                        TAG,
-                                        "工具删除知识库: $kbId (${kb.name}), 文档 ${result.deletedDocs} 篇",
-                                    )
-                                    okJson(
-                                        "已删除知识库「${kb.name}」（$kbId）及其 ${result.deletedDocs} 篇文档。" +
-                                            if (result.detachedAssistants > 0) {
-                                                "已同步 ${result.detachedAssistants} 个助手的知识库绑定。"
-                                            } else {
-                                                ""
-                                            },
-                                    )
-                                } ?: errorJson("删除知识库 $kbId 失败：${removed.messageOrUnknown()}")
-                            }
-                        }
+            val access = knowledgeAccess
+            val kb = if (access != null && access.allowsDeletion(host) { it.permitsLibraryDeletion(kbId) }) {
+                kbDao.getById(kbId)
+            } else {
+                null
+            }
+            val manager = effectiveCascade
+            if (kb == null || access == null || manager == null) {
+                errorJson("找不到知识库或无权删除。")
+            } else {
+                val removed = manager.deleteKnowledgeBase(kbId, expectedName = kb.name) { docs ->
+                    access.allowsDeletion(host) { permission ->
+                        permission.permitsLibraryDeletion(kbId) && docs.all(permission::permitsDeletion)
                     }
                 }
+                removed.getOrNull()?.let { result ->
+                    okJson(
+                        "已删除知识库「${kb.name}」（$kbId）及其 ${result.deletedDocs} 篇文档。" +
+                            if (result.detachedAssistants > 0) "已同步 ${result.detachedAssistants} 个助手的知识库绑定。" else "",
+                    )
+                } ?: errorJson("删除知识库失败，请检查权限和知识库是否有变化。")
             }
         }
     }
@@ -462,12 +445,6 @@ class KnowledgeManageTools(
         put("ok", JsonPrimitive(true))
         put("message", JsonPrimitive(message))
     }.toString()
-
-    /** [io.zer0.common.Result] 的错误文案（成功分支不会走到这里）。 */
-    private fun io.zer0.common.Result<*>.messageOrUnknown(): String = when (this) {
-        is io.zer0.common.Result.Error -> message
-        is io.zer0.common.Result.Success -> "unknown"
-    }
 
     private fun errorJson(message: String): String = buildJsonObject {
         put("ok", JsonPrimitive(false))

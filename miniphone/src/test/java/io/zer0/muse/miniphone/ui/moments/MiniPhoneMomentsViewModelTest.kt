@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -104,6 +105,42 @@ class MiniPhoneMomentsViewModelTest {
         (Dispatchers.Main as? kotlinx.coroutines.test.TestDispatcher)?.scheduler?.advanceUntilIdle()
         Dispatchers.resetMain()
         db.close()
+    }
+
+    @Test
+    fun publishNeverSilentlyDropsAnUnreadablePhoto() = runBlocking {
+        val missing = Uri.parse("content://missing/image")
+        assertNull(repository.publish("有文字", listOf(pickImage("ok"), missing), "我"))
+        assertNull(repository.publish("", listOf(missing), "我"))
+        assertEquals(0, db.momentDao().count())
+        assertNotNull(repository.publish("有文字", listOf(pickImage("ok")), "我"))
+        assertEquals(1, db.momentDao().count())
+    }
+
+    @Test
+    fun repliesCannotTargetAnotherMomentOrDeletedComment() = runBlocking {
+        val first = checkNotNull(repository.publish("甲", emptyList(), "我"))
+        val other = checkNotNull(repository.publish("乙", emptyList(), "我"))
+        suspend fun reply(id: String, parent: String?) = repository.addComment(id, parent, MpActorType.USER, MP_LOCAL_ACTOR_ID, "我", "回复")
+        val parent = checkNotNull(reply(first.id, null))
+        assertNull(reply(other.id, parent.id))
+        repository.deleteComment(first.id, parent.id)
+        assertNull(reply(first.id, parent.id))
+        assertTrue(repository.commentsOf(first.id).isEmpty())
+        assertTrue(repository.commentsOf(other.id).isEmpty())
+    }
+
+    @Test
+    fun simultaneousLikesCancelEachOther() = runBlocking {
+        val row = checkNotNull(repository.publish("动态", emptyList(), "我"))
+        kotlinx.coroutines.coroutineScope {
+            repeat(2) {
+                launch(kotlinx.coroutines.Dispatchers.Default) {
+                    repository.toggleLike(row.id, MpActorType.USER, MP_LOCAL_ACTOR_ID, "我")
+                }
+            }
+        }
+        assertTrue(repository.likesOf(row.id).isEmpty())
     }
 
     @Test
@@ -405,6 +442,7 @@ class MiniPhoneMomentsViewModelTest {
         val countingLikes = CountingLikeDao(db.momentLikeDao())
         val countingComments = CountingCommentDao(db.momentCommentDao())
         val batchRepository = MpMomentsRepository(
+            database = db,
             momentDao = db.momentDao(),
             likeDao = countingLikes,
             commentDao = countingComments,

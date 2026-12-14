@@ -199,7 +199,11 @@ object AutomationInitializer {
                 },
             )
         }
-        val nodeScriptExecutor: suspend (String, Long, String?) -> io.zer0.muse.tools.script.SkillEngineResult = { code, timeoutMs, sessionId ->
+        val nodeScriptExecutor: suspend (
+            String,
+            Long,
+            String?,
+        ) -> io.zer0.muse.tools.script.SkillEngineResult = { code, timeoutMs, sessionId ->
             io.zer0.muse.tools.NodeScriptTool.evaluate(appContext, code, timeoutMs, sessionId)
         }
         val tools = AutomationTools(

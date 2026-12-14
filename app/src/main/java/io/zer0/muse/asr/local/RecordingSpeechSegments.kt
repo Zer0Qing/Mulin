@@ -49,12 +49,14 @@ internal class RecordingSpeechSegments(
         if (speechStart >= 0 && speechFrames >= MIN_SPEECH_FRAMES) {
             val start = (speechStart - frameLength * PRE_ROLL_FRAMES).coerceAtLeast(0)
             val end = (speechEnd + frameLength * POST_ROLL_FRAMES).coerceAtMost(written)
-            emit(RecordingPcmSegment(
-                originUs + (consumed + start) * 1_000_000L / sampleRate,
-                originUs + (consumed + end) * 1_000_000L / sampleRate,
-                buffer.copyOfRange(start, end),
-                sampleRate,
-            ))
+            emit(
+                RecordingPcmSegment(
+                    originUs + (consumed + start) * 1_000_000L / sampleRate,
+                    originUs + (consumed + end) * 1_000_000L / sampleRate,
+                    buffer.copyOfRange(start, end),
+                    sampleRate,
+                ),
+            )
         }
         consumed += written
         written = 0

@@ -13,6 +13,15 @@ import org.junit.Test
 
 class KnowledgeTurnEvidenceTest {
     @Test
+    fun systemRetrievalIsNotEvidenceOfAnAdoptedToolResult() {
+        val ledger = KnowledgeTurnEvidence()
+        val context = UIMessage(role = MessageRole.SYSTEM, content = "[K1000] automatic retrieval")
+        assertTrue(ledger.select("answer [K1000]", listOf(context)).citations.isEmpty())
+        val passage = successfulSearch(ledger, "read", source("doc", "Title", "Excerpt"))
+        assertTrue(ledger.select(marker(passage.content), listOf(context)).citations.isEmpty())
+    }
+
+    @Test
     fun `three successful searches for a rename expose only the passage adopted by this reply`() {
         val ledger = KnowledgeTurnEvidence()
         val math = source("math", "高数练习", "求以下积分")
@@ -70,9 +79,14 @@ class KnowledgeTurnEvidenceTest {
 
         val otherResults = listOf(result("failed", failedText), result("cancelled", cancelledText), result("clipped", clippedText))
         assertTrue(ledger.select(marker(deliveredText), otherResults).citations.isEmpty())
-        assertTrue(ledger.select(marker(deliveredText), listOf(result("delivered", deliveredText.substringBefore('\n')))).citations.isEmpty())
+        assertTrue(
+            ledger.select(marker(deliveredText), listOf(result("delivered", deliveredText.substringBefore('\n')))).citations.isEmpty(),
+        )
         assertTrue(ledger.select(marker(deliveredText), listOf(result("unrelated-tool", deliveredText))).citations.isEmpty())
-        assertEquals(document.docId, ledger.select(marker(deliveredText), listOf(result("delivered", deliveredText))).citations.single().citation.docId)
+        assertEquals(
+            document.docId,
+            ledger.select(marker(deliveredText), listOf(result("delivered", deliveredText))).citations.single().citation.docId,
+        )
     }
 
     @Test

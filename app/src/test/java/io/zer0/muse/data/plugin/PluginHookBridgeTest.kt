@@ -33,6 +33,7 @@ class PluginHookBridgeTest {
         val releaseLoad = CountDownLatch(1)
         every { pluginManager.revisionFlow } returns revision
         every { pluginManager.list() } returns listOf(plugin)
+        every { pluginManager.toolPkgDependencyOrder(listOf(plugin)) } returns listOf(plugin)
         every { pluginManager.getPluginConfigJson(any()) } returns "{}"
         every { pluginManager.loadVerifiedFunction(plugin.id, PluginHookBridge.HOOK_FUNCTION_NAME) } answers {
             loadStarted.countDown()

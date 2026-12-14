@@ -31,8 +31,7 @@ internal data class ExplicitDelegationTarget(
     }
 }
 
-internal fun AgentTeam.executionMemberIds(): List<String> =
-    workflow?.nodes?.takeIf { it.isNotEmpty() }?.map { it.assistantId } ?: memberIds
+internal fun AgentTeam.executionMemberIds(): List<String> = workflow?.nodes?.takeIf { it.isNotEmpty() }?.map { it.assistantId } ?: memberIds
 
 @Serializable
 internal data class ExplicitDelegation(

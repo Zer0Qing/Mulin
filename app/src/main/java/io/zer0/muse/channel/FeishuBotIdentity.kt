@@ -23,11 +23,10 @@ internal object FeishuBotIdentity {
         return bot.appId == config.appId && bot.region == config.region && bot.openId in mentionedOpenIds
     }
 
-    fun mentionedOpenIds(message: JsonObject?): List<String> =
-        (message?.get("mentions") as? JsonArray).orEmpty().mapNotNull { mention ->
-            val id = (mention as? JsonObject)?.get("id") as? JsonObject
-            (id?.get("open_id") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
-        }.distinct()
+    fun mentionedOpenIds(message: JsonObject?): List<String> = (message?.get("mentions") as? JsonArray).orEmpty().mapNotNull { mention ->
+        val id = (mention as? JsonObject)?.get("id") as? JsonObject
+        (id?.get("open_id") as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.takeIf { it.isNotBlank() }
+    }.distinct()
 
     fun webhookMentions(payload: String): List<String> {
         if (payload.isBlank()) return emptyList()

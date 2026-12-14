@@ -274,8 +274,8 @@ sealed class ProviderError {
         fun parseRetryAfter(headerValue: String?): Int? {
             if (headerValue.isNullOrBlank()) return null
             val value = headerValue.trim()
-            value.toLongOrNull()?.let { seconds ->
-                return seconds.takeIf { it >= 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()
+            if (value.all { it in '0'..'9' }) {
+                return (value.toLongOrNull() ?: Long.MAX_VALUE).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             }
             val target = runCatching {
                 ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant()

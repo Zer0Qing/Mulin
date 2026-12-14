@@ -84,7 +84,7 @@ object ProxyProvider {
         private fun matchesRule(target: String, rule: String): Boolean = when {
             rule == target -> true
             rule.contains("*") ->
-                Regex("^" + Regex.escape(rule).replace("\\*", ".*") + "$").matches(target)
+                Regex(rule.split('*').joinToString(".*") { Regex.escape(it) }).matches(target)
             rule.startsWith(".") -> target.endsWith(rule) || target == rule.removePrefix(".")
             rule.endsWith(".") -> target.startsWith(rule)
             else -> false
@@ -92,6 +92,14 @@ object ProxyProvider {
     }
 
     private val current = AtomicReference<Descriptor?>(null)
+
+    @Volatile
+    private var initialLoad: java.util.concurrent.CountDownLatch? = null
+
+    /** 首次读盘前发出的请求在网络线程等候，避免冷启动时直接选中直连。 */
+    fun beginInitialLoad() {
+        initialLoad = java.util.concurrent.CountDownLatch(1)
+    }
 
     private val noProxyList = listOf(Proxy.NO_PROXY)
 
@@ -117,6 +125,7 @@ object ProxyProvider {
     /** 由 app 侧调用：更新当前代理（传 null 或 enabled=false 表示直连）。立即生效。 */
     fun set(descriptor: Descriptor?) {
         current.set(descriptor)
+        initialLoad?.countDown()
     }
 
     /** 当前代理描述（可能为 null）。 */
@@ -129,13 +138,25 @@ object ProxyProvider {
      * `builder.proxy(...)`，那会让 selector 失效、退回「改代理要重启」。
      */
     fun applyTo(builder: OkHttpClient.Builder): OkHttpClient.Builder {
+        builder.addInterceptor { chain ->
+            try {
+                if (initialLoad?.await(10, java.util.concurrent.TimeUnit.SECONDS) == false) {
+                    throw IOException("Proxy configuration unavailable")
+                }
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw java.io.InterruptedIOException("Proxy initialization interrupted")
+            }
+            chain.proceed(chain.request())
+        }
         builder.proxySelector(DynamicProxySelector)
         // 凭据不能放在 selector 里（selector 只选代理），由 authenticator 在
         // 收到 407 时补 Proxy-Authorization；且每次读当前配置，换密码也即生效。
-        builder.proxyAuthenticator { _, response ->
+        builder.proxyAuthenticator { route, response ->
             val cfg = current.get()
             when {
                 cfg == null || !cfg.isUsable -> null
+                route?.proxy != cfg.toJavaProxy() -> null
                 cfg.username.isBlank() || cfg.password.isBlank() -> null
                 // 已带认证头仍 407 → 凭据不对，放弃，避免死循环
                 response.request.header("Proxy-Authorization") != null -> null

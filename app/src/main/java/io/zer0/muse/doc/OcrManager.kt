@@ -76,26 +76,26 @@ class OcrManager {
 
     private suspend fun recognizeBitmap(bitmap: Bitmap, rotationDegrees: Int): Pair<String, WorkflowCode> =
         suspendCancellableCoroutine { cont ->
-        val image = InputImage.fromBitmap(bitmap, rotationDegrees)
-        recognizer.process(image)
-            .addOnSuccessListener { result ->
-                val sb = StringBuilder()
-                for (block in result.textBlocks) {
-                    val blockText = block.text.trim()
-                    if (blockText.isNotEmpty()) {
-                        if (sb.isNotEmpty()) sb.appendLine()
-                        sb.append(blockText)
+            val image = InputImage.fromBitmap(bitmap, rotationDegrees)
+            recognizer.process(image)
+                .addOnSuccessListener { result ->
+                    val sb = StringBuilder()
+                    for (block in result.textBlocks) {
+                        val blockText = block.text.trim()
+                        if (blockText.isNotEmpty()) {
+                            if (sb.isNotEmpty()) sb.appendLine()
+                            sb.append(blockText)
+                        }
                     }
+                    val text = sb.toString()
+                    cont.resume(text to if (text.isEmpty()) WorkflowCode.EMPTY else WorkflowCode.OK)
                 }
-                val text = sb.toString()
-                cont.resume(text to if (text.isEmpty()) WorkflowCode.EMPTY else WorkflowCode.OK)
-            }
-            .addOnFailureListener { e ->
-                Logger.w("OcrManager", "OCR 识别失败: ${e.message}", e)
-                cont.resume("" to WorkflowCode.FAILED)
-            }
-            .addOnCanceledListener { cont.cancel() }
-    }
+                .addOnFailureListener { e ->
+                    Logger.w("OcrManager", "OCR 识别失败: ${e.message}", e)
+                    cont.resume("" to WorkflowCode.FAILED)
+                }
+                .addOnCanceledListener { cont.cancel() }
+        }
 
     suspend fun recognizePng(bytes: ByteArray): String = withContext(Dispatchers.Default) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

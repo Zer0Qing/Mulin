@@ -22,10 +22,7 @@ internal suspend fun PendingMessage.toStoredQueueEntry(repository: SessionReposi
     )
 }
 
-internal suspend fun MessageOutboxEntity.toPendingComposerMessage(
-    repository: SessionRepository,
-    generation: Long,
-): PendingMessage {
+internal suspend fun MessageOutboxEntity.toPendingComposerMessage(repository: SessionRepository, generation: Long): PendingMessage {
     val order = requireNotNull(queueOrder)
     val draft = requireNotNull(AppJson.decodeFromString<ChatOutboxPayload>(requireNotNull(payloadJson)).composer)
     reservePendingQueueOrder(order)

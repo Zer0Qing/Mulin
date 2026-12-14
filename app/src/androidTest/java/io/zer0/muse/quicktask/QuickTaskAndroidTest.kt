@@ -21,11 +21,12 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.CalendarContract
 import android.util.SizeF
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -34,8 +35,8 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.core.app.NotificationManagerCompat
-import androidx.core.content.FileProvider
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -43,6 +44,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -55,11 +58,6 @@ import io.zer0.muse.tools.TeamReplyComparison
 import io.zer0.muse.tools.TeamReplyExcerpt
 import io.zer0.muse.tools.reminder.ReminderStore
 import io.zer0.muse.widget.MuseQuickWidgetReceiver
-import java.io.File
-import java.time.Clock
-import java.time.LocalDate
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -71,6 +69,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.time.Clock
+import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class QuickTaskAndroidTest {
@@ -78,6 +81,36 @@ class QuickTaskAndroidTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val store get() = QuickTaskStore(context)
+
+    @Test
+    fun unreadableShareDoesNotReusePreviousDraftAfterRecreation() {
+        val old = "Old draft " + System.nanoTime()
+        try {
+            openSharedTask(old).use { scenario ->
+                waitForTaskText(old)
+                scenario.onActivity { activity ->
+                    // Share an unreadable text file. ActivityScenario tracks the recreated
+                    // activity by intent filter, which includes the MIME type and excludes extras.
+                    activity.startActivity(
+                        Intent(activity, QuickTaskActivity::class.java).apply {
+                            action = Intent.ACTION_SEND
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_STREAM, android.net.Uri.parse("content://invalid.example/denied"))
+                            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        },
+                    )
+                }
+                val warning = context.resources.getQuantityString(R.plurals.quick_task_share_incomplete, 1, 1)
+                waitForTaskText(warning)
+                scenario.recreate()
+                waitForTaskText(warning)
+                assertTrue(compose.onAllNodes(hasText(old) and hasSetTextAction()).fetchSemanticsNodes().isEmpty())
+                assertEquals(1, runBlocking { store.library.first().materials.count { it.text == old } })
+            }
+        } finally {
+            cleanSharedTask(old)
+        }
+    }
 
     @Test
     fun systemShareCanPrepareCalendarDraftWithoutModelAndReopenReceipt() {
@@ -158,9 +191,11 @@ class QuickTaskAndroidTest {
                 waitForTaskText("$day 17:00")
                 tapTaskAction(R.string.quick_task_save_draft)
 
-                compose.waitUntil(10_000) { runBlocking {
-                    store.library.first().receipts.any { it.source == source && it.draft.endText == "$day 17:00" }
-                } }
+                compose.waitUntil(10_000) {
+                    runBlocking {
+                        store.library.first().receipts.any { it.source == source && it.draft.endText == "$day 17:00" }
+                    }
+                }
                 val receipts = runBlocking { store.library.first().receipts.filter { it.source == source } }
                 assertEquals(setOf(QuickTaskAction.CALENDAR, QuickTaskAction.CHECKLIST), receipts.map { it.action }.toSet())
                 assertEquals(2, receipts.size)
@@ -239,7 +274,11 @@ class QuickTaskAndroidTest {
 
     @Test
     fun allowingNotificationsCompletesTheCalendarReminderAndItCanBeCancelled() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("quickTaskPermissionPromptFixture") == "true")
+        assumeTrue(
+            "Run with quickTaskPermissionPromptFixture=true on a fresh notification permission prompt",
+            InstrumentationRegistry.getArguments().getString("quickTaskPermissionPromptFixture") == "true",
+        )
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) { "Notification permission prompts require API 33+" }
         assertFalse(NotificationManagerCompat.from(context).areNotificationsEnabled())
         val day = LocalDate.now().plusDays(4)
         val source = "Permission prompt fixture ${System.nanoTime()}\n$day 15:00"
@@ -250,17 +289,23 @@ class QuickTaskAndroidTest {
                 waitForTaskText(context.getString(R.string.quick_task_notifications_off))
                 waitForTaskText(context.getString(R.string.quick_task_open_notification_settings))
                 compose.onNodeWithText(context.getString(R.string.quick_task_set_reminder))
-                    .performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+                    .performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
                 val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-                val buttonId = "com.android.permissioncontroller:id/permission_allow_button"
+                val controllers = setOf("com.android.permissioncontroller", "com.google.android.permissioncontroller")
                 val latest = SystemClock.uptimeMillis() + 10_000L
                 var clicked = false
                 while (!clicked && SystemClock.uptimeMillis() < latest) {
-                    clicked = automation.rootInActiveWindow?.findAccessibilityNodeInfosByViewId(buttonId)?.singleOrNull()
-                        ?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    val root = automation.rootInActiveWindow
+                    if (root != null && root.packageName?.toString().orEmpty() in controllers) {
+                        val allow = controllers.firstNotNullOfOrNull { controller ->
+                            root.findAccessibilityNodeInfosByViewId("$controller:id/permission_allow_button").singleOrNull()
+                        }
+                        clicked = allow?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    }
                     if (!clicked) SystemClock.sleep(50L)
                 }
                 assertTrue("The OS notification permission dialog appeared", clicked)
+                compose.waitUntil(10_000) { NotificationManagerCompat.from(context).areNotificationsEnabled() }
 
                 fun loadReceipt() = runBlocking { store.library.first().receipts.single { it.source == source } }
                 compose.waitUntil(12_000) {
@@ -303,7 +348,9 @@ class QuickTaskAndroidTest {
             ActivityScenario.launch<QuickTaskActivity>(route).use {
                 waitForTaskText(context.getString(R.string.quick_task_reminder_failed))
                 waitForTaskText(context.getString(R.string.quick_task_retry_reminder_schedule))
-                assertTrue(compose.onAllNodesWithText(context.getString(R.string.quick_task_reminder_retry)).fetchSemanticsNodes().isEmpty())
+                assertTrue(
+                    compose.onAllNodesWithText(context.getString(R.string.quick_task_reminder_retry)).fetchSemanticsNodes().isEmpty(),
+                )
                 tapTaskAction(R.string.quick_task_cancel_reminder)
                 waitForTaskText(context.getString(R.string.quick_task_reminder_cancelled))
                 assertEquals(null, alarms.get(id))
@@ -316,7 +363,7 @@ class QuickTaskAndroidTest {
 
     @Test
     fun aFailedDeliveryCanBeRetriedFromTheReceipt() {
-        assumeTrue(NotificationManagerCompat.from(context).areNotificationsEnabled())
+        assumeTrue("Enable notifications for reminder delivery", NotificationManagerCompat.from(context).areNotificationsEnabled())
         val day = LocalDate.now().plusDays(3)
         val source = "Delivery retry fixture ${System.nanoTime()}\n$day 15:00"
         val reminders = ReminderStore(context)
@@ -433,8 +480,11 @@ class QuickTaskAndroidTest {
 
     @Test
     fun desktopWidgetKeepsItsTemplateIdentityAcrossEditingUntilExplicitlyCleared() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("quickWidgetFixture") == "true")
-        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+        assumeTrue(
+            "Run on an isolated host with quickWidgetFixture=true",
+            InstrumentationRegistry.getArguments().getString("quickWidgetFixture") == "true",
+        )
+        assumeTrue("Exact widget size options require API 31+", Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
         val source = "Material for widget ${System.nanoTime()}"
         val title = "Widget fixture ${System.nanoTime()}"
         val renamed = "Renamed $title"
@@ -442,14 +492,17 @@ class QuickTaskAndroidTest {
         val manager = AppWidgetManager.getInstance(context)
         val provider = ComponentName(context, MuseQuickWidgetReceiver::class.java)
         val host = AppWidgetHost(context, 702_461)
-        val appWidgetId = host.allocateAppWidgetId()
         val originalLibrary = runBlocking { store.library.first() }
         val originalWidgetTemplate = originalLibrary.widgetTemplateId
         val newChat = context.getString(R.string.widget_new_session)
         val originalTitle = originalLibrary.templates.firstOrNull { it.id == originalWidgetTemplate }?.name ?: newChat
-        val template = runBlocking { store.saveTemplate(title, QuickTaskAction.CHECKLIST, QuickTaskTemplateOptions()) }
+        check(originalLibrary.templates.size < QuickTaskStore.MAX_TEMPLATES) { "Widget fixture needs a free template slot" }
+        val appWidgetId = host.allocateAppWidgetId()
         val view = AtomicReference<AppWidgetHostView>()
+        var createdTemplateId: String? = null
         try {
+            val template = runBlocking { store.saveTemplate(title, QuickTaskAction.CHECKLIST, QuickTaskTemplateOptions()) }
+            createdTemplateId = template.id
             val automation = instrumentation.uiAutomation
             automation.adoptShellPermissionIdentity(Manifest.permission.BIND_APPWIDGET)
             try {
@@ -476,20 +529,28 @@ class QuickTaskAndroidTest {
                     waitForTaskText(context.getString(R.string.quick_task_widget_template, title))
                     awaitWidgetText(view, title)
                     tapTaskAction(R.string.quick_task_edit_template, template.id)
-                    compose.onNode(hasText(title) and hasSetTextAction()).performTextReplacement(renamed)
-                    compose.onNodeWithText(context.getString(R.string.quick_task_save)).assertIsEnabled()
-                        .performSemanticsAction(SemanticsActions.OnClick)
+                    val inDialog = hasAnyAncestor(isDialog())
+                    compose.onNode(hasText(title) and hasSetTextAction() and inDialog).performTextReplacement(renamed)
+                    compose.onNode(hasText(renamed) and hasSetTextAction() and inDialog).assertExists()
+                    compose.onNode(hasText(context.getString(R.string.quick_task_save)) and inDialog)
+                        .assertIsDisplayed().assertIsEnabled().performClick()
+                    compose.waitUntil(12_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
                     waitForTaskText(context.getString(R.string.quick_task_widget_template, renamed))
                     awaitWidgetText(view, renamed)
                     assertEquals(template.id, runBlocking { store.library.first().widgetTemplateId })
 
-                    val labels = listOf(renamed, newChat, context.getString(R.string.widget_recent_sessions),
-                        context.getString(R.string.widget_voice_input))
+                    val labels = listOf(
+                        renamed,
+                        newChat,
+                        context.getString(R.string.widget_recent_sessions),
+                        context.getString(R.string.widget_voice_input),
+                    )
                     awaitWidgetLayout(view, labels, 320, 60, rows = 1)
                     manager.updateAppWidgetOptions(appWidgetId, widgetDimensions(220, 120))
                     awaitWidgetLayout(view, labels, 220, 120, rows = 2)
 
-                    tapTaskAction(R.string.quick_task_inbox_title)
+                    val inbox = hasText(context.getString(R.string.quick_task_inbox_title)) and hasClickAction()
+                    compose.onNode(inbox).assertIsDisplayed().assertIsEnabled().performClick()
                     waitForTaskText(context.getString(R.string.quick_task_inbox_search))
                     instrumentation.runOnMainSync {
                         var button: View? = findWidgetText(checkNotNull(view.get()), renamed)
@@ -511,9 +572,8 @@ class QuickTaskAndroidTest {
                     tapTaskAction(R.string.quick_task_remove, template.id)
                     waitForTaskText(context.getString(R.string.quick_task_remove_widget_template_body))
                     assertEquals(template.id, runBlocking { store.library.first().widgetTemplateId })
-                    compose.onNode(hasText(context.getString(R.string.quick_task_remove)) and
-                        !hasAnyAncestor(hasTestTag("quick-task-template:${template.id}"))).assertIsEnabled()
-                        .performSemanticsAction(SemanticsActions.OnClick)
+                    compose.onNode(hasText(context.getString(R.string.quick_task_remove)) and inDialog and hasClickAction())
+                        .assertIsDisplayed().assertIsEnabled().performClick()
                     awaitWidgetText(view, newChat, absent = renamed)
                     assertTrue(runBlocking { store.library.first().templates.none { it.id == template.id } })
                 } finally {
@@ -527,7 +587,7 @@ class QuickTaskAndroidTest {
                 host.deleteAppWidgetId(appWidgetId)
             }
             runBlocking {
-                store.removeTemplate(template.id)
+                createdTemplateId?.let { store.removeTemplate(it) }
                 store.setWidgetTemplate(originalWidgetTemplate)
             }
             cleanSharedTask(source)
@@ -543,39 +603,55 @@ class QuickTaskAndroidTest {
     }
 
     private fun awaitWidgetLayout(view: AtomicReference<AppWidgetHostView>, labels: List<String>, width: Int, height: Int, rows: Int) {
-        compose.waitUntil(12_000) {
+        var measured = emptyList<Rect>()
+        awaitWidgetState({ "Expected ${labels.size} labels in $rows row(s) at ${width}x$height dp, measured $measured" }) {
             compose.runOnIdle {
                 val root = checkNotNull(view.get())
                 val density = root.resources.displayMetrics.density
                 val widthPx = (width * density).toInt()
                 val heightPx = (height * density).toInt()
-                root.measure(View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY))
+                root.measure(
+                    View.MeasureSpec.makeMeasureSpec(widthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(heightPx, View.MeasureSpec.EXACTLY),
+                )
                 root.layout(0, 0, widthPx, heightPx)
                 val bounds = labels.mapNotNull { label ->
                     findWidgetText(root, label)?.let { text ->
                         Rect(0, 0, text.width, text.height).also { root.offsetDescendantRectToMyCoords(text, it) }
                     }
                 }
-                bounds.size == labels.size && bounds.all { !it.isEmpty && it.left >= 0 && it.right <= widthPx &&
-                    it.top >= 0 && it.bottom <= heightPx } &&
+                measured = bounds
+                bounds.size == labels.size && bounds.all {
+                    !it.isEmpty && it.left >= 0 && it.right <= widthPx &&
+                        it.top >= 0 && it.bottom <= heightPx
+                } &&
                     bounds.map { it.centerY() >= heightPx / 2 }.distinct().size == rows
             }
         }
     }
 
     private fun awaitWidgetText(view: AtomicReference<AppWidgetHostView>, label: String, absent: String? = null) {
-        compose.waitUntil(12_000) {
+        awaitWidgetState({ "Widget label did not refresh (clearing template: ${absent != null})" }) {
             compose.runOnIdle {
                 view.get()?.let { root -> findWidgetText(root, label) != null && (absent == null || findWidgetText(root, absent) == null) } == true
             }
         }
     }
 
-    private fun findWidgetText(node: View, label: String): TextView? = when (node) {
-        is TextView -> node.takeIf { it.text.toString() == label }
-        is ViewGroup -> (0 until node.childCount).firstNotNullOfOrNull { findWidgetText(node.getChildAt(it), label) }
-        else -> null // Widget layout containers and other controls do not have the template label.
+    private fun awaitWidgetState(description: () -> String, ready: () -> Boolean) {
+        try {
+            compose.waitUntil(12_000) { ready() }
+        } catch (failure: ComposeTimeoutException) {
+            throw AssertionError(description(), failure)
+        }
+    }
+
+    private fun findWidgetText(node: View, label: String): View? = when {
+        node.visibility != View.VISIBLE -> null
+        node is TextView && node.text.toString() == label -> node
+        node.contentDescription?.toString() == label -> node // Compact layouts use labeled icons.
+        node is ViewGroup -> (0 until node.childCount).firstNotNullOfOrNull { findWidgetText(node.getChildAt(it), label) }
+        else -> null
     }
 
     private fun waitForTaskText(text: String) {
@@ -591,8 +667,10 @@ class QuickTaskAndroidTest {
     private fun tapTaskAction(resource: Int, templateId: String) {
         val label = context.getString(resource)
         val button = hasText(label) and hasAnyAncestor(hasTestTag("quick-task-template:$templateId"))
-        compose.waitUntil(12_000) { compose.onAllNodes(button).fetchSemanticsNodes().size == 1 }
-        compose.onNode(button).performScrollTo().assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        awaitWidgetState({ "Template action unavailable: ${context.resources.getResourceEntryName(resource)}" }) {
+            compose.onAllNodes(button and hasClickAction() and isEnabled()).fetchSemanticsNodes().size == 1
+        }
+        compose.onNode(button and hasClickAction()).performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
     }
 
     private fun cleanSharedTask(source: String) = runBlocking {
@@ -652,7 +730,7 @@ class QuickTaskAndroidTest {
 
     @Test
     fun rememberedRuleIsReusedAndReminderRetryKeepsOneAlarm() = runBlocking {
-        assumeTrue(NotificationManagerCompat.from(context).areNotificationsEnabled())
+        assumeTrue("Enable notifications for reminder delivery", NotificationManagerCompat.from(context).areNotificationsEnabled())
         val prior = store.library.first().calendarLead
         val platform = QuickTaskPlatform(context)
         val receipt = QuickTaskDrafts.build(QuickTaskAction.CALENDAR, "Weekend workshop", Clock.systemUTC(), 120)
@@ -660,7 +738,10 @@ class QuickTaskAndroidTest {
         try {
             store.setCalendarLead(120)
             val next = QuickTaskDrafts.build(
-                QuickTaskAction.CALENDAR, "New event", Clock.systemUTC(), QuickTaskStore(context).library.first().calendarLead,
+                QuickTaskAction.CALENDAR,
+                "New event",
+                Clock.systemUTC(),
+                QuickTaskStore(context).library.first().calendarLead,
             )
             assertTrue(next.savedRuleApplied)
             assertEquals(120, next.reminderMinutes)
@@ -692,7 +773,7 @@ class QuickTaskAndroidTest {
 
     @Test
     fun deliveredReminderStaysInItsReceiptAndCannotDeliverTwice() = runBlocking {
-        assumeTrue(NotificationManagerCompat.from(context).areNotificationsEnabled())
+        assumeTrue("Enable notifications for reminder delivery", NotificationManagerCompat.from(context).areNotificationsEnabled())
         val receipt = QuickTaskDrafts.build(QuickTaskAction.CALENDAR, "Reminder QA", Clock.systemUTC(), null)
         val platform = QuickTaskPlatform(context)
         val alarms = ReminderStore(context)
@@ -717,7 +798,10 @@ class QuickTaskAndroidTest {
 
     @Test
     fun portableBackupRestoresTaskDataWithoutArmingImportedReminders() = runBlocking {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("disposableBackupFixture") == "true")
+        assumeTrue(
+            "Use disposableBackupFixture=true only on an isolated backup fixture",
+            InstrumentationRegistry.getArguments().getString("disposableBackupFixture") == "true",
+        )
         val backup = GlobalContext.get().get<BackupService>()
         val teamReviews = TeamReviewStore(context)
         val file = File.createTempFile("quick-task-backup-", ".ndjson", context.cacheDir)
@@ -726,9 +810,15 @@ class QuickTaskAndroidTest {
         val reminderAt = System.currentTimeMillis() + 86_400_000L
         val teamRun = "team-${System.nanoTime()}"
         val replies = listOf(TeamReplyExcerpt("member", "Review", "Check the date"))
-        val comparison = TeamReplyComparison(listOf(TeamReplyComparison.Finding(
-            TeamReplyComparison.Kind.UNVERIFIED, "Confirm the date", listOf(TeamReplyComparison.Quote(1, "Check the date")),
-        )))
+        val comparison = TeamReplyComparison(
+            listOf(
+                TeamReplyComparison.Finding(
+                    TeamReplyComparison.Kind.UNVERIFIED,
+                    "Confirm the date",
+                    listOf(TeamReplyComparison.Quote(1, "Check the date")),
+                ),
+            ),
+        )
         val previousReviews = teamReviews.backupSnapshot()
         try {
             store.add(receipt.copy(reminderAt = reminderAt))

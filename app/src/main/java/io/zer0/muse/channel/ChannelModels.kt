@@ -171,8 +171,7 @@ data class ChannelConfig(
 /** v2.0.1: 钉钉 API 默认 Base URL。 */
 internal const val DINGTALK_DEFAULT_API_BASE = "https://api.dingtalk.com/v1.0"
 
-internal fun channelReplyScope(channelId: String, routeId: String): String =
-    if (routeId.isEmpty()) channelId else "$channelId:$routeId"
+internal fun channelReplyScope(channelId: String, routeId: String): String = if (routeId.isEmpty()) channelId else "$channelId:$routeId"
 
 internal val ChannelConfig.replyScope: String
     get() = channelReplyScope(id, replyRouteId)

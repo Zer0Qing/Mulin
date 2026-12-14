@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
@@ -71,14 +72,61 @@ class AgentBotViewModelFlowTest {
     }
 
     @Test
+    fun `local form demo needs no model and discards state when the page pauses`() = runTest(dispatcher) {
+        val session = graph.sessions.createAgentSession("assistant-a")
+        val viewModel = graph.viewModel(
+            modelCaller = ForegroundCoordinator.ModelCaller {
+                error("Local demo must not invoke the model")
+            },
+        ).also(viewModels::add)
+        viewModel.bind("assistant-a", session)
+        viewModel.awaitScopeSettled()
+        viewModel.setBotActionScreenActive(true)
+        viewModel.onComposerTextChange("/表单示例")
+        viewModel.send()
+        val pending = viewModel.botActionGate.pending.filterNotNull().first()
+        assertEquals(BotActionKind.DEMO, pending.kind)
+        assertEquals(session, pending.sessionId)
+        assertEquals("", viewModel.composer.value.text)
+
+        viewModel.setBotActionScreenActive(false)
+        viewModel.botActionGate.pending.first { it == null }
+        viewModel.setBotActionScreenActive(true)
+        assertFalse(viewModel.answerBotAction(pending.id, BotActionAnswer(completed = true)))
+        assertNull(viewModel.botActionGate.pending.value)
+        assertTrue(graph.sessions.getRecentMessages(session, 10).isEmpty())
+    }
+
+    @Test
+    fun repeatedSendBeforeAdmissionWritesOneInputAndChangedDraftStillSends() = runTest(dispatcher) {
+        val session = graph.sessions.createAgentSession("assistant-a")
+        val model = graph.viewModel(
+            modelCaller = ForegroundCoordinator.ModelCaller {
+                throw IOException("offline")
+            },
+        ).also(viewModels::add)
+        model.bind("assistant-a", session)
+        model.awaitScopeSettled()
+        model.onComposerTextChange("first")
+        model.send()
+        model.send()
+        model.onComposerTextChange("second")
+        model.send()
+        model.composer.first { it.text.isEmpty() }
+        assertEquals(listOf("first", "second"), graph.sessions.getRecentMessages(session, 10).map { it.content })
+    }
+
+    @Test
     fun `retry leaves the published reply in Room when the model fails`() = runTest(dispatcher) {
         val (sessionId, replyId) = seedRetryConversation()
         val started = CompletableDeferred<List<UIMessage>>()
         val completion = CompletableDeferred<ChatCompletion>()
-        val viewModel = graph.viewModel(modelCaller = ForegroundCoordinator.ModelCaller { input ->
-            started.complete(input)
-            completion.await()
-        }).also(viewModels::add)
+        val viewModel = graph.viewModel(
+            modelCaller = ForegroundCoordinator.ModelCaller { input ->
+                started.complete(input)
+                completion.await()
+            },
+        ).also(viewModels::add)
         viewModel.bind(botId = "assistant-a", originSessionId = sessionId)
         viewModel.transcript.first { messages -> messages.any { it.messageId == replyId } }
 
@@ -95,12 +143,14 @@ class AgentBotViewModelFlowTest {
     @Test
     fun `retry replaces the old reply only after committing the replacement`() = runTest(dispatcher) {
         val (sessionId, replyId) = seedRetryConversation()
-        val viewModel = graph.viewModel(modelCaller = ForegroundCoordinator.ModelCaller {
-            ChatCompletion(
-                text = "",
-                toolCalls = listOf(ToolCall("reply", ForegroundCoordinator.TOOL_SAY, """{"text":"replacement reply"}""")),
-            )
-        }).also(viewModels::add)
+        val viewModel = graph.viewModel(
+            modelCaller = ForegroundCoordinator.ModelCaller {
+                ChatCompletion(
+                    text = "",
+                    toolCalls = listOf(ToolCall("reply", ForegroundCoordinator.TOOL_SAY, """{"text":"replacement reply"}""")),
+                )
+            },
+        ).also(viewModels::add)
         viewModel.bind(botId = "assistant-a", originSessionId = sessionId)
         viewModel.transcript.first { messages -> messages.any { it.messageId == replyId } }
 
@@ -119,14 +169,16 @@ class AgentBotViewModelFlowTest {
         val otherSession = graph.sessions.createAgentSession("assistant-b")
         val started = CompletableDeferred<Unit>()
         val stopped = CompletableDeferred<Unit>()
-        val viewModel = graph.viewModel(modelCaller = ForegroundCoordinator.ModelCaller {
-            started.complete(Unit)
-            try {
-                kotlinx.coroutines.awaitCancellation()
-            } finally {
-                stopped.complete(Unit)
-            }
-        }).also(viewModels::add)
+        val viewModel = graph.viewModel(
+            modelCaller = ForegroundCoordinator.ModelCaller {
+                started.complete(Unit)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    stopped.complete(Unit)
+                }
+            },
+        ).also(viewModels::add)
         viewModel.bind(botId = "assistant-a", originSessionId = sessionId)
         viewModel.transcript.first { messages -> messages.any { it.messageId == replyId } }
 
@@ -157,7 +209,10 @@ class AgentBotViewModelFlowTest {
         val blankQuestion = question.copy(messageId = "blank", imageBase64List = emptyList(), createdAt = 4L)
         val laterReply = reply.copy(messageId = "later", createdAt = 5L)
 
-        assertEquals(mapOf("question" to question, "reply" to question), agentMessageRetrySources(listOf(greeting, question, reply, blankQuestion, laterReply)))
+        assertEquals(
+            mapOf("question" to question, "reply" to question),
+            agentMessageRetrySources(listOf(greeting, question, reply, blankQuestion, laterReply)),
+        )
         assertEquals("Visible reply", agentMessageExcerpt(reply))
         assertEquals("", agentMessageExcerpt(question))
     }
@@ -195,12 +250,15 @@ class AgentBotViewModelFlowTest {
     fun `saving an edit replaces persisted descendants and gives back the unsent draft`() = runTest(dispatcher) {
         val sessionId = graph.sessions.createAgentSession("assistant-a")
         val original = UIMessage(role = MessageRole.USER, content = "old question", createdAt = 10L)
-        val reply = UIMessage(role = MessageRole.ASSISTANT, content = "old reply", parentMessageId = original.id.toString(), createdAt = 20L)
+        val reply =
+            UIMessage(role = MessageRole.ASSISTANT, content = "old reply", parentMessageId = original.id.toString(), createdAt = 20L)
         graph.sessions.appendMessage(sessionId, original)
         graph.sessions.appendMessage(sessionId, reply)
-        val viewModel = graph.viewModel(modelCaller = ForegroundCoordinator.ModelCaller {
-            throw IOException("fixture has no provider")
-        }).also(viewModels::add)
+        val viewModel = graph.viewModel(
+            modelCaller = ForegroundCoordinator.ModelCaller {
+                throw IOException("fixture has no provider")
+            },
+        ).also(viewModels::add)
         viewModel.bind("assistant-a", sessionId)
         val messages = viewModel.transcript.first { it.size == 2 }
         viewModel.onComposerTextChange("unsent draft")
@@ -280,13 +338,22 @@ class AgentBotViewModelFlowTest {
         val sessionId = graph.sessions.createAgentSession("assistant-a")
         val task = scopedTask("waiting-task", "assistant-a", sessionId, BotTaskStatus.NEEDS_USER)
         val run = TaskRunEntity(
-            runId = "waiting-run", taskId = task.taskId, taskRevision = task.revision, status = TaskRunStatus.WAITING_USER,
+            runId = "waiting-run",
+            taskId = task.taskId,
+            taskRevision = task.revision,
+            status = TaskRunStatus.WAITING_USER,
         )
         graph.db.botTaskDao().upsert(task)
         graph.db.taskRunDao().upsert(run)
         val repo = AgentBotRepository(
-            graph.db.botTaskDao(), graph.db.taskRunDao(), graph.db.taskStepDao(), graph.db.botEventDao(),
-            graph.db.approvalRequestDao(), graph.db.publicationOutboxDao(), graph.db.botBindingDao(), database = graph.db,
+            graph.db.botTaskDao(),
+            graph.db.taskRunDao(),
+            graph.db.taskStepDao(),
+            graph.db.botEventDao(),
+            graph.db.approvalRequestDao(),
+            graph.db.publicationOutboxDao(),
+            graph.db.botBindingDao(),
+            database = graph.db,
         )
         val viewModel = graph.viewModel(repository = repo).also(viewModels::add)
         viewModel.bind(task.botId, sessionId)

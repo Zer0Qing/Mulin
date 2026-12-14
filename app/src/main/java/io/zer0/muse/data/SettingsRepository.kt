@@ -11,10 +11,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import io.zer0.ai.ProviderConfigStore
+import io.zer0.ai.core.isToolPkgProvider
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecMerger
 import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.memory.space.MemorySpaceEntity
+import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.ai.core.credentialDestinationEquals
 import io.zer0.ai.core.oauthTargetFingerprint
 import io.zer0.muse.auth.OAuthManager
@@ -23,8 +26,12 @@ import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
+import io.zer0.muse.mcp.McpServerConfig
 import io.zer0.muse.R
 import io.zer0.muse.asr.AsrConfig
+import io.zer0.muse.backup.destinationId
+import io.zer0.muse.backup.deviceStateDirectory
+import io.zer0.muse.backup.operationConfig
 import io.zer0.muse.backup.CloudBackupConfig
 import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.preset.ModelCatalogStore
@@ -33,6 +40,9 @@ import io.zer0.ai.core.FreeModelConfig
 import io.zer0.muse.data.prompttemplate.PromptTemplate
 import io.zer0.muse.data.prompttemplate.usesLegacyFields
 import io.zer0.muse.data.routing.UtilityModelBinding
+import io.zer0.muse.data.plugin.ToolPkgModelPurpose
+import io.zer0.muse.data.plugin.ToolPkgSettingsCommit
+import kotlin.coroutines.coroutineContext
 import io.zer0.muse.rag.RagConfig
 import io.zer0.muse.tools.SessionPermissionMode
 import io.zer0.muse.ui.theme.BaseThemeMode
@@ -46,6 +56,9 @@ import io.zer0.muse.web.WebSearchConfig
 import io.zer0.muse.web.WebServerConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +73,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -274,6 +288,7 @@ class SettingsRepository(
     // 否则 init 里启动的协程异步访问 providersFlow 时会是 null) ──
     private data class ProviderRoutingSnapshot(
         val providers: List<ProviderConfig> = emptyList(),
+        val unreadable: Boolean = false,
         val activeProviderId: String? = null,
         val mainModelId: String? = null,
         val reviewProviderId: String? = null,
@@ -284,6 +299,18 @@ class SettingsRepository(
     private val catalogChanges = modelCatalogStore?.changes ?: flowOf(Unit)
 
     private fun projectProvider(config: ProviderConfig): ProviderConfig {
+        if (config.isToolPkgProvider) {
+            return config.copy(
+                baseUrl = "",
+                apiKey = "",
+                oauthConfig = null,
+                oauthBinding = null,
+                specific = null,
+                specId = null,
+                models = config.models.filterNot { it.id in config.hiddenModelIds }.map { it.copy(providerId = config.id) },
+                allowImplicitChatSelection = false,
+            )
+        }
         val enriched = enrichWithSpecDefaults(config)
         val preset = enriched.specId?.let(presetProviders::bySpecId)
         val sameDestination = preset == null || enriched.credentialDestinationEquals(preset)
@@ -296,19 +323,22 @@ class SettingsRepository(
                 requestIdOf = enriched::catalogRequestId,
             )
         } ?: enriched.models
-        return scoped.copy(models = projectedModels.asSequence()
-            .filterNot { it.id in scoped.hiddenModelIds }
-            .map { ModelRegistry.enhanceForProvider(it, scoped) }
-            .filterNot { it.catalogUnavailable }
-            .toList())
+        return scoped.copy(
+            models = projectedModels.asSequence()
+                .filterNot { it.id in scoped.hiddenModelIds }
+                .map { ModelRegistry.enhanceForProvider(it, scoped) }
+                .filterNot { it.catalogUnavailable }
+                .toList(),
+        )
     }
 
     private val providerRoutingFlow: Flow<ProviderRoutingSnapshot> =
         store.data.combine(catalogChanges) { prefs, _ ->
-            val raw = prefs[KEY_PROVIDERS]?.let { json -> decodeProviders(json) }.orEmpty()
-            val providers = raw.filterNot { it.isRetiredBuiltInProvider() }.map(::projectProvider)
+            val raw = prefs[KEY_PROVIDERS]?.let { json -> decodeProviders(json) }
+            val providers = raw.orEmpty().filterNot { it.isRetiredBuiltInProvider() }.map(::projectProvider)
             ProviderRoutingSnapshot(
                 providers = providers,
+                unreadable = raw == null && prefs[KEY_PROVIDERS] != null,
                 activeProviderId = prefs[KEY_ACTIVE_PROVIDER_ID],
                 mainModelId = prefs[KEY_SELECTED_MODEL],
                 reviewProviderId = prefs[KEY_MULTI_AGENT_REVIEW_PROVIDER],
@@ -318,14 +348,22 @@ class SettingsRepository(
         }.catch {
             // M-SR3: 上游异常(DataStore IO / 解密失败)不应让 Flow 永久失效,回退空列表并记日志
             Logger.w("SettingsRepository", "providersFlow 异常,回退空列表", it)
-            emit(ProviderRoutingSnapshot())
+            emit(ProviderRoutingSnapshot(unreadable = true))
         }
+    internal val providerManagementFlow = providerRoutingFlow.map { snapshot ->
+        snapshot.providers to snapshot.unreadable
+    }.distinctUntilChanged()
+
     val providersFlow: Flow<List<ProviderConfig>> = providerRoutingFlow.map { it.providers }.distinctUntilChanged()
 
     internal val teamReviewSettingsFlow: Flow<TeamReviewSettings> = providerRoutingFlow.map { snapshot ->
         resolveTeamReviewSettings(
-            snapshot.providers, snapshot.activeProviderId, snapshot.mainModelId,
-            snapshot.reviewProviderId, snapshot.reviewModelId, snapshot.reviewEnabled,
+            snapshot.providers,
+            snapshot.activeProviderId,
+            snapshot.mainModelId,
+            snapshot.reviewProviderId,
+            snapshot.reviewModelId,
+            snapshot.reviewEnabled,
         )
     }.distinctUntilChanged()
     internal val defaultChatBindingFlow: Flow<UtilityModelBinding?> = store.data.mapDistinct(::explicitDefaultChatBinding)
@@ -583,35 +621,46 @@ class SettingsRepository(
     val asrConfigFlow: Flow<AsrConfig> =
         store.data.mapDistinct {
                 prefs ->
-            decodePrefsOrNull(prefs[KEY_ASR_CONFIG], AsrConfig.serializer(), "AsrConfig")?.let {
-                    c ->
-                c.copy(apiKey = SecureKeyStore.decrypt(c.apiKey))
-            } ?: AsrConfig()
+            decodePrefsOrNull(prefs[KEY_ASR_CONFIG], AsrConfig.serializer(), "AsrConfig")?.decrypted() ?: AsrConfig()
         }
             .catch {
                 Logger.w("SettingsRepository", "asrConfigFlow 异常,回退默认值", it)
                 emit(AsrConfig())
             }
 
-    /** v1.54: RAG 配置(embedding 来源 + 检索参数)。 */
-    val ragConfigFlow: Flow<RagConfig> =
-        store.data.mapDistinct { prefs ->
-            // 读路径只解码、不改写配置。v1.0.53 的旧用户迁移已收敛到
-            // migrateRagEmbeddingSourceIfNeeded()(启动时一次性执行);在此改写会导致
-            // 用户选了「本地关键词」后每次读取都被抬回 CLOUD。
-            decodePrefsOrNull(prefs[KEY_RAG_CONFIG], RagConfig.serializer(), "RagConfig") ?: RagConfig()
+    private val ragJson = kotlinx.serialization.json.Json(AppJson) { coerceInputValues = false }
+
+    private fun readRagConfig(raw: String?): RagConfig? {
+        if (raw == null) return RagConfig()
+        return runCatching { ragJson.decodeFromString(RagConfig.serializer(), raw) }.getOrElse {
+            // Decode errors may contain the parser credentials.
+            Logger.w("SettingsRepository", "检索设置无法读取，已暂停自动检索")
+            null
         }
+    }
+
+    private val disabledRagConfig = RagConfig(enabled = false, sessionAttachmentEnabled = false)
+    internal val ragSettingsFlow = store.data.mapDistinct { prefs -> readRagConfig(prefs[KEY_RAG_CONFIG]) }
+    val ragConfigFlow: Flow<RagConfig> = ragSettingsFlow.map { it ?: disabledRagConfig }
 
     // H-SR2: MCP 静态 token 与飞书 App ID/App Secret 均走 SecureKeyStore。
-    val mcpServersFlow: Flow<List<io.zer0.muse.mcp.McpServerConfig>> =
-        store.data.mapDistinct { prefs ->
-            decodePrefsOrNull(prefs[KEY_MCP_SERVERS], ListSerializer(io.zer0.muse.mcp.McpServerConfig.serializer()), "McpServers")
-                ?.map { it.decrypted() }
-                ?: emptyList()
-        }.catch {
-            Logger.w("SettingsRepository", "mcpServersFlow 异常,回退空列表", it)
-            emit(emptyList())
-        }
+    private suspend fun readMcpServers(prefs: Preferences): List<McpServerConfig> {
+        val raw = prefs[KEY_MCP_SERVERS] ?: return emptyList()
+        val servers = AppJson.decodeFromString(ListSerializer(McpServerConfig.serializer()), raw)
+        check(servers.all { it.id.isNotBlank() } && servers.distinctBy { it.id }.size == servers.size)
+        return servers.map { it.decrypted() }
+    }
+
+    internal val mcpServerSnapshot: Flow<List<McpServerConfig>?> = store.data.mapDistinct { prefs ->
+        resultOf { readMcpServers(prefs) }
+            .onError { _, _ -> Logger.w("SettingsRepository", "MCP 配置读取失败，保留原配置") }
+            .getOrNull()
+    }.catch {
+        Logger.w("SettingsRepository", "MCP 配置暂时无法读取")
+        emit(null)
+    }
+
+    val mcpServersFlow: Flow<List<McpServerConfig>> = mcpServerSnapshot.map { checkNotNull(it) }
 
     /** v1.58: Prompt 模板列表(首次读取返回内置模板,用户修改后整体持久化)。 */
     val promptTemplatesFlow: Flow<List<PromptTemplate>> =
@@ -635,11 +684,45 @@ class SettingsRepository(
     val userProfileFlow: Flow<UserProfile> =
         store.data.mapDistinct(::readUserProfile)
 
+    internal data class ProfileEditIdentity(
+        val loggedIn: Boolean,
+        val guest: Boolean,
+        val loginAt: Long,
+        val loginMethod: String,
+        val sessionRevision: Long = 0L,
+    )
+
+    internal class ProfileEditSnapshot(val identity: ProfileEditIdentity, val profile: UserProfile)
+
+    internal enum class ProfileEditWrite { Saved, Conflict, IdentityChanged }
+
+    internal val userProfileEditorFlow: Flow<ProfileEditSnapshot> = store.data
+        .map { prefs -> ProfileEditSnapshot(profileEditIdentity(prefs), readUserProfileForEditor(prefs)) }
+        .distinctUntilChanged { old, new -> old.identity == new.identity && old.profile == new.profile }
+
+    private fun profileEditIdentity(prefs: Preferences) = ProfileEditIdentity(
+        loggedIn = prefs[KEY_ACCOUNT_LOGGED_IN] ?: false,
+        guest = prefs[KEY_ACCOUNT_GUEST_MODE] ?: false,
+        loginAt = prefs[KEY_ACCOUNT_LOGIN_AT] ?: 0L,
+        loginMethod = prefs[KEY_ACCOUNT_LOGIN_METHOD].orEmpty(),
+        sessionRevision = prefs[KEY_PROFILE_EDITOR_SESSION_REVISION] ?: 0L,
+    )
+
+    private fun readUserProfileForEditor(prefs: Preferences): UserProfile {
+        // Stop on an unreadable profile before a partial edit can replace it or log its text.
+        val stored = prefs[KEY_USER_PROFILE]?.let { AppJson.decodeFromString(UserProfile.serializer(), it) }
+        return profileWithAccountFields(prefs, stored)
+    }
+
     private fun readUserProfile(prefs: Preferences): UserProfile {
         val storedProfile = decodePrefsOrNull(prefs[KEY_USER_PROFILE], UserProfile.serializer(), "UserProfile")
+        return profileWithAccountFields(prefs, storedProfile)
+    }
+
+    private fun profileWithAccountFields(prefs: Preferences, storedProfile: UserProfile?): UserProfile {
         val profile = storedProfile ?: UserProfile()
         return profile.copy(
-            userNickName = profile.userNickName ?: accountDisplayName(prefs, storedProfile),
+            userNickName = personalProfileName(prefs, storedProfile),
             avatarUri = prefs[KEY_ACCOUNT_AVATAR_URI] ?: profile.avatarUri,
         )
     }
@@ -766,6 +849,10 @@ class SettingsRepository(
     val visionEnabledFlow: Flow<Boolean> = store.data.mapDistinct { prefs -> prefs[KEY_VISION_ENABLED] ?: false }
 
     // v1.25: 视觉辅助使用的模型 ID
+    internal val visionSelectionFlow = store.data.mapDistinct { prefs ->
+        prefs[KEY_VISION_PROVIDER_ID] to prefs[KEY_VISION_MODEL_ID]
+    }
+
     val visionModelIdFlow: Flow<String?> = store.data.mapDistinct { prefs -> prefs[KEY_VISION_MODEL_ID] }
 
     // v1.25: 视觉辅助使用的供应商 ID
@@ -921,12 +1008,116 @@ class SettingsRepository(
             if (date.isNullOrBlank() || text.isNullOrBlank()) {
                 null
             } else {
-                DailySummarySnapshot(date = date, text = text)
+                val entry = DailyBriefingRecord(date = date, text = text)
+                DailySummarySnapshot(date = date, text = text).takeIf { hasDailyBriefingContent(entry) }
             }
         }
 
+    private val briefingPlaceholders by lazy { dailyBriefingPlaceholders(appContext) }
+
+    internal fun hasDailyBriefingContent(entry: DailyBriefingRecord): Boolean =
+        entry.source != null || !entry.storedBody().isEmptyDailyBriefing(briefingPlaceholders)
+
+    // Keep stored entries available for slot accounting and preserve them on subsequent writes.
     internal val dailyBriefingsFlow: Flow<List<DailyBriefingRecord>> =
-        store.data.mapDistinct(::dailyBriefingsIn)
+        store.data.mapDistinct { prefs -> dailyBriefingsIn(prefs).filter(::hasDailyBriefingContent) }
+
+    internal val dailyBriefingsForHomeFlow: Flow<List<DailyBriefingRecord>> = store.data.mapDistinct { prefs ->
+        val spaceId = prefs[KEY_CURRENT_SPACE_ID] ?: "default"
+        dailyBriefingsIn(prefs).filter {
+            it.placement == BriefingPlacement.FEED && it.isInSpace(spaceId) && hasDailyBriefingContent(it)
+        }
+    }
+
+    internal suspend fun appendDailyBriefingFeed(items: List<DailyBriefingRecord>, spaceId: String) {
+        if (items.isEmpty()) return
+        store.edit { prefs ->
+            if ((prefs[KEY_CURRENT_SPACE_ID] ?: "default") != spaceId ||
+                prefs[KEY_MEMORY_ENABLED] == false || prefs[KEY_SCHEDULE_WORK_ENABLED] == false ||
+                io.zer0.common.ProcessWriteGate.restoring
+            ) {
+                return@edit
+            }
+            val entries = dailyBriefingsIn(prefs).toMutableList()
+            val previousCount = entries.size
+            val now = System.currentTimeMillis()
+            for (item in items) {
+                val source = item.source ?: continue
+                val assistantId = item.assistantId ?: continue
+                if (item.feedKey == null || source.spaceId != spaceId ||
+                    (prefs[briefingReductionKey(spaceId, assistantId, item.isFollowUp)] ?: 0L) > now ||
+                    entries.any { it.hasSameOrigin(item) }
+                ) {
+                    continue
+                }
+                entries += item
+            }
+            if (entries.size != previousCount) {
+                prefs[KEY_DAILY_BRIEFINGS] = entries.mapTo(mutableSetOf()) {
+                    AppJson.encodeToString(DailyBriefingRecord.serializer(), it)
+                }
+            }
+        }
+    }
+
+    internal suspend fun dailyBriefingEditorialSkips(date: java.time.LocalDate): Set<String> {
+        val oldest = date.minusDays(6).toString()
+        val requested = date.toString()
+        return store.data.first()[KEY_DAILY_BRIEFING_EDITORIAL_SKIPS].orEmpty()
+            .asSequence()
+            .filter { it.substringBefore('|') in oldest..requested }
+            .map { it.substringAfter('|') }
+            .toSet()
+    }
+
+    internal suspend fun dailyBriefingModelAttempted(slotKey: String): Boolean =
+        slotKey in store.data.first()[KEY_DAILY_BRIEFING_MODEL_ATTEMPTS].orEmpty()
+
+    internal suspend fun reserveDailyBriefingModelAttempt(slotKey: String, spaceId: String): Boolean {
+        var reserved = false
+        store.edit { prefs ->
+            if ((prefs[KEY_CURRENT_SPACE_ID] ?: "default") != spaceId ||
+                prefs[KEY_MEMORY_ENABLED] == false || prefs[KEY_SCHEDULE_WORK_ENABLED] == false ||
+                slotKey in prefs[KEY_DAILY_SUMMARY_COMPLETED_SLOTS].orEmpty()
+            ) {
+                return@edit
+            }
+            val attempts = prefs[KEY_DAILY_BRIEFING_MODEL_ATTEMPTS].orEmpty()
+            if (slotKey !in attempts) {
+                prefs[KEY_DAILY_BRIEFING_MODEL_ATTEMPTS] = attempts + slotKey
+                reserved = true
+            }
+        }
+        return reserved
+    }
+
+    internal suspend fun setDailyBriefingPlacement(id: String, placement: BriefingPlacement) {
+        store.edit { prefs ->
+            val spaceId = prefs[KEY_CURRENT_SPACE_ID] ?: "default"
+            val entries = dailyBriefingsIn(prefs)
+            if (entries.none { it.id == id && it.isInSpace(spaceId) && it.placement != placement }) return@edit
+            prefs[KEY_DAILY_BRIEFINGS] = entries.mapTo(mutableSetOf()) { entry ->
+                val updated = if (entry.id == id && entry.isInSpace(spaceId)) entry.copy(placement = placement) else entry
+                AppJson.encodeToString(DailyBriefingRecord.serializer(), updated)
+            }
+        }
+    }
+
+    internal suspend fun reduceDailyBriefings(id: String, now: Long) {
+        store.edit { prefs ->
+            val entry = dailyBriefingsIn(prefs).firstOrNull { it.id == id } ?: return@edit
+            val source = entry.source ?: return@edit
+            val assistantId = entry.assistantId ?: return@edit
+            if (source.spaceId != (prefs[KEY_CURRENT_SPACE_ID] ?: "default")) return@edit
+            prefs[briefingReductionKey(source.spaceId, assistantId, entry.isFollowUp)] = now + 7L * 24 * 60 * 60 * 1000
+        }
+    }
+
+    internal suspend fun dailyBriefingIsReduced(spaceId: String, assistantId: String, followUp: Boolean, now: Long): Boolean =
+        (store.data.first()[briefingReductionKey(spaceId, assistantId, followUp)] ?: 0L) > now
+
+    private fun briefingReductionKey(spaceId: String, assistantId: String, followUp: Boolean) =
+        longPreferencesKey("daily_briefing_reduce_" + DailyBriefingRecord.stableUuid("$spaceId\u0000$assistantId\u0000$followUp"))
 
     internal val homeSummariesFlow: Flow<List<HomeSummaryRecord>> = store.data.mapDistinct { prefs ->
         prefs.asMap().asSequence().filter { it.key.name.startsWith(HOME_SUMMARY_PREFIX) }.mapNotNull { (_, raw) ->
@@ -967,30 +1158,85 @@ class SettingsRepository(
         if (ids.isEmpty()) return
         store.edit { prefs ->
             val entries = dailyBriefingsIn(prefs)
-            if (entries.any { it.id in ids && !it.read }) {
+            val spaceId = prefs[KEY_CURRENT_SPACE_ID] ?: "default"
+            if (entries.any { it.id in ids && !it.read && it.isInSpace(spaceId) }) {
                 prefs[KEY_DAILY_BRIEFINGS] = entries.mapTo(mutableSetOf()) {
-                    AppJson.encodeToString(DailyBriefingRecord.serializer(), if (it.id in ids) it.copy(read = true) else it)
+                    val viewed = if (it.id in ids && it.isInSpace(spaceId)) it.copy(read = true) else it
+                    AppJson.encodeToString(DailyBriefingRecord.serializer(), viewed)
                 }
             }
         }
     }
 
-    internal suspend fun finishDailyBriefing(slotKey: String, entry: DailyBriefingRecord?): Boolean {
+    internal suspend fun finishDailyBriefing(
+        slotKey: String,
+        entry: DailyBriefingRecord?,
+        skippedSources: Set<BriefingSource> = emptySet(),
+    ): Boolean {
+        val published = entry?.takeIf(::hasDailyBriefingContent)
         var completedHere = false
         store.edit { prefs ->
             val entries = dailyBriefingsIn(prefs)
             val completed = prefs[KEY_DAILY_SUMMARY_COMPLETED_SLOTS].orEmpty()
             if (slotKey in completed || entries.any { it.slotKey == slotKey }) return@edit
-            if (entry != null) {
-                prefs[KEY_DAILY_BRIEFINGS] = (entries + entry).mapTo(mutableSetOf()) {
+            val spaceId = prefs[KEY_CURRENT_SPACE_ID] ?: MemorySpaceEntity.DEFAULT_SPACE_ID
+            if (skippedSources.isNotEmpty() && (
+                    skippedSources.any { it.spaceId != spaceId } || prefs[KEY_MEMORY_ENABLED] == false ||
+                        prefs[KEY_SCHEDULE_WORK_ENABLED] == false || io.zer0.common.ProcessWriteGate.restoring
+                    )
+            ) return@edit
+            val source = published?.source
+            val assistantId = published?.assistantId
+            if (source != null && (
+                    source.spaceId != spaceId ||
+                        prefs[KEY_MEMORY_ENABLED] == false || prefs[KEY_SCHEDULE_WORK_ENABLED] == false ||
+                        io.zer0.common.ProcessWriteGate.restoring
+                    )
+            ) {
+                return@edit
+            }
+            val reduceUntil = if (source != null && assistantId != null) {
+                prefs[briefingReductionKey(source.spaceId, assistantId, published?.isFollowUp == true)] ?: 0L
+            } else {
+                0L
+            }
+            val canArchive = reduceUntil <= System.currentTimeMillis()
+            val existing = published?.let { item ->
+                entries.firstOrNull { it.feedKey != null && it.slotKey == null && it.hasSameOrigin(item) }
+            }
+            if (published != null && canArchive) {
+                val accepted = if (existing == null) {
+                    published
+                } else {
+                    published.copy(
+                        feedKey = existing.feedKey,
+                        observedAt = existing.observedAt,
+                        read = existing.read,
+                        placement = existing.placement,
+                        image = published.image ?: existing.image,
+                    )
+                }
+                prefs[KEY_DAILY_BRIEFINGS] = (entries.filterNot { it.id == existing?.id } + accepted).mapTo(mutableSetOf()) {
                     AppJson.encodeToString(DailyBriefingRecord.serializer(), it)
                 }
-                prefs[KEY_DAILY_SUMMARY_DATE] = entry.date
-                prefs[KEY_DAILY_SUMMARY_TEXT] = entry.text
+                if (!published.needsLiveText) {
+                    prefs[KEY_DAILY_SUMMARY_DATE] = published.date
+                    prefs[KEY_DAILY_SUMMARY_TEXT] = published.text
+                }
             }
             prefs[KEY_DAILY_SUMMARY_COMPLETED_SLOTS] = (completed + slotKey).sorted()
                 .takeLast(DAILY_SUMMARY_SLOT_HISTORY_LIMIT).toSet()
-            completedHere = true
+            if (skippedSources.isNotEmpty()) {
+                val date = slotKey.substringBefore('#')
+                val previous = prefs[KEY_DAILY_BRIEFING_EDITORIAL_SKIPS].orEmpty()
+                prefs[KEY_DAILY_BRIEFING_EDITORIAL_SKIPS] = (previous + skippedSources.map {
+                    "$date|" + it.editorialSkipKey()
+                }).sorted().takeLast(DAILY_SUMMARY_SLOT_HISTORY_LIMIT * 2).toSet()
+            }
+            completedHere = published == null || (
+                canArchive &&
+                    (existing == null || (existing.placement == BriefingPlacement.FEED && !existing.read))
+                )
         }
         return completedHere
     }
@@ -1092,7 +1338,7 @@ class SettingsRepository(
     suspend fun saveDailySummary(date: String, summary: String) {
         val cleanDate = date.trim()
         val cleanSummary = summary.trim().take(200)
-        if (cleanDate.isBlank() || cleanSummary.isBlank()) return
+        if (cleanDate.isBlank() || !hasDailyBriefingContent(DailyBriefingRecord(cleanDate, cleanSummary))) return
         store.edit {
             it[KEY_DAILY_SUMMARY_DATE] = cleanDate
             it[KEY_DAILY_SUMMARY_TEXT] = cleanSummary
@@ -1150,7 +1396,16 @@ class SettingsRepository(
         store.edit { it[KEY_KEEP_ALIVE_WAKELOCK] = enabled }
     }
 
-    /** 一次性读取 WakeLock 开关（服务内部用，不做持续收集）。 */
+    // 一次提交的标题、正文和锁策略必须来自同一份偏好。
+    internal val keepAlivePolicyFlow = store.data.mapDistinct { prefs ->
+        KeepAlivePolicy(
+            enabled = prefs[KEY_KEEP_ALIVE_ENABLED] ?: false,
+            wakeLock = prefs[KEY_KEEP_ALIVE_WAKELOCK] ?: false,
+            title = prefs[KEY_KEEP_ALIVE_NOTIFICATION_TITLE] ?: "",
+            text = prefs[KEY_KEEP_ALIVE_NOTIFICATION_TEXT] ?: "",
+        )
+    }
+
     suspend fun keepAliveWakeLockFlowSnapshot(): Boolean = keepAliveWakeLockFlow.first()
 
     /** v2.6.9: 常驻通知标题（空串 = 用默认文案）。 */
@@ -1168,9 +1423,7 @@ class SettingsRepository(
         }
     }
 
-    /** 一次性读取通知文案（服务构建通知时用）。 */
-    suspend fun keepAliveNotificationSnapshot(): Pair<String, String> =
-        keepAliveNotificationTitleFlow.first() to keepAliveNotificationTextFlow.first()
+    suspend fun keepAliveNotificationSnapshot(): Pair<String, String> = keepAlivePolicyFlow.first().let { it.title to it.text }
 
     // ── v1.xxx: 后台调度总控(周期 Worker 全局暂停/恢复) ─────────────────
 
@@ -1293,7 +1546,13 @@ class SettingsRepository(
 
     /** 保存快速记录胶囊总开关。 */
     suspend fun saveQuickCaptureEnabled(enabled: Boolean) {
-        store.edit { it[KEY_QUICK_CAPTURE_ENABLED] = enabled }
+        store.edit {
+            it[KEY_QUICK_CAPTURE_ENABLED] = enabled
+            if (!enabled) {
+                it[KEY_QUICK_CAPTURE_OVERLAY_ENABLED] = false
+                it[KEY_QUICK_CAPTURE_OVERLAY_DEFAULT_MIGRATED] = true
+            }
+        }
     }
 
     /**
@@ -1381,7 +1640,9 @@ class SettingsRepository(
     /** 保存系统悬浮窗快速记录开关。 */
     suspend fun saveQuickCaptureOverlayEnabled(enabled: Boolean) {
         store.edit {
-            it[KEY_QUICK_CAPTURE_OVERLAY_ENABLED] = enabled
+            if (!enabled || it[KEY_QUICK_CAPTURE_ENABLED] == true) {
+                it[KEY_QUICK_CAPTURE_OVERLAY_ENABLED] = enabled
+            }
             it[KEY_QUICK_CAPTURE_OVERLAY_DEFAULT_MIGRATED] = true
         }
     }
@@ -1764,7 +2025,12 @@ class SettingsRepository(
         cacheScope.launch { memoryGraphConfigFlow.collect { memoryGraphConfigCache = it } }
         // v1.39: 订阅 proxyConfigFlow,把最新 ProxyConfig 落到内存缓存,
         // 供 AppKoinModule 创建 OkHttpClient 时零阻塞读取(见 [proxyConfigCache]),消除 runBlocking。
-        cacheScope.launch { proxyConfigFlow.collect { proxyConfigCache = it } }
+        cacheScope.launch {
+            proxyConfigFlow.collect {
+                proxyConfigCache = it
+                io.zer0.ai.core.ProxyProvider.set(it.toProxyDescriptor())
+            }
+        }
         // v1.116: 订阅表情包开关与概率 Flow,供 ChatViewModel 零阻塞读取。
         cacheScope.launch { stickerEnabledFlow.collect { stickerEnabledCache = it } }
         cacheScope.launch { stickerSendProbabilityFlow.collect { stickerSendProbabilityCache = it } }
@@ -1820,6 +2086,7 @@ class SettingsRepository(
         store.edit {
                 prefs ->
             prefs[KEY_ACCOUNT_LOGGED_IN] = true
+            advanceProfileEditorSession(prefs)
             prefs[KEY_ACCOUNT_USER_NAME] = userName.ifBlank { appContext.getString(R.string.settings_repo_default_user_name) }
             prefs[KEY_ACCOUNT_LOGIN_AT] = System.currentTimeMillis()
             prefs[KEY_ACCOUNT_LOGIN_METHOD] = method
@@ -1836,6 +2103,7 @@ class SettingsRepository(
                 ?: appContext.getString(R.string.settings_repo_guest_name)
         store.edit { prefs ->
             prefs[KEY_ACCOUNT_GUEST_MODE] = true
+            advanceProfileEditorSession(prefs)
             prefs[KEY_ACCOUNT_LOGGED_IN] = false
             prefs[KEY_ACCOUNT_USER_NAME] = displayName
             prefs[KEY_ACCOUNT_LOGIN_AT] = 0L
@@ -1848,10 +2116,16 @@ class SettingsRepository(
                 prefs ->
             prefs[KEY_ACCOUNT_LOGGED_IN] = false
             prefs[KEY_ACCOUNT_USER_NAME] = ""
+            advanceProfileEditorSession(prefs)
             prefs[KEY_ACCOUNT_LOGIN_AT] = 0L
             prefs[KEY_ACCOUNT_LOGIN_METHOD] = ""
             prefs[KEY_ACCOUNT_GUEST_MODE] = false
         }
+    }
+
+    private fun advanceProfileEditorSession(prefs: MutablePreferences) {
+        // A guest session can be reopened with the same visible account properties.
+        prefs[KEY_PROFILE_EDITOR_SESSION_REVISION] = (prefs[KEY_PROFILE_EDITOR_SESSION_REVISION] ?: 0L) + 1
     }
 
     // ── Model profiles ──
@@ -1886,17 +2160,23 @@ class SettingsRepository(
     /** v1.0.51: 存量记忆迁移并发守卫 — compareAndSet 保证只跑一次,即使两个协程同时读到 false。 */
     fun tryStartMemoryBackfillMigration(): Boolean = memoryBackfillMigrationDone.compareAndSet(false, true)
 
+    internal fun releaseMemoryBackfillMigration() {
+        memoryBackfillMigrationDone.set(false)
+    }
+
     suspend fun saveMemoryBackfillMigrationDone(done: Boolean) {
         store.edit { it[KEY_MEMORY_MIGRATION_V1_0_51_DONE] = done }
     }
 
     /** v1.0.52 P2-2: 保存当前选中的记忆空间 id。 */
     suspend fun saveCurrentSpaceId(spaceId: String) {
-        store.edit { prefs ->
-            if ((prefs[KEY_CURRENT_SPACE_ID] ?: "default") != spaceId) {
-                prefs[KEY_CURRENT_SPACE_CHANGED_AT] = System.currentTimeMillis()
+        io.zer0.memory.runtime.ConversationMemoryAuthorization.changeGlobal {
+            store.edit { prefs ->
+                if ((prefs[KEY_CURRENT_SPACE_ID] ?: "default") != spaceId) {
+                    prefs[KEY_CURRENT_SPACE_CHANGED_AT] = System.currentTimeMillis()
+                }
+                prefs[KEY_CURRENT_SPACE_ID] = spaceId
             }
-            prefs[KEY_CURRENT_SPACE_ID] = spaceId
         }
     }
 
@@ -1959,6 +2239,16 @@ class SettingsRepository(
     suspend fun saveHomeLayoutMode(mode: HomeLayoutMode) = appearance.saveHomeLayoutMode(mode)
 
     // v1.135: 调用 WebSearchConfig.encrypted() 统一加密 apiKey + apiKeys
+    suspend fun updateWebSearchConfig(change: (WebSearchConfig) -> WebSearchConfig) {
+        store.edit { prefs ->
+            val stored = prefs[KEY_WEB_SEARCH_CONFIG]?.let {
+                AppJson.decodeFromString(WebSearchConfig.serializer(), it).decrypted(requireKeys = true)
+            } ?: WebSearchConfig()
+            val next = change(WebSearchConfig.migrateToV3(stored))
+            prefs[KEY_WEB_SEARCH_CONFIG] = AppJson.encodeToString(WebSearchConfig.serializer(), next.encrypted())
+        }
+    }
+
     suspend fun saveWebSearchConfig(config: WebSearchConfig) {
         store.edit {
             it[KEY_WEB_SEARCH_CONFIG] =
@@ -1977,15 +2267,45 @@ class SettingsRepository(
         // 备份被静默降级为明文。只有用户显式清除密码(UI 层置 backupPasswordSet=false)才复位。
         val withFlag = config.copy(backupPasswordSet = config.backupPassword.isNotEmpty() || config.backupPasswordSet)
         val encrypted = withFlag.encrypted()
-        store.edit { it[KEY_CLOUD_BACKUP_CONFIG] = AppJson.encodeToString(CloudBackupConfig.serializer(), encrypted) }
+        store.edit { prefs ->
+            val current = prefs[KEY_CLOUD_BACKUP_CONFIG]?.let { AppJson.decodeFromString<CloudBackupConfig>(it) }
+            if (current?.isConfigured == true) deviceStateDirectory(appContext.noBackupFilesDir, current)
+            val saved = if (current == null) {
+                encrypted
+            } else {
+                encrypted.copy(
+                    lastSyncAt = if (current.destinationId() == encrypted.destinationId()) current.lastSyncAt else 0,
+                    autoSync = current.autoSync,
+                    autoSyncIntervalHours = current.autoSyncIntervalHours,
+                )
+            }
+            prefs[KEY_CLOUD_BACKUP_CONFIG] = AppJson.encodeToString(CloudBackupConfig.serializer(), saved)
+        }
     }
 
-    internal suspend fun recordCloudBackupTime(publishedAt: Long) {
+    internal suspend fun updateCloudSchedule(expected: CloudBackupConfig, enabled: Boolean? = null, hours: Int? = null) {
+        store.edit { prefs ->
+            val current = prefs[KEY_CLOUD_BACKUP_CONFIG]?.let { AppJson.decodeFromString<CloudBackupConfig>(it) } ?: CloudBackupConfig()
+            check(current.destinationId() == expected.destinationId())
+            prefs[KEY_CLOUD_BACKUP_CONFIG] = AppJson.encodeToString(
+                current.copy(
+                    autoSync = enabled ?: current.autoSync,
+                    autoSyncIntervalHours = hours ?: current.autoSyncIntervalHours,
+                ),
+            )
+        }
+    }
+
+    internal suspend fun recordCloudBackupTime(expected: CloudBackupConfig, publishedAt: Long): Boolean {
+        var recorded = false
         store.edit { preferences ->
             val encoded = preferences[KEY_CLOUD_BACKUP_CONFIG] ?: return@edit
             val config = AppJson.decodeFromString<CloudBackupConfig>(encoded)
+            if (config.decrypted().operationConfig() != expected.operationConfig()) return@edit
             preferences[KEY_CLOUD_BACKUP_CONFIG] = AppJson.encodeToString(config.copy(lastSyncAt = maxOf(publishedAt, config.lastSyncAt)))
+            recorded = true
         }
+        return recorded
     }
 
     // H8: WebServerConfig 含 password/pin 敏感凭据,写入前加密
@@ -1996,20 +2316,47 @@ class SettingsRepository(
 
     suspend fun saveAsrConfig(config: AsrConfig) {
         store.edit {
-            it[KEY_ASR_CONFIG] = AppJson.encodeToString(AsrConfig.serializer(), config.copy(apiKey = SecureKeyStore.encrypt(config.apiKey)))
+            it[KEY_ASR_CONFIG] = AppJson.encodeToString(AsrConfig.serializer(), config.encrypted())
+        }
+    }
+
+    internal suspend fun updateAsrConfig(transform: (AsrConfig) -> AsrConfig) {
+        store.edit { prefs ->
+            val current = decodePrefsOrNull(prefs[KEY_ASR_CONFIG], AsrConfig.serializer(), "AsrConfig")
+                ?.decrypted() ?: AsrConfig()
+            val next = transform(current)
+            if (current != next) prefs[KEY_ASR_CONFIG] = AppJson.encodeToString(AsrConfig.serializer(), next.encrypted())
         }
     }
 
     internal suspend fun selectLocalAsrEngine() {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            check(io.zer0.muse.asr.local.LocalModelStore.verifyFiles(appContext)) { "Speech model is not ready" }
+        }
         store.edit { prefs ->
             check(io.zer0.muse.asr.local.LocalModelStore.isReady(appContext)) { "Speech model is not ready" }
             val current = decodePrefsOrNull(prefs[KEY_ASR_CONFIG], AsrConfig.serializer(), "AsrConfig") ?: AsrConfig()
-            val local = current.copy(provider = io.zer0.muse.asr.AsrProviderType.LOCAL_SENSEVOICE)
+            val local = current.switchEngine(io.zer0.muse.asr.AsrProviderType.LOCAL_SENSEVOICE)
             prefs[KEY_ASR_CONFIG] = AppJson.encodeToString(AsrConfig.serializer(), local.copy(model = local.defaultModel()))
         }
     }
 
     /** v1.54: RAG 配置读写。 */
+    private val ragWriteMutex = Mutex()
+
+    // Queue edits in UI order. Navigating away must not cancel an already submitted edit.
+    internal fun submitRagEdit(onFailure: () -> Unit, edit: (RagConfig) -> RagConfig): Job =
+        cacheScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                ragWriteMutex.withLock { updateRagConfig(edit) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Logger.w("SettingsRepository", "Could not save retrieval settings")
+                onFailure()
+            }
+        }
+
     suspend fun getRagConfig(): RagConfig = ragConfigFlow.first()
 
     suspend fun saveRagConfig(config: RagConfig) {
@@ -2019,9 +2366,7 @@ class SettingsRepository(
     suspend fun updateRagConfig(update: (RagConfig) -> RagConfig) {
         store.edit { prefs ->
             val raw = prefs[KEY_RAG_CONFIG]
-            val current = if (raw == null) RagConfig() else {
-                decodePrefsOrNull(raw, RagConfig.serializer(), "RagConfig") ?: return@edit
-            }
+            val current = readRagConfig(raw) ?: disabledRagConfig
             prefs[KEY_RAG_CONFIG] = AppJson.encodeToString(RagConfig.serializer(), update(current))
         }
     }
@@ -2041,8 +2386,14 @@ class SettingsRepository(
         store.edit { prefs ->
             if (prefs[KEY_RAG_EMBEDDING_SOURCE_MIGRATED] == true) return@edit
             val raw = prefs[KEY_RAG_CONFIG]
-            val saved = raw?.let { decodePrefsOrNull(it, kotlinx.serialization.json.JsonObject.serializer(), "LegacyRagConfig") }
-            val config = raw?.let { decodePrefsOrNull(it, RagConfig.serializer(), "RagConfig") }
+            val config = raw?.let(::readRagConfig)
+            val saved = if (config == null || raw == null) {
+                null
+            } else {
+                ragJson.parseToJsonElement(
+                    raw,
+                ) as? kotlinx.serialization.json.JsonObject
+            }
             if (saved != null && "embeddingSource" !in saved && config != null &&
                 (config.cloudProviderId.isNotBlank() || config.cloudModel.isNotBlank())
             ) {
@@ -2072,13 +2423,27 @@ class SettingsRepository(
     }
 
     // H-SR2: MCP 静态 token 与飞书 App ID/App Secret 写入前加密。
-    suspend fun saveMcpServers(servers: List<io.zer0.muse.mcp.McpServerConfig>) {
-        store.edit {
-            it[KEY_MCP_SERVERS] =
-                AppJson.encodeToString(
-                    ListSerializer(io.zer0.muse.mcp.McpServerConfig.serializer()),
-                    servers.map { server -> server.encrypted() },
-                )
+    internal suspend fun saveMcpServers(servers: List<McpServerConfig>, expected: List<McpServerConfig>) {
+        store.edit { prefs ->
+            val current = readMcpServers(prefs)
+            check(current == expected)
+            clearChangedMcpTokens(prefs, current, servers)
+            prefs[KEY_MCP_SERVERS] = AppJson.encodeToString(
+                ListSerializer(McpServerConfig.serializer()),
+                servers.map { server -> server.encrypted() },
+            )
+        }
+    }
+
+    private fun clearChangedMcpTokens(prefs: MutablePreferences, current: List<McpServerConfig>, updated: List<McpServerConfig>) {
+        val before = current.associateBy { it.id }
+        val after = updated.associateBy { it.id }
+        for (id in before.keys + after.keys) {
+            val old = before[id]
+            val next = after[id]
+            if (old == null || next == null || !old.sameTokenTarget(next)) {
+                prefs.remove(stringPreferencesKey("mcp_token_$id"))
+            }
         }
     }
 
@@ -2105,7 +2470,11 @@ class SettingsRepository(
     suspend fun getUserProfile(): UserProfile = userProfileFlow.first()
 
     suspend fun saveUserProfile(profile: UserProfile) {
-        store.edit { prefs -> writeUserProfile(prefs, profile) }
+        store.edit { prefs ->
+            // 资料表单不编辑头像，延迟保存要保留账户页已提交的新路径。
+            val avatar = readUserProfile(prefs).avatarUri ?: profile.avatarUri
+            writeUserProfile(prefs, profile.copy(avatarUri = avatar))
+        }
     }
 
     internal suspend fun updateUserProfile(transform: (UserProfile) -> UserProfile) {
@@ -2118,6 +2487,24 @@ class SettingsRepository(
             val next = transform(current)
             writeUserProfile(prefs, next, updateAccountName = current.userNickName != next.userNickName)
         }
+    }
+
+    internal suspend fun updateUserProfileForEditor(
+        identity: ProfileEditIdentity,
+        patch: (UserProfile) -> UserProfile?,
+    ): ProfileEditWrite {
+        var result = ProfileEditWrite.IdentityChanged
+        store.edit { prefs ->
+            // Check identity in the same transaction that applies the field patch.
+            if (profileEditIdentity(prefs) != identity) return@edit
+            val current = readUserProfileForEditor(prefs)
+            val next = patch(current)
+            result = if (next == null) ProfileEditWrite.Conflict else ProfileEditWrite.Saved
+            if (next != null && next != current) {
+                writeUserProfile(prefs, next, updateAccountName = current.userNickName != next.userNickName)
+            }
+        }
+        return result
     }
 
     private fun writeUserProfile(prefs: MutablePreferences, profile: UserProfile, updateAccountName: Boolean = true) {
@@ -2134,16 +2521,57 @@ class SettingsRepository(
 
     /** 启动时把仍可读取的旧头像 content URI 迁移到应用私有目录。 */
     suspend fun migrateUserAvatarToPrivateStorageIfNeeded() {
-        val profile = getUserProfile()
-        val currentUri = profile.avatarUri?.takeIf { it.isNotBlank() } ?: return
-        val persistentUri = AvatarStorage.persist(appContext, currentUri) ?: return
-        if (persistentUri != currentUri) {
-            saveUserProfile(profile.copy(avatarUri = persistentUri))
-            Logger.i("SettingsRepository", "用户头像已迁移到应用私有目录")
+        val source = getUserProfile().avatarUri?.takeIf { it.isNotBlank() } ?: return
+        saveAccountAvatar(source, migration = true)
+    }
+
+    internal suspend fun saveAccountAvatar(
+        source: String,
+        migration: Boolean = false,
+        persist: suspend (Context, String) -> String? = { context, uri -> AvatarStorage.persist(context, uri) },
+    ): String? = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+        val generation = io.zer0.common.ProcessWriteGate.generation
+        val saved = persist(appContext, source)?.takeIf { it.isNotBlank() } ?: return@withContext null
+        if (migration && saved == source) return@withContext source
+        var previous: String? = null
+        var applied = false
+        try {
+            val committed = store.edit { prefs ->
+                val current = readUserProfile(prefs).avatarUri
+                if ((migration && current != source) || io.zer0.common.ProcessWriteGate.restoring ||
+                    generation != io.zer0.common.ProcessWriteGate.generation
+                ) {
+                    return@edit
+                }
+                val stored = decodePrefsOrNull(prefs[KEY_USER_PROFILE], UserProfile.serializer(), "UserProfile")
+                check(stored != null || prefs[KEY_USER_PROFILE] == null)
+                previous = current
+                writeUserProfile(prefs, (stored ?: UserProfile()).copy(avatarUri = saved), updateAccountName = false)
+            }
+            applied = readUserProfile(committed).avatarUri == saved
+            if (applied) saved else null
+        } finally {
+            // 写入可能在提交后才报错，回收前必须重新确认当前引用。
+            val candidate = if (applied) previous else saved.takeUnless { source.removePrefix("file://") == it }
+            if (candidate != null) {
+                resultOf {
+                    val prefs = store.data.first()
+                    val path = candidate.removePrefix("file://")
+                    if (generation == io.zer0.common.ProcessWriteGate.generation && !io.zer0.common.ProcessWriteGate.restoring &&
+                        prefs.asMap().values.none { it.toString().contains(path) }
+                    ) {
+                        AvatarStorage.discardOwnedCopy(appContext, candidate)
+                    }
+                }.onError { _, cause -> Logger.w("SettingsRepository", "Avatar cleanup deferred", cause) }
+            }
         }
     }
 
-    // v0.31: 聊天行为偏好读写
+    internal suspend fun replaceUserAvatar(uri: String, expected: String? = null): String? {
+        if (expected != null && (expected != uri || getUserProfile().avatarUri != expected)) return null
+        return saveAccountAvatar(uri, migration = expected != null)
+    }
+
     // v0.31: 聊天行为偏好读写
     suspend fun getChatPreferences(): ChatPreferences = chatSettings.getChatPreferences()
 
@@ -2156,6 +2584,29 @@ class SettingsRepository(
 
     // v0.32: 记忆系统高级配置
     suspend fun getMemoryConfig(): io.zer0.memory.ticker.MemoryConfig = memoryConfigFlow.first()
+
+    private val pendingMemoryConfig = kotlinx.coroutines.channels.Channel<io.zer0.memory.ticker.MemoryConfig>(
+        kotlinx.coroutines.channels.Channel.CONFLATED,
+    )
+
+    init {
+        cacheScope.launch {
+            for (config in pendingMemoryConfig) {
+                try {
+                    saveMemoryConfig(config)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    io.zer0.common.Logger.w("SettingsRepository", "Memory settings write failed", e)
+                    io.zer0.muse.ui.common.feedback.MuseToast.show(appContext.getString(io.zer0.muse.R.string.memory_settings_retry))
+                }
+            }
+        }
+    }
+
+    internal fun enqueueMemoryConfig(config: io.zer0.memory.ticker.MemoryConfig) {
+        check(pendingMemoryConfig.trySend(config).isSuccess)
+    }
 
     suspend fun saveMemoryConfig(config: io.zer0.memory.ticker.MemoryConfig) {
         store.edit { it[KEY_MEMORY_CONFIG] = AppJson.encodeToString(io.zer0.memory.ticker.MemoryConfig.serializer(), config) }
@@ -2172,6 +2623,24 @@ class SettingsRepository(
     // v1.0.63: 新任务默认助手
     suspend fun saveDefaultAssistantId(assistantId: String) {
         store.edit { it[KEY_DEFAULT_ASSISTANT_ID] = assistantId }
+    }
+
+    internal suspend fun selectToolPkgDefaultAssistant(expected: String, assistantId: String) {
+        store.edit { prefs ->
+            val active = prefs[KEY_DEFAULT_ASSISTANT_ID] ?: "default" // Existing installs can use the built-in card before saving this key.
+            check(active == expected) { "Active character card changed" }
+            checkToolPkgSettingsWrite(prefs)
+            prefs[KEY_DEFAULT_ASSISTANT_ID] = assistantId
+        }
+    }
+
+    private suspend fun checkToolPkgSettingsWrite(prefs: Preferences) {
+        val spaceId = prefs[KEY_CURRENT_SPACE_ID] ?: "default" // The initial space is implicit until a space is selected.
+        coroutineContext[ToolPkgSettingsCommit]?.checkStore(
+            spaceId,
+            prefs[KEY_CURRENT_SPACE_CHANGED_AT] ?: 0L,
+            prefs[KEY_PLUGINS_ENABLED] ?: true,
+        )
     }
 
     /** v2.x（用户反馈）: 单次读取默认助手指针（启动时 ensureDefaultExists 用）。 */
@@ -2198,11 +2667,29 @@ class SettingsRepository(
     suspend fun saveAutoLaunch(enabled: Boolean) = security.saveAutoLaunch(enabled)
 
     // v0.32: 实验性功能
+    suspend fun updateExperiments(transform: (ExperimentsConfig) -> ExperimentsConfig) {
+        store.edit { prefs ->
+            val current = prefs[KEY_EXPERIMENTS]?.let {
+                AppJson.decodeFromString(ExperimentsConfig.serializer(), it)
+            } ?: ExperimentsConfig()
+            prefs[KEY_EXPERIMENTS] = AppJson.encodeToString(ExperimentsConfig.serializer(), transform(current))
+        }
+    }
+
     suspend fun saveExperiments(config: ExperimentsConfig) {
         store.edit { it[KEY_EXPERIMENTS] = AppJson.encodeToString(ExperimentsConfig.serializer(), config) }
     }
 
     // v0.32: 分享模板
+    suspend fun updateShareTemplate(transform: (ShareTemplateConfig) -> ShareTemplateConfig) {
+        store.edit { prefs ->
+            val current = prefs[KEY_SHARE_TEMPLATE]?.let {
+                AppJson.decodeFromString(ShareTemplateConfig.serializer(), it)
+            } ?: ShareTemplateConfig()
+            prefs[KEY_SHARE_TEMPLATE] = AppJson.encodeToString(ShareTemplateConfig.serializer(), transform(current))
+        }
+    }
+
     suspend fun saveShareTemplate(config: ShareTemplateConfig) {
         store.edit { it[KEY_SHARE_TEMPLATE] = AppJson.encodeToString(ShareTemplateConfig.serializer(), config) }
     }
@@ -2213,11 +2700,22 @@ class SettingsRepository(
         store.edit { it[KEY_MEDIA_CONFIG] = AppJson.encodeToString(MediaConfig.serializer(), config.encrypted()) }
     }
 
+    private val speechControlWrites = kotlinx.coroutines.sync.Mutex()
+
+    // 滑块按离散档位提交，导航离页不取消已入队的写入。
+    internal fun saveSpeechControls(rate: Float? = null, pitch: Float? = null) {
+        cacheScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            speechControlWrites.withLock { updateMediaConfig { it.withSpeechControls(rate, pitch) } }
+        }
+    }
+
     suspend fun updateMediaConfig(transform: (MediaConfig) -> MediaConfig) {
         store.edit { prefs ->
             val current = decodePrefsOrNull(prefs[KEY_MEDIA_CONFIG], MediaConfig.serializer(), "MediaConfig")
                 ?.decrypted() ?: MediaConfig()
-            prefs[KEY_MEDIA_CONFIG] = AppJson.encodeToString(MediaConfig.serializer(), transform(current).encrypted())
+            val updated = AppJson.encodeToString(MediaConfig.serializer(), transform(current).encrypted())
+            checkToolPkgSettingsWrite(prefs)
+            prefs[KEY_MEDIA_CONFIG] = updated
         }
     }
 
@@ -2225,6 +2723,7 @@ class SettingsRepository(
     // H-SR2: 写入前用 ProxyConfig.encrypted() 加密 password(空密码原样保留)
     suspend fun saveProxyConfig(config: ProxyConfig) {
         store.edit { it[KEY_PROXY_CONFIG] = AppJson.encodeToString(ProxyConfig.serializer(), config.encrypted()) }
+        io.zer0.ai.core.ProxyProvider.set(config.toProxyDescriptor())
     }
 
     // 主动消息配置读写
@@ -2243,6 +2742,8 @@ class SettingsRepository(
     }
 
     // v1.25: 视觉辅助开关
+    internal val reviewProviderIdFlow = store.data.mapDistinct { prefs -> prefs[KEY_MULTI_AGENT_REVIEW_PROVIDER] }
+
     suspend fun saveVisionEnabled(enabled: Boolean) {
         store.edit { it[KEY_VISION_ENABLED] = enabled }
     }
@@ -2294,9 +2795,11 @@ class SettingsRepository(
         store.edit { it[KEY_MULTI_AGENT_LLM_REVIEW_ENABLED] = enabled }
     }
 
-    suspend fun saveMcpToken(serverId: String, token: io.zer0.muse.mcp.McpTokenInfo) {
+    suspend fun saveMcpToken(config: McpServerConfig, token: io.zer0.muse.mcp.McpTokenInfo): Boolean {
+        var applied = false
         store.edit {
-            it[stringPreferencesKey("mcp_token_$serverId")] =
+            if (readMcpServers(it).none { server -> server.enabled && server.sameTokenTarget(config) }) return@edit
+            it[stringPreferencesKey("mcp_token_${config.id}")] =
                 AppJson.encodeToString(
                     io.zer0.muse.mcp.McpTokenInfo.serializer(),
                     token.copy(
@@ -2304,12 +2807,17 @@ class SettingsRepository(
                         refreshToken = SecureKeyStore.encrypt(token.refreshToken),
                     ),
                 )
+            applied = true
         }
+        return applied
     }
 
-    suspend fun getMcpToken(serverId: String): io.zer0.muse.mcp.McpTokenInfo? {
+    suspend fun getMcpToken(config: McpServerConfig): io.zer0.muse.mcp.McpTokenInfo? {
+        val prefs = store.data.first()
+        if (readMcpServers(prefs).none { it.enabled && it.sameTokenTarget(config) }) return null
+        val serverId = config.id
         return decodePrefsOrNull(
-            store.data.first()[stringPreferencesKey("mcp_token_$serverId")],
+            prefs[stringPreferencesKey("mcp_token_$serverId")],
             io.zer0.muse.mcp.McpTokenInfo.serializer(),
             "McpToken($serverId)",
         )?.let {
@@ -2318,8 +2826,12 @@ class SettingsRepository(
         }
     }
 
-    suspend fun clearMcpToken(serverId: String) {
-        store.edit { it.remove(stringPreferencesKey("mcp_token_$serverId")) }
+    suspend fun clearMcpToken(config: McpServerConfig) {
+        store.edit { prefs ->
+            if (readMcpServers(prefs).any { it.sameTokenTarget(config) }) {
+                prefs.remove(stringPreferencesKey("mcp_token_${config.id}"))
+            }
+        }
     }
 
     suspend fun saveOnboardingShown() {
@@ -2369,8 +2881,26 @@ class SettingsRepository(
         store.edit { it[KEY_SESSION_CACHE_SIZE] = size.coerceIn(2, 12) }
     }
 
+    internal suspend fun importProviderIfAbsent(config: ProviderConfig): Boolean {
+        var added = false
+        store.edit { prefs ->
+            // 解码异常必须中止导入，不能把读失败当作空列表覆盖。
+            val current = prefs[KEY_PROVIDERS]?.let {
+                AppJson.decodeFromString(ListSerializer(ProviderConfig.serializer()), it)
+            }.orEmpty()
+            if (current.none { it.id == config.id }) {
+                val updated = encodeProviders(current + config)
+                checkToolPkgSettingsWrite(prefs)
+                prefs[KEY_PROVIDERS] = updated
+                added = true
+            }
+        }
+        return added
+    }
+
     suspend fun addProvider(config: ProviderConfig) {
         store.edit { prefs -> upsertProviderIn(prefs, config) }
+        io.zer0.muse.data.routing.ModelCallHealthStore.clearForProvider(config.id)
         auditLogger.log(
             category = "user_action",
             action = "add_provider",
@@ -2390,12 +2920,75 @@ class SettingsRepository(
         io.zer0.muse.data.routing.ModelCallHealthStore.clearForProvider(config.id)
     }
 
-    private suspend fun upsertProviderIn(prefs: MutablePreferences, config: ProviderConfig) {
-        val list = decodePrefsOrNull(
-            prefs[KEY_PROVIDERS],
-            ListSerializer(ProviderConfig.serializer()),
-            "Providers(upsert)",
-        ) ?: emptyList()
+    // 读视图允许降级，写入必须先证明现有列表可以完整还原。
+    private suspend fun providersForWrite(prefs: Preferences): List<ProviderConfig> {
+        val raw = prefs[KEY_PROVIDERS] ?: return emptyList()
+        return decodeProviders(raw, strict = true) ?: throw UnreadableProvidersException()
+    }
+
+    internal class UnreadableProvidersException(val replacement: ProviderKeyReplacement? = null) : IllegalStateException()
+
+    /** In-memory consent is tied to the exact list, target and new draft. Never retain the clear key here. */
+    internal class ProviderKeyReplacement(
+        val listDigest: String,
+        val providerId: String,
+        val keyDigest: String,
+    )
+
+    private suspend fun replacementOffer(raw: String?, expected: ProviderConfig?, edited: ProviderConfig): ProviderKeyReplacement? {
+        if (raw == null || expected == null || expected.apiKey.isNotBlank() || edited.apiKey.isBlank() ||
+            expected.oauthConfig != null || expected.oauthBinding != null || edited.allowMissingApiKey ||
+            edited.copy(apiKey = "").modelsForPersistence() != expected.modelsForPersistence()
+        ) {
+            return null
+        }
+        return resultOf {
+            val stored = AppJson.decodeFromString(ListSerializer(ProviderConfig.serializer()), raw)
+                .single { it.id == expected.id }
+            // A broken custom header, body, or service credential cannot be reconstructed by this operation.
+            val original = stored.copy(apiKey = "").decryptProviderSecrets(strict = true)
+            check(projectProvider(migrateSpecId(original)).modelsForPersistence() == expected.modelsForPersistence())
+            check(stored.apiKey.isNotBlank() && SecureKeyStore.decryptOrNull(stored.apiKey) == null)
+            ProviderKeyReplacement(
+                io.zer0.common.Hashing.sha256Hex(raw),
+                stored.id,
+                io.zer0.common.Hashing.sha256Hex(edited.apiKey),
+            )
+        }.getOrNull()
+    }
+
+    private suspend fun replaceUnreadableProviderKey(
+        raw: String,
+        expected: ProviderConfig?,
+        edited: ProviderConfig,
+        confirmation: ProviderKeyReplacement,
+    ): String {
+        val verified = replacementOffer(raw, expected, edited) ?: throw UnreadableProvidersException()
+        if (verified.providerId != confirmation.providerId || verified.listDigest != confirmation.listDigest ||
+            verified.keyDigest != confirmation.keyDigest
+        ) {
+            throw UnreadableProvidersException()
+        }
+        val encrypted = SecureKeyStore.encrypt(edited.apiKey)
+        check(encrypted != edited.apiKey && SecureKeyStore.decryptOrNull(encrypted) == edited.apiKey)
+        // Patch just this property. Re-encoding the whole library would erase unreadable credentials elsewhere.
+        val entries = AppJson.parseToJsonElement(raw) as kotlinx.serialization.json.JsonArray
+        val index = entries.indices.single {
+            val item = entries[it] as kotlinx.serialization.json.JsonObject
+            (item["id"] as? kotlinx.serialization.json.JsonPrimitive)?.content == verified.providerId
+        }
+        val current = entries[index] as kotlinx.serialization.json.JsonObject
+        return kotlinx.serialization.json.JsonArray(
+            entries.toMutableList().apply {
+                this[index] = kotlinx.serialization.json.JsonObject(
+                    current + ("apiKey" to kotlinx.serialization.json.JsonPrimitive(encrypted)),
+                )
+            },
+        ).toString()
+    }
+
+    private suspend fun upsertProviderIn(prefs: MutablePreferences, config: ProviderConfig, existing: List<ProviderConfig>? = null) {
+        val list = existing ?: providersForWrite(prefs)
         val updated = if (list.any { it.id == config.id }) {
             list.map { if (it.id == config.id) config else it }
         } else {
@@ -2406,12 +2999,7 @@ class SettingsRepository(
 
     suspend fun updateProvider(config: ProviderConfig) {
         store.edit { prefs ->
-            val list =
-                decodePrefsOrNull(
-                    prefs[KEY_PROVIDERS],
-                    ListSerializer(ProviderConfig.serializer()),
-                    "Providers(update)",
-                ) ?: emptyList()
+            val list = providersForWrite(prefs)
             list.firstOrNull { it.id == config.id }?.let { keepLegacyDefaultIdentity(prefs, it) }
             prefs[KEY_PROVIDERS] = encodeProviders(list.map { if (it.id == config.id) config else it })
         }
@@ -2434,7 +3022,7 @@ class SettingsRepository(
         require(id.isNotBlank())
         var deleted: ProviderConfig? = null
         store.edit { prefs ->
-            val providers = prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }.orEmpty()
+            val providers = providersForWrite(prefs)
             deleted = providers.firstOrNull { it.id == id }
             deleted?.let { keepLegacyDefaultIdentity(prefs, it) }
             // 绑定留在各使用位置，恢复时才能知道原来选择的是哪一家。
@@ -2445,6 +3033,23 @@ class SettingsRepository(
         io.zer0.muse.data.routing.ModelCallHealthStore.clearForProvider(id)
         ProviderConfigChangeBus.notifyChanged()
         auditLogger.log(category = "user_action", action = "delete_provider", target = id)
+    }
+
+    internal suspend fun deleteToolPkgProviderDraft(expected: ProviderConfig) {
+        store.edit { prefs ->
+            val providers = providersForWrite(prefs)
+            val stored = providers.firstOrNull { it.id == expected.id }
+            check(
+                stored != null && projectProvider(stored) == expected &&
+                    !stored.enabled && stored.baseUrl.isBlank() && stored.apiKey.isBlank() &&
+                    stored.oauthBinding == null && stored.oauthConfig == null &&
+                    toolPkgModelBindings(prefs).values.none { it?.providerId == expected.id },
+            ) { "Model draft changed while awaiting approval" }
+            val updated = encodeProviders(providers.filterNot { it.id == expected.id })
+            checkToolPkgSettingsWrite(prefs)
+            prefs[KEY_PROVIDERS] = updated
+        }
+        ProviderConfigChangeBus.notifyChanged()
     }
 
     private fun keepLegacyDefaultIdentity(prefs: MutablePreferences, provider: ProviderConfig) {
@@ -2468,34 +3073,115 @@ class SettingsRepository(
         prefs[KEY_DEFAULT_CHAT_PAIR] = true
     }
 
-    suspend fun saveDefaultChatModel(providerId: String, modelId: String) {
-        val projected = providersFlow.first().firstOrNull { it.id == providerId }
+    private suspend fun requireSelectableModel(prefs: Preferences, providerId: String, modelId: String, requireText: Boolean = true) {
+        val provider = providersForWrite(prefs).singleOrNull { it.id == providerId }
+            ?.takeUnless { it.isRetiredBuiltInProvider() }?.let(::projectProvider)
+        require(provider != null && provider.enabled && provider.hasProviderCredentials(modelId))
+        require(provider.models.any { it.id == modelId && (!requireText || it.canCheckTextReply()) })
+    }
+
+    internal suspend fun saveVisionModel(providerId: String, modelId: String) {
         store.edit { prefs ->
-            val providers = prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }.orEmpty()
-            val provider = providers.firstOrNull { it.id == providerId }
-            require(provider != null && provider.enabled && provider.hasProviderCredentials(modelId))
-            val selected = projected?.models?.firstOrNull { it.id == modelId }
-            require(selected != null && "text" in selected.inputModalities && "text" in selected.outputModalities)
+            requireSelectableModel(prefs, providerId, modelId, requireText = false)
+            prefs[KEY_VISION_PROVIDER_ID] = providerId
+            prefs[KEY_VISION_MODEL_ID] = modelId
+        }
+    }
+
+    internal suspend fun saveSelectedUtilityModel(binding: UtilityModelBinding?, large: Boolean) {
+        store.edit { prefs ->
+            val key = if (large) KEY_UTILITY_LARGE_MODEL_BINDING else KEY_UTILITY_MODEL_BINDING
+            if (binding == null) {
+                prefs.remove(key)
+                prefs.remove(if (large) KEY_SUBAGENT_MODEL_ID else KEY_TOOL_MODEL_ID)
+            } else {
+                requireSelectableModel(prefs, binding.providerId, binding.modelId)
+                prefs[key] = AppJson.encodeToString(UtilityModelBinding.serializer(), binding)
+            }
+        }
+    }
+
+    suspend fun saveDefaultChatModel(providerId: String, modelId: String) {
+        store.edit { prefs ->
+            requireSelectableModel(prefs, providerId, modelId)
             writeDefaultChatBinding(prefs, providerId, modelId)
         }
     }
 
-    internal suspend fun saveProviderAndDefault(config: ProviderConfig, modelId: String?, expected: ProviderConfig? = null) {
+    private fun toolPkgModelBindings(prefs: Preferences): Map<ToolPkgModelPurpose, UtilityModelBinding?> {
+        val visionProvider = prefs[KEY_VISION_PROVIDER_ID]
+        val visionModel = prefs[KEY_VISION_MODEL_ID]
+        return mapOf(
+            ToolPkgModelPurpose.CHAT to explicitDefaultChatBinding(prefs),
+            ToolPkgModelPurpose.GREP to decodePrefsOrNull(
+                prefs[KEY_UTILITY_MODEL_BINDING], UtilityModelBinding.serializer(), "UtilityModelBinding",
+            ),
+            ToolPkgModelPurpose.UI_CONTROLLER to decodePrefsOrNull(
+                prefs[KEY_UTILITY_LARGE_MODEL_BINDING], UtilityModelBinding.serializer(), "UtilityLargeModelBinding",
+            ),
+            ToolPkgModelPurpose.VISION to visionProvider?.let { provider -> visionModel?.let { UtilityModelBinding(provider, it) } },
+        )
+    }
+
+    internal suspend fun toolPkgModelBindings() = toolPkgModelBindings(store.data.first())
+
+    internal suspend fun selectToolPkgModel(
+        purpose: ToolPkgModelPurpose,
+        expected: ProviderConfig,
+        modelId: String,
+        previous: UtilityModelBinding?,
+    ) {
+        store.edit { prefs ->
+            check(toolPkgModelBindings(prefs)[purpose] == previous) { "Model selection changed while awaiting approval" }
+            val target = providersForWrite(prefs).singleOrNull { it.id == expected.id }
+            check(target != null && projectProvider(target) == expected) { "Model config changed while awaiting approval" }
+            requireSelectableModel(prefs, expected.id, modelId, requireText = purpose != ToolPkgModelPurpose.VISION)
+            checkToolPkgSettingsWrite(prefs)
+            when (purpose) {
+                ToolPkgModelPurpose.CHAT -> writeDefaultChatBinding(prefs, expected.id, modelId)
+                ToolPkgModelPurpose.VISION -> {
+                    prefs[KEY_VISION_PROVIDER_ID] = expected.id
+                    prefs[KEY_VISION_MODEL_ID] = modelId
+                }
+                ToolPkgModelPurpose.GREP, ToolPkgModelPurpose.UI_CONTROLLER -> error("Use Model Settings for shared utility bindings")
+            }
+        }
+    }
+
+    internal suspend fun saveProviderAndDefault(
+        config: ProviderConfig,
+        modelId: String?,
+        expected: ProviderConfig? = null,
+        replaceKey: ProviderKeyReplacement? = null,
+    ) {
         var previous: ProviderConfig? = null
         store.edit { prefs ->
-            previous = prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }?.firstOrNull { it.id == config.id }
+            if (replaceKey != null) {
+                require(modelId == null)
+                val raw = prefs[KEY_PROVIDERS] ?: throw UnreadableProvidersException()
+                prefs[KEY_PROVIDERS] = replaceUnreadableProviderKey(raw, expected, config, replaceKey)
+                return@edit
+            }
+            val existing = try {
+                providersForWrite(prefs)
+            } catch (failure: UnreadableProvidersException) {
+                if (modelId != null) throw failure
+                throw UnreadableProvidersException(replacementOffer(prefs[KEY_PROVIDERS], expected, config))
+            }
+            previous = existing.firstOrNull { it.id == config.id }
             val original = previous
-            if (expected != null) check(original == expected.modelsForPersistence())
+            if (expected != null) check(original != null && original.matchesEditorSnapshot(expected))
             original?.let { keepLegacyDefaultIdentity(prefs, it) }
             if (original != null && !config.credentialDestinationEquals(original)) {
                 require(config.apiKey.isBlank() || config.apiKey != original.apiKey)
             }
-            upsertProviderIn(prefs, config)
+            upsertProviderIn(prefs, config, existing)
             if (modelId != null) {
                 require(config.enabled && config.hasProviderCredentials(modelId))
-                require(config.models.any { it.id == modelId && "text" in it.inputModalities && "text" in it.outputModalities })
+                require(config.models.any { it.id == modelId && it.id !in config.hiddenModelIds && it.canCheckTextReply() })
                 writeDefaultChatBinding(prefs, config.id, modelId)
             }
+            checkToolPkgSettingsWrite(prefs)
         }
         previous?.takeIf { it.oauthBinding != config.oauthBinding }?.let { revokeProviderCredential(it) }
         io.zer0.ai.core.ModelListCache.invalidate(config.id)
@@ -2503,25 +3189,37 @@ class SettingsRepository(
         ProviderConfigChangeBus.notifyChanged()
     }
 
+    private fun ProviderConfig.matchesEditorSnapshot(expected: ProviderConfig): Boolean =
+        this == expected.modelsForPersistence() || projectProvider(this) == expected
+
     internal suspend fun confirmSavedProviderDefault(expected: ProviderConfig, modelId: String) {
         store.edit { prefs ->
-            val providers = prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }.orEmpty()
+            val providers = providersForWrite(prefs)
             val current = providers.firstOrNull { it.id == expected.id }
-            check(current != null && current == expected.modelsForPersistence())
+            check(current != null && current.matchesEditorSnapshot(expected))
             require(current.enabled && current.hasProviderCredentials(modelId))
-            require(projectProvider(current).models.any {
-                it.id == modelId && "text" in it.inputModalities && "text" in it.outputModalities
-            })
+            require(
+                projectProvider(current).models.any {
+                    it.id == modelId && it.canCheckTextReply()
+                },
+            )
             writeDefaultChatBinding(prefs, current.id, modelId)
         }
     }
 
-
     private suspend fun revokeProviderCredential(config: ProviderConfig) {
-        if (config.oauthConfig != null) {
-            OAuthManager.revokeStoredToken(config.oauthBinding?.credentialId ?: config.id)
+        if (config.oauthConfig == null) return
+        val id = config.oauthBinding?.credentialId ?: config.id
+        // 旧版导入可能让两份配置共用授权。仅在最后一个引用消失后清理。
+        val raw = store.data.first()[KEY_PROVIDERS]
+        val remaining = if (raw == null) emptyList() else decodeProviders(raw) ?: return
+        if (remaining.none { it.referencesCredential(id) }) {
+            OAuthManager.revokeStoredToken(id)
         }
     }
+
+    private fun ProviderConfig.referencesCredential(id: String): Boolean =
+        oauthConfig != null && (oauthBinding?.credentialId ?: this.id.takeIf { apiKey.isNotBlank() }) == id
 
     internal suspend fun disconnectProvider(config: ProviderConfig) {
         val disconnected = config.copy(
@@ -2536,23 +3234,33 @@ class SettingsRepository(
             },
         )
         saveProviderAndDefault(disconnected, null)
-        revokeProviderCredential(config)
+        if (config.oauthBinding == null) revokeProviderCredential(config)
     }
 
     override suspend fun prepareProviderForRequest(config: ProviderConfig): ProviderConfig {
         val current = providersFlow.first().firstOrNull { it.id == config.id }
         val ready = requireNotNull(current) { "The selected provider is unavailable. Choose a replacement." }
-        check(ready.enabled && ready.apiKey == config.apiKey && ready.oauthBinding == config.oauthBinding &&
-            ready.credentialDestinationEquals(config) &&
-            ready.oauthTargetFingerprint() == config.oauthTargetFingerprint()) {
+        if (config.isToolPkgProvider || ready.isToolPkgProvider) {
+            check(ready.enabled && ready.isToolPkgProvider && ready.toolPkg == config.toolPkg) {
+                "The selected ToolPkg provider connection changed. Choose it again."
+            }
+            return ready
+        }
+        check(
+            ready.enabled && ready.apiKey == config.apiKey && ready.oauthBinding == config.oauthBinding &&
+                ready.credentialDestinationEquals(config) &&
+                ready.oauthTargetFingerprint() == config.oauthTargetFingerprint(),
+        ) {
             "The selected provider connection changed. Try again."
         }
         check(ready.hasProviderCredentials()) { "The selected provider needs credentials." }
-        return prepareProviderOAuth(config.copy(
-            models = ready.models,
-            hiddenModelIds = ready.hiddenModelIds,
-            catalogDisabled = ready.catalogDisabled,
-        ))
+        return prepareProviderOAuth(
+            config.copy(
+                models = ready.models,
+                hiddenModelIds = ready.hiddenModelIds,
+                catalogDisabled = ready.catalogDisabled,
+            ),
+        )
     }
 
     suspend fun setActiveProvider(id: String) {
@@ -2566,6 +3274,26 @@ class SettingsRepository(
         store.edit { prefs ->
             writeNullablePreference(prefs, KEY_SELECTED_MODEL, modelId)
             prefs.remove(KEY_DEFAULT_CHAT_PAIR)
+        }
+    }
+
+    /** Only copy explicit overrides. An inherited route must keep following the assistant. */
+    internal suspend fun copySessionSelectionForFork(sourceId: String, forkId: String) {
+        if (sourceId == forkId || forkId.isBlank() || sourceId.isBlank()) return
+        store.edit { prefs ->
+            val providers = prefs[KEY_SESSION_PROVIDER_OVERRIDES]?.let {
+                AppJson.decodeFromString(sessionModelOverrideSerializer, it)
+            }.orEmpty()
+            val models = prefs[KEY_SESSION_MODEL_OVERRIDES]?.let {
+                AppJson.decodeFromString(sessionModelOverrideSerializer, it)
+            }.orEmpty()
+            if (forkId in providers || forkId in models) return@edit
+            providers[sourceId]?.let { provider ->
+                writeSessionOverride(prefs, KEY_SESSION_PROVIDER_OVERRIDES, "session provider", forkId, provider)
+            }
+            models[sourceId]?.let { model ->
+                writeSessionOverride(prefs, KEY_SESSION_MODEL_OVERRIDES, "session model", forkId, model)
+            }
         }
     }
 
@@ -2584,19 +3312,24 @@ class SettingsRepository(
         var updated: ProviderConfig? = null
         var changed = false
         store.edit { prefs ->
-            val providers = prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }.orEmpty()
+            val providers = providersForWrite(prefs)
             val current = providers.firstOrNull { it.id == original.id } ?: return@edit
             if (!current.credentialDestinationEquals(original) || current.apiKey != original.apiKey ||
-                current.oauthBinding != original.oauthBinding || current.baseUrl != original.baseUrl) return@edit
+                current.oauthBinding != original.oauthBinding || current.baseUrl != original.baseUrl
+            ) {
+                return@edit
+            }
             if (requireUnchangedConfig && current != original.modelsForPersistence()) return@edit
             // The setup draft still displays its projected model list after a refresh.
             val base = if (requireUnchangedConfig) original else current
             val merged = base.copy(models = io.zer0.muse.data.provider.mergeDiscoveredModels(base, discovered))
             updated = merged
             if (merged == base) return@edit
-            prefs[KEY_PROVIDERS] = encodeProviders(providers.map {
-                if (it.id == current.id) merged else it
-            })
+            prefs[KEY_PROVIDERS] = encodeProviders(
+                providers.map {
+                    if (it.id == current.id) merged else it
+                },
+            )
             changed = true
         }
         if (requireUnchangedConfig && changed) ProviderConfigChangeBus.notifyChanged()
@@ -2635,8 +3368,11 @@ class SettingsRepository(
         val overrides = decodePrefsOrNull(prefs[key], sessionModelOverrideSerializer, keyName)
             ?.toMutableMap() ?: mutableMapOf()
         if (value.isNullOrBlank()) overrides.remove(sessionId) else overrides[sessionId] = value
-        if (overrides.isEmpty()) prefs.remove(key)
-        else prefs[key] = AppJson.encodeToString(sessionModelOverrideSerializer, overrides)
+        if (overrides.isEmpty()) {
+            prefs.remove(key)
+        } else {
+            prefs[key] = AppJson.encodeToString(sessionModelOverrideSerializer, overrides)
+        }
     }
 
     /** v1.60-A: 保存工具模型 id(null 表示清除,沿用主对话模型)。 */
@@ -2820,7 +3556,7 @@ class SettingsRepository(
         }
         val config = get() ?: return null
         val modelId = selectedModelIdFlow.first()
-        val models = config.models.filter { "text" in it.inputModalities && "text" in it.outputModalities }
+        val models = config.models.filter { it.canCheckTextReply() }
         return models.firstOrNull { it.id == modelId } ?: models.firstOrNull()
     }
 
@@ -2861,10 +3597,9 @@ class SettingsRepository(
         return selected
     }
 
-    override suspend fun getOutputGuidance(): String =
-        io.zer0.muse.data.assistant.SpeechGuidePolicy.instruction(
-            io.zer0.muse.data.assistant.SpeechGuideStore.of(appContext).style(),
-        )
+    override suspend fun getOutputGuidance(): String = io.zer0.muse.data.assistant.SpeechGuidePolicy.instruction(
+        io.zer0.muse.data.assistant.SpeechGuideStore.of(appContext).style(),
+    )
 
     /** v1.54: 全部 Provider 列表(用于 embedding provider 选择)。 */
     override suspend fun getAllProviders(): List<ProviderConfig> = providersFlow.first()
@@ -2926,10 +3661,12 @@ class SettingsRepository(
             if (fingerprint != reference.oauthTargetFingerprint()) return@forEach
             val bundle = OAuthManager.getStoredToken(provider.id) ?: return@forEach
             if (bundle.accessToken.isBlank() || provider.apiKey.isNotBlank() && provider.apiKey != bundle.accessToken) return@forEach
-            updateProvider(provider.copy(
-                apiKey = "",
-                oauthBinding = io.zer0.ai.core.ProviderOAuthBinding(provider.id, fingerprint),
-            ))
+            updateProvider(
+                provider.copy(
+                    apiKey = "",
+                    oauthBinding = io.zer0.ai.core.ProviderOAuthBinding(provider.id, fingerprint),
+                ),
+            )
         }
     }
 
@@ -2937,14 +3674,14 @@ class SettingsRepository(
         // M-SR5: AtomicBoolean 保证迁移只执行一次,避免并发首调时
         // 两个协程同时观察到 providers 为空而重复 addProvider(旧 JSON 会被解析两次)
         if (!migrationDone.compareAndSet(false, true)) return
-        val prefs = store.data.first()
-        if (prefs[KEY_PROVIDERS]?.let { decodeProviders(it) }?.isNotEmpty() == true) return
-        val legacy = prefs[KEY_PROVIDER_LEGACY]
-        if (legacy != null) {
-            runCatching { AppJson.decodeFromString(ProviderConfig.serializer(), legacy) }.onSuccess { config ->
-                addProvider(config)
-                store.edit { it.remove(KEY_PROVIDER_LEGACY) }
-            }
+        store.edit { prefs ->
+            val legacy = prefs[KEY_PROVIDER_LEGACY] ?: return@edit
+            val providers = providersForWrite(prefs)
+            if (providers.isNotEmpty()) return@edit
+            val config = resultOf { AppJson.decodeFromString(ProviderConfig.serializer(), legacy) }
+                .getOrNull() ?: throw UnreadableProvidersException()
+            upsertProviderIn(prefs, config, providers)
+            prefs.remove(KEY_PROVIDER_LEGACY)
         }
     }
 
@@ -2956,34 +3693,26 @@ class SettingsRepository(
      * {providerId, modelId},迁移时从现有 providers 反查归属。
      *
      * 幂等:AtomicBoolean 只跑一次;新键已存在时不覆盖;旧键保留不删(支持回滚)。
-     * 反查不到归属(Provider 已删)时跳过该条,不阻断启动。
+     * 无法唯一确认归属时保留旧模型名并要求重选，避免回退主模型或随列表顺序改变目标。
      */
-    private suspend fun migrateLegacyUtilityBindingsIfNeeded() {
+    internal suspend fun migrateLegacyUtilityBindingsIfNeeded() {
         if (!utilityBindingMigrationDone.compareAndSet(false, true)) return
-        val prefs = store.data.first()
-        val legacyTool = prefs[KEY_TOOL_MODEL_ID]
-        val legacySubagent = prefs[KEY_SUBAGENT_MODEL_ID]
-        val needSmall = prefs[KEY_UTILITY_MODEL_BINDING] == null && !legacyTool.isNullOrBlank()
-        val needLarge = prefs[KEY_UTILITY_LARGE_MODEL_BINDING] == null && !legacySubagent.isNullOrBlank()
-        if (!needSmall && !needLarge) return
-        val providers = providersFlow.first()
-
-        fun bind(modelId: String?): UtilityModelBinding? {
-            if (modelId.isNullOrBlank()) return null
-            val owner = providers.firstOrNull { p -> p.models.any { it.id == modelId } } ?: return null
-            return UtilityModelBinding(providerId = owner.id, modelId = modelId)
+        store.edit { prefs ->
+            val legacy = listOf(
+                KEY_UTILITY_MODEL_BINDING to KEY_TOOL_MODEL_ID,
+                KEY_UTILITY_LARGE_MODEL_BINDING to KEY_SUBAGENT_MODEL_ID,
+            ).filter { (key, old) -> prefs[key] == null && !prefs[old].isNullOrBlank() }
+            if (legacy.isEmpty()) return@edit
+            val providers = providersForWrite(prefs).filterNot { it.isRetiredBuiltInProvider() }.map(::projectProvider)
+            legacy.forEach { (key, old) ->
+                val modelId = requireNotNull(prefs[old])
+                val owner = providers.singleOrNull { p -> p.models.any { it.id == modelId } }
+                    ?.takeIf { it.enabled && it.hasProviderCredentials(modelId) }
+                    ?.takeIf { p -> p.models.any { it.id == modelId && it.canCheckTextReply() } }
+                val binding = UtilityModelBinding(owner?.id.orEmpty(), modelId)
+                prefs[key] = AppJson.encodeToString(UtilityModelBinding.serializer(), binding)
+            }
         }
-        val small = if (needSmall) bind(legacyTool) else null
-        val large = if (needLarge) bind(legacySubagent) else null
-        if (small == null && large == null) return
-        store.edit { e ->
-            if (small != null) e[KEY_UTILITY_MODEL_BINDING] = AppJson.encodeToString(UtilityModelBinding.serializer(), small)
-            if (large != null) e[KEY_UTILITY_LARGE_MODEL_BINDING] = AppJson.encodeToString(UtilityModelBinding.serializer(), large)
-        }
-        Logger.i(
-            "SettingsRepository",
-            "legacy utility bindings migrated: small=${small?.providerId}/${small?.modelId}, large=${large?.providerId}/${large?.modelId}",
-        )
     }
 
     private suspend fun activeProviderFromPrefs(prefs: Preferences): ProviderConfig? {
@@ -3060,13 +3789,13 @@ class SettingsRepository(
      * 用 [resultOf] 而非 runCatching: block 内含 suspend 调用(SecureKeyStore.decrypt),
      * runCatching 会吞掉 CancellationException 破坏结构化并发,resultOf 会重抛。
      */
-    private suspend fun decodeProviders(json: String): List<ProviderConfig>? = resultOf {
+    private suspend fun decodeProviders(json: String, strict: Boolean = false): List<ProviderConfig>? = resultOf {
         AppJson.decodeFromString(ListSerializer(ProviderConfig.serializer()), json)
-            .map { it.decryptProviderSecrets() }
+            .map { it.decryptProviderSecrets(strict) }
             // v1.0.7: 幂等迁移 — 给旧数据(v1.0.6 及之前,无 specId 字段)推断 specId
             .map { migrateSpecId(it) }
-    }.onError { msg, t ->
-        Logger.w("SettingsRepository", "Providers JSON 解析失败,回退 null: $msg", t)
+    }.onError { _, _ ->
+        Logger.w("SettingsRepository", "供应商列表无法读取，保留原始配置")
     }.getOrNull()
 
     // ── 备份: 设置快照导出/导入 ─────────────────────────────────────
@@ -3088,6 +3817,7 @@ class SettingsRepository(
         val prefs = store.data.first()
         val result = mutableMapOf<String, String>()
         // 安全的 string 类型 key
+        result[SettingsSnapshotPolicy.PORTABLE_CONTENT] = "1"
         val safeStringKeys = SettingsSnapshotPolicy.safeStringKeys
         val safeBooleanKeys = SettingsSnapshotPolicy.safeBooleanKeys
         val safeIntKeys = SettingsSnapshotPolicy.safeIntKeys
@@ -3099,7 +3829,7 @@ class SettingsRepository(
         prefs.asMap().forEach { (key, value) ->
             if (value !is String) return@forEach
             if (!key.name.startsWith(KEY_CHAT_BACKGROUND_ASSISTANT_PREFIX) &&
-                !key.name.startsWith(KEY_CHAT_BACKGROUND_SESSION_PREFIX)
+                !key.name.startsWith(KEY_CHAT_BACKGROUND_SESSION_PREFIX) && !SettingsSnapshotPolicy.isContentKey(key.name)
             ) {
                 return@forEach
             }
@@ -3153,11 +3883,8 @@ class SettingsRepository(
     /**
      * 备份恢复用: 把设置快照写回 DataStore。
      *
-     * 仅覆盖快照中包含的 key,不影响其他 key(如敏感 key)。
-     * 四类标量(string/bool/int/long)与 stringSet 语义一致:快照里有该 key 就是**覆盖**,
-     * 快照里没有该 key 则目标设备上的原值保持不动 —— 不做集合合并,也不在缺失时清空。
-     * 与其它类型对齐的理由:合并会让“旧备份 + 新设备已有收藏”得到两份并集，
-     * 用户看不出哪些是恢复来的;而覆盖至少是可预测的。
+     * 旧包保留缺项，显式标记完整的模型绑定和简报内容复原为空时才清除旧值。
+     * 收藏等集合只按已有键覆盖，以免合并出来源不明的条目。
      */
     suspend fun restoreSettingsSnapshot(snapshot: Map<String, String>, includeSecrets: Boolean = false) {
         if (snapshot.isEmpty()) return
@@ -3186,7 +3913,8 @@ class SettingsRepository(
         val encodedProviders = providersRaw?.let { raw ->
             prepareProvidersForRestore(raw, providersIncludeSecrets)
         }
-        val restoredMcp = portableMcpRaw?.let { raw ->
+        val localMcp = if (portableMcpRaw != null) mcpServerSnapshot.first() else null
+        val restoredMcp = portableMcpRaw?.takeIf { localMcp != null }?.let { raw ->
             resultOf {
                 AppJson.decodeFromString(
                     ListSerializer(io.zer0.muse.mcp.McpServerConfig.serializer()),
@@ -3195,7 +3923,8 @@ class SettingsRepository(
             }.onError { message, error ->
                 Logger.w("SettingsRepository", "备份中的 MCP 配置解析失败;保留设备现有配置: $message", error)
             }.getOrNull()?.let { imported ->
-                val local = mcpServersFlow.first()
+                val local = checkNotNull(localMcp)
+                require(imported.all { it.id.isNotBlank() } && imported.distinctBy { it.id }.size == imported.size)
                 val localById = local.associateBy { it.id }
                 val restoredById = imported.associate { incoming ->
                     val portable = SettingsSnapshotPolicy.portableMcpConfig(incoming)
@@ -3226,39 +3955,42 @@ class SettingsRepository(
                     imported.filter { it.id !in localById }.map { restoredById.getValue(it.id) }
             }
         }
-        val replacedMcpConnectionIds = if (restoredMcp == null) {
-            emptySet()
-        } else {
-            val incomingById = AppJson.decodeFromString(
-                ListSerializer(io.zer0.muse.mcp.McpServerConfig.serializer()),
-                portableMcpRaw.orEmpty(),
-            ).associateBy { it.id }
-            mcpServersFlow.first().filter { current ->
-                val incoming = incomingById[current.id] ?: return@filter false
-                current.transportType != incoming.transportType ||
-                    current.url != incoming.url ||
-                    current.oauthConfig.clientId != incoming.oauthConfig.clientId ||
-                    current.oauthConfig.authorizationEndpoint != incoming.oauthConfig.authorizationEndpoint ||
-                    current.oauthConfig.tokenEndpoint != incoming.oauthConfig.tokenEndpoint ||
-                    current.oauthConfig.resource != incoming.oauthConfig.resource
-            }.map { it.id }.toSet()
-        }
         val encodedMcpServers = restoredMcp?.let { servers ->
             AppJson.encodeToString(
                 ListSerializer(io.zer0.muse.mcp.McpServerConfig.serializer()),
                 servers.map { it.encrypted() },
             )
         }
-        if (safe.isEmpty() && encodedProviders == null && encodedMcpServers == null) return
+        val completeContent = snapshot[SettingsSnapshotPolicy.PORTABLE_CONTENT] == "1"
+        if (!completeContent && safe.isEmpty() && encodedProviders == null && encodedMcpServers == null) return
         store.edit { prefs ->
             if (encodedProviders != null) {
                 prefs[KEY_PROVIDERS] = encodedProviders
                 if ("bool:${KEY_DEFAULT_CHAT_PAIR.name}" !in safe) prefs.remove(KEY_DEFAULT_CHAT_PAIR)
             }
-            if (encodedMcpServers != null) prefs[KEY_MCP_SERVERS] = encodedMcpServers
-            replacedMcpConnectionIds.forEach { serverId ->
-                prefs.remove(stringPreferencesKey("mcp_token_$serverId"))
+            if (encodedMcpServers != null && restoredMcp != null && localMcp != null) {
+                check(readMcpServers(prefs) == localMcp)
+                clearChangedMcpTokens(prefs, localMcp, restoredMcp)
+                prefs[KEY_MCP_SERVERS] = encodedMcpServers
             }
+            if (completeContent) {
+                // 缺省绑定表示跟随默认模型，不能沿用本机旧选择。
+                listOf(
+                    KEY_MULTI_AGENT_REVIEW_MODEL,
+                    KEY_TOOL_MODEL_ID,
+                    KEY_SUBAGENT_MODEL_ID,
+                    KEY_UTILITY_MODEL_BINDING,
+                    KEY_UTILITY_LARGE_MODEL_BINDING,
+                    KEY_DAILY_SUMMARY_DATE,
+                    KEY_DAILY_SUMMARY_TEXT,
+                ).forEach { prefs.remove(it) }
+                prefs.remove(KEY_CURRENT_SPACE_ID)
+                prefs.remove(KEY_MULTI_AGENT_LLM_REVIEW_ENABLED)
+                prefs.remove(KEY_DAILY_BRIEFINGS)
+                prefs.asMap().keys.map { it.name }.filter(SettingsSnapshotPolicy::isContentKey)
+                    .forEach { prefs.remove(stringPreferencesKey(it)) }
+            }
+            if (completeContent || KEY_MULTI_AGENT_REVIEW_MODEL.name in safe) prefs.remove(KEY_MULTI_AGENT_REVIEW_PROVIDER)
             for ((rawKey, value) in safe) prefs.writeSnapshotEntry(rawKey, value)
         }
     }
@@ -3454,6 +4186,7 @@ class SettingsRepository(
         private val KEY_ACCOUNT_LOGIN_AT = longPreferencesKey("account_login_at")
         private val KEY_ACCOUNT_LOGIN_METHOD = stringPreferencesKey("account_login_method")
         private val KEY_ACCOUNT_GUEST_MODE = booleanPreferencesKey("account_guest_mode")
+        private val KEY_PROFILE_EDITOR_SESSION_REVISION = longPreferencesKey("profile_editor_session_revision")
         private val KEY_ACCOUNT_AVATAR_URI = stringPreferencesKey("account_avatar_uri")
         private val KEY_MODEL_PROFILES = stringPreferencesKey("model_profiles_json")
 
@@ -3542,6 +4275,8 @@ class SettingsRepository(
         // v1.x: 最近一次每日总结,供首页问候语展示
         private val KEY_DAILY_SUMMARY_DATE = stringPreferencesKey("daily_summary_date")
         private val KEY_DAILY_BRIEFINGS = stringSetPreferencesKey("daily_briefing_entries")
+        private val KEY_DAILY_BRIEFING_MODEL_ATTEMPTS = stringSetPreferencesKey("daily_briefing_model_attempts")
+        private val KEY_DAILY_BRIEFING_EDITORIAL_SKIPS = stringSetPreferencesKey("daily_briefing_editorial_skips")
         private const val HOME_SUMMARY_PREFIX = "home_daily_summary_entry_"
         private val KEY_DAILY_SUMMARY_TEXT = stringPreferencesKey("daily_summary_text")
 

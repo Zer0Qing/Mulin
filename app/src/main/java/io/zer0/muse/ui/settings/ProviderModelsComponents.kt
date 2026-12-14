@@ -11,8 +11,6 @@
 
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,38 +19,41 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelAbility
 import io.zer0.ai.core.ModelEditField
@@ -62,21 +63,23 @@ import io.zer0.muse.R
 import io.zer0.muse.data.provider.canCheckTextReply
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseCheckbox
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.state.MuseEmptyState
+import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.largeCard
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -85,6 +88,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ModelsTab(
     listState: LazyListState,
@@ -98,9 +102,11 @@ internal fun ModelsTab(
     onAddModel: () -> Unit,
     onTestModel: (Model) -> Unit = {},
     modelTestStatuses: Map<String, ModelTestStatus> = emptyMap(),
+    streamProbeContent: (@Composable (Model) -> Unit)? = null,
     canFetch: Boolean = !isFetching,
     fetchError: String? = null,
     onDismissFetchError: () -> Unit = {},
+    onFetchRetry: (() -> Unit)? = null,
     onRemoveModels: (Set<String>) -> Unit = {},
 ) {
     var editingModel by remember { mutableStateOf<Model?>(null) }
@@ -142,109 +148,146 @@ internal fun ModelsTab(
         )
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = MusePaddings.pageMargin,
+            end = MusePaddings.pageMargin,
+            top = MuseSpacing.sm,
+            bottom = MuseSpacing.xxxl,
+        ),
+    ) {
         if (fetchError != null) {
-            io.zer0.muse.ui.common.state.MuseErrorStateBox(
-                message = fetchError,
-                onDismiss = onDismissFetchError,
-            )
+            item(key = "provider-models-error") {
+                io.zer0.muse.ui.common.state.MuseErrorStateBox(
+                    message = fetchError,
+                    onDismiss = onDismissFetchError,
+                    onRetry = onFetchRetry,
+                )
+            }
         }
-        if (modelsState.isEmpty()) {
-            EmptyModelsState(
-                isFetching = isFetching,
-                canFetch = canFetch,
-                onFetch = onFetch,
-                onAddModel = onAddModel,
-                modifier = Modifier.weight(1f),
-            )
+        if (allModels.isEmpty()) {
+            item(key = "provider-models-empty") {
+                EmptyModelsState(isFetching, onFetch, onAddModel, canFetch = canFetch)
+            }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    start = MusePaddings.pageMargin,
-                    end = MusePaddings.pageMargin,
-                    top = MuseSpacing.sm,
-                    bottom = MuseSpacing.xxxl,
-                ),
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
-            ) {
-                item(key = "models_toolbar") {
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.settings_provider_refresh_models),
-                            onClick = { onFetch(true) },
-                            enabled = canFetch && !isFetching,
-                            loading = isFetching,
-                            leadingIcon = MuseIcons.refresh,
-                            variant = IosCapsuleButtonVariant.Secondary,
-                            size = MuseButtonSize.Compact,
-                            fillWidth = false,
+            item(key = "models_search") {
+                ModelsSearchField(query = searchQuery, onQueryChange = onSearchQueryChange)
+            }
+            item(key = "models_toolbar") {
+                var menuOpen by remember { mutableStateOf(false) }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = MuseSpacing.xs, bottom = MuseSpacing.sm),
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.settings_provider_add_new_model),
+                        onClick = onAddModel,
+                        leadingIcon = MuseIcons.plus,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                        labelMaxLines = 3,
+                    )
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.settings_provider_refresh_models),
+                        onClick = { onFetch(true) },
+                        enabled = canFetch && !isFetching,
+                        loading = isFetching,
+                        variant = IosCapsuleButtonVariant.Text,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                        labelMaxLines = 3,
+                    )
+                    Box {
+                        MuseTactileButton(
+                            icon = MuseIcons.moreHorizontal,
+                            contentDescription = stringResource(R.string.ui106_provider_model_actions),
+                            onClick = { menuOpen = true },
                         )
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.settings_provider_add_new_model),
-                            onClick = onAddModel,
-                            leadingIcon = MuseIcons.plus,
-                            variant = IosCapsuleButtonVariant.Secondary,
-                            size = MuseButtonSize.Compact,
-                            fillWidth = false,
-                        )
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.settings_provider_clear_models),
-                            onClick = { showClearConfirm = true },
-                            variant = IosCapsuleButtonVariant.Text,
-                            size = MuseButtonSize.Compact,
-                            fillWidth = false,
-                        )
-                    }
-                }
-
-                // 模型数量较多时自动出现实时搜索框，避免在中转站长列表里盲翻
-                if (allModels.size >= 8) {
-                    item(key = "models_search") {
-                        ModelsSearchField(
-                            query = searchQuery,
-                            onQueryChange = onSearchQueryChange,
-                        )
-                    }
-                }
-
-                if (filteredModels.isEmpty()) {
-                    item(key = "models_no_match") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = MuseSpacing.xxl),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_preset_no_match),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        MuseAnchoredMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, alignEnd = true) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.settings_provider_clear_models),
+                                onClick = {
+                                    menuOpen = false
+                                    showClearConfirm = true
+                                },
+                                variant = IosCapsuleButtonVariant.Text,
+                                destructive = true,
+                                size = MuseButtonSize.Compact,
+                                fillWidth = false,
+                                labelMaxLines = 3,
                             )
                         }
                     }
-                } else {
-                    item(key = "models_group") {
-                        CardGroup {
-                            filteredModels.forEach { model ->
-                                item(key = "${model.providerId}:${model.id}") {
-                                    ProviderModelRow(
-                                        model = model,
-                                        isAdded = true,
-                                        onAction = { editingModel = model },
-                                        onTest = if (canTestModels && model.canCheckTextReply()) ({ onTestModel(model) }) else null,
-                                        testStatus = modelTestStatuses[model.id] ?: ModelTestStatus.Idle,
+                }
+                if (isFetching) {
+                    Column(
+                        Modifier.padding(bottom = MuseSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    ) {
+                        Ui106ProviderReadout(stringResource(R.string.provider_edit_refreshing_models), MuseIcons.refresh)
+                        MuseIndeterminateProgressBar()
+                    }
+                }
+            }
+
+            if (filteredModels.isEmpty()) {
+                item(key = "models_no_match") {
+                    Ui106ProviderReadout(
+                        message = stringResource(R.string.settings_preset_no_match),
+                        icon = MuseIcons.search,
+                        modifier = Modifier.padding(vertical = MuseSpacing.md),
+                    )
+                }
+            }
+            itemsIndexed(filteredModels, key = { index, model -> "${model.providerId}:${model.id}:$index" }) { index, model ->
+                val first = index == 0
+                val last = index == filteredModels.lastIndex
+                val corners = MuseShapes.largeCard
+                val shape = when {
+                    first && last -> corners
+                    first -> corners.copy(bottomStart = CornerSize(Dp.Hairline), bottomEnd = CornerSize(Dp.Hairline))
+                    last -> corners.copy(topStart = CornerSize(Dp.Hairline), topEnd = CornerSize(Dp.Hairline))
+                    else -> RectangleShape
+                }
+                Surface(shape = shape, color = MaterialTheme.colorScheme.surface) {
+                    Column {
+                        val status = modelTestStatuses[model.id] ?: ModelTestStatus.Idle
+                        ProviderModelRow(
+                            model = model,
+                            isAdded = true,
+                            onAction = { editingModel = model },
+                            testStatus = status,
+                        )
+                        val showTest = canTestModels && model.canCheckTextReply()
+                        if (showTest || streamProbeContent != null) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = MuseSpacing.md),
+                            ) {
+                                if (showTest) {
+                                    MuseCapsuleButton(
+                                        text = stringResource(R.string.settings_model_action_test_chat_short),
+                                        onClick = { onTestModel(model) },
+                                        enabled = status !is ModelTestStatus.InProgress,
+                                        size = MuseButtonSize.Compact,
+                                        fillWidth = false,
+                                        labelMaxLines = 3,
+                                        variant = IosCapsuleButtonVariant.Text,
                                     )
                                 }
+                                streamProbeContent?.invoke(model)
                             }
+                        }
+                        if (!last) {
+                            MuseDivider(
+                                startIndent = MuseSpacing.md,
+                                thickness = MuseBorderWidth.hairline,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                modifier = Modifier.padding(top = MuseSpacing.xs),
+                            )
                         }
                     }
                 }
@@ -272,65 +315,7 @@ internal fun ModelsTab(
 
 @Composable
 private fun ModelsSearchField(query: String, onQueryChange: (String) -> Unit) {
-    Surface(
-        shape = MuseShapes.pill,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(MusePaddings.searchBarHeight),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = MuseSpacing.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-        ) {
-            Icon(
-                imageVector = MuseIcons.search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    decorationBox = { innerTextField ->
-                        if (query.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.settings_provider_search_models),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        innerTextField()
-                    },
-                )
-            }
-            if (query.isNotEmpty()) {
-                MuseTactileButton(
-                    icon = MuseIcons.x,
-                    onClick = { onQueryChange("") },
-                    contentDescription = stringResource(R.string.common_clear),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    compact = true,
-                )
-            }
-        }
-    }
+    Ui106ProviderSearchField(query, onQueryChange, stringResource(R.string.provider_edit_search_models))
 }
 
 @Composable
@@ -344,6 +329,24 @@ internal fun ModelAbilityEditorDialog(model: Model, onDismiss: () -> Unit, onSav
     var contextWindow by remember { mutableStateOf(model.contextWindow?.toString() ?: "") }
     var maxOutputTokens by remember { mutableStateOf(model.maxOutputTokens?.toString() ?: "") }
 
+    var confirmRemoval by rememberSaveable { mutableStateOf(false) }
+    if (confirmRemoval) {
+        MuseDialog(
+            title = stringResource(R.string.settings_provider_remove_model),
+            onDismissRequest = { confirmRemoval = false },
+            content = { Text(stringResource(R.string.provider_edit_remove_model_effect)) },
+            confirmText = stringResource(R.string.common_delete),
+            onConfirm = {
+                confirmRemoval = false
+                onDelete()
+            },
+            dismissText = stringResource(R.string.common_cancel),
+            onDismiss = { confirmRemoval = false },
+            destructive = true,
+        )
+        return
+    }
+
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.settings_provider_edit_model_abilities),
@@ -352,22 +355,24 @@ internal fun ModelAbilityEditorDialog(model: Model, onDismiss: () -> Unit, onSav
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
             ) {
-                Row(
+                Ui106ProviderSectionTitle(model.id)
+
+                MuseTextField(
+                    value = contextWindow,
+                    onValueChange = { contextWindow = it.filter { c -> c.isDigit() } },
+                    label = { Text(stringResource(R.string.settings_provider_context_window)) },
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = model.id,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                }
-
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                MuseTextField(
+                    value = maxOutputTokens,
+                    onValueChange = { maxOutputTokens = it.filter { c -> c.isDigit() } },
+                    label = { Text(stringResource(R.string.settings_provider_max_output_tokens)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
                 AbilitySwitchRow(stringResource(R.string.settings_provider_ability_tools), supportsTools) { supportsTools = it }
                 AbilitySwitchRow(stringResource(R.string.settings_provider_ability_reasoning), supportsReasoning) { supportsReasoning = it }
                 AbilitySwitchRow(stringResource(R.string.settings_provider_ability_streaming), supportsStreaming) { supportsStreaming = it }
@@ -378,23 +383,9 @@ internal fun ModelAbilityEditorDialog(model: Model, onDismiss: () -> Unit, onSav
                 ) { supportsImageOutput = it }
                 AbilitySwitchRow(stringResource(R.string.settings_provider_ability_video), supportsVideo) { supportsVideo = it }
 
-                MuseTextField(
-                    value = contextWindow,
-                    onValueChange = { contextWindow = it.filter { c -> c.isDigit() } },
-                    label = { Text(stringResource(R.string.settings_provider_context_window)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-                MuseTextField(
-                    value = maxOutputTokens,
-                    onValueChange = { maxOutputTokens = it.filter { c -> c.isDigit() } },
-                    label = { Text(stringResource(R.string.settings_provider_max_output_tokens)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
                 MuseCapsuleButton(
                     text = stringResource(R.string.settings_provider_remove_model),
-                    onClick = onDelete,
+                    onClick = { confirmRemoval = true },
                     destructive = true,
                     size = MuseButtonSize.Compact,
                     fillWidth = false,
@@ -454,26 +445,22 @@ internal fun AbilitySwitchRow(label: String, checked: Boolean, onCheckedChange: 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .heightIn(min = MusePaddings.touchTarget)
+            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = MuseSpacing.xs),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurface,
+            style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
-        MuseSwitch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-        )
+        MuseSwitch(checked = checked, onCheckedChange = null, modifier = Modifier.clearAndSetSemantics {})
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EmptyModelsState(
     isFetching: Boolean,
@@ -482,44 +469,49 @@ internal fun EmptyModelsState(
     modifier: Modifier = Modifier,
     canFetch: Boolean = !isFetching,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = MuseSpacing.xxl),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        MuseEmptyState(
-            icon = MuseIcons.atom,
-            title = stringResource(R.string.settings_provider_no_models),
-        )
-        Spacer(Modifier.height(MuseSpacing.lg))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MuseCapsuleButton(
-                text = stringResource(R.string.settings_provider_refresh_models),
-                onClick = { onFetch(true) },
-                enabled = canFetch && !isFetching,
-                loading = isFetching,
-                leadingIcon = MuseIcons.refresh,
-                variant = IosCapsuleButtonVariant.Primary,
-                size = MuseButtonSize.Medium,
-                fillWidth = false,
-            )
-            MuseCapsuleButton(
-                text = stringResource(R.string.settings_provider_add_new_model),
-                onClick = onAddModel,
-                leadingIcon = MuseIcons.plus,
-                variant = IosCapsuleButtonVariant.Secondary,
-                size = MuseButtonSize.Medium,
-                fillWidth = false,
-            )
+    CardGroup(modifier = modifier) {
+        content {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+            ) {
+                Ui106ProviderSectionTitle(stringResource(R.string.settings_provider_no_models))
+                Ui106ProviderReadout(
+                    stringResource(
+                        if (isFetching) R.string.provider_edit_discovering_models else R.string.ui106_provider_first_model_hint,
+                    ),
+                    MuseIcons.atom,
+                )
+                if (isFetching) MuseIndeterminateProgressBar()
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.settings_provider_refresh_models),
+                        onClick = { onFetch(true) },
+                        enabled = canFetch && !isFetching,
+                        leadingIcon = MuseIcons.refresh,
+                        variant = IosCapsuleButtonVariant.Secondary,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                        labelMaxLines = 3,
+                    )
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.settings_provider_add_new_model),
+                        onClick = onAddModel,
+                        variant = IosCapsuleButtonVariant.Text,
+                        size = MuseButtonSize.Compact,
+                        fillWidth = false,
+                        labelMaxLines = 3,
+                    )
+                }
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FetchedModelsPickerSheet(
     models: List<Model>,
@@ -529,175 +521,142 @@ internal fun FetchedModelsPickerSheet(
     onDismiss: () -> Unit,
     onConfirm: (List<Model>) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val selected = remember { mutableStateMapOf<String, Boolean>() }
-    var groupExpanded by remember { mutableStateOf(true) }
+    var groupExpanded by rememberSaveable { mutableStateOf(true) }
+    val keyboard = LocalSoftwareKeyboardController.current
     val providerName = provider.displayName.ifBlank { provider.id }
-
-    val filtered = remember(query, models) {
-        if (query.isBlank()) models else models.filter { it.id.contains(query, ignoreCase = true) || it.name.contains(query, ignoreCase = true) }
+    val entries = remember(models) { models.distinctBy { it.id } }
+    val filtered = remember(query, entries) {
+        val keyword = query.trim()
+        entries.filter { it.id.contains(keyword, ignoreCase = true) || it.name.contains(keyword, ignoreCase = true) }
     }
-
-    val selectedCount by remember {
-        derivedStateOf { models.count { selected[it.id] == true && it.id !in existingIds } }
-    }
+    val selectedCount = entries.count { selected[it.id] == true && it.id !in existingIds }
+    val selectable = filtered.filterNot { it.id in existingIds }
 
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.settings_provider_select_models),
+        scrollContent = false,
         content = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                Text(
-                    text = stringResource(R.string.settings_provider_models_count, models.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                if (appliesAddress) Text(stringResource(R.string.provider_edit_detected_address))
-                ModelsSearchField(
-                    query = query,
-                    onQueryChange = { query = it },
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_provider_select_all),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { filtered.forEach { selected[it.id] = true } },
-                    )
-                    Spacer(Modifier.width(MuseSpacing.lg))
-                    Text(
-                        text = stringResource(R.string.common_clear),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { filtered.forEach { selected[it.id] = false } },
-                    )
+            LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                item(key = "discovered-model-search") {
+                    ModelsSearchField(query, onQueryChange = { query = it })
+                    if (appliesAddress) {
+                        Ui106ProviderReadout(
+                            message = stringResource(R.string.provider_edit_detected_address),
+                            icon = MuseIcons.server,
+                            modifier = Modifier.padding(top = MuseSpacing.sm),
+                        )
+                    }
                 }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { groupExpanded = !groupExpanded }
-                        .padding(vertical = MuseSpacing.xs),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                ) {
-                    ProviderLogo(provider, size = MuseIconSizes.iconMedium)
-                    Text(
-                        text = providerName.ifBlank { stringResource(R.string.settings_provider_model_list) },
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Icon(
-                        imageVector = if (groupExpanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                        contentDescription = stringResource(
-                            if (groupExpanded) R.string.settings_common_collapse else R.string.common_expand,
-                        ),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                    )
+                item(key = "discovered-model-actions") {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    ) {
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.settings_provider_select_all),
+                            onClick = { selectable.forEach { selected[it.id] = true } },
+                            enabled = selectable.any { selected[it.id] != true },
+                            variant = IosCapsuleButtonVariant.Text,
+                            size = MuseButtonSize.Compact,
+                            fillWidth = false,
+                            labelMaxLines = 3,
+                        )
+                        MuseCapsuleButton(
+                            text = stringResource(R.string.common_clear),
+                            onClick = { selectable.forEach { selected.remove(it.id) } },
+                            enabled = selectable.any { selected[it.id] == true },
+                            variant = IosCapsuleButtonVariant.Text,
+                            size = MuseButtonSize.Compact,
+                            fillWidth = false,
+                            labelMaxLines = 3,
+                        )
+                    }
                 }
-                MuseDivider(
-                    startIndent = 0.dp,
-                    thickness = MuseBorderWidth.hairline,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
-                )
-
+                item(key = "discovered-model-group") {
+                    val state = stringResource(if (groupExpanded) R.string.settings_common_collapse else R.string.common_expand)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = MusePaddings.touchTarget)
+                            .clickable(role = Role.Button) { groupExpanded = !groupExpanded }
+                            .semantics { stateDescription = state }
+                            .padding(vertical = MuseSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    ) {
+                        ProviderLogo(provider, size = MuseIconSizes.iconMedium)
+                        Text(
+                            text = providerName.ifBlank { stringResource(R.string.settings_provider_model_list) },
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            if (groupExpanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(MuseIconSizes.iconSmall),
+                        )
+                    }
+                }
+                if (groupExpanded && filtered.isEmpty()) {
+                    item(key = "discovered-model-empty") {
+                        Ui106ProviderReadout(
+                            message = stringResource(R.string.provider_edit_no_model_matches),
+                            icon = MuseIcons.search,
+                            modifier = Modifier.padding(vertical = MuseSpacing.sm),
+                        )
+                    }
+                }
                 if (groupExpanded) {
-                    filtered.forEach { m ->
-                        val isSelected = selected[m.id] ?: false
-                        val effectiveTokens = m.contextWindow
-                        val contextText = formatContextWindow(effectiveTokens, stringResource(R.string.settings_provider_unknown))
-
+                    items(filtered, key = { "discovered:" + it.id }) { model ->
+                        val existing = model.id in existingIds
+                        val checked = selected[model.id] == true || existing
+                        MuseDivider(
+                            startIndent = Dp.Hairline,
+                            thickness = MuseBorderWidth.hairline,
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { selected[m.id] = !isSelected }
+                                .heightIn(min = MusePaddings.touchTarget)
+                                .toggleable(checked, enabled = !existing, role = Role.Checkbox, onValueChange = {
+                                    selected[model.id] = it
+                                })
                                 .padding(vertical = MuseSpacing.sm),
+                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .background(
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outline.copy(alpha = MuseAlpha.handle)
-                                        },
-                                        shape = CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = MuseIcons.check,
-                                        contentDescription = stringResource(R.string.settings_provider_selected),
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(MuseIconSizes.iconTiny),
-                                    )
-                                }
-                            }
-
+                            MuseCheckbox(checked = checked, onCheckedChange = null, enabled = !existing)
                             Column(
                                 modifier = Modifier.weight(1f),
                                 verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = m.id,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (m.id in existingIds) {
-                                        Spacer(Modifier.width(MuseSpacing.sm))
-                                        Text(
-                                            text = stringResource(R.string.settings_provider_already_exists),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
+                                Text(model.name.ifBlank { model.id }, style = MaterialTheme.typography.bodyMedium)
+                                if (model.name.isNotBlank() && model.name != model.id) {
+                                    Text(model.id, style = MaterialTheme.typography.bodySmall)
                                 }
-                                ModelAbilityChips(model = m)
-                            }
-
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = MuseShapes.small,
-                            ) {
-                                Text(
-                                    text = contextText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.xxs),
-                                )
+                                if (existing) {
+                                    Text(
+                                        stringResource(R.string.settings_provider_already_exists),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                ModelAbilityChips(model = model)
                             }
                         }
-                        MuseDivider(
-                            startIndent = 0.dp,
-                            thickness = MuseBorderWidth.hairline,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = MuseAlpha.divider),
-                        )
                     }
                 }
             }
         },
         confirmText = stringResource(R.string.settings_provider_add_with_count, selectedCount),
+        confirmEnabled = selectedCount > 0,
         onConfirm = {
-            onConfirm(
-                models.filter { selected[it.id] == true && it.id !in existingIds },
-            )
+            keyboard?.hide()
+            onConfirm(entries.filter { selected[it.id] == true && it.id !in existingIds })
         },
         dismissText = stringResource(R.string.common_cancel),
         onDismiss = onDismiss,
@@ -733,11 +692,16 @@ internal fun parseServiceAccountJson(jsonText: String): Triple<String, String, S
  * 按简单点分 JSON Path 从 JSON 字符串中提取值，解析失败或路径不存在返回 null。
  */
 internal fun extractJsonPath(json: String, path: String): String? {
-    val keys = path.trim()
-        .removePrefix("$")
-        .removePrefix(".")
-        .split(".")
-        .filter { it.isNotBlank() }
+    if (path.isBlank()) return null
+    val keys = if (path.trim() == "$") {
+        emptyList()
+    } else {
+        path.trim()
+            .removePrefix("$")
+            .removePrefix(".")
+            .split(".")
+    }
+    if (keys.any { it.isBlank() }) return null
     val root = runCatching {
         Json.parseToJsonElement(json)
     }.getOrNull() ?: return null
@@ -749,11 +713,11 @@ internal fun extractJsonPath(json: String, path: String): String? {
                 val index = key.toIntOrNull() ?: return null
                 current.getOrNull(index) ?: return null
             }
-            else -> return current.toString()
+            else -> return null
         }
     }
     return when (current) {
-        is JsonPrimitive -> current.contentOrNull ?: current.toString()
+        is JsonPrimitive -> current.contentOrNull
         else -> current.toString()
     }
 }

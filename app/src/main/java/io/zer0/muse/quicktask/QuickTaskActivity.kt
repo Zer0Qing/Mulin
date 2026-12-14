@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -20,8 +21,18 @@ import io.zer0.muse.util.withAppLanguage
 import org.koin.compose.koinInject
 import org.koin.core.context.GlobalContext
 
+internal class QuickTaskRequests : androidx.lifecycle.ViewModel() {
+    val incoming = mutableStateListOf<Intent>()
+}
+
 internal class QuickTaskActivity : ComponentActivity() {
-    private val incoming = mutableStateListOf<Intent>()
+    private val requests by viewModels<QuickTaskRequests>()
+    private val incoming get() = requests.incoming
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean("quick_task_pending", incoming.isNotEmpty())
+        super.onSaveInstanceState(outState)
+    }
 
     override fun attachBaseContext(newBase: Context) {
         val settings = GlobalContext.getOrNull()?.get<SettingsRepository>()
@@ -31,7 +42,11 @@ internal class QuickTaskActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) incoming.add(intent)
+        if (savedInstanceState == null) {
+            incoming.add(intent)
+        } else if (savedInstanceState.getBoolean("quick_task_pending") && incoming.isEmpty()) {
+            io.zer0.muse.ui.common.feedback.MuseToast.show(getString(io.zer0.muse.R.string.files_share_interrupted))
+        }
         setContent {
             val settings = koinInject<SettingsRepository>()
             val themeId by settings.themeIdFlow.collectAsStateWithLifecycle(initialValue = AppearanceSettingsStore.DEFAULT_THEME_ID)
@@ -56,6 +71,7 @@ internal class QuickTaskActivity : ComponentActivity() {
                     onIntentConsumed = { if (incoming.firstOrNull() === it) incoming.removeAt(0) },
                     onBack = ::finish,
                 )
+                io.zer0.muse.ui.common.feedback.MuseToastHost()
             }
         }
     }
@@ -81,16 +97,20 @@ internal class QuickTaskActivity : ComponentActivity() {
         }
 
         fun open(context: Context, receiptId: String? = null) {
-            context.startActivity(Intent(context, QuickTaskActivity::class.java).apply {
-                if (receiptId != null) putExtra(EXTRA_RECEIPT_ID, receiptId)
-            })
+            context.startActivity(
+                Intent(context, QuickTaskActivity::class.java).apply {
+                    if (receiptId != null) putExtra(EXTRA_RECEIPT_ID, receiptId)
+                },
+            )
         }
 
         fun openInbox(context: Context, materialId: String? = null) {
-            context.startActivity(Intent(context, QuickTaskActivity::class.java).apply {
-                putExtra(EXTRA_INBOX, true)
-                if (materialId != null) putExtra(EXTRA_MATERIAL_ID, materialId)
-            })
+            context.startActivity(
+                Intent(context, QuickTaskActivity::class.java).apply {
+                    putExtra(EXTRA_INBOX, true)
+                    if (materialId != null) putExtra(EXTRA_MATERIAL_ID, materialId)
+                },
+            )
         }
     }
 }

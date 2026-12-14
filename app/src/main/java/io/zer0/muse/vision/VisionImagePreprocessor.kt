@@ -6,9 +6,9 @@ import android.util.Base64
 import io.zer0.common.Logger
 import io.zer0.muse.data.media.base64MediaInput
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
@@ -79,8 +79,15 @@ object VisionImagePreprocessor {
     }
 
     private fun decodeImage(encoded: String, outputBudget: Int): PreparedImage? {
+        val offset = if (encoded.startsWith("data:image/", ignoreCase = true)) {
+            val separator = encoded.indexOf(',')
+            if (separator !in 12..100 || !encoded.substring(0, separator).endsWith(";base64", ignoreCase = true)) return null
+            separator + 1
+        } else {
+            0
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        base64MediaInput(encoded).buffered().use { BitmapFactory.decodeStream(it, null, bounds) }
+        base64MediaInput(encoded, offset).buffered().use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
         val targetMaxDim = POLICY.maxDimension
@@ -88,7 +95,7 @@ object VisionImagePreprocessor {
         while (bounds.outWidth / sample > targetMaxDim || bounds.outHeight / sample > targetMaxDim) sample *= 2
 
         val options = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bitmap = base64MediaInput(encoded).buffered().use { BitmapFactory.decodeStream(it, null, options) }
+        val bitmap = base64MediaInput(encoded, offset).buffered().use { BitmapFactory.decodeStream(it, null, options) }
             ?: return null
         var resized = bitmap
         try {

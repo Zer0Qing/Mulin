@@ -32,6 +32,7 @@ object RuntimeMissing {
         downloadBytes: Long = 0,
         installedBytes: Long = 0,
         installable: Boolean = true,
+        requiresPython: Boolean = false,
     ): String = buildJsonObject {
         put("error", JsonPrimitive(CODE))
         put("runtime", JsonPrimitive(id.manifestKey))
@@ -39,34 +40,37 @@ object RuntimeMissing {
         put("download_bytes", JsonPrimitive(downloadBytes))
         put("installed_bytes", JsonPrimitive(installedBytes))
         // 模型看到的是 message 里的人话；宿主只认 error 字段。两者同源，避免各写一份。
-        put("message", JsonPrimitive(guidance(id)))
+        if (requiresPython) put("requires_python", JsonPrimitive(true))
+        val requirement = if (requiresPython) "官方 r2 不含 Python，请选择包含 Python 3 的版本。" else ""
+        put("message", JsonPrimitive(guidance(id) + requirement))
     }.toString()
 
     /** 只按 JSON 字段识别错误码，也支持被 JSON 字符串包裹的工具输出。 */
-    fun isRuntimeMissingPayload(output: String): Boolean {
+    fun isRuntimeMissingPayload(output: String, pythonOnly: Boolean = false): Boolean {
         val root = runCatching { Json.parseToJsonElement(output) }.getOrNull()
-        if (root != null && containsRuntimeMissing(root)) return true
-        return containsEmbeddedRuntimeMissing(output)
+        if (root != null && containsRuntimeMissing(root, pythonOnly)) return true
+        return containsEmbeddedRuntimeMissing(output, pythonOnly)
     }
 
-    private fun containsRuntimeMissing(element: JsonElement): Boolean = when (element) {
+    private fun containsRuntimeMissing(element: JsonElement, pythonOnly: Boolean): Boolean = when (element) {
         is JsonObject -> {
-            (element["error"] as? JsonPrimitive)?.contentOrNull == CODE ||
-                element.values.any(::containsRuntimeMissing)
+            val missing = (element["error"] as? JsonPrimitive)?.contentOrNull == CODE
+            val python = (element["requires_python"] as? JsonPrimitive)?.contentOrNull == "true"
+            (missing && (!pythonOnly || python)) || element.values.any { containsRuntimeMissing(it, pythonOnly) }
         }
-        is JsonArray -> element.any(::containsRuntimeMissing)
+        is JsonArray -> element.any { containsRuntimeMissing(it, pythonOnly) }
         is JsonPrimitive -> {
             if (!element.isString) {
                 false
             } else {
                 val nested = element.contentOrNull
-                nested?.let { runCatching { containsRuntimeMissing(Json.parseToJsonElement(it)) }.getOrDefault(false) }
+                nested?.let { runCatching { containsRuntimeMissing(Json.parseToJsonElement(it), pythonOnly) }.getOrDefault(false) }
                     ?: false
             }
         }
     }
 
-    private fun containsEmbeddedRuntimeMissing(text: String): Boolean {
+    private fun containsEmbeddedRuntimeMissing(text: String, pythonOnly: Boolean): Boolean {
         var start = -1
         var depth = 0
         var inString = false
@@ -96,7 +100,7 @@ object RuntimeMissing {
                         val embedded = runCatching {
                             Json.parseToJsonElement(text.substring(start, index + 1))
                         }.getOrNull()
-                        if (embedded != null && containsRuntimeMissing(embedded)) return true
+                        if (embedded != null && containsRuntimeMissing(embedded, pythonOnly)) return true
                         start = -1
                     }
                 }

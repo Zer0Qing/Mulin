@@ -48,6 +48,6 @@ internal interface ChatToolApprovalHostBridge {
     val routeGuard: io.zer0.muse.tools.ToolRouteExecutionGuard
     suspend fun recheckApprovalForResume(chatId: String, pending: PendingToolCallStore.PendingToolCall): ToolApprovalState?
     val sessionRepository: io.zer0.muse.data.session.SessionRepository
-    fun launchRecoveredToolReply(message: io.zer0.ai.core.UIMessage, sessionId: String, recovery: RecoveredChatTools)
+    fun launchRecoveredToolReply(message: io.zer0.ai.core.UIMessage, sessionId: String, recovery: RecoveredChatTools): Boolean
     fun currentSessionIdForApproval(): String?
 }

@@ -62,11 +62,10 @@ import java.util.UUID
 private class PresentationRecovery(private val directory: File, private val token: String) {
     private fun file(field: String): AtomicFile = AtomicFile(File(directory, "$token-$field"))
 
-    fun <T> saver(field: String, encode: (T) -> String?, decode: (String) -> T?): Saver<T, String> =
-        Saver(
-            save = { value -> encode(value)?.let { save(field, it) } },
-            restore = { value -> restore(field, value)?.let(decode) },
-        )
+    fun <T> saver(field: String, encode: (T) -> String?, decode: (String) -> T?): Saver<T, String> = Saver(
+        save = { value -> encode(value)?.let { save(field, it) } },
+        restore = { value -> restore(field, value)?.let(decode) },
+    )
 
     fun clear() {
         listOf("baseline", "draft", "export").forEach { file(it).delete() }
@@ -143,11 +142,14 @@ internal fun ArtifactPresentationDialog(
     var index by rememberSaveable(artifact.id) { mutableIntStateOf(0) }
     var preview by rememberSaveable(artifact.id) { mutableStateOf(false) }
     var showOutline by rememberSaveable(artifact.id) { mutableStateOf(false) }
+    var confirmReload by remember(artifact.id) { mutableStateOf(false) }
     var confirmClose by rememberSaveable(artifact.id) { mutableStateOf(false) }
     var pendingExport by rememberSaveable(artifact.id, stateSaver = exportSaver) { mutableStateOf<String?>(null) }
     var created by rememberSaveable(artifact.id) { mutableStateOf(false) }
     var busy by remember(artifact.id) { mutableStateOf(false) }
-    var message by remember(artifact.id) { mutableStateOf<Int?>(null) }
+    var exportInterrupted by rememberSaveable(artifact.id) { mutableStateOf(false) }
+    var message by remember(artifact.id) { mutableStateOf<Int?>(if (exportInterrupted) R.string.media_deck_incomplete else null) }
+    androidx.compose.runtime.LaunchedEffect(artifact.id) { if (!busy) exportInterrupted = false }
     val openSource by rememberUpdatedState(onOpenSource)
     var checkingSource by remember { mutableStateOf(false) }
     var sourceUnavailable by remember { mutableStateOf(false) }
@@ -160,6 +162,16 @@ internal fun ArtifactPresentationDialog(
     val changed = !fresh && (remote == null || remote.title != expectedTitle || remote.content != expectedContent)
     val slideIndex = index.coerceIn(0, draft.slides.lastIndex)
     val slide = draft.slides[slideIndex]
+
+    fun reload() {
+        confirmReload = false
+        val latest = remote ?: return
+        draft = latest.readDeck() ?: return
+        expectedTitle = latest.title
+        expectedContent = latest.content
+        index = 0
+        message = null
+    }
 
     fun dismissEditor() {
         recovery.clear()
@@ -189,22 +201,32 @@ internal fun ArtifactPresentationDialog(
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(PresentationFile.MIME_TYPE)) { uri ->
         val file = pendingExport?.let { PresentationDeck.decode(it) }
         pendingExport = null
-        if (uri != null && file == null) message = R.string.deck_export_failed
+        if (uri != null && file == null) message = R.string.media_deck_incomplete
         if (uri != null && file != null) {
             busy = true
             message = null
+            exportInterrupted = true
             coroutine.launch {
                 try {
                     withContext(Dispatchers.IO) {
                         val bytes = PresentationFile.encode(file)
-                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(bytes) }
+                        checkNotNull(context.contentResolver.openAssetFileDescriptor(uri, "wt")).use { target ->
+                            target.createOutputStream().use { stream ->
+                                stream.write(bytes)
+                                stream.flush()
+                                verifyPresentationSize(bytes.size, target.parcelFileDescriptor.statSize)
+                            }
+                        }
                     }
+                    exportInterrupted = false
                     message = R.string.deck_exported
                 } catch (cancelled: CancellationException) {
+                    message = R.string.media_deck_incomplete
                     throw cancelled
                 } catch (error: Exception) {
+                    exportInterrupted = false
                     Logger.w("Presentation", "Could not export presentation (${error.javaClass.simpleName})")
-                    message = R.string.deck_export_failed
+                    message = R.string.media_deck_incomplete
                 } finally {
                     busy = false
                 }
@@ -310,7 +332,11 @@ internal fun ArtifactPresentationDialog(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
                             DeckButton(R.string.deck_move_earlier, { moveSlide(slideIndex - 1) }, slideIndex > 0 && !busy)
-                            DeckButton(R.string.deck_move_later, { moveSlide(slideIndex + 1) }, slideIndex < draft.slides.lastIndex && !busy)
+                            DeckButton(
+                                R.string.deck_move_later,
+                                { moveSlide(slideIndex + 1) },
+                                slideIndex < draft.slides.lastIndex && !busy,
+                            )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
                             DeckButton(
@@ -343,19 +369,18 @@ internal fun ArtifactPresentationDialog(
                         val refreshed = remote?.readDeck()
                         if (remote != null && refreshed != null) {
                             DeckButton(R.string.deck_reload, {
-                                draft = refreshed
-                                expectedTitle = remote.title
-                                expectedContent = remote.content
-                                index = 0
-                                message = null
+                                if (dirty) confirmReload = true else reload()
                             }, !busy)
                         }
                     }
                     if (!draft.isValid()) {
                         val invalid = draft.slides.indexOfFirst { !it.isValid() }
                         Text(
-                            if (invalid >= 0) stringResource(R.string.deck_invalid_slide, invalid + 1)
-                            else stringResource(R.string.deck_need_name),
+                            if (invalid >= 0) {
+                                stringResource(R.string.deck_invalid_slide, invalid + 1)
+                            } else {
+                                stringResource(R.string.deck_need_name)
+                            },
                             color = MaterialTheme.colorScheme.error,
                         )
                     }
@@ -371,8 +396,11 @@ internal fun ArtifactPresentationDialog(
                                 message = null
                                 coroutine.launch {
                                     try {
-                                        val saved = if (fresh) onCreate(update)
-                                        else repository.savePresentation(snapshot, update, generation)
+                                        val saved = if (fresh) {
+                                            onCreate(update)
+                                        } else {
+                                            repository.savePresentation(snapshot, update, generation)
+                                        }
                                         if (saved == null) {
                                             message = if (fresh) R.string.deck_create_conflict else R.string.deck_conflict
                                         } else {
@@ -439,6 +467,17 @@ internal fun ArtifactPresentationDialog(
         )
     }
 
+    if (confirmReload && changed && remote != null) {
+        MuseDialog(
+            title = stringResource(R.string.deck_discard_title),
+            content = { Text(stringResource(R.string.media_reload_warning)) },
+            onDismissRequest = { confirmReload = false },
+            confirmText = stringResource(R.string.deck_reload),
+            destructive = true,
+            onConfirm = ::reload,
+        )
+    }
+
     if (confirmClose) {
         MuseDialog(
             title = stringResource(R.string.deck_discard_title),
@@ -449,6 +488,10 @@ internal fun ArtifactPresentationDialog(
             onConfirm = ::dismissEditor,
         )
     }
+}
+
+internal fun verifyPresentationSize(expected: Int, actual: Long) {
+    check(actual < 0 || actual == expected.toLong())
 }
 
 private fun ArtifactEntity.readDeck(): PresentationDeck? =

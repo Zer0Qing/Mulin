@@ -26,13 +26,12 @@ internal fun ChannelPlatform.manualMediaLimit(kind: MediaKind): Long = when (thi
     ChannelPlatform.QQ, ChannelPlatform.DINGTALK -> 0L
 }
 
-internal fun ChannelPlatform.acceptsManualMedia(kind: MediaKind, mime: String): Boolean =
-    manualMediaLimit(kind) > 0 && when (kind) {
-        MediaKind.IMAGE -> mime in setOf("image/jpeg", "image/png")
-        MediaKind.DOCUMENT -> true
-        MediaKind.VIDEO -> mime == "video/mp4"
-        MediaKind.AUDIO -> mime in setOf("audio/mpeg", "audio/mp4", "audio/x-m4a")
-    }
+internal fun ChannelPlatform.acceptsManualMedia(kind: MediaKind, mime: String): Boolean = manualMediaLimit(kind) > 0 && when (kind) {
+    MediaKind.IMAGE -> mime in setOf("image/jpeg", "image/png")
+    MediaKind.DOCUMENT -> true
+    MediaKind.VIDEO -> mime == "video/mp4"
+    MediaKind.AUDIO -> mime in setOf("audio/mpeg", "audio/mp4", "audio/x-m4a")
+}
 
 internal data class ManualMediaRoute(val channelId: String, val replyRouteId: String, val target: String)
 
@@ -113,6 +112,5 @@ internal class ManualMediaStore(private val filesDir: File) {
         target
     }
 
-    fun attachment(action: ManualMediaAction): File? =
-        resolveChannelAttachment(filesDir, File(media, action.storedName).absolutePath)
+    fun attachment(action: ManualMediaAction): File? = resolveChannelAttachment(filesDir, File(media, action.storedName).absolutePath)
 }

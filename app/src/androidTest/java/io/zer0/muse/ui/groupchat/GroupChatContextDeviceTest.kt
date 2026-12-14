@@ -26,15 +26,16 @@ import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatContextDeviceTest {
@@ -135,8 +136,25 @@ class GroupChatContextDeviceTest {
             val current = requireNotNull(groups.getChat(chatId))
             assertEquals("Follow up", groups.parseSharedDocs(current).single().content)
             assertEquals("Saved note", groups.parseMemberPrivateContext(current)[member.id])
-            assertTrue(groups.updateChat(chatId, memberIds = listOf(UUID.randomUUID().toString())))
-            assertFalse(groups.setMemberPrivateContext(chatId, member.id, "Changed note", ProcessWriteGate.generation))
+            val replacement = AssistantEntity(UUID.randomUUID().toString(), "Replacement")
+            assertFalse(groups.updateChat(chatId, memberIds = listOf(replacement.id)))
+            assistants.upsert(replacement)
+            try {
+                assertTrue(groups.updateChat(chatId, memberIds = listOf(replacement.id)))
+                val currentGeneration = ProcessWriteGate.generation
+                assertFalse(groups.setMemberPrivateContext(chatId, member.id, "Changed note", currentGeneration))
+                for (type in listOf("vote", "summary")) {
+                    assertNull(groups.sendMessage(chatId, "assistant", member.id, member.name, "Late", messageType = type))
+                }
+                assertEquals("Saved note", groups.parseMemberPrivateContext(requireNotNull(groups.getChat(chatId)))[member.id])
+                assertFalse(groups.clearFormerMemberContext(chatId, member.id, generation))
+                assertTrue(groups.clearFormerMemberContext(chatId, member.id, currentGeneration))
+                assertTrue(groups.updateChat(chatId, memberIds = listOf(member.id)))
+                assertTrue(groups.parseMemberPrivateContext(requireNotNull(groups.getChat(chatId))).isEmpty())
+                assertFalse(groups.clearFormerMemberContext(chatId, member.id, currentGeneration))
+            } finally {
+                assistants.delete(replacement.id)
+            }
         }
     }
 

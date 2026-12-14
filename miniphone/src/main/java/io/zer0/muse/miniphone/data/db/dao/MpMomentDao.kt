@@ -17,12 +17,12 @@ interface MpMomentDao {
     /**
      * 按读者过滤的一页:公开动态 + 明确包含该读者的动态。
      *
-     * 用逗号包住两端的 LIKE 匹配完整 id,避免 "c1" 误命中 "c10";
+     * 用逗号包住两端，按字面值匹配完整 id,避免 "c1" 误命中 "c10";
      * 空串(公开)单独放行。本机用户自己的完整时间线仍走 [pageTimeline]。
      */
     @Query(
         "SELECT * FROM mp_moment WHERE visibleToJson = '' " +
-            "OR ',' || visibleToJson || ',' LIKE '%,' || :viewerId || ',%' " +
+            "OR instr(',' || visibleToJson || ',', ',' || :viewerId || ',') > 0 " +
             "ORDER BY createdAt DESC, id DESC LIMIT :limit OFFSET :offset",
     )
     suspend fun pageTimelineForViewer(viewerId: String, limit: Int, offset: Int): List<MpMomentEntity>

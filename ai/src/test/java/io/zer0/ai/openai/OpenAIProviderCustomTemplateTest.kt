@@ -209,7 +209,7 @@ class OpenAIProviderCustomTemplateTest {
     }
 
     @Test
-    fun emptyStreamingDoneFallsBackToNonStreaming() = runBlocking {
+    fun emptyStreamingDoneDoesNotSendANonStreamingRequest() = runBlocking {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         val requestBodies = CopyOnWriteArrayList<String>()
         server.createContext("/v1/chat/completions") { exchange ->
@@ -244,13 +244,8 @@ class OpenAIProviderCustomTemplateTest {
                 ).toList()
             }
 
-            assertTrue(events.any { it is ChatStreamEvent.FallbackNotice })
-            assertTrue(
-                events.any {
-                    it is ChatStreamEvent.ContentDelta && it.delta == "fallback answer"
-                },
-            )
-            assertEquals(2, requestBodies.size)
+            assertEquals(listOf(ChatStreamEvent.Done()), events)
+            assertEquals(1, requestBodies.size)
         } finally {
             server.stop(0)
         }

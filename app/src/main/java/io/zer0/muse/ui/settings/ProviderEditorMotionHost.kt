@@ -29,11 +29,13 @@ internal fun ProviderEditorMotionHost(
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().semantics { if (covered) hideFromAccessibility() }) { content() }
         if (covered) {
-            Box(Modifier.fillMaxSize().pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
-                }
-            })
+            Box(
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                },
+            )
         }
         transition.AnimatedContent(
             contentKey = { it?.id },

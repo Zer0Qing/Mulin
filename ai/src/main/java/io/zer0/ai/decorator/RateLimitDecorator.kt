@@ -4,8 +4,8 @@ import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequest
 import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.Provider
-import io.zer0.ai.core.completeWithPrivateFacts
-import io.zer0.ai.core.streamWithPrivateFacts
+import io.zer0.ai.core.dispatchChatCompletion
+import io.zer0.ai.core.dispatchChatStream
 import io.zer0.ai.util.SlidingWindowRateLimiter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -48,19 +48,27 @@ class RateLimitDecorator(
     private val semaphore: Semaphore? =
         if (maxConcurrentRequests > 0) Semaphore(maxConcurrentRequests) else null
 
-    override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = flow {
+    override fun streamChat(request: ChatRequest): Flow<ChatStreamEvent> = streamChat(request, beforeDispatch = null)
+
+    internal fun streamChat(
+        request: ChatRequest,
+        beforeDispatch: (suspend () -> Unit)?,
+        wrap: (Flow<ChatStreamEvent>) -> Flow<ChatStreamEvent> = { it },
+    ): Flow<ChatStreamEvent> = flow {
         // 限流:在流开始收集时获取 RPM 许可(挂起等待空位)
         limiter?.acquire()
         // 并发:在整个流式收集期间持有许可,结束/取消时释放
         if (semaphore != null) {
             semaphore.acquire()
             try {
-                dispatchStream(request).collect { emit(it) }
+                beforeDispatch?.invoke()
+                wrap(delegate.dispatchChatStream(request)).collect { emit(it) }
             } finally {
                 semaphore.release()
             }
         } else {
-            dispatchStream(request).collect { emit(it) }
+            beforeDispatch?.invoke()
+            wrap(delegate.dispatchChatStream(request)).collect { emit(it) }
         }
     }
 
@@ -70,14 +78,8 @@ class RateLimitDecorator(
         limiter?.acquire()
         suspend fun dispatch(): ChatCompletion {
             beforeDispatch?.invoke()
-            return dispatchCompletion(request)
+            return delegate.dispatchChatCompletion(request)
         }
         return if (semaphore != null) semaphore.withPermit { dispatch() } else dispatch()
     }
-
-    private fun dispatchStream(request: ChatRequest): Flow<ChatStreamEvent> =
-        if (request.privateFacts == null) delegate.streamChat(request) else delegate.streamWithPrivateFacts(request)
-
-    private suspend fun dispatchCompletion(request: ChatRequest): ChatCompletion =
-        if (request.privateFacts == null) delegate.completeText(request) else delegate.completeWithPrivateFacts(request)
 }

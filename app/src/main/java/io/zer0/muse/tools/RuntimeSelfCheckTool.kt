@@ -29,7 +29,7 @@ object RuntimeSelfCheckTool {
 
     fun toolDef(): ToolRegistry.ToolDef = ToolRegistry.ToolDef(
         name = NAME,
-        description = "检查沐聆的 Linux 沙盒运行时（按需安装，提供 Node/Python 环境）状态：node 版本、npm 版本、Python 与设备通道就绪情况。" +
+        description = "检查沐聆的 Linux 沙盒运行时（按需安装，Python 支持取决于所装版本）状态：node 版本、npm 版本、Python 与设备通道就绪情况。" +
             "当用户询问「运行时自检」「Linux 沙盒」「Node/Python 环境」「MCP 运行环境」或需要排查运行时问题时调用。" +
             "返回: 分项检查结果文本。",
         parameters = emptyMap(),
@@ -74,7 +74,7 @@ object RuntimeSelfCheckTool {
         sb.append("\n- node -v: ").append(
             when {
                 nodeV == null -> "执行异常"
-                nodeV.exitCode == 0 -> "${nodeV.stdout} ✓"
+                validVersion(nodeV) -> "${nodeV.stdout} ✓"
                 else -> {
                     val detail = if (nodeV.stderr.isNotBlank()) " ${nodeV.stderr.take(120)}" else ""
                     "失败 (exit=${nodeV.exitCode}$detail)"
@@ -82,14 +82,20 @@ object RuntimeSelfCheckTool {
             },
         )
 
-        val data = MuseRuntime.ensureData(context)
-        sb.append("\n- 运行时数据: ").append(
-            if (data.isSuccess) {
-                "已就绪 (${MuseRuntime.RUNTIME_DATA_VERSION})"
-            } else {
-                "解压失败 (${data.exceptionOrNull()?.message})"
-            },
-        )
+        val dataReady = if (externalReady) {
+            sb.append("\n- npm 来源：当前 Ubuntu 环境")
+            true
+        } else {
+            val data = MuseRuntime.ensureData(context)
+            sb.append("\n- 运行时数据: ").append(
+                if (data.isSuccess) {
+                    "已就绪 (" + MuseRuntime.RUNTIME_DATA_VERSION + ")"
+                } else {
+                    "解压失败 (" + data.exceptionOrNull()?.message + ")"
+                },
+            )
+            data.isSuccess
+        }
 
         val npmCli = if (externalReady) {
             File("/usr/local/lib/node_modules/npm/bin/npm-cli.js")
@@ -106,7 +112,7 @@ object RuntimeSelfCheckTool {
         sb.append("\n- npm -v: ").append(
             when {
                 npmV == null -> "未取得版本"
-                npmV.exitCode == 0 -> "${npmV.stdout.trim()} ✓"
+                validVersion(npmV) -> "${npmV.stdout.trim()} ✓"
                 else -> "失败 (exit=${npmV.exitCode})"
             },
         )
@@ -114,7 +120,7 @@ object RuntimeSelfCheckTool {
         sb.append(buildCpuSection(probeCpu(context)))
 
         sb.append("\n- Node.js 自检：").append(
-            if (nodeV?.exitCode == 0 && npmV?.exitCode == 0 && data.isSuccess) {
+            if (validVersion(nodeV) && validVersion(npmV) && dataReady) {
                 "Node.js 和 npm 已通过"
             } else {
                 "未通过"
@@ -123,6 +129,10 @@ object RuntimeSelfCheckTool {
         sb.append("\n\n")
         appendPythonSection(context, sb)
     }
+
+    internal fun validVersion(result: MuseRuntime.ExecResult?): Boolean =
+        result != null && result.exitCode == 0 && !result.timedOut && result.captureError == null &&
+            result.stdoutFile == null && result.stdout.trim().isNotEmpty()
 
     internal fun appendInstallState(sb: StringBuilder, state: RuntimeState, operation: RuntimeInstallOperation?) {
         sb.append("\n- 当前 Ubuntu 环境：").append(
@@ -213,7 +223,7 @@ object RuntimeSelfCheckTool {
         sb.append("【Ubuntu Python 运行时自检】")
         when (val availability = PythonRuntime.availability(context)) {
             PythonRuntime.Availability.RuntimeNotInstalled -> {
-                sb.append("\n- 未执行 Python 自检。尚未安装 Ubuntu 运行环境。")
+                sb.append("\n- 未执行 Python 自检。尚未安装 Ubuntu 运行环境。官方 r2 不含 Python，运行 Python 脚本需选择含解释器的版本。")
                 return
             }
             is PythonRuntime.Availability.Unavailable -> {

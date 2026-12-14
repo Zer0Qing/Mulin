@@ -2,16 +2,20 @@ package io.zer0.muse.ui.groupchat
 
 import android.util.AtomicFile
 import io.zer0.common.AppJson
+import io.zer0.muse.data.AtomicFileStore
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.util.UUID
-import kotlinx.serialization.encodeToString
 
+@OptIn(ExperimentalSerializationApi::class)
 internal class GroupChatDraftFiles(private val directory: File) {
     fun read(chatId: String): GroupComposerDraft? {
         val target = file(chatId)
         return try {
-            target.openRead().bufferedReader().use { AppJson.decodeFromString<GroupComposerDraft>(it.readText()) }
+            target.openRead().use { AppJson.decodeFromStream<GroupComposerDraft>(it) }
         } catch (missing: FileNotFoundException) {
             if (target.baseFile.exists()) throw missing
             null
@@ -24,16 +28,16 @@ internal class GroupChatDraftFiles(private val directory: File) {
             target.delete()
             return
         }
-        val output = target.startWrite()
+        // Complete any interrupted legacy write before replacing the current draft.
         try {
-            output.write(AppJson.encodeToString(draft.copy(sending = false)).encodeToByteArray())
-            target.finishWrite(output)
-        } catch (error: Exception) {
-            target.failWrite(output)
-            throw error
+            target.openRead().close()
+        } catch (missing: FileNotFoundException) {
+            if (target.baseFile.exists()) throw missing
+        }
+        AtomicFileStore.write(target.baseFile) { output ->
+            AppJson.encodeToStream(draft.copy(sending = false), output)
         }
     }
 
-    private fun file(chatId: String): AtomicFile =
-        AtomicFile(File(directory, "${UUID.nameUUIDFromBytes(chatId.encodeToByteArray())}.json"))
+    private fun file(chatId: String): AtomicFile = AtomicFile(File(directory, "${UUID.nameUUIDFromBytes(chatId.encodeToByteArray())}.json"))
 }

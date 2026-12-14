@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -16,8 +18,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.Base64
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 
 /**
  * B6-03: MuseDb 迁移链测试。
@@ -63,25 +63,51 @@ class MuseDbMigrationTest {
                     "INSERT INTO proactive_outcome (id, messageId, assistantId, sessionId, state, notificationTitle) " +
                         "VALUES ('outcome', 'prior-reply', 'old-writer', 'old-origin', 'OPENED', 'Earlier assistant')",
                 )
+                for (suffix in listOf("session", "message")) {
+                    val sessionDeleted = if (suffix == "session") "10" else "NULL"
+                    val messageDeleted = if (suffix == "message") "10" else "NULL"
+                    old.execSQL(
+                        "INSERT INTO sessions (id, title, createdAt, updatedAt, lastMessagePreview, assistantId, isAgentSession, deletedAt) " +
+                            "VALUES ('s-$suffix', 'Removed', 1, 2, '', 'old-writer', 1, $sessionDeleted)",
+                    )
+                    old.execSQL(
+                        "INSERT INTO messages (id, sessionId, role, content, createdAt, seq, deletedAt) " +
+                            "VALUES ('m-$suffix', 's-$suffix', 'ASSISTANT', 'Removed', 2, 1, $messageDeleted)",
+                    )
+                    old.execSQL(
+                        "INSERT INTO proactive_outcome (id, messageId, assistantId, sessionId, state, notificationTitle) " +
+                            "VALUES ('o-$suffix', 'm-$suffix', 'old-writer', 's-$suffix', 'OPENED', 'Earlier assistant')",
+                    )
+                }
                 old.execSQL(
                     "INSERT INTO agent_messages (id, from_agent_id, to_agent_id, content, created_at) " +
                         "VALUES ('old-private', 'old-writer', 'recipient:local-user', 'Team message', 1)",
                 )
+                old.execSQL("INSERT INTO scheduled_tasks (id, name) VALUES ('old-schedule', 'Existing schedule')")
             }
             val db = Room.databaseBuilder(context, MuseDb::class.java, name)
-                .addMigrations(MuseDbMigrations.MIGRATION_157_158)
+                .addMigrations(*migrationsFrom(157).toTypedArray())
                 .allowMainThreadQueries()
                 .build()
             try {
-                assertEquals(158, db.openHelper.writableDatabase.version)
+                assertEquals(MuseDb.LATEST_SCHEMA_VERSION, db.openHelper.writableDatabase.version)
                 val dao = db.agentMessageDao()
                 val user = dao.observeUserInbox(null, false, 10).first().single()
                 assertEquals("prior-reply", user.sourceMessageId)
                 assertEquals("old-origin", user.originSessionId)
                 assertEquals("Earlier assistant", user.senderName)
                 assertTrue(user.isRead)
+                val sqlite = db.openHelper.writableDatabase
+                sqlite.execSQL("DELETE FROM agent_messages WHERE localUserDelivery = 1")
+                repeat(2) { MigrationsB.backfillImportedInbox(sqlite) }
+                assertEquals(user, dao.observeUserInbox(null, false, 10).first().single())
                 assertEquals("old-private", dao.observeInboxRows(10).first().single().id)
                 assertEquals("Prior reply", db.messageDao().getById("old-origin", "prior-reply")?.content)
+                assertEquals("Existing schedule", db.scheduledTaskDao().getById("old-schedule")?.name)
+                sqlite.query("SELECT COUNT(*) FROM scheduled_task_creations").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(0, it.getInt(0))
+                }
             } finally {
                 db.close()
             }
@@ -810,7 +836,9 @@ class MuseDbMigrationTest {
         try {
             createSchemaAtVersion(154, file.absolutePath)
             android.database.sqlite.SQLiteDatabase.openDatabase(
-                file.absolutePath, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+                file.absolutePath,
+                null,
+                android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
             ).use { db ->
                 db.execSQL(
                     "INSERT INTO sessions (id, title, createdAt, updatedAt, lastMessagePreview) VALUES ('chat', 'Old chat', 1, 1, '')",

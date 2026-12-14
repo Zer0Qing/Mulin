@@ -7,12 +7,10 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.ai.core.MessageRole
@@ -27,7 +25,6 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.schedule.ChatGenerationManager
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -39,6 +36,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class EditQuestionDeviceTest {
@@ -68,10 +66,16 @@ class EditQuestionDeviceTest {
         try {
             ChatReplyTestServer(listOf(null, response)).use { server ->
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        id = providerId, displayName = "Edit question fixture", type = ProviderType.OPENAI,
-                        baseUrl = server.baseUrl, apiKey = "fixture", models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Edit question fixture",
+                            type = ProviderType.OPENAI,
+                            baseUrl = server.baseUrl,
+                            apiKey = "fixture",
+                            models = listOf(model),
+                        ),
+                    )
                     settings.saveSessionProviderOverride(sessionId, providerId)
                     settings.saveSessionModelOverride(sessionId, model.id)
                     database.sessionDao().insert(SessionEntity(sessionId, "Edit question fixture", 1, 1))
@@ -102,8 +106,8 @@ class EditQuestionDeviceTest {
                         ChatInputDraft.decode(database.sessionDao().getById(sessionId)?.inputDraft.orEmpty()).text == composerDraft
                     }
                 }
-                compose.onNodeWithText(oldQuestion.content, useUnmergedTree = true).performTouchInput { longClick() }
-                compose.onNodeWithText(context.getString(R.string.common_edit)).performClick()
+                compose.doubleTapMessageBody(oldQuestion.content)
+                compose.tapChatSheetAction(context.getString(R.string.common_edit))
                 val editor = hasSetTextAction() and hasAnyAncestor(isDialog())
                 val send = compose.onNode(hasText(context.getString(R.string.action_send)) and hasAnyAncestor(isDialog()))
                 compose.onNode(editor).performTextReplacement(edited)
@@ -128,7 +132,7 @@ class EditQuestionDeviceTest {
                 }
                 server.awaitResponses()
                 compose.onNode(editor).assertDoesNotExist()
-                assertEquals(composerDraft, viewModel.snapshot.input)
+                assertEquals("", viewModel.snapshot.input)
                 server.requests.forEach { body ->
                     val messages = Json.parseToJsonElement(body).jsonObject.getValue("messages").jsonArray
                     assertEquals(edited, messages.last().jsonObject.getValue("content").jsonPrimitive.content)
@@ -136,9 +140,17 @@ class EditQuestionDeviceTest {
                     assertFalse(messages.toString().contains(laterReply))
                 }
                 assertEquals(oldQuestion.id.toString(), runBlocking { repository.getMessageById(oldReply.id.toString()) }?.parentGroupId)
-                assertEquals(listOf(edited, response, laterQuestion, laterReply), viewModel.messages.value.map { it.content })
+                assertEquals(listOf(edited, response), viewModel.messages.value.map { it.content })
+                compose.onNodeWithText(laterReply).assertDoesNotExist()
+                val branchDraft = "Draft only for the revised question"
+                compose.runOnIdle { viewModel.updateInput(branchDraft) }
                 compose.onNodeWithContentDescription(context.getString(R.string.branch_previous)).performClick()
-                assertEquals(listOf(oldQuestion.content, oldReply.content, laterQuestion, laterReply), viewModel.messages.value.map { it.content })
+                val originalThread = listOf(oldQuestion.content, oldReply.content, laterQuestion, laterReply)
+                compose.waitUntil(8_000) { viewModel.messages.value.map { it.content } == originalThread }
+                assertEquals(composerDraft, viewModel.snapshot.input)
+                compose.onNodeWithContentDescription(context.getString(R.string.branch_next)).performClick()
+                compose.waitUntil(8_000) { viewModel.messages.value.map { it.content } == listOf(edited, response) }
+                assertEquals(branchDraft, viewModel.snapshot.input)
             }
         } finally {
             database.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS $trigger")

@@ -91,10 +91,12 @@ class ApprovalServiceTest {
         val step = repo.recordStep(run.runId, 0, "workspace_write", "hash", "base", "", "NO_BLIND_REPLAY")
 
         val deadline = clock + 2_000L
-        val approval = checkNotNull(repo.requestApproval(
-            task.taskId, run.runId, run.taskRevision, step.stepId, "c1", "workspace_write",
-            "{}", "hash", "base", "NO_BLIND_REPLAY", "NORMAL", executionDeadlineAt = deadline,
-        ))
+        val approval = checkNotNull(
+            repo.requestApproval(
+                task.taskId, run.runId, run.taskRevision, step.stepId, "c1", "workspace_write",
+                "{}", "hash", "base", "NO_BLIND_REPLAY", "NORMAL", executionDeadlineAt = deadline,
+            ),
+        )
 
         assertEquals(deadline, approval.expiresAt)
         clock = deadline
@@ -118,8 +120,10 @@ class ApprovalServiceTest {
             risk = "NORMAL",
         )
         val run = TaskRunEntity(
-            runId = approval.runId, taskId = approval.taskId,
-            taskRevision = approval.taskRevision, status = TaskRunStatus.RUNNING,
+            runId = approval.runId,
+            taskId = approval.taskId,
+            taskRevision = approval.taskRevision,
+            status = TaskRunStatus.RUNNING,
         )
         db.taskRunDao().upsert(run)
         assertTrue(repo.reconcileInterruptedRun(run, io.zer0.common.ProcessWriteGate.generation, "interrupted"))
@@ -204,7 +208,7 @@ class ApprovalServiceTest {
         val allow = newApproval(ttlMs = 100L)
         val deny = newApproval(ttlMs = 100L)
         val notifications = mutableListOf<Pair<String, String>>()
-        val observed = ApprovalService(repo, now = { clock }, onSettled = { _, id, status -> notifications += id to status })
+        val observed = ApprovalService(repo, now = { clock }, onSettled = { _, id, status, _ -> notifications += id to status })
         clock = allow.expiresAt
 
         val allowed = async { observed.approve(allow.approvalId, "hash-1", "v1") }
@@ -234,13 +238,16 @@ class ApprovalServiceTest {
     fun `overlapping decisions report the winning result and resume once`() = runTest {
         val approval = newApproval()
         val notifications = mutableListOf<String>()
-        val observed = ApprovalService(repo, now = { clock }, onSettled = { _, _, status -> notifications += status })
+        val observed = ApprovalService(repo, now = { clock }, onSettled = { _, _, status, _ -> notifications += status })
         val attempts = awaitAll(
             async { observed.approve(approval.approvalId, "hash-1", "v1") },
             async { observed.deny(approval.approvalId) },
         )
         val winner = attempts.filterIsInstance<ApprovalService.Outcome.Settled>().single()
-        assertEquals(ApprovalService.Outcome.AlreadySettled(winner.status), attempts.filterIsInstance<ApprovalService.Outcome.AlreadySettled>().single())
+        assertEquals(
+            ApprovalService.Outcome.AlreadySettled(winner.status),
+            attempts.filterIsInstance<ApprovalService.Outcome.AlreadySettled>().single(),
+        )
         assertEquals(listOf(winner.status), notifications)
     }
 

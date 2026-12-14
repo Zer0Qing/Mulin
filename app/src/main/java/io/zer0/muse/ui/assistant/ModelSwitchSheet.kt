@@ -1,10 +1,5 @@
 package io.zer0.muse.ui.assistant
 
-import io.zer0.muse.ui.theme.bodyLargeEmphasis
-import io.zer0.muse.ui.theme.bodyMediumEmphasis
-import io.zer0.muse.ui.theme.labelSmallStrong
-import io.zer0.muse.ui.theme.titleSmallStrong
-import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,22 +44,27 @@ import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.settings.ProviderLogo
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseCardPress
+import io.zer0.muse.ui.common.surface.MuseDivider
+import io.zer0.muse.ui.settings.ProviderLogo
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyLargeEmphasis
+import io.zer0.muse.ui.theme.bodyMediumEmphasis
+import io.zer0.muse.ui.theme.labelSmallStrong
 import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.titleSmallStrong
 
 internal data class ChatModelPickerSelection(
     val globalDefault: ModelReference?,
     val current: ModelReference?,
     val hasSessionOverride: Boolean,
+    val assistantDefault: ModelReference? = null,
 ) {
-    fun isCurrent(providerId: String, modelId: String): Boolean =
-        current?.providerId == providerId && current.modelId == modelId
+    fun isCurrent(providerId: String, modelId: String): Boolean = current?.providerId == providerId && current.modelId == modelId
 
     fun labels(providerId: String, modelId: String): List<Int> = buildList {
         if (globalDefault?.providerId == providerId && globalDefault.modelId == modelId) {
@@ -95,8 +95,8 @@ internal data class ChatModelPickerSelection(
  * @param activeProviderId 当前激活 Provider id
  * @param selectedModelId 当前选中模型 id(null 表示回退到 Provider 首个模型)
  * @param onPickProvider 切换激活 Provider(内部会清空 selectedModelId)
- * @param onPickModel 选择模型(传 null 回退到 Provider 首个模型)
- * @param onPickDefaultModel 可选：把 Provider 首个模型作为显式绑定项；为空时保持旧的“清除绑定”语义
+ * @param onPickModel 首项与搜索结果都传实际模型标识
+ * @param onPickDefaultModel 兼容需要单独处理首项的调用方
  * @param onRefreshModels 手动刷新当前 Provider 的模型列表(传 provider id)
  * @param isFetchingModels 是否正在拉取模型(显示加载态)
  * @param fetchModelsError 拉取模型错误信息
@@ -119,16 +119,65 @@ internal fun ModelSwitchSheet(
     markDefaultWhenUnspecified: Boolean = true,
     dismissOnSelection: Boolean = true,
     chatSelection: ChatModelPickerSelection? = null,
+    onInheritAssistantModel: (() -> Unit)? = null,
     onPickExactModel: ((providerId: String, modelId: String) -> Unit)? = null,
+    hasDraftImages: Boolean = false,
+    scopedActions: ChatModelScopeActions? = null,
 ) {
+    if (chatSelection != null && onPickExactModel != null) {
+        Ui106ModelPicker(
+            providers = providers,
+            title = stringResource(R.string.ui106_models_switch),
+            selection = chatSelection,
+            onPick = { providerId, modelId ->
+                onPickExactModel(providerId, modelId)
+                if (dismissOnSelection) onDismiss()
+            },
+            onDismiss = onDismiss,
+            sessionScope = true,
+            hasDraftImages = hasDraftImages,
+            scopedActions = scopedActions,
+            refresh = onRefreshModels?.let {
+                Ui106ModelRefresh(activeProviderId, onPickProvider, it, isFetchingModels, fetchModelsError)
+            },
+            header = {
+                contentHeader()
+                if (onInheritAssistantModel != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.home_inherit_assistant_model),
+                        onClick = {
+                            onInheritAssistantModel()
+                            if (dismissOnSelection) onDismiss()
+                        },
+                        variant = IosCapsuleButtonVariant.Text,
+                        fillWidth = false,
+                        labelMaxLines = 2,
+                    )
+                }
+            },
+        )
+        return
+    }
+
     val screenResources = LocalResources.current
     // 激活 id 可能指向已被删掉的供应商（例如刚删完卡就点进来，或设置里换了 id）。
     // 此时不能既列出一张带「免费」徽章的卡、又在下面写「未选择模型供应商」——
     // 两句话互相矛盾。列表非空时一律拿第一个可用供应商作为实际生效项。
-    val activeProvider = providers.firstOrNull { it.id == activeProviderId } ?: providers.firstOrNull()
+    val enabledProviders = providers.filter { it.enabled }
+    val activeProvider = enabledProviders.firstOrNull { it.id == activeProviderId } ?: enabledProviders.firstOrNull()
     val resolvedActiveProviderId = activeProvider?.id
+    var refreshingProvider by rememberSaveable { mutableStateOf(resolvedActiveProviderId) }
+    val refreshError = fetchModelsError?.takeIf { refreshingProvider == resolvedActiveProviderId }
+    fun refresh(id: String) {
+        if (isFetchingModels || onRefreshModels == null) return
+        refreshingProvider = id
+        onRefreshModels(id)
+    }
     // 当前生效模型:显式选中优先,否则回退到 Provider 首个模型
-    val effectiveModelId = selectedModelId ?: activeProvider?.models?.firstOrNull()?.id?.takeIf { markDefaultWhenUnspecified }
+    val effectiveModelId = selectedModelId?.takeIf { activeProviderId == resolvedActiveProviderId }
+        ?: activeProvider?.models?.firstOrNull()?.id?.takeIf {
+            markDefaultWhenUnspecified && (activeProviderId == null || activeProviderId == resolvedActiveProviderId)
+        }
 
     // 搜索框状态(rememberSaveable 持久化,避免旋转屏清空)
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -136,10 +185,15 @@ internal fun ModelSwitchSheet(
     // 各组折叠状态:组名 → 是否折叠(true=折叠,false=展开);未在 Map 中的组默认折叠(true)
     // 选用父级 SnapshotStateMap 而非子级 rememberSaveable(组名),是因为"全部展开/折叠"按钮
     // 需一次性修改所有组状态,父级管理更直接;通过自定义 Saver 持久化到 Bundle,配置变更后状态保留。
-    val collapsedMap = rememberSaveable(saver = CollapsedMapSaver) {
+    val browseCollapsed = rememberSaveable(saver = CollapsedMapSaver) {
         mutableStateMapOf<String, Boolean>()
     }
-    val isGroupCollapsed: (String) -> Boolean = { name -> collapsedMap[name] ?: true }
+    val searching = searchQuery.isNotBlank()
+    val searchCollapsed = rememberSaveable(searchQuery, resolvedActiveProviderId, saver = CollapsedMapSaver) {
+        mutableStateMapOf<String, Boolean>()
+    }
+    val collapsedMap = if (searching) searchCollapsed else browseCollapsed
+    val isGroupCollapsed: (String) -> Boolean = { name -> modelGroupCollapsed(searching, collapsedMap[name]) }
 
     // MuseDialog 替代原 ModalBottomSheet,避免真机 scrim 卡死
     MuseDialog(
@@ -150,6 +204,17 @@ internal fun ModelSwitchSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 contentHeader()
+                if (onInheritAssistantModel != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.home_inherit_assistant_model),
+                        onClick = {
+                            onInheritAssistantModel()
+                            if (dismissOnSelection) onDismiss()
+                        },
+                        variant = IosCapsuleButtonVariant.Text,
+                        fillWidth = false,
+                    )
+                }
                 if (providers.isEmpty()) {
                     // 空状态:无任何 Provider 配置
                     Text(
@@ -175,7 +240,7 @@ internal fun ModelSwitchSheet(
                         .padding(vertical = MusePaddings.tightGap),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    providers.forEach { provider ->
+                    enabledProviders.forEach { provider ->
                         val isSelected = provider.id == resolvedActiveProviderId
                         val containerColor = if (isSelected) {
                             MaterialTheme.colorScheme.primaryContainer
@@ -250,45 +315,53 @@ internal fun ModelSwitchSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    if (onRefreshModels != null) Surface(
-                        onClick = {
-                            if (!isFetchingModels) onRefreshModels(activeProvider.id)
-                        },
-                        enabled = !isFetchingModels,
-                        shape = MuseShapes.pill,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                    if (onRefreshModels != null) {
+                        Surface(
+                            onClick = {
+                                refresh(activeProvider.id)
+                            },
+                            enabled = !isFetchingModels,
+                            shape = MuseShapes.pill,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
-                            if (isFetchingModels) {
-                                MuseSpinner(
-                                    size = 14.dp,
-                                    color = MaterialTheme.colorScheme.primary,
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isFetchingModels) {
+                                    MuseSpinner(
+                                        size = 14.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Text(
+                                    text = if (isFetchingModels) {
+                                        stringResource(
+                                            R.string.model_switch_fetching,
+                                        )
+                                    } else {
+                                        stringResource(R.string.model_switch_refresh)
+                                    },
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isFetchingModels) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
                                 )
                             }
-                            Text(
-                                text = if (isFetchingModels) {
-                                    stringResource(
-                                        R.string.model_switch_fetching,
-                                    )
-                                } else {
-                                    stringResource(R.string.model_switch_refresh)
-                                },
-                                maxLines = 1,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isFetchingModels) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                            )
                         }
                     }
                 }
 
+                if (activeProvider.models.isNotEmpty() && !isFetchingModels && refreshError != null) {
+                    io.zer0.muse.ui.common.state.MuseErrorStateBox(
+                        message = refreshError,
+                        onRetry = onRefreshModels?.let { { refresh(activeProvider.id) } },
+                    )
+                }
                 if (activeProvider.models.isEmpty()) {
                     Column(
                         modifier = Modifier
@@ -301,20 +374,20 @@ internal fun ModelSwitchSheet(
                             text = if (isFetchingModels) {
                                 stringResource(R.string.model_switch_fetching_upstream)
                             } else {
-                                fetchModelsError ?: stringResource(R.string.model_switch_no_models)
+                                refreshError ?: stringResource(R.string.model_switch_no_models)
                             },
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (fetchModelsError != null) {
+                            color = if (refreshError != null) {
                                 MaterialTheme.colorScheme.error
                             } else {
                                 MaterialTheme.colorScheme.outline
                             },
                         )
                         // v1.0.4 (P2): 拉取失败时就近显示"重试"按钮,避免用户还得去找顶部刷新按钮
-                        if (fetchModelsError != null && !isFetchingModels && onRefreshModels != null) {
+                        if (refreshError != null && !isFetchingModels && onRefreshModels != null) {
                             MuseCapsuleButton(
                                 text = stringResource(R.string.common_retry),
-                                onClick = { onRefreshModels(activeProvider.id) },
+                                onClick = { refresh(activeProvider.id) },
                                 variant = IosCapsuleButtonVariant.Text,
                                 fillWidth = false,
                             )
@@ -415,7 +488,6 @@ internal fun ModelSwitchSheet(
                     when {
                         onPickExactModel != null -> onPickExactModel(activeProvider.id, model.id)
                         legacyFallback && onPickDefaultModel != null -> onPickDefaultModel()
-                        legacyFallback -> onPickModel(null)
                         else -> onPickModel(model.id)
                     }
                     if (dismissOnSelection) onDismiss()
@@ -458,7 +530,7 @@ internal fun ModelSwitchSheet(
                                 collapsedMap[groupName] = !isGroupCollapsed(groupName)
                             },
                         )
-                        if (!isGroupCollapsed(groupName) || (chatSelection != null && searchQuery.isNotBlank())) {
+                        if (!isGroupCollapsed(groupName)) {
                             ids.forEach { modelId ->
                                 val model = modelById[modelId] ?: return@forEach
                                 ModelRow(
@@ -696,6 +768,8 @@ private fun formatTokenCount(tokens: Int): String = when {
  *
  * 序列化格式:[key1, value1, key2, value2, ...](基础类型 String + Boolean 均可被 Bundle 序列化)。
  */
+internal fun modelGroupCollapsed(searching: Boolean, selection: Boolean?): Boolean = selection ?: !searching
+
 private val CollapsedMapSaver = listSaver<SnapshotStateMap<String, Boolean>, Any>(
     save = { stateMap ->
         // 扁平化为 [k1, v1, k2, v2, ...] 列表,元素均为 Bundle 可序列化基础类型。

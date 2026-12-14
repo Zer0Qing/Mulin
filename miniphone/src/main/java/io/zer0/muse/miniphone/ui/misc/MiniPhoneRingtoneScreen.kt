@@ -1,6 +1,5 @@
 package io.zer0.muse.miniphone.ui.misc
 
-import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -23,21 +22,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.key
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.data.db.entity.MpRingtoneEntity
@@ -55,8 +54,8 @@ import kotlinx.coroutines.flow.Flow
 internal fun MiniPhoneRingtoneScreen(
     ringtonesFor: (characterId: String, kind: String) -> Flow<List<MpRingtoneEntity>>,
     characters: List<MpCharacter>,
-    onAdd: (characterId: String, name: String, uri: String, kind: String) -> Unit,
-    onDelete: (String) -> Unit,
+    onAdd: suspend (characterId: String, name: String, uri: String, kind: String) -> Unit,
+    onDelete: suspend (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = MiniPhoneTheme.colors
@@ -64,6 +63,7 @@ internal fun MiniPhoneRingtoneScreen(
     var selectedKind by rememberSaveable { mutableStateOf(MpRingtoneStore.KIND_VOICE) }
     val owner = selectedCharacter.takeIf { id -> characters.any { it.id == id } }.orEmpty()
     val context = LocalContext.current
+    val remove = io.zer0.muse.miniphone.ui.rememberMiniWrite()
     val preview = remember(context) { MiniPhoneRingtonePreview(context.applicationContext) }
     LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { preview.stop() }
     DisposableEffect(preview, owner, selectedKind) {
@@ -114,7 +114,7 @@ internal fun MiniPhoneRingtoneScreen(
                         onPreview = { preview.toggle(item.id, item.uri.toUri()) },
                         onDelete = { id ->
                             if (preview.activeId == id) preview.stop()
-                            onDelete(id)
+                            remove { onDelete(id) }
                         },
                     )
                 }
@@ -125,30 +125,30 @@ internal fun MiniPhoneRingtoneScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RingtoneAddPanel(onAdd: (name: String, uri: String) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var uri by remember { mutableStateOf("") }
+private fun RingtoneAddPanel(onAdd: suspend (name: String, uri: String) -> Unit) {
+    val save = io.zer0.muse.miniphone.ui.rememberMiniWrite()
+    var name by rememberSaveable { mutableStateOf("") }
+    var uri by rememberSaveable { mutableStateOf("") }
     var sourceError by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     val selectAudio = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { selected ->
         if (selected != null) {
-            sourceError = try {
-                context.contentResolver.takePersistableUriPermission(selected, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                uri = selected.toString()
-                false
-            } catch (denied: SecurityException) {
-                io.zer0.common.Logger.w("MiniPhoneRingtone", "无法保留所选音频的读取授权", denied)
-                true
-            }
+            sourceError = selected.scheme != "content"
+            uri = if (sourceError) "" else selected.toString()
         }
     }
-    val canAdd = name.isNotBlank() && uri.isNotBlank()
+    val canAdd = !save.busy && !sourceError && name.isNotBlank() && uri.isNotBlank()
 
     fun commit() {
         if (!canAdd) return
-        onAdd(name, uri)
-        name = ""
-        uri = ""
+        val title = name
+        val source = uri
+        save {
+            onAdd(title, source)
+            if (title == name && source == uri) {
+                name = ""
+                uri = ""
+            }
+        }
     }
 
     Column(Modifier.fillMaxWidth().padding(horizontal = MiniPhoneTheme.dimens.pageMargin, vertical = 4.dp)) {
@@ -181,7 +181,12 @@ private fun RingtoneAddPanel(onAdd: (name: String, uri: String) -> Unit) {
             ) {
                 Text(stringResource(R.string.mp_ringtone_add))
             }
-            TextButton(onClick = { selectAudio.launch(arrayOf("audio/*")) }) {
+            TextButton(enabled = !save.busy, onClick = {
+                runCatching { selectAudio.launch(arrayOf("audio/*")) }.onFailure {
+                    sourceError = true
+                    uri = ""
+                }
+            }) {
                 Text(stringResource(R.string.mp_ringtone_choose_file))
             }
         }

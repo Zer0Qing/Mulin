@@ -13,12 +13,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -27,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -36,19 +40,19 @@ import io.zer0.muse.devicecontext.DeviceContextStore
 import io.zer0.muse.devicecontext.HealthField
 import io.zer0.muse.devicecontext.cityName
 import io.zer0.muse.devicecontext.deviceHealthPermissions
-import io.zer0.muse.devicecontext.reserveLocationForCity
+import io.zer0.muse.devicecontext.isLocationReservedForCity
+import io.zer0.muse.devicecontext.setLocationReservedForCity
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.MuseSettingsIcon
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseSpacing
-import java.time.Instant
-import java.util.Date
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
+import java.time.Instant
+import java.util.Date
 
 private enum class DeviceContextDialog { CITY, HEALTH, SYSTEM_SETTINGS }
 
@@ -58,13 +62,39 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
     val resources = LocalResources.current
     val owner = LocalLifecycleOwner.current
     val state by store.state.collectAsStateWithLifecycle()
-    var dialog by remember { mutableStateOf<DeviceContextDialog?>(null) }
-    var error by remember { mutableStateOf<Int?>(null) }
-    var locate by remember { mutableStateOf(false) }
-    var cityDraft by remember { mutableStateOf("") }
-    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    var dialog by rememberSaveable { mutableStateOf<DeviceContextDialog?>(null) }
+    var error by rememberSaveable { mutableStateOf<Int?>(null) }
+    var locate by rememberSaveable { mutableStateOf(false) }
+    var undoReservationOnDenial by rememberSaveable { mutableStateOf(false) }
+    var cityOnly by remember(context) { mutableStateOf(isLocationReservedForCity(context)) }
+    val coarseLocation = Manifest.permission.ACCESS_COARSE_LOCATION
+    var locationGranted by remember(context) {
+        mutableStateOf(context.checkSelfPermission(coarseLocation) == PackageManager.PERMISSION_GRANTED)
+    }
+    DisposableEffect(owner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                locationGranted = context.checkSelfPermission(coarseLocation) == PackageManager.PERMISSION_GRANTED
+                cityOnly = isLocationReservedForCity(context)
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    fun setCityOnly(value: Boolean) {
+        setLocationReservedForCity(context, value)
+        cityOnly = value
+    }
+    fun finishLocationRequest(granted: Boolean) {
+        locationGranted = granted
+        if (!granted && undoReservationOnDenial) setCityOnly(false)
+        undoReservationOnDenial = false
         locate = granted
         if (!granted) error = R.string.device_context_city_denied
+    }
+    var cityDraft by rememberSaveable { mutableStateOf("") }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        finishLocationRequest(granted)
     }
     val healthContract = remember { PermissionController.createRequestPermissionResultContract() }
     val healthPermission = rememberLauncherForActivityResult(healthContract) { granted ->
@@ -84,14 +114,17 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
         }
     }
     LaunchedEffect(owner, locate) {
-        if (locate) owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val found = store.locateCity()
-            locate = false
-            if (!found) error = R.string.device_context_city_unavailable
+        if (locate) {
+            owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val found = store.locateCity()
+                locate = false
+                if (!found) error = R.string.device_context_city_unavailable
+            }
         }
     }
 
     fun editCity() {
+        locate = false
         error = null
         cityDraft = state.city?.name.orEmpty()
         dialog = DeviceContextDialog.CITY
@@ -108,37 +141,44 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
         }
     }
 
+    val city = state.city
+    val access = state.healthAccess
+    val health = state.health
+    val cityStatus = when {
+        locate -> stringResource(R.string.device_context_city_locating)
+        city != null -> stringResource(
+            if (city.source == CitySource.MANUAL) R.string.device_context_city_manual else R.string.device_context_city_approximate,
+            city.name,
+        )
+        state.cityEnabled -> stringResource(R.string.device_context_no_city)
+        else -> stringResource(R.string.device_context_city_hint)
+    }
+    val healthStatus = when {
+        !state.healthEnabled -> R.string.device_context_health_hint
+        access == null -> R.string.device_context_checking
+        !access.available -> R.string.device_context_health_unavailable
+        access.fields.isEmpty() -> R.string.device_context_health_denied
+        health == null -> R.string.device_context_no_records
+        else -> R.string.device_context_health_source
+    }
+
     SettingsSubPageScaffold(title = stringResource(R.string.device_context_title), onBack = onBack) {
-        item {
-            val city = state.city
-            val access = state.healthAccess
-            val healthSubtitle = when {
-                !state.healthEnabled -> stringResource(R.string.device_context_health_hint)
-                access == null -> stringResource(R.string.device_context_checking)
-                !access.available -> stringResource(R.string.device_context_health_unavailable)
-                access.fields.isEmpty() -> stringResource(R.string.device_context_health_denied)
-                state.health == null -> stringResource(R.string.device_context_no_records)
-                else -> stringResource(R.string.device_context_health_source)
+        error?.let { message ->
+            item(key = "device_context_error") {
+                Ui106PermissionsStatus(stringResource(message), hasError = true)
             }
+        }
+        item(key = "device_context_city") {
             CardGroup {
                 switchItem(
                     title = stringResource(R.string.device_context_city),
-                    subtitle = city?.let {
-                        stringResource(
-                            if (it.source == CitySource.MANUAL) R.string.device_context_city_manual
-                            else R.string.device_context_city_approximate,
-                            it.name,
-                        )
-                    } ?: stringResource(
-                        when {
-                            locate -> R.string.device_context_city_locating
-                            state.cityEnabled -> R.string.device_context_no_city
-                            else -> R.string.device_context_city_hint
-                        },
-                    ),
+                    subtitle = cityStatus,
                     checked = state.cityEnabled,
+                    titleMaxLines = Int.MAX_VALUE,
                     onCheckedChange = { enabled ->
-                        if (enabled) editCity() else {
+                        if (enabled) {
+                            editCity()
+                        } else {
                             locate = false
                             store.disableCity()
                         }
@@ -146,32 +186,64 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
                     icon = MuseIcons.globe,
                 )
                 if (state.cityEnabled) {
-                    navigationItem(stringResource(R.string.device_context_change_city), onClick = ::editCity)
+                    navigationItem(
+                        title = stringResource(R.string.device_context_change_city),
+                        subtitle = city?.let {
+                            stringResource(R.string.ui106_permissions_updated, formatTime(context, it.updatedAt))
+                        },
+                        titleMaxLines = Int.MAX_VALUE,
+                        onClick = ::editCity,
+                    )
                 }
+                if (locationGranted) {
+                    switchItem(
+                        title = stringResource(R.string.location_tool_access),
+                        subtitle = stringResource(R.string.location_tool_access_hint),
+                        checked = !cityOnly,
+                        titleMaxLines = Int.MAX_VALUE,
+                        onCheckedChange = { setCityOnly(!it) },
+                        icon = MuseIcons.shieldCheck,
+                    )
+                }
+            }
+        }
+        item(key = "device_context_health") {
+            CardGroup {
                 switchItem(
                     title = stringResource(R.string.device_context_health),
-                    subtitle = healthSubtitle,
+                    subtitle = stringResource(healthStatus),
                     checked = state.healthEnabled,
+                    titleMaxLines = Int.MAX_VALUE,
                     onCheckedChange = { enabled ->
                         error = null
                         if (enabled) dialog = DeviceContextDialog.HEALTH else store.setHealthEnabled(false)
                     },
                     icon = MuseIcons.activity,
                 )
-                if (state.healthEnabled && access?.available == true && access.fields.size < HealthField.entries.size) {
-                    navigationItem(stringResource(R.string.device_context_health_permissions), onClick = {
-                        error = null
-                        dialog = DeviceContextDialog.HEALTH
-                    })
+                if (state.healthEnabled && access?.available == true) {
+                    navigationItem(
+                        title = stringResource(R.string.device_context_health_permissions),
+                        subtitle = stringResource(
+                            R.string.ui106_permissions_health_grants,
+                            access.fields.size,
+                            HealthField.entries.size,
+                        ),
+                        titleMaxLines = Int.MAX_VALUE,
+                        onClick = {
+                            error = null
+                            if (access.fields.size < HealthField.entries.size) {
+                                dialog = DeviceContextDialog.HEALTH
+                            } else {
+                                openSystem(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS))
+                            }
+                        },
+                    )
                 }
-            }
-        }
-        state.health?.let { health ->
-            item {
-                CardGroup {
+                if (health != null) {
                     health.values.forEach { (field, value) ->
                         val origins = value.sources.map { source -> appLabel(context, source) }.distinct().joinToString()
                         item(
+                            key = field.name,
                             headlineContent = { Text(stringResource(field.label, value.amount)) },
                             supportingContent = {
                                 Text(
@@ -181,39 +253,36 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
                             },
                         )
                     }
-                    item(headlineContent = { Text(stringResource(R.string.device_context_health_method)) })
+                    item(
+                        headlineContent = { Text(stringResource(R.string.device_context_updated)) },
+                        supportingContent = {
+                            Text(formatTime(context, health.day.end))
+                            Text(
+                                stringResource(R.string.device_context_health_method),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                    )
                 }
             }
         }
-        item {
-            val times = listOfNotNull(
-                state.city?.let { resources.getString(R.string.device_context_updated_city, formatTime(context, it.updatedAt)) },
-                state.health?.let { resources.getString(R.string.device_context_updated_health, formatTime(context, it.day.end)) },
-            )
+        item(key = "device_context_system") {
             CardGroup {
-                item(
-                    leadingContent = { MuseSettingsIcon(MuseIcons.clock) },
-                    headlineContent = { Text(stringResource(R.string.device_context_updated)) },
-                    supportingContent = {
-                        Text(times.joinToString("\n").ifBlank { stringResource(R.string.device_context_not_updated) })
-                    },
-                )
                 navigationItem(
                     title = stringResource(R.string.device_context_system_settings),
                     icon = MuseIcons.info,
+                    titleMaxLines = Int.MAX_VALUE,
                     onClick = { dialog = DeviceContextDialog.SYSTEM_SETTINGS },
                 )
-                error?.let { message ->
-                    item(headlineContent = { Text(stringResource(message)) })
-                }
             }
         }
-        item {
-            CardGroup {
-                item(
-                    leadingContent = { MuseSettingsIcon(MuseIcons.shieldCheck) },
-                    headlineContent = { Text(stringResource(R.string.device_context_privacy)) },
-                    supportingContent = { Text(stringResource(R.string.device_context_privacy_body)) },
+        item(key = "device_context_privacy") {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                Ui106PermissionsHeading(stringResource(R.string.device_context_privacy))
+                Text(
+                    stringResource(R.string.device_context_privacy_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -226,7 +295,7 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
             title = stringResource(R.string.device_context_city),
             content = {
                 Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                    Text(stringResource(R.string.device_context_city_consent))
+                    Text(resources.getString(R.string.device_context_city_consent))
                     MuseTextField(
                         value = cityDraft,
                         onValueChange = { cityDraft = it },
@@ -238,8 +307,20 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
                         text = stringResource(R.string.device_context_locate),
                         onClick = {
                             dialog = null
-                            reserveLocationForCity(context)
-                            locationPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                            if (context.checkSelfPermission(coarseLocation) == PackageManager.PERMISSION_GRANTED) {
+                                locate = true
+                            } else {
+                                // Limit the pending system grant before any tool can observe it.
+                                undoReservationOnDenial = !cityOnly
+                                setCityOnly(true)
+                                try {
+                                    locationPermission.launch(coarseLocation)
+                                } catch (_: IllegalStateException) {
+                                    finishLocationRequest(false)
+                                } catch (_: ActivityNotFoundException) {
+                                    finishLocationRequest(false)
+                                }
+                            }
                         },
                     )
                 }
@@ -252,7 +333,16 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
         DeviceContextDialog.HEALTH -> MuseDialog(
             onDismissRequest = dismiss,
             title = stringResource(R.string.device_context_health),
-            content = { Text(stringResource(R.string.device_context_health_consent)) },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    Text(resources.getString(R.string.device_context_health_consent))
+                    Ui106PermissionsAction(
+                        title = stringResource(R.string.device_context_health_source),
+                        icon = MuseIcons.externalLink,
+                        onClick = { openSystem(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) },
+                    )
+                }
+            },
             confirmText = stringResource(R.string.device_context_continue),
             onConfirm = {
                 dialog = null
@@ -276,7 +366,9 @@ internal fun DeviceContextPage(onBack: () -> Unit, store: DeviceContextStore = k
                     io.zer0.muse.ui.common.form.MuseTextAction(
                         text = stringResource(R.string.device_context_location_settings),
                         onClick = {
-                            openSystem(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                            openSystem(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+                            )
                         },
                     )
                     io.zer0.muse.ui.common.form.MuseTextAction(

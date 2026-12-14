@@ -81,6 +81,9 @@ internal object MuseDbMigrations {
     val MIGRATION_154_155 get() = MigrationsB.MIGRATION_154_155
     val MIGRATION_155_156 get() = MigrationsB.MIGRATION_155_156
     val MIGRATION_157_158 get() = MigrationsB.MIGRATION_157_158
+    val MIGRATION_158_159 get() = MigrationsB.MIGRATION_158_159
+    val MIGRATION_159_160 get() = io.zer0.muse.data.agentbot.BotLiveLedgerMigration.MIGRATION_159_160
+    val MIGRATION_160_161 get() = io.zer0.muse.data.agentbot.BotLiveLedgerMigration.MIGRATION_160_161
     val MIGRATION_156_157 get() = MigrationsB.MIGRATION_156_157
     val MIGRATION_132_133 get() = MigrationsB.MIGRATION_132_133
     val MIGRATION_130_131 get() = MigrationsB.MIGRATION_130_131

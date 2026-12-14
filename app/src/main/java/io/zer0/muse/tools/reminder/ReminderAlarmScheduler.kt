@@ -39,8 +39,9 @@ object ReminderAlarmScheduler {
     /** 当前是否具备精确闹钟权限（API < 31 视为始终具备）。 */
     fun canScheduleExact(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
-        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        return am.canScheduleExactAlarms()
+        val am = context.getSystemService(AlarmManager::class.java) ?: return false
+        return runCatching { am.canScheduleExactAlarms() }
+            .onFailure { Logger.w(TAG, "无法检查精确闹钟权限，改用普通闹钟", it) }.getOrDefault(false)
     }
 
     /**

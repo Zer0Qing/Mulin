@@ -19,6 +19,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -103,13 +104,15 @@ class AgentBotEndToEndTest {
     }
 
     @Test
-    fun `restarting assistant context clears history and excludes late results tied to earlier inputs`() = runTest {
+    fun `restarting assistant context retains queryable history and excludes late results from the new context`() = runTest {
         val session = sessions.createAgentSession()
         val otherSession = sessions.createAgentSession("other")
         val facade = AgentConversationFacade(repo)
         val old = checkNotNull(facade.acceptUserInput("default", session, "old request", sessions = sessions))
         val inputEvent = db.botEventDao().getById(old.eventId)
-        assertEquals("Persisted input ${inputEvent?.botId}/${inputEvent?.sequence}", old.requestRevision,
+        assertEquals(
+            "Persisted input ${inputEvent?.botId}/${inputEvent?.sequence}",
+            old.requestRevision,
             db.botEventDao().maxSequence("default"),
         )
         val publication = PublicationService(db, repo, sessions)
@@ -122,14 +125,18 @@ class AgentBotEndToEndTest {
             items = listOf(PublicationKind.TEXT to "pending foreground"),
         )
 
-        assertTrue(old.messageId in checkNotNull(repo.restartConversationContext("default", session, ProcessWriteGate.generation, sessions)))
+        assertNull(repo.restartConversationContext("default", otherSession, ProcessWriteGate.generation))
+        val recorded = checkNotNull(repo.restartConversationContext("default", session, ProcessWriteGate.generation))
+        assertEquals(recorded, repo.restartConversationContext("default", session, ProcessWriteGate.generation))
         assertEquals(null, repo.latestContextRestart("other", otherSession))
         val restart = checkNotNull(repo.latestContextRestart("default", session))
-        assertTrue("Restart revision ${restart.sequence} must advance past input ${old.requestRevision}",
+        assertTrue(
+            "Restart revision ${restart.sequence} must advance past input ${old.requestRevision}",
             restart.sequence > old.requestRevision,
         )
         assertEquals(restart.sequence, repo.latestUserInputSequence("default", session))
-        assertTrue(sessions.getRecentMessages(session, 20).isEmpty())
+        assertEquals(listOf("old request"), sessions.readAgentChatHistory("default", session, null)?.messages?.map { it.content })
+        assertNull(sessions.readAgentChatHistory("other", session, null))
         val boundary = restart.payloadRef.toLong()
         val stale = publication.publish(
             botId = "default",
@@ -165,9 +172,12 @@ class AgentBotEndToEndTest {
             sessions.getRecentAgentContextMessages(session, boundary, 20).map { it.content },
         )
         assertEquals(
-            setOf("late result", "fresh request", "fresh reply"),
+            setOf("old request", "late result", "fresh request", "fresh reply"),
             sessions.getRecentMessages(session, 20).map { it.content }.toSet(),
         )
+        assertNotNull(repo.clearCurrentConversationHistory("default", session, ProcessWriteGate.generation, sessions))
+        assertTrue(sessions.getRecentMessages(session, 20).isEmpty())
+        assertFalse(repo.belongsToAgentContext("default", session, fresh.messageId))
     }
 
     @Test

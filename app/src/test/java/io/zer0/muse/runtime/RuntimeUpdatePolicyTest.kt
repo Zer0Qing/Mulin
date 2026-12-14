@@ -9,7 +9,9 @@ class RuntimeUpdatePolicyTest {
     private val id = RuntimeId.UBUNTU_NODE
     private val installed = RuntimeGeneration("r2", "generation-test", RuntimeInstallOrigin.OFFICIAL)
     private val archive = RuntimeManifest.Archive(
-        "fixture.tar.gz", 1024, "a".repeat(64),
+        "fixture.tar.gz",
+        1024,
+        "a".repeat(64),
         listOf("https://example.com/runtime/archive.tar.gz"),
     )
 
@@ -44,14 +46,16 @@ class RuntimeUpdatePolicyTest {
     @Test
     fun rejectsUnverifiedMissingOrMalformedArchives() = runBlocking {
         val version = version("r3")
-        val candidates = listOf(candidate(
-            "x86_64",
-            version.copy(sourceTrust = RuntimeSourceTrust.UNVERIFIED),
-            version.copy(archive = archive.copy(urls = emptyList())),
-            version.copy(archive = archive.copy(sha256 = "bad")),
-            version.copy(archive = archive.copy(sizeBytes = 0)),
-            version.copy(archive = archive.copy(urls = listOf("http://127.0.0.1/fixture.tar.gz"))),
-        ))
+        val candidates = listOf(
+            candidate(
+                "x86_64",
+                version.copy(sourceTrust = RuntimeSourceTrust.UNVERIFIED),
+                version.copy(archive = archive.copy(urls = emptyList())),
+                version.copy(archive = archive.copy(sha256 = "bad")),
+                version.copy(archive = archive.copy(sizeBytes = 0)),
+                version.copy(archive = archive.copy(urls = listOf("http://127.0.0.1/fixture.tar.gz"))),
+            ),
+        )
         assertNull(select(installed, candidates))
     }
 

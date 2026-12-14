@@ -129,6 +129,7 @@ class MiniPhoneDbMigration8To9Test {
         const val GROUP_THREAD_ID: String = "t-group"
         const val MOMENT_ID: String = "m-legacy"
         const val SCHEMA_ASSET: String = "io.zer0.muse.miniphone.data.db.MiniPhoneDb/8.json"
+
         /** schema JSON 里的表名占位符，替换成真实表名后才能建表。 */
         const val TABLE_PLACEHOLDER: String = "\${TABLE_NAME}"
     }

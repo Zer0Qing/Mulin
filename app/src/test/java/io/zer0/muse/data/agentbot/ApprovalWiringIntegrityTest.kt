@@ -47,8 +47,10 @@ class ApprovalWiringIntegrityTest {
 
     @Test
     fun `early exit branches notify so the task can leave WAITING_APPROVAL`() {
-        assertTrue(service.contains("settleAndNotify(approval.taskId, approvalId, status)"))
-        assertTrue(service.contains("if (settled) settleAndNotify(approval.taskId, approval.approvalId, ApprovalStatus.EXPIRED)"))
+        assertTrue(service.contains("settleAndNotify(approval.taskId, approvalId, status, generation)"))
+        assertTrue(
+            service.contains("if (settled) settleAndNotify(approval.taskId, approval.approvalId, ApprovalStatus.EXPIRED, generation)"),
+        )
     }
 
     @Test

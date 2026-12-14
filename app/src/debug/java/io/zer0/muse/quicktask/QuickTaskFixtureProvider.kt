@@ -6,11 +6,11 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.Bundle
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
 
 class QuickTaskFixtureProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -54,7 +54,11 @@ class QuickTaskFixtureProvider : ContentProvider() {
     }
 
     override fun query(
-        uri: Uri, projection: Array<out String>?, selection: String?, selectionArgs: Array<out String>?, sortOrder: String?,
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?,
     ): Cursor? = throw UnsupportedOperationException("Use a fixture command")
 
     override fun getType(uri: Uri): String? = null // The fixture accepts method calls, not content URIs.

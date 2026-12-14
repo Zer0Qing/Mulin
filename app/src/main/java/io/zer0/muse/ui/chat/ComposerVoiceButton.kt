@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -14,16 +15,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -34,8 +41,9 @@ import androidx.lifecycle.compose.currentStateAsState
 import io.zer0.muse.R
 import io.zer0.muse.asr.ASRStatus
 import io.zer0.muse.asr.ComposerAudioCapture
-import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.voiceControlKeys
+import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
 
 @Composable
@@ -43,7 +51,14 @@ internal fun rememberComposerAudioCapture(): ComposerAudioCapture {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
-    val capture = remember(context, scope) { ComposerAudioCapture(context, scope) }
+    val speech = org.koin.compose.koinInject<io.zer0.muse.ui.speech.TtsManager>()
+    val playback = org.koin.compose.koinInject<io.zer0.muse.ui.speech.VoicePlaybackController>()
+    val capture = remember(context, scope, speech, playback) {
+        ComposerAudioCapture(context, scope) {
+            speech.stop()
+            playback.stop()
+        }
+    }
     DisposableEffect(lifecycle, capture) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) capture.cancel()
@@ -57,17 +72,21 @@ internal fun rememberComposerAudioCapture(): ComposerAudioCapture {
     return capture
 }
 
+private const val HOLD_DELAY_MS = 200L
+private const val MAX_HOLD_MS = 120_000L
+
 @Composable
 internal fun ComposerVoiceButton(
     isRecording: Boolean,
     status: ASRStatus,
     cancelling: Boolean,
-    expansion: () -> Float,
+    cancelApproach: () -> Float,
     onSlide: (Boolean, Float) -> Unit,
     onStart: () -> Boolean,
     onStop: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val haptic = LocalHapticFeedback.current
     val hint = stringResource(R.string.chat_hold_to_record_hint)
@@ -79,11 +98,19 @@ internal fun ComposerVoiceButton(
     val stop by rememberUpdatedState(onStop)
     val cancel by rememberUpdatedState(onCancel)
     val slide by rememberUpdatedState(onSlide)
+    val canStart by rememberUpdatedState(enabled && !isRecording)
     val window = LocalWindowInfo.current
     val focused = window.isWindowFocused
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateAsState()
+    var pressed by remember { mutableStateOf(false) }
     var accessibilityRecording by remember { mutableStateOf(false) }
+
+    fun canInteract(): Boolean = window.isWindowFocused && lifecycle.currentState == Lifecycle.State.RESUMED
+
+    LaunchedEffect(isRecording, status) {
+        if (!status.showsVoiceStatus(isRecording)) accessibilityRecording = false
+    }
     DisposableEffect(focused, lifecycleState) {
         onDispose {
             if (accessibilityRecording) {
@@ -92,99 +119,162 @@ internal fun ComposerVoiceButton(
             }
         }
     }
+    fun activate(): Boolean = when {
+        pressed || !canInteract() -> false
+        accessibilityRecording -> {
+            accessibilityRecording = false
+            stop()
+            true
+        }
+        canStart -> start().also { accessibilityRecording = it }
+        else -> false
+    }
+
+    fun cancelRecording(): Boolean {
+        if (!accessibilityRecording) return false
+        accessibilityRecording = false
+        cancel()
+        return true
+    }
+
+    val busy = status == ASRStatus.Connecting || status == ASRStatus.Reconnecting || status == ASRStatus.Stopping
+    val capturing = status == ASRStatus.Listening
+    val label = stringResource(
+        when {
+            cancelling -> R.string.voice_release_to_cancel
+            status == ASRStatus.Connecting -> R.string.voice_connecting
+            status == ASRStatus.Reconnecting -> R.string.voice_reconnecting
+            status == ASRStatus.Stopping -> R.string.chat_recognizing_cd
+            capturing -> R.string.chat_recording_cd
+            else -> R.string.chat_hold_to_record_cd
+        },
+    )
     Box(
         modifier = modifier.size(MuseIconSizes.touchTarget)
             .semantics {
                 role = Role.Button
-                onClick(if (accessibilityRecording) sendLabel else startLabel) {
-                    when {
-                        accessibilityRecording -> {
-                            accessibilityRecording = false
-                            stop()
-                            true
-                        }
-                        !isRecording && focused && lifecycleState == Lifecycle.State.RESUMED -> {
-                            start().also { accessibilityRecording = it }
-                        }
-                        else -> false
-                    }
+                contentDescription = label
+                if (enabled || accessibilityRecording) {
+                    onClick(if (accessibilityRecording) sendLabel else startLabel) { activate() }
+                } else {
+                    disabled()
                 }
                 if (accessibilityRecording) {
-                    customActions = listOf(CustomAccessibilityAction(cancelLabel) {
-                        accessibilityRecording = false
-                        cancel()
-                        true
-                    })
+                    customActions = listOf(CustomAccessibilityAction(cancelLabel) { cancelRecording() })
                 }
             }
+            .voiceControlKeys(::activate, ::cancelRecording)
             .pointerInput(focused, lifecycleState) {
                 if (!focused || lifecycleState != Lifecycle.State.RESUMED) return@pointerInput
-                val threshold = MuseIconSizes.touchTarget.toPx()
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    down.consume()
-                    val beforeHold = withTimeoutOrNull(200L) {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: return@withTimeoutOrNull false
-                            if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) return@withTimeoutOrNull false
-                            if (change.changedToUp()) return@withTimeoutOrNull true
-                            if (down.position.y - change.position.y > threshold) return@withTimeoutOrNull false
-                            if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.id == down.id && it.isConsumed }) {
-                                return@withTimeoutOrNull false
+                detectVoiceHold(
+                    canStart = { canStart && !accessibilityRecording && canInteract() },
+                    onPress = { pressed = it },
+                    onTap = { if (canInteract()) MuseToast.show(hint) },
+                    onStart = {
+                        val stopCapture = stop
+                        val cancelCapture = cancel
+                        if (start()) {
+                            MuseHaptics.medium(haptic)
+                            val finish: (VoiceHoldEnd) -> Unit = { end ->
+                                if (end == VoiceHoldEnd.Send && canInteract()) stopCapture() else cancelCapture()
+                                if (end == VoiceHoldEnd.CancelSwipe) MuseToast.show(cancelled)
                             }
+                            finish
+                        } else {
+                            null
                         }
-                        @Suppress("UNREACHABLE_CODE")
-                        false
-                    }
-                    if (beforeHold != null) {
-                        if (beforeHold) MuseToast.show(hint)
-                        return@awaitEachGesture
-                    }
-                    if (!window.isWindowFocused || lifecycle.currentState != Lifecycle.State.RESUMED || !start()) {
-                        return@awaitEachGesture
-                    }
-                    MuseHaptics.medium(haptic)
-                    var send = false
-                    var crossed = false
-                    var cancelledBySwipe = false
-                    try {
-                        withTimeoutOrNull(120_000L) {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
-                                val distance = down.position.y - change.position.y
-                                val shouldCancel = distance > threshold
-                                if (change.changedToUp()) {
-                                    change.consume()
-                                    send = !shouldCancel && window.isWindowFocused && lifecycle.currentState == Lifecycle.State.RESUMED
-                                    cancelledBySwipe = shouldCancel
-                                    break
-                                }
-                                if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.id == down.id && it.isConsumed }) break
-                                if (shouldCancel && !crossed) MuseHaptics.light(haptic)
-                                crossed = shouldCancel
-                                slide(shouldCancel, (distance / threshold).coerceIn(0f, 1f))
-                            }
-                        }
-                    } finally {
-                        slide(false, 0f)
-                        if (send) stop() else cancel()
-                        if (cancelledBySwipe) MuseToast.show(cancelled)
-                    }
-                }
+                    },
+                    onSlide = { cancellingNow, progress, crossed ->
+                        if (crossed) MuseHaptics.light(haptic)
+                        slide(cancellingNow, progress)
+                    },
+                )
             },
         contentAlignment = Alignment.Center,
     ) {
         VoiceRecordButtonVisual(
-            isRecording = isRecording,
-            asrStatus = status,
+            isRecording = capturing,
+            isBusy = busy,
             isSlideCancelling = cancelling,
-            expansion = expansion,
-            recognizingCd = stringResource(R.string.chat_recognizing_cd),
-            recordingCd = stringResource(R.string.chat_recording_cd),
-            holdToRecordCd = stringResource(R.string.chat_hold_to_record_cd),
+            pressed = pressed,
+            cancelApproach = cancelApproach,
         )
     }
 }
+
+private suspend fun PointerInputScope.detectVoiceHold(
+    canStart: () -> Boolean,
+    onPress: (Boolean) -> Unit,
+    onTap: () -> Unit,
+    onStart: () -> ((VoiceHoldEnd) -> Unit)?,
+    onSlide: (cancelling: Boolean, progress: Float, enteredCancelZone: Boolean) -> Unit,
+) {
+    val threshold = MuseIconSizes.touchTarget.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        if (!canStart()) return@awaitEachGesture
+        down.consume()
+        val swipe = VoiceCancelSwipe(threshold)
+
+        onPress(true)
+        try {
+            val beforeHold = withTimeoutOrNull(HOLD_DELAY_MS) { awaitHold(down.id, swipe) }
+            if (beforeHold != null) {
+                if (beforeHold) onTap()
+                return@awaitEachGesture
+            }
+            if (!canStart()) return@awaitEachGesture
+            val finish = onStart() ?: return@awaitEachGesture
+            var result = VoiceHoldEnd.Interrupted
+            try {
+                result = withTimeoutOrNull(MAX_HOLD_MS) { trackVoiceSwipe(down.id, swipe, onSlide) }
+                    ?: VoiceHoldEnd.Interrupted
+            } finally {
+                onSlide(false, 0f, false)
+                finish(result)
+            }
+        } finally {
+            onPress(false)
+        }
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitHold(pointer: PointerId, swipe: VoiceCancelSwipe): Boolean {
+    while (true) {
+        val change = awaitVoicePointer(pointer) ?: return false
+        if (change.changedToUp()) return true
+        swipe.move(change.previousPosition.y - change.position.y)
+        if (swipe.cancelling || wasVoicePointerConsumed(pointer)) return false
+    }
+}
+
+private enum class VoiceHoldEnd { Send, CancelSwipe, Interrupted }
+
+private suspend fun AwaitPointerEventScope.trackVoiceSwipe(
+    pointer: PointerId,
+    swipe: VoiceCancelSwipe,
+    onSlide: (cancelling: Boolean, progress: Float, enteredCancelZone: Boolean) -> Unit,
+): VoiceHoldEnd {
+    var crossed = false
+    while (true) {
+        val change = awaitVoicePointer(pointer) ?: return VoiceHoldEnd.Interrupted
+        // Use deltas in the current coordinate space when the composer or keyboard is moving.
+        swipe.move(change.previousPosition.y - change.position.y)
+        if (change.changedToUp()) {
+            change.consume()
+            return if (swipe.cancelling) VoiceHoldEnd.CancelSwipe else VoiceHoldEnd.Send
+        }
+        if (wasVoicePointerConsumed(pointer)) return VoiceHoldEnd.Interrupted
+        onSlide(swipe.cancelling, swipe.progress, swipe.cancelling && !crossed)
+        crossed = swipe.cancelling
+    }
+}
+
+private suspend fun AwaitPointerEventScope.awaitVoicePointer(pointer: PointerId): PointerInputChange? {
+    val event = awaitPointerEvent()
+    if (event.changes.any { it.id != pointer && it.pressed }) return null
+    return event.changes.firstOrNull { it.id == pointer && !it.isConsumed }
+}
+
+private suspend fun AwaitPointerEventScope.wasVoicePointerConsumed(pointer: PointerId): Boolean =
+    awaitPointerEvent(PointerEventPass.Final).changes.any { it.id == pointer && it.isConsumed }

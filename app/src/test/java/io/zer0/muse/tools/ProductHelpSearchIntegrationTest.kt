@@ -62,16 +62,25 @@ class ProductHelpSearchIntegrationTest {
             val rag = mockk<RagService>()
             val config = RagConfig()
             val oldBody = "# 沐聆旧帮助\n\n## 沐聆和 Muse\nRETIRED_GUIDANCE"
-            dao.upsert(KnowledgeDocEntity(
-                id = "devdoc-product_help", title = "沐聆旧帮助", content = oldBody,
-                isInternal = true, fileType = "devdoc", createdAt = 12L,
-                contentHash = RagService.computeContentHash(oldBody), chunkCount = 4, embeddingModel = "old-model",
-            ))
-            dao.upsert(KnowledgeDocEntity(
-                id = "devdoc-retired", title = "Retired fixture", content = "oldfixturemarker",
-                isInternal = true, fileType = "devdoc", contentHash = RagService.computeContentHash("oldfixturemarker"),
-                chunkCount = 1, embeddingModel = RagConfig.embeddingModelKey(config),
-            ))
+            dao.upsert(
+                KnowledgeDocEntity(
+                    id = "devdoc-product_help", title = "沐聆旧帮助", content = oldBody,
+                    isInternal = true, fileType = "devdoc", createdAt = 12L,
+                    contentHash = RagService.computeContentHash(oldBody), chunkCount = 4, embeddingModel = "old-model",
+                ),
+            )
+            dao.upsert(
+                KnowledgeDocEntity(
+                    id = "devdoc-retired",
+                    title = "Retired fixture",
+                    content = "oldfixturemarker",
+                    isInternal = true,
+                    fileType = "devdoc",
+                    contentHash = RagService.computeContentHash("oldfixturemarker"),
+                    chunkCount = 1,
+                    embeddingModel = RagConfig.embeddingModelKey(config),
+                ),
+            )
             coEvery { rag.deleteDocIndex("devdoc-product_help") } returns Unit
             coEvery { rag.indexDocument(any(), any(), config) } returns 3
             val seeder = BuiltInKnowledgeDocSeeder(context, dao, rag) { config }
@@ -97,7 +106,13 @@ class ProductHelpSearchIntegrationTest {
                 VectorSearchService.SearchResult("devdoc-retired", "Retired fixture", "oldfixturemarker", 0.9f, 0, isInternal = true),
             )
             val indexed = SkillSearchToolsImpl(
-                context, OkHttpClient(), null, dao, rag, ragConfigProvider = { config }, builtInKnowledgeDocSeeder = seeder,
+                context,
+                OkHttpClient(),
+                null,
+                dao,
+                rag,
+                ragConfigProvider = { config },
+                builtInKnowledgeDocSeeder = seeder,
             ).execKnowledgeSearch(query + ("query" to "unmatchedalias"), localChat)
             assertTrue(indexed.contains("current indexed fixture"))
             assertFalse(indexed.contains("oldfixturemarker"))
@@ -112,8 +127,12 @@ class ProductHelpSearchIntegrationTest {
             dao.upsert(KnowledgeDocEntity(id = "user-doc", title = "Muse PRIVATE_NOTE", content = "PRIVATE_NOTE"))
             dao.upsert(KnowledgeDocEntity(id = "other-doc", title = "Muse EXCLUDED_NOTE", content = "EXCLUDED_NOTE"))
             val search = SkillSearchToolsImpl(
-                context = context, client = OkHttpClient(), webSearchService = null, knowledgeDocDao = dao,
-                ragService = null, builtInKnowledgeDocSeeder = BuiltInKnowledgeDocSeeder(context, dao),
+                context = context,
+                client = OkHttpClient(),
+                webSearchService = null,
+                knowledgeDocDao = dao,
+                ragService = null,
+                builtInKnowledgeDocSeeder = BuiltInKnowledgeDocSeeder(context, dao),
                 trustedContextProvider = { ToolSearchContext(allowedDocIds = setOf("user-doc")) },
             )
             val query = mapOf("query" to "Muse")
@@ -124,7 +143,10 @@ class ProductHelpSearchIntegrationTest {
             var receipt = ""
             val ledger = KnowledgeTurnEvidence()
             val call = requireNotNull(ledger.openCall("knowledge_search", "mixed-help"))
-            val mixed = search.execKnowledgeSearch(query + ("include_internal" to "true"), localChat.copy(knowledgeEvidence = call)) { receipt = it }
+            val mixed = search.execKnowledgeSearch(
+                query + ("include_internal" to "true"),
+                localChat.copy(knowledgeEvidence = call),
+            ) { receipt = it }
             call.finish(mixed, success = true)
             assertTrue(mixed.contains("io.zer0.muse"))
             assertTrue(mixed.contains("PRIVATE_NOTE"))
@@ -133,7 +155,10 @@ class ProductHelpSearchIntegrationTest {
             assertFalse(receipt.contains("io.zer0.muse"))
             val markers = Regex("""\[K1000-[a-f0-9]{32}]""").findAll(mixed).toList()
             val marker = markers.single().value
-            val cited = ledger.select("$marker [K1001]", listOf(UIMessage(role = MessageRole.TOOL, content = mixed, toolCallId = "mixed-help")))
+            val cited = ledger.select(
+                "$marker [K1001]",
+                listOf(UIMessage(role = MessageRole.TOOL, content = mixed, toolCallId = "mixed-help")),
+            )
             assertEquals("user-doc", cited.citations.single().citation.docId)
             assertFalse(search.execKnowledgeSearch(query, localChat).contains("io.zer0.muse"))
         }
@@ -149,7 +174,11 @@ class ProductHelpSearchIntegrationTest {
     }
 
     private fun tool(db: MuseDb, seeder: BuiltInKnowledgeDocSeeder) = SkillSearchToolsImpl(
-        context = context, client = OkHttpClient(), webSearchService = null, knowledgeDocDao = db.knowledgeDocDao(),
-        ragService = null, builtInKnowledgeDocSeeder = seeder,
+        context = context,
+        client = OkHttpClient(),
+        webSearchService = null,
+        knowledgeDocDao = db.knowledgeDocDao(),
+        ragService = null,
+        builtInKnowledgeDocSeeder = seeder,
     )
 }

@@ -29,11 +29,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.data.artifact.ArtifactChecklist
 import io.zer0.muse.data.artifact.ArtifactEntity
-import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
-import io.zer0.muse.data.artifact.WorkspaceFileArtifact
 import io.zer0.muse.data.artifact.CHECKLIST_ARTIFACT_TYPE
 import io.zer0.muse.data.artifact.PRESENTATION_ARTIFACT_TYPE
 import io.zer0.muse.data.artifact.PresentationDeck
+import io.zer0.muse.data.artifact.WORKSPACE_FILE_ARTIFACT_TYPE
+import io.zer0.muse.data.artifact.WorkspaceFileArtifact
 import io.zer0.muse.ui.chat.SmartImage
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MuseSurface

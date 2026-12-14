@@ -2,6 +2,7 @@ package io.zer0.muse.ui.groupchat
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -16,9 +17,8 @@ import io.zer0.muse.data.groupchat.GroupArchiveResult
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.data.session.MuseDb
+import io.zer0.muse.ui.common.feedback.MuseToastHost
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -29,6 +29,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class GroupChatListDeviceTest {
@@ -65,7 +67,12 @@ class GroupChatListDeviceTest {
     fun moreActionsCanPinTheCardWithoutOpeningTheConversation() {
         withGroup { id, name ->
             val opened = AtomicReference<String>()
-            compose.setContent { MuseTheme { GroupChatListScreen(onOpenChat = opened::set) } }
+            compose.setContent {
+                MuseTheme {
+                    GroupChatListScreen(onOpenChat = opened::set)
+                    MuseToastHost()
+                }
+            }
             waitForText(name)
             val more = compose.onNodeWithContentDescription(context.getString(R.string.groupchat_card_actions_cd, name))
             more.assertIsDisplayed()
@@ -75,13 +82,17 @@ class GroupChatListDeviceTest {
             assertTrue(ProcessWriteGate.begin())
             try {
                 pinAction.performClick()
-                waitForText(context.getString(R.string.groupchat_pin_failed))
-                pinAction.assertIsDisplayed()
+                compose.waitUntil(10_000) {
+                    io.zer0.muse.ui.common.feedback.MuseToast.message.value?.text == context.getString(R.string.groupchat_pin_failed)
+                }
+                pinAction.assertDoesNotExist()
+                assertNull(opened.get())
                 assertFalse(runBlocking { requireNotNull(repository.getChat(id)).pinned })
             } finally {
                 ProcessWriteGate.end()
             }
-            pinAction.performClick()
+            more.assertIsEnabled().performClick()
+            pinAction.assertIsDisplayed().assertIsEnabled().performClick()
             val pin = hasContentDescription(context.getString(R.string.chat_list_section_pinned))
             compose.waitUntil(8_000) { compose.onAllNodes(pin).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(pin).assertIsDisplayed()
@@ -91,6 +102,7 @@ class GroupChatListDeviceTest {
             compose.onNodeWithText(context.getString(R.string.groupchat_unpin)).performClick()
             compose.waitUntil(8_000) { compose.onAllNodes(pin).fetchSemanticsNodes().isEmpty() }
             assertFalse(runBlocking { requireNotNull(repository.getChat(id)).pinned })
+            assertNull(opened.get())
             compose.onNodeWithText(name).performClick()
             assertEquals(id, opened.get())
         }
@@ -148,15 +160,17 @@ class GroupChatListDeviceTest {
             val legacyImage = "A".repeat(2_300_000)
             runBlocking {
                 val db = GlobalContext.get().get<MuseDb>()
-                db.groupChatMessageDao().upsert(GroupChatMessageEntity(
-                    id = UUID.randomUUID().toString(),
-                    chatId = id,
-                    senderType = "user",
-                    senderId = "legacy-user",
-                    senderName = "Legacy",
-                    body = "",
-                    imageBase64Json = "[\"$legacyImage\"]",
-                ))
+                db.groupChatMessageDao().upsert(
+                    GroupChatMessageEntity(
+                        id = UUID.randomUUID().toString(),
+                        chatId = id,
+                        senderType = "user",
+                        senderId = "legacy-user",
+                        senderName = "Legacy",
+                        body = "",
+                        imageBase64Json = "[\"$legacyImage\"]",
+                    ),
+                )
                 val preview = requireNotNull(repository.observeListEntries(false).first().single { it.id == id }.preview)
                 assertTrue(preview.hasImage)
                 assertEquals("", preview.body)
@@ -173,14 +187,16 @@ class GroupChatListDeviceTest {
     }
 
     private fun send(id: String, body: String, whisper: Boolean = false): String = runBlocking {
-        requireNotNull(repository.sendMessage(
-            chatId = id,
-            senderType = "assistant",
-            senderId = "analyst-id",
-            senderName = "Analyst",
-            body = body,
-            whisperTargetId = if (whisper) "analyst-id" else null,
-        ))
+        requireNotNull(
+            repository.sendMessage(
+                chatId = id,
+                senderType = "assistant",
+                senderId = "analyst-id",
+                senderName = "Analyst",
+                body = body,
+                whisperTargetId = if (whisper) "analyst-id" else null,
+            ),
+        )
     }
 
     private inline fun withGroup(block: (String, String) -> Unit) {

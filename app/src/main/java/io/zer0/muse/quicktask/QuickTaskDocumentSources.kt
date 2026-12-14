@@ -23,10 +23,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,8 +49,6 @@ import io.zer0.muse.ui.artifact.ReaderExtraAction
 import io.zer0.muse.ui.artifact.artifactExportFileName
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
@@ -57,7 +57,7 @@ import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import java.io.File
+import io.zer0.muse.util.writeCreatedDocument
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -65,6 +65,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
+import java.io.File
 
 @Composable
 internal fun QuickTaskDocumentSources(
@@ -148,13 +149,18 @@ internal fun QuickTaskDocumentSources(
                                 shape = MuseShapes.medium,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Column(Modifier.padding(MusePaddings.cardInner), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                                Column(
+                                    Modifier.padding(MusePaddings.cardInner),
+                                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                                ) {
                                     Text(source.location.label(), style = MaterialTheme.typography.titleSmall)
                                     Text(source.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    if (source.fromOcr) Text(
-                                        stringResource(R.string.shortcut_source_ocr),
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
+                                    if (source.fromOcr) {
+                                        Text(
+                                            stringResource(R.string.shortcut_source_ocr),
+                                            style = MaterialTheme.typography.labelSmall,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -263,29 +269,22 @@ private fun QuickTaskPdfSource(
     var pendingFile by rememberSaveable(original.hash) { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf<Job?>(null) }
     var failed by remember { mutableStateOf(false) }
+    val localizedResources by rememberUpdatedState(LocalResources.current)
     val exportFailed = stringResource(R.string.shortcut_source_export_failed)
     val exported = stringResource(R.string.workspace_export_saved)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
         val prepared = pendingFile?.let { pdfExportCache(context, it) }
         pendingFile = null
-        if (prepared != null) {
-            scope.launch {
-                try {
-                    if (uri != null) {
-                        resultOf {
-                            withContext(Dispatchers.IO) {
-                                val output = checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
-                                output.use { target -> prepared.inputStream().use { it.copyTo(target) } }
-                            }
-                        }.onSuccess { MuseToast.show(exported) }
-                            .onError { _, failure ->
-                                Logger.w("QuickTask", "Could not write selected PDF pages (${failure?.javaClass?.simpleName})")
-                                MuseToast.show(exportFailed)
-                            }
+        scope.launch {
+            try {
+                if (uri != null) {
+                    val error = writeCreatedDocument(context, uri, R.string.shortcut_source_export_failed) { target ->
+                        requireNotNull(prepared).inputStream().use { it.copyTo(target) }
                     }
-                } finally {
-                    deletePdfExport(prepared)
+                    MuseToast.show(if (error == null) exported else localizedResources.getString(error))
                 }
+            } finally {
+                prepared?.let(::deletePdfExport)
             }
         }
     }

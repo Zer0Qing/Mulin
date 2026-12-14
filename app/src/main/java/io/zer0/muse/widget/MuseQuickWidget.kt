@@ -4,9 +4,12 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
 import androidx.glance.action.Action
@@ -28,6 +31,7 @@ import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextAlign
@@ -80,21 +84,53 @@ private fun MuseQuickWidgetContent(assistantId: String, template: QuickTaskTempl
     val context = LocalContext.current
     val actions = buildList {
         if (template != null) {
-            add(WidgetQuickAction(template.name, actionStartActivity<QuickTaskActivity>(
-                actionParametersOf(WidgetTemplateIdKey to template.id),
-            )))
+            add(
+                WidgetQuickAction(
+                    template.name,
+                    R.drawable.onboarding_mulin_mark,
+                    actionStartActivity<QuickTaskActivity>(
+                        actionParametersOf(WidgetTemplateIdKey to template.id),
+                    ),
+                ),
+            )
         }
-        add(WidgetQuickAction(context.getString(R.string.widget_new_session), actionStartActivity<MainActivity>(
-            actionParametersOf(WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_NEW_SESSION, WidgetAssistantIdKey to assistantId),
-        )))
-        add(WidgetQuickAction(context.getString(R.string.widget_recent_sessions), actionStartActivity<MainActivity>(
-            actionParametersOf(WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_OPEN_CHATS),
-        )))
-        add(WidgetQuickAction(context.getString(R.string.widget_voice_input), actionStartActivity<MainActivity>(
-            actionParametersOf(WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_VOICE_INPUT, WidgetAssistantIdKey to assistantId),
-        )))
+        add(
+            WidgetQuickAction(
+                context.getString(R.string.widget_new_session),
+                R.drawable.ic_shortcut_note,
+                actionStartActivity<MainActivity>(
+                    actionParametersOf(
+                        WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_NEW_SESSION,
+                        WidgetAssistantIdKey to assistantId,
+                    ),
+                ),
+            ),
+        )
+        add(
+            WidgetQuickAction(
+                context.getString(R.string.widget_recent_sessions),
+                R.drawable.ic_shortcut_chat,
+                actionStartActivity<MainActivity>(
+                    actionParametersOf(WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_OPEN_CHATS),
+                ),
+            ),
+        )
+        add(
+            WidgetQuickAction(
+                context.getString(R.string.widget_voice_input),
+                R.drawable.ic_shortcut_mic,
+                actionStartActivity<MainActivity>(
+                    actionParametersOf(
+                        WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_VOICE_INPUT,
+                        WidgetAssistantIdKey to assistantId,
+                    ),
+                ),
+            ),
+        )
     }
-    val rows = actions.chunked(if (LocalSize.current.height >= MuseIconSizes.touchTarget * 2) 2 else actions.size)
+    val size = LocalSize.current
+    val rows = actions.chunked(if (size.height >= MuseIconSizes.touchTarget * 2) 2 else actions.size)
+    val fontScale = context.resources.configuration.fontScale
     GlanceTheme {
         Column(GlanceModifier.fillMaxSize().background(GlanceTheme.colors.widgetBackground)) {
             rows.forEach { row ->
@@ -105,16 +141,25 @@ private fun MuseQuickWidgetContent(assistantId: String, template: QuickTaskTempl
                                 .padding(horizontal = MuseSpacing.xs),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = item.label,
-                                maxLines = 2,
-                                style = TextStyle(
-                                    color = GlanceTheme.colors.onSurface,
-                                    fontSize = MuseTypography.labelMedium.fontSize,
-                                    fontWeight = FontWeight.Medium,
-                                    textAlign = TextAlign.Center,
-                                ),
-                            )
+                            if (useQuickWidgetIcons(size.width, row.size, fontScale)) {
+                                Image(
+                                    provider = ImageProvider(item.icon),
+                                    contentDescription = item.label,
+                                    modifier = GlanceModifier.size(MuseIconSizes.icon),
+                                    colorFilter = ColorFilter.tint(GlanceTheme.colors.onSurface),
+                                )
+                            } else {
+                                Text(
+                                    text = item.label,
+                                    maxLines = 2,
+                                    style = TextStyle(
+                                        color = GlanceTheme.colors.onSurface,
+                                        fontSize = MuseTypography.labelMedium.fontSize,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
@@ -123,7 +168,10 @@ private fun MuseQuickWidgetContent(assistantId: String, template: QuickTaskTempl
     }
 }
 
-private data class WidgetQuickAction(val label: String, val action: Action)
+internal fun useQuickWidgetIcons(width: androidx.compose.ui.unit.Dp, count: Int, fontScale: Float): Boolean =
+    width < MuseIconSizes.touchTarget * 2 * count * fontScale.coerceAtLeast(1f)
+
+private data class WidgetQuickAction(val label: String, val icon: Int, val action: Action)
 
 class MuseQuickWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MuseQuickWidget()

@@ -179,8 +179,7 @@ internal class SafDocumentBackend(
 
     override fun delete(documentId: String): Boolean = stage?.uri == documentId && discardStage()
 
-    override fun find(name: String): String? =
-        parent.findFile(name)?.uri?.toString()
+    override fun find(name: String): String? = parent.findFile(name)?.uri?.toString()
 
     override fun displayName(documentId: String): String = stage?.takeIf { it.uri == documentId }?.name ?: "暂存文件"
 }

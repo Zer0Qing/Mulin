@@ -1,11 +1,11 @@
 package io.zer0.muse.tools
 
-import android.content.Context
-import android.content.ComponentName
 import android.app.NotificationManager
+import android.content.ComponentName
+import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,10 +82,16 @@ class PhoneContextToolTest {
         listener.setPackageUnlocked(packageName, false)
         val file = java.io.File(context.filesDir, io.zer0.muse.data.notification.NotificationHistoryStore.FILE_NAME)
         val store = io.zer0.muse.data.notification.NotificationHistoryStore(file)
-        store.use { it.append(io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
-            atMillis = System.currentTimeMillis(), packageName = packageName,
-            title = "private title", text = "private content",
-        )) }
+        store.use {
+            it.append(
+                io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
+                    atMillis = System.currentTimeMillis(),
+                    packageName = packageName,
+                    title = "private title",
+                    text = "private content",
+                ),
+            )
+        }
 
         val text = PhoneContextTool.execute(mapOf("sources" to "notifications"), context)
 
@@ -99,7 +105,16 @@ class PhoneContextToolTest {
         val file = java.io.File(context.filesDir, io.zer0.muse.data.notification.NotificationHistoryStore.FILE_NAME)
         val store = io.zer0.muse.data.notification.NotificationHistoryStore(file)
         setNotificationAccess(true)
-        store.use { it.append(io.zer0.muse.data.notification.NotificationHistoryStore.Entry(System.currentTimeMillis(), "test.app", "test title", "cached body")) }
+        store.use {
+            it.append(
+                io.zer0.muse.data.notification.NotificationHistoryStore.Entry(
+                    System.currentTimeMillis(),
+                    "test.app",
+                    "test title",
+                    "cached body",
+                ),
+            )
+        }
         assertTrue(PhoneContextTool.execute(mapOf("sources" to "notifications"), context).contains("cached body"))
 
         setNotificationAccess(false)

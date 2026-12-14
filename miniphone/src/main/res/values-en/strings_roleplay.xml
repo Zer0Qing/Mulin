@@ -29,4 +29,27 @@
     <string name="mp_rp_conclude">Conclude</string>
     <string name="mp_rp_delete_save">Delete save</string>
     <string name="mp_rp_state_unreadable">The snapshot cannot be read</string>
+    <string name="mp_rp_library">Script library</string>
+    <string name="mp_rp_scripts_tab">Scripts</string>
+    <string name="mp_rp_script_actions">Script actions for “%1$s”</string>
+    <string name="mp_rp_edit_script_action">Edit script</string>
+    <string name="mp_rp_launch_script">Start run</string>
+    <string name="mp_rp_continue_save">Continue</string>
+    <string name="mp_rp_no_saved_runs">No saves</string>
+    <string name="mp_rp_delete_target">Delete “%1$s”?</string>
+    <string name="mp_rp_delete_script_scope">All saves and endings for this script will also be deleted. This cannot be undone.</string>
+    <string name="mp_rp_delete_save_scope">This run’s progress and ending will be deleted. This cannot be undone.</string>
+    <string name="mp_rp_delete_failed">Couldn’t delete. Try again.</string>
+    <string name="mp_rp_delete_stale">This item has changed or been deleted. Close this dialog and select it again.</string>
+    <string name="mp_rp_close">Close</string>
+    <string name="mp_rp_save_context">%1$s · %2$s</string>
+    <string name="mp_rp_count_summary">%1$s · %2$s</string>
+    <plurals name="mp_rp_save_count">
+        <item quantity="one">%1$d save</item>
+        <item quantity="other">%1$d saves</item>
+    </plurals>
+    <plurals name="mp_rp_ending_count">
+        <item quantity="one">%1$d ending</item>
+        <item quantity="other">%1$d endings</item>
+    </plurals>
 </resources>

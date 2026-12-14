@@ -110,10 +110,11 @@ fun AgentBotTaskRow(
     status: String,
     note: String,
     onOpen: (String) -> Unit,
-    onCancel: (String) -> Unit,
+    onCancel: ((String) -> Unit)?,
     onContinue: (String) -> Unit,
     onRetry: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onDismissCard: ((String) -> Unit)? = null,
 ) {
     var confirming by remember(row.taskId, row.status, row.revision, row.retryTaskId) { mutableStateOf<AgentBotUiState.TaskAction?>(null) }
     val pending = row.actionFeedback?.pending == true
@@ -160,12 +161,19 @@ fun AgentBotTaskRow(
                     }
                     TaskCardActionFeedback(row)
                 }
-                if (AgentBotUiState.TaskAction.CANCEL in row.actions) {
+                if (onCancel != null && AgentBotUiState.TaskAction.CANCEL in row.actions) {
                     MuseTactileButton(
                         icon = MuseIcons.x,
                         contentDescription = stringResource(R.string.agent_task_stop),
                         enabled = !pending,
                         onClick = { confirming = AgentBotUiState.TaskAction.CANCEL },
+                    )
+                }
+                if (onDismissCard != null) {
+                    MuseTactileButton(
+                        icon = MuseIcons.x,
+                        contentDescription = stringResource(R.string.mu317_oldfix_dismiss_task_card),
+                        onClick = { onDismissCard(row.taskId) },
                     )
                 }
                 if (AgentBotUiState.TaskAction.VERIFY !in row.actions) {
@@ -233,10 +241,12 @@ fun AgentBotTaskRow(
     }
 
     AgentLiveMissionConfirmation(
-        action = confirming?.takeIf { it in row.actions && !pending },
+        action = confirming?.takeIf {
+            it in row.actions && !pending && (it != AgentBotUiState.TaskAction.CANCEL || onCancel != null)
+        },
         onDismiss = { confirming = null },
         onContinue = { onContinue(row.taskId) },
         onRetry = { onRetry(row.taskId) },
-        onCancel = { onCancel(row.taskId) },
+        onCancel = { onCancel?.invoke(row.taskId) },
     )
 }

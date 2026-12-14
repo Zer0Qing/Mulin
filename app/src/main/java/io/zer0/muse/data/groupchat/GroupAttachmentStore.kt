@@ -10,13 +10,6 @@ import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.doc.DocumentParser
 import io.zer0.muse.ui.groupchat.FileAttachment
-import java.io.File
-import java.io.InputStream
-import java.io.IOException
-import java.nio.file.Files
-import java.security.MessageDigest
-import java.util.Base64
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -25,15 +18,25 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.DecodeSequenceMode
 import kotlinx.serialization.json.decodeToSequence
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.UUID
 
 internal class GroupAttachmentTooLarge : IOException("Group attachment exceeds the size limit")
 
 internal val groupAttachmentSerializer = ListSerializer(FileAttachment.serializer())
 
-internal fun decodeGroupAttachments(json: String): List<FileAttachment> =
-    if (json == "[]") emptyList() else resultOf { AppJson.decodeFromString(groupAttachmentSerializer, json) }
+internal fun decodeGroupAttachments(json: String): List<FileAttachment> = if (json == "[]" || GroupUserBubbleLayout.isLayout(json)) {
+    emptyList()
+} else {
+    resultOf { AppJson.decodeFromString(groupAttachmentSerializer, json) }
         .onError { _, error -> Logger.w("GroupAttachmentStore", "Could not read attachment metadata: " + error?.javaClass?.simpleName) }
         .getOrNull().orEmpty()
+}
 
 internal class GroupAttachmentStore(private val filesDir: File) {
     companion object {
@@ -97,12 +100,11 @@ internal class GroupAttachmentStore(private val filesDir: File) {
     }
 
     @OptIn(ExperimentalSerializationApi::class)
-    fun migrateInlineAttachments(chatId: String, messageId: String, input: InputStream): String =
-        AppJson.encodeToString(
-            groupAttachmentSerializer,
-            AppJson.decodeToSequence<FileAttachment>(input, DecodeSequenceMode.ARRAY_WRAPPED)
-                .mapIndexed { index, attachment -> materializeLegacy(chatId, messageId, index, attachment) }.toList(),
-        )
+    fun migrateInlineAttachments(chatId: String, messageId: String, input: InputStream): String = AppJson.encodeToString(
+        groupAttachmentSerializer,
+        AppJson.decodeToSequence<FileAttachment>(input, DecodeSequenceMode.ARRAY_WRAPPED)
+            .mapIndexed { index, attachment -> materializeLegacy(chatId, messageId, index, attachment) }.toList(),
+    )
 
     private fun fileFor(chatId: String, storageId: String): File {
         require(STORAGE_ID.matches(storageId))

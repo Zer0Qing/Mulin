@@ -79,7 +79,9 @@ internal object QqClient {
             val url = obj["url"]?.jsonPrimitive?.contentOrNull?.takeIf(String::isNotBlank)
                 ?: error("QQ gateway response has no endpoint")
             val origin = java.net.URI(url)
-            check(origin.scheme == "wss" && origin.userInfo == null && origin.fragment == null) { "QQ gateway returned an invalid endpoint" }
+            check(
+                origin.scheme == "wss" && origin.userInfo == null && origin.fragment == null,
+            ) { "QQ gateway returned an invalid endpoint" }
             val host = origin.host.orEmpty()
             val permitted = when (config.qqEnvironment) {
                 QqEnvironment.PRODUCTION -> host == "api.bot.qq.com" || host == "api.sgroup.qq.com"
@@ -119,15 +121,14 @@ internal val ChannelConfig.qqApiBase: String
         }
     }
 
-internal fun qqTextPayload(text: String, messageId: String?, sequence: Int?): String =
-    buildJsonObject {
-        put("content", text)
-        put("msg_type", 0)
-        if (messageId != null) {
-            require(messageId.isNotBlank() && sequence == 1) { "QQ reply requires its original message and sequence" }
-            put("msg_id", messageId)
-            put("msg_seq", sequence)
-        } else {
-            require(sequence == null) { "QQ proactive delivery has no reply sequence" }
-        }
-    }.toString()
+internal fun qqTextPayload(text: String, messageId: String?, sequence: Int?): String = buildJsonObject {
+    put("content", text)
+    put("msg_type", 0)
+    if (messageId != null) {
+        require(messageId.isNotBlank() && sequence == 1) { "QQ reply requires its original message and sequence" }
+        put("msg_id", messageId)
+        put("msg_seq", sequence)
+    } else {
+        require(sequence == null) { "QQ proactive delivery has no reply sequence" }
+    }
+}.toString()

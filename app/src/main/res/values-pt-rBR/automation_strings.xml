@@ -11,7 +11,6 @@
     <string name="automation_permission_a11y">Automação de UI do Mulin</string>
     <string name="automation_settings_unavailable">Não foi possível abrir as configurações do sistema. Abra-as manualmente para ativar a permissão.</string>
     <!-- Página de permissões de automação de UI (v1.x): cartões de nível, solicitação de Root e autoteste -->
-    <string name="automation_settings_intro">Permita que o Mulin veja a tela e opere o dispositivo por você, automatizando tarefas entre apps</string>
     <string name="automation_tier_level">Nível %1$d</string>
     <string name="automation_tier_accessibility">Serviço de acessibilidade</string>
     <string name="automation_tier_accessibility_desc">Lê o conteúdo da tela e simula toques e deslizamentos. É o nível mais simples; recomendado.</string>

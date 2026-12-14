@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,14 +35,15 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseIconContainer
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
 import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseShapes
-import java.io.File
+import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.io.File
 
 private data class CreationSource(val id: String, val localPath: String, val remoteUrl: String?, val mimeType: String)
 
@@ -80,6 +80,7 @@ internal fun CreationImageViewer(
     val initial = assets.getOrNull(initialIndex) ?: return
     val context = LocalContext.current
     val localizedResources = LocalResources.current
+    val publicWrite = rememberPublicMediaWrite()
     val results = remember { mutableStateMapOf<CreationSource, CreationPreview>() }
     var selectedId by remember(initial.id) { mutableStateOf(initial.id) }
     var retry by remember { mutableIntStateOf(0) }
@@ -115,10 +116,12 @@ internal fun CreationImageViewer(
         },
         onSaveImage = { index, _ ->
             val file = files.getOrNull(index) ?: return@FullScreenMediaViewer
-            scope.launch {
-                val saved = storage.saveToSystemGallery(file.file, isVideo = false)
-                val message = if (saved.isSuccess) R.string.media_studio_saved_to_gallery else R.string.media_studio_preview_save_failed
-                MuseToast.show(localizedResources.getString(message))
+            publicWrite {
+                scope.launch {
+                    val saved = storage.saveToSystemGallery(file.file, isVideo = false)
+                    val message = if (saved.isSuccess) R.string.media_studio_saved_to_gallery else R.string.media_studio_preview_save_failed
+                    MuseToast.show(localizedResources.getString(message))
+                }
             }
         },
         onShareImage = { index, _ ->
@@ -135,12 +138,7 @@ internal fun CreationImageViewer(
 }
 
 @Composable
-internal fun CreationImageHeaderActions(
-    favorite: Boolean,
-    enabled: Boolean,
-    onToggleFavorite: () -> Unit,
-    onDelete: () -> Unit,
-) {
+internal fun CreationImageHeaderActions(favorite: Boolean, enabled: Boolean, onToggleFavorite: () -> Unit, onDelete: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         MuseTactileButton(
             icon = MuseIcons.star,

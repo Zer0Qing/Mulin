@@ -63,13 +63,7 @@ object VirtualDisplayHandoffRegistry {
     }
 
     @Synchronized
-    fun offer(
-        displayId: Int,
-        packageName: String,
-        now: Long,
-        ttlMs: Long = DEFAULT_TTL_MS,
-        generation: String? = null,
-    ): Handoff {
+    fun offer(displayId: Int, packageName: String, now: Long, ttlMs: Long = DEFAULT_TTL_MS, generation: String? = null): Handoff {
         require(displayId >= 0) { "displayId 无效" }
         expireLocked(now)
         val entry = Handoff(displayId, packageName, now, now + ttlMs.coerceAtLeast(1), generation)

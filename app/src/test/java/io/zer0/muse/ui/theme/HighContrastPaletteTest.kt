@@ -108,7 +108,10 @@ class HighContrastPaletteTest {
     private fun palettes(dark: Boolean): List<Pair<String, ColorScheme>> {
         val presets = PresetThemes.map { it.id to if (dark) it.darkScheme else it.lightScheme }
         val custom = CustomTheme(
-            id = "test", primaryColorArgb = 0xFF8C2155, secondaryColorArgb = 0xFF227D64, tertiaryColorArgb = 0xFF334DB1,
+            id = "test",
+            primaryColorArgb = 0xFF8C2155,
+            secondaryColorArgb = 0xFF227D64,
+            tertiaryColorArgb = 0xFF334DB1,
         ).generateColorScheme(dark)
         return presets + ("custom" to custom)
     }

@@ -1,6 +1,7 @@
 package io.zer0.muse.data.plugin.market
 
 import android.content.Context
+import io.zer0.muse.R
 import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.plugin.PluginSecurityGate
 import kotlinx.coroutines.Dispatchers
@@ -36,8 +37,7 @@ internal class PluginMarketToolService(
         var retained = false
         return try {
             val catalog = ensureCatalog().getOrThrow()
-            val staged = requireStaged(catalog, id)
-            stagedFile = staged.artifact.file
+            val staged = requireStaged(catalog, id) { stagedFile = it }
             val decision = requireAllowed(reviewArtifact(staged.artifact))
             val plan = buildPlan(catalog, staged.entry, staged.artifact, decision)
             retained = true
@@ -58,6 +58,12 @@ internal class PluginMarketToolService(
         } else {
             withContext(Dispatchers.IO) {
                 installer.confirmAndInstall(plan, trustPublisher = plan.preview.requiresPublisherTrust)
+                    .recoverCatching { error ->
+                        if (error is PluginManager.MarketInstallBaselineChanged) {
+                            throw InstallFailed(context.getString(R.string.plugin_market_install_baseline_changed))
+                        }
+                        throw error
+                    }
                     .map { installed -> "已安装插件：" + installed.name + " v" + installed.version + "（" + installed.id + "）。" }
             }
         }
@@ -83,8 +89,11 @@ internal class PluginMarketToolService(
         val installed = pluginManager.list().firstOrNull { it.id == id }
             ?: return Result.failure(IllegalStateException("插件未安装：$id"))
         return pluginManager.setEnabled(id, enabled).map {
-            if (enabled) "已启用插件「${installed.name}」($id)。"
-            else "已停用插件「${installed.name}」($id)。"
+            if (enabled) {
+                "已启用插件「${installed.name}」($id)。"
+            } else {
+                "已停用插件「${installed.name}」($id)。"
+            }
         }
     }
 
@@ -136,10 +145,12 @@ internal class PluginMarketToolService(
     // ── 安装 ─────────────────────────────────────────────────────────────
 
     /** 定位目录条目并下载产物到 staging（大小/摘要校验在下载客户端内完成）；失败抛 [InstallFailed]。 */
-    private suspend fun requireStaged(catalog: SignedPluginCatalog, id: String): StagedPlugin {
+    private suspend fun requireStaged(catalog: SignedPluginCatalog, id: String, onStaged: (File) -> Unit): StagedPlugin {
         val entry = catalog.payload.installableEntries.firstOrNull { it.id == id }
             ?: throw InstallFailed("安装失败：目录中不存在插件 $id（先用 plugin_market_search 检索确认 id）。")
-        val download = withContext(Dispatchers.IO) { downloadClient.download(entry) }
+        val download = withContext(Dispatchers.IO) {
+            downloadClient.download(entry).also { it.artifact?.file?.let(onStaged) }
+        }
         val artifact = download.artifact ?: throw InstallFailed(download.error ?: "插件下载失败")
         return StagedPlugin(entry, artifact)
     }
@@ -162,7 +173,7 @@ internal class PluginMarketToolService(
     }
 
     /** 用当前信任根构造安装计划；目录校验失败抛 [InstallFailed]。 */
-    private fun buildPlan(
+    private suspend fun buildPlan(
         catalog: SignedPluginCatalog,
         entry: PluginCatalogEntry,
         artifact: DownloadedArtifact,
@@ -182,6 +193,7 @@ internal class PluginMarketToolService(
                     preview = decision.preview,
                     contentSha256 = decision.preview.contentSha256,
                 ),
+                installedBaseline = pluginManager.captureMarketInstallBaseline(entry.id),
             )
         ) {
             is InstallPlanResult.Ready -> planResult.plan

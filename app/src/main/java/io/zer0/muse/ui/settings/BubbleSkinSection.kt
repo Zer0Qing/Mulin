@@ -3,7 +3,6 @@ package io.zer0.muse.ui.settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -16,11 +15,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,7 +34,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.R
@@ -45,6 +43,7 @@ import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
@@ -63,25 +62,21 @@ import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.PluginSkinSource
 import io.zer0.muse.ui.theme.bubbleOutline
 import io.zer0.muse.ui.theme.bubblePadding
 import io.zer0.muse.ui.theme.bubbleShape
 import io.zer0.muse.ui.theme.rememberMusePreviewColorScheme
 import io.zer0.muse.util.launchSafely
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 @Composable
-internal fun BubbleSkinSection(chatPrefs: ChatPreferences, defaultDark: Boolean) {
+internal fun BubbleSkinSection(chatPrefs: ChatPreferences, defaultDark: Boolean, store: BubbleSkinStore, library: BubbleSkinLibrary) {
     val context = LocalContext.current
     val localizedResources = LocalResources.current
     val scope = rememberCoroutineScope()
-    val pluginSkinSource: PluginSkinSource = org.koin.compose.koinInject()
-    val store = remember(context, pluginSkinSource) { BubbleSkinStore(context, pluginSkinSource) }
-    val library by store.libraryFlow.collectAsStateWithLifecycle(initialValue = BubbleSkinLibrary())
     val (customSkins, pluginSkins, selectedId, selectedSkin) = library
     var deletingSkin by remember { mutableStateOf<BubbleSkin?>(null) }
     var pendingImport by rememberSaveable { mutableStateOf<String?>(null) }
@@ -351,8 +346,6 @@ private fun BubbleSkinRow(
                     isSelected -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.onSurface
                 },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             subtitle?.let { sub ->
                 Text(
@@ -495,10 +488,12 @@ private fun BubbleSkinPreviewBubble(skin: BubbleSkin?, dark: Boolean, role: Bubb
     }
     val border = if (style != null) {
         style.bubbleOutline()
-    } else when (role) {
-        BubbleRole.USER -> BorderStroke(MuseBorderWidth.thin, MuseBubbleStyles.userBorderColor())
-        BubbleRole.ASSISTANT -> BorderStroke(MuseBorderWidth.thin, MuseBubbleStyles.assistantBorderColor())
-        BubbleRole.GROUP_ASSISTANT, BubbleRole.SYSTEM, BubbleRole.TOOL -> null
+    } else {
+        when (role) {
+            BubbleRole.USER -> BorderStroke(MuseBorderWidth.thin, MuseBubbleStyles.userBorderColor())
+            BubbleRole.ASSISTANT -> BorderStroke(MuseBorderWidth.thin, MuseBubbleStyles.assistantBorderColor())
+            BubbleRole.GROUP_ASSISTANT, BubbleRole.SYSTEM, BubbleRole.TOOL -> null
+        }
     }
     Column(modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner)) {
         Text(

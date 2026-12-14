@@ -1,22 +1,35 @@
 package io.zer0.muse.ui.chat
 
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.View
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.core.app.ActivityOptionsCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -27,8 +40,6 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.ui.theme.MuseTheme
 import io.zer0.muse.workspace.WorkspaceManager
-import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -37,6 +48,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ChatAttachmentPickerDeviceTest {
@@ -62,7 +75,23 @@ class ChatAttachmentPickerDeviceTest {
         InstrumentationRegistry.getInstrumentation().context.assets.open("media/video-preview.mp4").use { input ->
             video.outputStream().use { input.copyTo(it) }
         }
-        val videoUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", video)
+        val authority = "${context.packageName}.fileprovider"
+        val videoUri = FileProvider.getUriForFile(context, authority, video)
+        val syntheticPhotos = (0 until 13).map { index ->
+            File.createTempFile("chat-attachment-gallery-", ".jpg", context.cacheDir).also { file ->
+                val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+                try {
+                    bitmap.eraseColor(android.graphics.Color.rgb(index * 19, 120, index * 13))
+                    file.outputStream().use { output -> assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, output)) }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+        val imageUris = syntheticPhotos.map { FileProvider.getUriForFile(context, authority, it) }.reversed()
+        val unavailableUri = FileProvider.getUriForFile(context, authority, File(context.cacheDir, "${UUID.randomUUID()}.jpg"))
+        val expectedImages = runBlocking { imageUris.map { readImageContentBase64(it, context) } }
+        assertEquals(imageUris.size, expectedImages.filter(String::isNotBlank).distinct().size)
         var importedPath: String? = null
         var importedVideoPath: String? = null
         var pastedPath: String? = null
@@ -76,14 +105,31 @@ class ChatAttachmentPickerDeviceTest {
         }
         fun tapAttachment(label: Int) {
             compose.onNodeWithContentDescription(context.getString(R.string.chat_tools_cd)).performClick()
-            val item = compose.onNodeWithText(context.getString(label))
-            compose.waitUntil(10_000) { item.isDisplayed() }
-            item.performClick()
+            val caption = context.getString(label)
+            if (label == R.string.native_chat_gallery) {
+                compose.onNodeWithTag(TOOL_SHEET_MEDIA_TAG).performScrollToNode(hasText(caption))
+            }
+            compose.tapChatSheetAction(caption)
         }
         fun takePhoto(): Uri {
-            tapAttachment(R.string.chat_tool_camera)
-            compose.waitUntil(10_000) { picker.permission != null || picker.capture != null }
-            compose.runOnIdle { picker.allowCameraIfRequested() }
+            compose.onNodeWithContentDescription(context.getString(R.string.chat_tools_cd)).performClick()
+            val camera = compose.onNodeWithText(context.getString(R.string.chat_tool_camera))
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                camera.assertIsDisplayed().performClick()
+                compose.waitUntil(10_000) { picker.permission != null }
+                compose.runOnIdle { picker.allowCamera() }
+                assertEquals(null, picker.capture)
+            }
+            // Permission opens the preview. Its first square is an AndroidView or a fallback camera card.
+            val rtl = context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            compose.onNodeWithTag(TOOL_SHEET_MEDIA_TAG).assertIsDisplayed().performTouchInput {
+                val inset = height / 2f
+                click(Offset(if (rtl) width - inset else inset, center.y))
+            }
+            compose.runOnIdle {
+                // A synthetic grant does not change the system permission checked by the capture launcher.
+                if (picker.permission != null) picker.allowCamera()
+            }
             compose.waitUntil(10_000) { picker.capture != null }
             val destination = requireNotNull(picker.capture).second
             val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
@@ -159,16 +205,28 @@ class ChatAttachmentPickerDeviceTest {
                     !File(context.cacheDir, requireNotNull(savedPhoto.lastPathSegment)).exists()
             }
 
-            tapAttachment(R.string.chat_tool_photo)
+            tapAttachment(R.string.native_chat_gallery)
             compose.waitUntil(10_000) { picker.gallery != null }
-            compose.runOnIdle { picker.returnGallery(videoUri) }
-            compose.waitUntil(15_000) { viewModel.snapshot.pendingDocuments.size == 2 }
+            val cameraImage = viewModel.snapshot.pendingImages.single()
+            compose.runOnIdle { picker.returnGallery(imageUris.take(6) + unavailableUri + imageUris.drop(6) + videoUri) }
+            compose.waitUntil(15_000) {
+                val current = viewModel.snapshot
+                val videoFrames = current.pendingDocuments.lastOrNull()?.videoFrames.orEmpty().size
+                current.pendingDocuments.size == 2 && current.pendingImages.size == expectedImages.size + 1 + videoFrames
+            }
             val videoAttachment = viewModel.snapshot.pendingDocuments.last()
             importedVideoPath = requireNotNull(videoAttachment.workspacePath)
             assertEquals(video.length(), videoAttachment.sizeBytes)
             assertTrue(videoAttachment.videoFrames.isNotEmpty())
             compose.runOnIdle { viewModel.removePendingDocument(videoAttachment) }
-            assertEquals(1, viewModel.snapshot.pendingImages.size)
+            assertEquals(listOf(cameraImage) + expectedImages, viewModel.snapshot.pendingImages)
+
+            tapAttachment(R.string.native_chat_gallery)
+            compose.waitUntil(10_000) { picker.gallery != null }
+            compose.runOnIdle { picker.returnGallery(listOf(imageUris.first())) }
+            compose.waitUntil(15_000) { viewModel.snapshot.pendingImages.size == expectedImages.size + 2 }
+            val appendedImages = listOf(cameraImage) + expectedImages + expectedImages.first()
+            assertEquals(appendedImages, viewModel.snapshot.pendingImages)
 
             compose.runOnIdle { viewModel.createNewSession() }
             compose.waitUntil(15_000) {
@@ -179,7 +237,7 @@ class ChatAttachmentPickerDeviceTest {
             assertTrue(viewModel.snapshot.pendingImages.isEmpty())
             switchTo(original)
             assertEquals(1, viewModel.snapshot.pendingDocuments.size)
-            assertEquals(1, viewModel.snapshot.pendingImages.size)
+            assertEquals(appendedImages, viewModel.snapshot.pendingImages)
         } finally {
             compose.runOnIdle { previousSession?.let(viewModel::switchSession) }
             runBlocking {
@@ -191,13 +249,17 @@ class ChatAttachmentPickerDeviceTest {
             }
             file.delete()
             video.delete()
+            syntheticPhotos.forEach { it.delete() }
         }
     }
 
     private class AttachmentPickerRegistry : ActivityResultRegistryOwner {
         @Volatile var permission: Int? = null
+
         @Volatile var document: Int? = null
+
         @Volatile var gallery: Int? = null
+
         @Volatile var capture: Pair<Int, Uri>? = null
 
         override val activityResultRegistry = object : ActivityResultRegistry() {
@@ -208,17 +270,20 @@ class ChatAttachmentPickerDeviceTest {
                 options: ActivityOptionsCompat?,
             ) {
                 when (contract) {
-                    is ActivityResultContracts.RequestPermission -> permission = requestCode
+                    is ActivityResultContracts.RequestPermission -> {
+                        check(input == Manifest.permission.CAMERA)
+                        permission = requestCode
+                    }
                     is ActivityResultContracts.OpenDocument -> document = requestCode
-                    is ActivityResultContracts.PickMultipleVisualMedia -> gallery = requestCode
+                    is OrderedVisualAttachmentContract -> gallery = requestCode
                     is ActivityResultContracts.TakePicture -> capture = requestCode to requireNotNull(input as? Uri)
                     else -> error("Unexpected attachment picker")
                 }
             }
         }
 
-        fun allowCameraIfRequested() {
-            val code = permission ?: return
+        fun allowCamera() {
+            val code = requireNotNull(permission)
             permission = null
             check(activityResultRegistry.dispatchResult(code, true))
         }
@@ -235,10 +300,15 @@ class ChatAttachmentPickerDeviceTest {
             check(activityResultRegistry.dispatchResult(code, true))
         }
 
-        fun returnGallery(uri: Uri) {
+        fun returnGallery(uris: List<Uri>) {
             val code = requireNotNull(gallery)
             gallery = null
-            check(activityResultRegistry.dispatchResult(code, listOf(uri)))
+            val intent = Intent().setData(uris.last()).apply {
+                clipData = ClipData.newRawUri("Gallery result", uris.first()).apply {
+                    uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                }
+            }
+            check(activityResultRegistry.dispatchResult(code, Activity.RESULT_OK, intent))
         }
     }
 }

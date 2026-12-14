@@ -15,24 +15,23 @@ interface AutoBackupLogDao {
     suspend fun insert(entity: AutoBackupLogEntity): Long
 
     @Query(
-        "SELECT * FROM auto_backup_log WHERE " +
-            "id IN (SELECT id FROM auto_backup_log ORDER BY createdAt DESC, id DESC LIMIT :limit) OR " +
-            "id = (SELECT id FROM auto_backup_log WHERE status = 'success' ORDER BY createdAt DESC, id DESC LIMIT 1) " +
-            "ORDER BY createdAt DESC, id DESC",
+        "SELECT * FROM auto_backup_log WHERE backupPath != 'cloud' " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :limit",
     )
     fun observeRecent(limit: Int = 20): Flow<List<AutoBackupLogEntity>>
 
-    @Query("SELECT * FROM auto_backup_log WHERE status = 'success' ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT * FROM auto_backup_log WHERE backupPath != 'cloud' AND status = 'success' ORDER BY createdAt DESC LIMIT 1")
     suspend fun getLatestSuccess(): AutoBackupLogEntity?
 
-    @Query("SELECT COUNT(*) FROM auto_backup_log WHERE status = 'success'")
+    @Query("SELECT COUNT(*) FROM auto_backup_log WHERE backupPath != 'cloud' AND status = 'success'")
     suspend fun countSuccess(): Int
 
     @Query(
         "DELETE FROM auto_backup_log WHERE id NOT IN " +
-            "(SELECT id FROM auto_backup_log ORDER BY createdAt DESC, id DESC LIMIT :keepCount) " +
-            "AND id NOT IN (SELECT id FROM auto_backup_log WHERE status = 'success' " +
-            "ORDER BY createdAt DESC, id DESC LIMIT :keepCount)",
+            "(SELECT id FROM auto_backup_log WHERE backupPath != 'cloud' ORDER BY createdAt DESC, id DESC LIMIT :keepCount) " +
+            "AND id NOT IN (SELECT id FROM auto_backup_log WHERE backupPath != 'cloud' AND status = 'success' " +
+            "ORDER BY createdAt DESC, id DESC LIMIT :keepCount) " +
+            "AND id NOT IN (SELECT id FROM auto_backup_log WHERE backupPath = 'cloud' ORDER BY createdAt DESC, id DESC LIMIT :keepCount)",
     )
     suspend fun trim(keepCount: Int = 7)
 

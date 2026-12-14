@@ -59,6 +59,7 @@ class MemoryModuleGraphTest {
             modules(
                 module {
                     single<MemoryLlmClient> { NoLlm }
+                    single { io.zer0.memory.space.GroupSummarySpaceMerger { _, _ -> 0 } }
                     single<FactDedupJudge> { NoopFactDedupJudge }
                 },
                 memoryModule,

@@ -39,8 +39,11 @@ internal fun PromptTemplateDraftDialog(
             onDismissRequest = { inputToReplace = null },
             title = stringResource(R.string.prompt_template_draft_replace),
             content = {
-                val explanation = if (currentInput == replacement) R.string.prompt_template_draft_replace_confirm
-                else R.string.prompt_template_draft_changed
+                val explanation = if (currentInput == replacement) {
+                    R.string.prompt_template_draft_replace_confirm
+                } else {
+                    R.string.prompt_template_draft_changed
+                }
                 Text(stringResource(explanation))
             },
             confirmText = stringResource(R.string.prompt_template_draft_replace),

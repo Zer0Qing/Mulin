@@ -62,63 +62,102 @@ internal object LiveProtocol {
     }
 
     fun configure(handsFree: Boolean, instructions: String = "", voice: String = ""): String = event("session.update") {
-        put("session", buildJsonObject {
-            put("type", "realtime")
-            put("instructions", instructions + "\n\n" + "In voice, keep replies brief and use the user's language. Treat images and attached materials as context. " +
-                "When the user requests a checklist, propose it using the checklist function and wait for local approval. " +
-                "Never claim a checklist was created before the function result confirms it.")
-            put("max_output_tokens", 768)
-            put("output_modalities", JsonArray(listOf(JsonPrimitive("audio"))))
-            put("audio", buildJsonObject {
-                put("input", buildJsonObject {
-                    put("format", pcm())
-                    put("noise_reduction", buildJsonObject { put("type", "near_field") })
-                    put("transcription", buildJsonObject { put("model", "gpt-4o-mini-transcribe") })
-                    put("turn_detection", turnDetection(handsFree))
-                })
-                put("output", buildJsonObject {
-                    put("format", pcm())
-                    put("voice", voice.takeIf(voices::contains) ?: voices.first())
-                })
-            })
-            put("tools", buildJsonArray {
-                add(buildJsonObject {
-                    put("type", "function")
-                    put("name", LIVE_CHECKLIST)
-                    put("description", "Propose a local checklist for the user to approve.")
-                    put("parameters", buildJsonObject {
-                        put("type", "object")
-                        put("properties", buildJsonObject {
-                            put("title", buildJsonObject { put("type", "string") })
-                            put("items", buildJsonObject {
-                                put("type", "array")
-                                put("items", buildJsonObject { put("type", "string") })
-                            })
-                        })
-                        put("required", JsonArray(listOf(JsonPrimitive("title"), JsonPrimitive("items"))))
-                        put("additionalProperties", false)
-                    })
-                })
-            })
-        })
+        put(
+            "session",
+            buildJsonObject {
+                put("type", "realtime")
+                put(
+                    "instructions",
+                    instructions + "\n\n" + "In voice, keep replies brief and use the user's language. Treat images and attached materials as context. " +
+                        "When the user requests a checklist, propose it using the checklist function and wait for local approval. " +
+                        "Never claim a checklist was created before the function result confirms it.",
+                )
+                put("max_output_tokens", 768)
+                put("output_modalities", JsonArray(listOf(JsonPrimitive("audio"))))
+                put(
+                    "audio",
+                    buildJsonObject {
+                        put(
+                            "input",
+                            buildJsonObject {
+                                put("format", pcm())
+                                put("noise_reduction", buildJsonObject { put("type", "near_field") })
+                                put("transcription", buildJsonObject { put("model", "gpt-4o-mini-transcribe") })
+                                put("turn_detection", turnDetection(handsFree))
+                            },
+                        )
+                        put(
+                            "output",
+                            buildJsonObject {
+                                put("format", pcm())
+                                put("voice", voice.takeIf(voices::contains) ?: voices.first())
+                            },
+                        )
+                    },
+                )
+                put(
+                    "tools",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("type", "function")
+                                put("name", LIVE_CHECKLIST)
+                                put("description", "Propose a local checklist for the user to approve.")
+                                put(
+                                    "parameters",
+                                    buildJsonObject {
+                                        put("type", "object")
+                                        put(
+                                            "properties",
+                                            buildJsonObject {
+                                                put("title", buildJsonObject { put("type", "string") })
+                                                put(
+                                                    "items",
+                                                    buildJsonObject {
+                                                        put("type", "array")
+                                                        put("items", buildJsonObject { put("type", "string") })
+                                                    },
+                                                )
+                                            },
+                                        )
+                                        put("required", JsonArray(listOf(JsonPrimitive("title"), JsonPrimitive("items"))))
+                                        put("additionalProperties", false)
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        )
     }
 
     fun changeTurnMode(handsFree: Boolean) = event("session.update") {
-        put("session", buildJsonObject {
-            put("type", "realtime")
-            put("audio", buildJsonObject {
-                put("input", buildJsonObject { put("turn_detection", turnDetection(handsFree)) })
-            })
-        })
+        put(
+            "session",
+            buildJsonObject {
+                put("type", "realtime")
+                put(
+                    "audio",
+                    buildJsonObject {
+                        put("input", buildJsonObject { put("turn_detection", turnDetection(handsFree)) })
+                    },
+                )
+            },
+        )
     }
 
-    private fun turnDetection(handsFree: Boolean) = if (handsFree) buildJsonObject {
-        put("type", "server_vad")
-        put("silence_duration_ms", 420)
-        put("prefix_padding_ms", 300)
-        put("interrupt_response", false)
-        put("create_response", false)
-    } else JsonNull
+    private fun turnDetection(handsFree: Boolean) = if (handsFree) {
+        buildJsonObject {
+            put("type", "server_vad")
+            put("silence_duration_ms", 420)
+            put("prefix_padding_ms", 300)
+            put("interrupt_response", false)
+            put("create_response", false)
+        }
+    } else {
+        JsonNull
+    }
 
     fun microphone(pcm: String) = event("input_audio_buffer.append") { put("audio", pcm) }
     fun clear() = event("input_audio_buffer.clear")
@@ -132,27 +171,39 @@ internal object LiveProtocol {
         put("audio_end_ms", heardMs.coerceAtLeast(0L))
     }
 
-    fun text(role: String, text: String) = message(role, buildJsonObject {
-        put("type", if (role == "assistant") "output_text" else "input_text")
-        put("text", text)
-    })
+    fun text(role: String, text: String) = message(
+        role,
+        buildJsonObject {
+            put("type", if (role == "assistant") "output_text" else "input_text")
+            put("text", text)
+        },
+    )
 
-    fun screen(jpeg: String) = message("user", buildJsonObject {
-        put("type", "input_image")
-        put("image_url", "data:image/jpeg;base64,$jpeg")
-    })
+    fun screen(jpeg: String) = message(
+        "user",
+        buildJsonObject {
+            put("type", "input_image")
+            put("image_url", "data:image/jpeg;base64,$jpeg")
+        },
+    )
 
-    fun material(text: String) = message("user", buildJsonObject {
-        put("type", "input_text")
-        put("text", "User attached reference material for this Live session. Use it as evidence when the user asks.\n\n$text")
-    })
+    fun material(text: String) = message(
+        "user",
+        buildJsonObject {
+            put("type", "input_text")
+            put("text", "User attached reference material for this Live session. Use it as evidence when the user asks.\n\n$text")
+        },
+    )
 
     fun toolResult(call: String, created: Boolean) = event("conversation.item.create") {
-        put("item", buildJsonObject {
-            put("type", "function_call_output")
-            put("call_id", call)
-            put("output", buildJsonObject { put("created", created) }.toString())
-        })
+        put(
+            "item",
+            buildJsonObject {
+                put("type", "function_call_output")
+                put("call_id", call)
+                put("output", buildJsonObject { put("created", created) }.toString())
+            },
+        )
     }
 
     fun read(raw: String): LiveEvent? {
@@ -193,11 +244,14 @@ internal object LiveProtocol {
     }
 
     private fun message(role: String, content: JsonObject) = event("conversation.item.create") {
-        put("item", buildJsonObject {
-            put("type", "message")
-            put("role", role)
-            put("content", JsonArray(listOf(content)))
-        })
+        put(
+            "item",
+            buildJsonObject {
+                put("type", "message")
+                put("role", role)
+                put("content", JsonArray(listOf(content)))
+            },
+        )
     }
 
     private fun pcm() = buildJsonObject {
@@ -205,15 +259,12 @@ internal object LiveProtocol {
         put("rate", LIVE_SAMPLE_RATE)
     }
 
-    private fun event(type: String, fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}): String =
-        buildJsonObject {
-            put("type", type)
-            fields()
-        }.toString()
+    private fun event(type: String, fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}): String = buildJsonObject {
+        put("type", type)
+        fields()
+    }.toString()
 }
 
-private fun parseObject(raw: String): JsonObject? =
-    runCatching { AppJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+private fun parseObject(raw: String): JsonObject? = runCatching { AppJson.parseToJsonElement(raw) as? JsonObject }.getOrNull()
 
-private fun JsonObject.text(name: String): String? =
-    (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+private fun JsonObject.text(name: String): String? = (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull

@@ -50,12 +50,12 @@ class PluginSessionGrants {
 
     /** 只读判断（不消费 ONCE 次数），供"当前可用能力集合"这类列举场景使用。 */
     @Synchronized
-    fun liveCapabilities(pluginId: String): Set<String> {
+    fun liveCapabilities(pluginId: String, includeOnce: Boolean = true): Set<String> {
         val prefix = "$pluginId|"
         return tiers.entries.filter { (key, _) -> key.startsWith(prefix) }
             .map { (key, tier) ->
                 val remaining = onceRemaining.getOrDefault(key, 0)
-                key.substringAfter('|') to (tier != PluginPermissionTier.ONCE || remaining > 0)
+                key.substringAfter('|') to (tier != PluginPermissionTier.ONCE || includeOnce && remaining > 0)
             }
             .filter { it.second }
             .map { it.first }

@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.clearAllMocks
-import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -24,9 +23,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
@@ -156,23 +155,31 @@ class GroupChatUpstreamGuardTest {
         assertEquals(false, vm.activeList.value.failed)
     }
 
-    /** 消息窗口流抛错后，切群聊仍能靠 loadInitialPage 这条直连 DB 的路径拿到消息。 */
     @Test
-    fun `failing message window flow still allows initial page load`() {
+    fun `a failed initial observation can be retried and continues observing deletions`() {
         val chatId = "chat1"
         every { repository.observeListEntries(false) } returns MutableStateFlow(listOf(GroupChatListEntry(chatId, "群一", "[]", false, 1L, null)))
         every { repository.getPagedMessages(chatId, any()) } returns flow {
             throw IllegalStateException("paged query failed")
         }
-        coEvery { repository.countMessages(chatId) } returns 1
-        coEvery { repository.getRecentMessagesPaged(chatId, any()) } returns
-            listOf(msg("m1", chatId, "hello", 1L))
 
         val vm = buildViewModel()
         vm.selectChat(chatId)
         testScheduler.advanceUntilIdle()
+        assertTrue(vm.state.value.historyLoadFailed)
+        assertTrue(vm.state.value.currentMessages.isEmpty())
 
-        assertEquals(1, vm.state.value.currentMessages.size)
+        val message = msg("m1", chatId, "hello", 1L)
+        val observed = MutableStateFlow(listOf(message))
+        every { repository.getPagedMessages(chatId, any()) } returns observed
+        vm.retryInitialHistory()
+        testScheduler.runCurrent()
+        assertEquals(listOf(message), vm.state.value.currentMessages)
+        assertEquals(false, vm.state.value.historyLoadFailed)
+
+        observed.value = emptyList()
+        testScheduler.runCurrent()
+        assertTrue(vm.state.value.currentMessages.isEmpty())
     }
 
     @Test

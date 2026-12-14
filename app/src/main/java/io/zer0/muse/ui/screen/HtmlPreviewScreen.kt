@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.WebView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,16 +31,23 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.FileProvider
 import io.zer0.muse.R
+import io.zer0.muse.ui.artifact.ArtifactPreviewArrival
+import io.zer0.muse.ui.artifact.LocalArtifactPreviewArrival
 import io.zer0.muse.ui.artifact.artifactExportExtension
 import io.zer0.muse.ui.artifact.artifactExportFileName
 import io.zer0.muse.ui.artifact.artifactExportMime
+import io.zer0.muse.ui.artifact.revealArtifactPreview
 import io.zer0.muse.ui.artifact.writeArtifactExternalCopy
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.LifecycleAwareWebViewContainer
 import io.zer0.muse.ui.common.navigation.MuseTopBar
@@ -48,6 +56,7 @@ import io.zer0.muse.ui.markdown.RichContentWebViewClient
 import io.zer0.muse.ui.markdown.prepareRichPreview
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,13 +69,13 @@ fun HtmlPreviewByIdScreen(previewId: String, onBack: () -> Unit, title: String? 
     val initialHtml = remember(previewId) {
         HtmlPreviewStore.getCached(previewId)
     }
-    val htmlState = androidx.compose.runtime.produceState(initialValue = initialHtml, key1 = previewId) {
-        if (value == null) {
-            value = HtmlPreviewStore.loadOrNull(context, previewId).orEmpty()
+    val htmlState = androidx.compose.runtime.key(previewId) {
+        androidx.compose.runtime.produceState(initialValue = initialHtml, key1 = previewId) {
+            if (value == null) value = HtmlPreviewStore.loadOrNull(context, previewId).orEmpty()
         }
     }
     val loaded = htmlState.value
-    if (loaded != null) {
+    if (!loaded.isNullOrBlank()) {
         HtmlPreviewScreen(
             html = loaded,
             onBack = onBack,
@@ -77,10 +86,16 @@ fun HtmlPreviewByIdScreen(previewId: String, onBack: () -> Unit, title: String? 
             color = MaterialTheme.colorScheme.background,
             modifier = Modifier.fillMaxSize(),
         ) {
-            MuseTopBar(
-                title = title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.html_preview_title),
-                onBack = onBack,
-            )
+            Column {
+                MuseTopBar(
+                    title = title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.html_preview_title),
+                    onBack = onBack,
+                )
+                Box(Modifier.fillMaxSize().padding(MusePaddings.screen), contentAlignment = Alignment.Center) {
+                    if (loaded == null) MuseLoadingState()
+                    else Text(stringResource(R.string.media_preview_missing))
+                }
+            }
         }
     }
 }
@@ -102,11 +117,22 @@ fun HtmlPreviewScreen(
     onOpenOrigin: (() -> Unit)? = null,
     renderedContent: (@Composable () -> Unit)? = null,
     renderedActions: (@Composable () -> Unit)? = null,
+    versionLabel: String? = null,
+    onOpenVersions: (() -> Unit)? = null,
+    onUseDraft: (() -> Unit)? = null,
+    creatingDraft: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val publicWrite = io.zer0.muse.ui.media.rememberPublicMediaWrite()
     val webViewRef = remember { arrayOfNulls<WebView>(1) }
-    var showSource by rememberSaveable(html, language) { mutableStateOf(false) }
+    val keepsVersionView = LocalArtifactPreviewArrival.current is ArtifactPreviewArrival.Version
+    val viewHtml = html.takeUnless { keepsVersionView }
+    var showSource by rememberSaveable(viewHtml, language) { mutableStateOf(false) }
+    var showActions by remember { mutableStateOf(false) }
+    val sourceScroll = rememberScrollState()
+    val navigateBack = { if (showSource) showSource = false else onBack() }
+    BackHandler(enabled = showSource, onBack = navigateBack)
 
     val colorScheme = MaterialTheme.colorScheme
     val errorPrefix = stringResource(R.string.markdown_chart_render_failed_prefix)
@@ -124,69 +150,94 @@ fun HtmlPreviewScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             MuseTopBar(
                 title = resolvedTitle,
-                onBack = onBack,
+                onBack = navigateBack,
                 actions = {
-                    MuseTactileButton(
-                        icon = if (showSource) MuseIcons.eye else MuseIcons.code,
-                        contentDescription = stringResource(
-                            if (showSource) R.string.artifact_view_rendered else R.string.artifact_view_source,
-                        ),
-                        tint = if (showSource) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        onClick = { showSource = !showSource },
-                    )
-                    if (onEditSource != null) {
-                        MuseTactileButton(
-                            icon = MuseIcons.edit,
-                            contentDescription = stringResource(R.string.mermaid_edit_source),
-                            onClick = onEditSource,
-                        )
-                    } else if (!showSource) {
-                        MuseTactileButton(
-                            icon = MuseIcons.refresh,
-                            contentDescription = stringResource(R.string.browser_refresh),
-                            onClick = { runCatching { webViewRef[0]?.reload() } },
-                        )
-                    }
-                    MuseTactileButton(
-                        icon = MuseIcons.share,
-                        contentDescription = stringResource(R.string.common_share),
-                        onClick = { scope.launch { shareRichContent(context, html, normalizedLang, resolvedTitle) } },
-                    )
                     if (onOpenOrigin != null) {
                         MuseTactileButton(
                             icon = MuseIcons.chat,
                             contentDescription = stringResource(R.string.artifact_checklist_source),
                             onClick = onOpenOrigin,
                         )
-                    } else if (onEditSource == null) {
-                        MuseTactileButton(
-                            icon = MuseIcons.browser,
-                            contentDescription = stringResource(R.string.html_preview_open_in_browser_cd),
-                            onClick = { scope.launch { openInExternalBrowser(context, html, normalizedLang, resolvedTitle) } },
-                        )
                     }
-                    MuseTactileButton(
-                        icon = MuseIcons.download,
-                        contentDescription = stringResource(
-                            if (onSaveCopy == null) R.string.html_preview_download_cd else R.string.workspace_export,
-                        ),
-                        onClick = onSaveCopy ?: {
-                            scope.launch { downloadHtml(context, html, normalizedLang, resolvedTitle) }
-                            Unit
-                        },
-                    )
-                    MuseTactileButton(
-                        icon = MuseIcons.copy,
-                        contentDescription = stringResource(R.string.html_preview_copy_source_cd),
-                        onClick = { copyHtmlToClipboard(context, html) },
-                    )
+                    Box {
+                        MuseTactileButton(
+                            icon = MuseIcons.moreVertical,
+                            contentDescription = stringResource(R.string.settings_mcp_more),
+                            onClick = { showActions = true },
+                        )
+                        MuseAnchoredMenu(showActions, { showActions = false }, alignEnd = true) {
+                            if (onOpenVersions != null) {
+                                Ui106PreviewAction(R.string.ui107_notes_artifact_versions) {
+                                    showActions = false
+                                    onOpenVersions()
+                                }
+                            }
+                            if (onUseDraft != null && !creatingDraft) {
+                                Ui106PreviewAction(R.string.ui107_notes_artifact_use_draft) {
+                                    showActions = false
+                                    onUseDraft()
+                                }
+                            }
+                            if (onEditSource != null) {
+                                Ui106PreviewAction(R.string.mermaid_edit_source) {
+                                    showActions = false
+                                    onEditSource()
+                                }
+                            } else if (!showSource && renderedContent == null) {
+                                Ui106PreviewAction(R.string.browser_refresh) {
+                                    showActions = false
+                                    webViewRef[0]?.reload()
+                                }
+                            }
+                            Ui106PreviewAction(R.string.common_share) {
+                                showActions = false
+                                scope.launch { shareRichContent(context, html, normalizedLang, resolvedTitle) }
+                            }
+                            if (onEditSource == null) {
+                                Ui106PreviewAction(previewOpenLabel(normalizedLang)) {
+                                    showActions = false
+                                    scope.launch { openInExternalBrowser(context, html, normalizedLang, resolvedTitle) }
+                                }
+                            }
+                            Ui106PreviewAction(
+                                if (onSaveCopy == null) R.string.html_preview_download_cd else R.string.workspace_export,
+                            ) {
+                                showActions = false
+                                if (onSaveCopy != null) onSaveCopy()
+                                else publicWrite { scope.launch { downloadHtml(context, html, normalizedLang, resolvedTitle) } }
+                            }
+                            Ui106PreviewAction(R.string.html_preview_copy_source_cd) {
+                                showActions = false
+                                copyHtmlToClipboard(context, html)
+                            }
+                        }
+                    }
                 },
+            )
+            if (versionLabel != null) {
+                Text(
+                    text = versionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.xs),
+                )
+            }
+            MusePropertyOptions(
+                title = stringResource(R.string.html_preview_title),
+                options = listOf(
+                    stringResource(R.string.ui106_files_preview),
+                    stringResource(R.string.ui106_files_source_code),
+                ),
+                selectedIndex = if (showSource) 1 else 0,
+                onSelect = { showSource = it == 1 },
+                modifier = Modifier.padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.sm),
             )
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface),
+                    .background(MaterialTheme.colorScheme.surface)
+                    .revealArtifactPreview(),
             ) {
                 if (showSource) {
                     val highlighted = CodeHighlighter.highlight(html, normalizedLang)
@@ -194,7 +245,7 @@ fun HtmlPreviewScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(sourceScroll)
                                 .padding(MusePaddings.screen),
                         ) {
                             Text(
@@ -255,6 +306,9 @@ private suspend fun writePreviewCacheFile(context: Context, content: String, lan
         file to mime
     }
 
+internal fun previewOpenLabel(language: String): Int =
+    if (language == "chart") R.string.media_open_chart_data else R.string.html_preview_open_in_browser_cd
+
 private suspend fun openInExternalBrowser(context: Context, html: String, language: String, title: String?) {
     runCatching {
         val (file, mime) = writePreviewCacheFile(context, html, language, title)
@@ -305,7 +359,7 @@ internal suspend fun downloadHtml(context: Context, html: String, language: Stri
         title?.takeIf { it.isNotBlank() } ?: "muse_artifact_${System.currentTimeMillis()}",
         ext,
     )
-    val error = withContext(Dispatchers.IO) {
+    val result = withContext(Dispatchers.IO) {
         runCatching {
             val bytes = html.toByteArray(Charsets.UTF_8)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -318,23 +372,45 @@ internal suspend fun downloadHtml(context: Context, html: String, language: Stri
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: error(context.getString(R.string.code_more_download_insert_failed))
-                resolver.openOutputStream(uri)?.use { it.write(bytes) }
-                    ?: error(context.getString(R.string.code_more_output_stream_failed))
-                values.clear()
-                values.put(MediaStore.Downloads.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
+                publishDownload(
+                    write = {
+                        resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                            ?: error(context.getString(R.string.code_more_output_stream_failed))
+                    },
+                    publish = {
+                        values.clear()
+                        values.put(MediaStore.Downloads.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                    },
+                    remove = { resolver.delete(uri, null, null) },
+                )
+                fileName
             } else {
                 @Suppress("DEPRECATION")
                 val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 if (!dir.exists()) dir.mkdirs()
-                File(dir, fileName).writeBytes(bytes)
+                io.zer0.muse.data.media.writeNewMediaFile(dir, fileName) { it.write(bytes) }.name
             }
-            null
-        }.exceptionOrNull()
+        }
     }
-    if (error == null) {
-        MuseToast.show(context.getString(R.string.html_preview_download_success, fileName))
-    } else {
+    result.onSuccess { name ->
+        MuseToast.show(context.getString(R.string.html_preview_download_success, name))
+    }.onFailure { error ->
         MuseToast.show(context.getString(R.string.html_preview_download_failed, error.message ?: ""))
     }
+}
+
+internal fun publishDownload(write: () -> Unit, publish: () -> Int, remove: () -> Int) {
+    try {
+        write()
+        check(publish() == 1)
+    } catch (error: Exception) {
+        runCatching { check(remove() == 1) }.onFailure { error.addSuppressed(it) }
+        throw error
+    }
+}
+
+internal fun publishCardDownload(write: () -> Unit, publish: () -> Int, discard: () -> Unit) = publishDownload(write, publish) {
+    discard()
+    1
 }

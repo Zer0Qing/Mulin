@@ -94,13 +94,15 @@ class RuntimeInstallService : Service() {
                     Logger.w(TAG, "运行环境就绪后的任务续跑失败: ${error.message}", error)
                 }
             }
+            val pending = manager.operation(id)
+            if (intent?.action == ACTION_INSTALL_LOCAL) {
+                intent.getStringExtra(EXTRA_ARCHIVE_PATH)?.let { manager.store.releaseImport(it, pending) }
+            }
+            if (pending?.isLocalArchive == true && !pending.phase.canResume) {
+                manager.store.releaseImport(pending.archivePath, pending)
+            }
             result.onSuccess {
-                if (intent?.action == ACTION_INSTALL_LOCAL) {
-                    intent.getStringExtra(EXTRA_ARCHIVE_PATH)?.let(::validatedLocalArchive)?.delete()
-                } else if (intent == null || intent.action == ACTION_RESUME) {
-                    manager.operation(id)?.takeIf { it.kind == RuntimeInstallKind.LOCAL_ARCHIVE }
-                        ?.archivePath?.let(::validatedLocalArchive)?.delete()
-                }
+                RuntimeInstallStatus.markCompleted(intent?.getStringExtra(EXTRA_REQUEST_ID))
                 notifyFinal(getString(R.string.runtime_notif_done))
                 Logger.i(TAG, "${id.manifestKey} 安装完成")
             }.onFailure { e ->
@@ -133,7 +135,7 @@ class RuntimeInstallService : Service() {
                 if (revision.isNullOrBlank() || archive == null) {
                     Result.failure(IllegalArgumentException("本地运行环境归档不可用"))
                 } else {
-                    manager.installFromArchive(id, revision, archive, requestId)
+                    manager.installFromArchive(id, revision, archive, requestId, intent.getStringExtra(EXTRA_IMPORT_SHA256))
                 }
             }
             ACTION_INSTALL_CUSTOM -> {
@@ -149,8 +151,11 @@ class RuntimeInstallService : Service() {
             ACTION_REPAIR -> manager.repair(id, requestId)
             ACTION_UPDATE -> {
                 val expected = intent.getStringExtra(EXTRA_UPDATE_OPERATION)
-                if (expected == null) Result.failure(IllegalStateException("更新操作不可用"))
-                else manager.resume(id, automatic = true, serviceRequestId = requestId, expectedUpdateId = expected)
+                if (expected == null) {
+                    Result.failure(IllegalStateException("更新操作不可用"))
+                } else {
+                    manager.resume(id, automatic = true, serviceRequestId = requestId, expectedUpdateId = expected)
+                }
             }
             ACTION_RESUME -> manager.resume(id, serviceRequestId = requestId)
             null -> manager.resume(id, automatic = true)
@@ -285,6 +290,7 @@ class RuntimeInstallService : Service() {
         private const val EXTRA_UPDATE_OPERATION = "runtime_update_operation"
         const val EXTRA_RUNTIME_ID = "runtime_id"
         const val EXTRA_REVISION = "runtime_revision"
+        private const val EXTRA_IMPORT_SHA256 = "runtime_import_sha256"
         const val EXTRA_ARCHIVE_PATH = "runtime_archive_path"
         const val EXTRA_CUSTOM_URL = "runtime_custom_url"
         const val EXTRA_CUSTOM_SHA256 = "runtime_custom_sha256"
@@ -302,6 +308,16 @@ class RuntimeInstallService : Service() {
             )
         }
 
+        internal fun startForChat(context: Context): String? {
+            if (!RuntimeInstallStatus.tryBeginService()) return null
+            val requestId = UUID.randomUUID().toString()
+            val intent = Intent(context, RuntimeInstallService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_RUNTIME_ID, RuntimeId.UBUNTU_NODE.manifestKey)
+            }
+            return requestId.takeIf { launchService(context, intent, requestId) }
+        }
+
         fun startSelected(context: Context, revision: String, id: RuntimeId = RuntimeId.UBUNTU_NODE) {
             require(RuntimeStore.isSafeRevision(revision)) { "运行环境版本目录名非法" }
             startService(
@@ -314,17 +330,24 @@ class RuntimeInstallService : Service() {
             )
         }
 
-        fun startLocal(context: Context, revision: String, archiveFile: File, id: RuntimeId = RuntimeId.UBUNTU_NODE) {
+        fun startLocal(
+            context: Context,
+            revision: String,
+            archiveFile: File,
+            id: RuntimeId = RuntimeId.UBUNTU_NODE,
+            expectedSha256: String? = null,
+        ): Boolean {
             require(RuntimeStore.isSafeRevision(revision)) { "运行环境版本目录名非法" }
             val destination = localArchiveDir(context).apply { mkdirs() }.canonicalFile
             val source = archiveFile.canonicalFile
             require(source.isFile && source.path.startsWith(destination.path + File.separator)) {
                 "本地运行环境归档必须位于应用私有导入目录"
             }
-            startService(
+            return startService(
                 context,
                 Intent(context, RuntimeInstallService::class.java).apply {
                     action = ACTION_INSTALL_LOCAL
+                    putExtra(EXTRA_IMPORT_SHA256, expectedSha256)
                     putExtra(EXTRA_RUNTIME_ID, id.manifestKey)
                     putExtra(EXTRA_REVISION, revision)
                     putExtra(EXTRA_ARCHIVE_PATH, source.absolutePath)
@@ -359,7 +382,10 @@ class RuntimeInstallService : Service() {
             startService(context, updateIntent(context, id, operationId))
         }
 
-        private fun updateIntent(context: Context, id: RuntimeId, operationId: String) = Intent(context, RuntimeInstallService::class.java).apply {
+        private fun updateIntent(context: Context, id: RuntimeId, operationId: String) = Intent(
+            context,
+            RuntimeInstallService::class.java,
+        ).apply {
             action = ACTION_UPDATE
             putExtra(EXTRA_RUNTIME_ID, id.manifestKey)
             putExtra(EXTRA_UPDATE_OPERATION, operationId)
@@ -383,9 +409,9 @@ class RuntimeInstallService : Service() {
             context.startService(Intent(context, RuntimeInstallService::class.java).apply { action = ACTION_CANCEL })
         }
 
-        private fun startService(context: Context, intent: Intent) {
-            if (!RuntimeInstallStatus.tryBeginService()) return
-            launchService(context, intent, UUID.randomUUID().toString())
+        private fun startService(context: Context, intent: Intent): Boolean {
+            if (!RuntimeInstallStatus.tryBeginService()) return false
+            return launchService(context, intent, UUID.randomUUID().toString())
         }
 
         private fun launchService(context: Context, intent: Intent, requestId: String): Boolean {

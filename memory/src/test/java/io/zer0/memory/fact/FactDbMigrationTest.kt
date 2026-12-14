@@ -1018,11 +1018,11 @@ class FactDbMigrationTest {
                     override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                         db.execSQL(
                             "CREATE TABLE facts (id INTEGER PRIMARY KEY, fact TEXT NOT NULL, scope TEXT NOT NULL, space_id " +
-                            "TEXT NOT NULL, supersedes_id INTEGER)",
+                                "TEXT NOT NULL, supersedes_id INTEGER)",
                         )
                         db.execSQL(
                             "CREATE TABLE fact_revisions (id INTEGER PRIMARY KEY, fact_id INTEGER, old_content TEXT, " +
-                            "new_content TEXT, reason TEXT)",
+                                "new_content TEXT, reason TEXT)",
                         )
                         db.execSQL("CREATE TABLE fact_projections (generation_id TEXT PRIMARY KEY)")
                     }
@@ -1036,12 +1036,12 @@ class FactDbMigrationTest {
             val db = it.writableDatabase
             db.execSQL(
                 "INSERT INTO facts VALUES (1, 'kept', 'main', 'default', NULL), (2, 'discarded', 'main', " +
-                "'default', 1), (3, 'automatically newer', 'main', 'default', 2), (4, 'moved', 'main', 'other', " +
-                "1), (5, 'edited', 'main', 'default', 1)",
+                    "'default', 1), (3, 'automatically newer', 'main', 'default', 2), (4, 'moved', 'main', 'other', " +
+                    "1), (5, 'edited', 'main', 'default', 1)",
             )
             db.execSQL(
                 "INSERT INTO fact_revisions VALUES (1, 2, 'discarded', 'kept', 'conflict_resolved'), (2, 4, " +
-                "'moved', 'kept', 'conflict_resolved'), (3, 5, 'old content', 'kept', 'conflict_resolved')",
+                    "'moved', 'kept', 'conflict_resolved'), (3, 5, 'old content', 'kept', 'conflict_resolved')",
             )
             FactDb.MIGRATION_21_22.migrate(db)
             val links = db.query("SELECT id, supersedes_id, resolved_by_id FROM facts ORDER BY id").use { rows ->

@@ -199,8 +199,7 @@ object AppControlCore {
      * 模型给用户的往往是"微信"而不是 `com.tencent.mm`，所以名称匹配是必要能力；
      * 但顺序必须是确定性降级，避免同音应用被随机选中。
      */
-    fun matchApp(apps: List<InstalledAppInfo>, query: String): InstalledAppInfo? =
-        matchCandidates(apps, query).singleOrNull()
+    fun matchApp(apps: List<InstalledAppInfo>, query: String): InstalledAppInfo? = matchCandidates(apps, query).singleOrNull()
 
     internal fun matchCandidates(apps: List<InstalledAppInfo>, query: String): List<InstalledAppInfo> {
         val q = query.trim()

@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -112,6 +113,9 @@ class DailySummaryWorker(
         val summaryService = resultOf { koin.get<DailySummaryService>() }
             .onError { msg, t -> Logger.w(TAG, "DailySummaryService 解析失败: ${t?.message ?: msg}") }
             .getOrNull()
+        val scheduledSpace = resultOf { settings.currentSpaceIdFlow.first() }
+            .onError { _, failure -> Logger.w(TAG, "Could not read the space for scheduled discovery", failure) }
+            .getOrNull()
         if (summaryService == null) {
             Logger.w(TAG, "DailySummaryService 未就绪,跳过本次执行: $slotKey")
         } else {
@@ -124,8 +128,15 @@ class DailySummaryWorker(
             }.onError { msg, t -> Logger.w(TAG, "每日总结生成失败: ${t?.message ?: msg}") }
         }
 
-        // 无论成败都自续期到下一次同一时点
+        // 先续期，外部来源超时或取消时仍保留下一次本地日报。
         scheduleNextSlot(applicationContext, slotHour, slotMinute)
+        if (scheduledSpace != null) {
+            resultOf {
+                Ui107WebFeed.get(applicationContext).refreshScheduled(scheduledSpace, slotKey)
+            }.onError { _, failure ->
+                Logger.w(TAG, "Scheduled discovery was unavailable (${failure?.javaClass?.simpleName})")
+            }
+        }
         return Result.success()
     }
 
@@ -207,7 +218,7 @@ class DailySummaryWorker(
          * 不再写死 [SUMMARY_SLOTS]逐一注册,保证自定义时段能被真正注册触发
          * (此前仅用 configuredSlots 做执行体裁剪,物理调度仍固定 4 时点导致自定义时段永不触发)。
          */
-        suspend fun scheduleNext(context: Context) {
+        suspend fun scheduleNext(context: Context, replaceDelays: Boolean = false) {
             val configuredSlots = resolvedConfiguredSlots()
             if (configuredSlots.isEmpty()) {
                 // DataStore 读取失败时不要误删已有调度；下次启动/设置变更再重试。
@@ -232,7 +243,8 @@ class DailySummaryWorker(
             // 每次注册按最近配置时点计算:时段可变,遍历全部配置时点注册下一次
             configuredSlots.forEach { hour ->
                 // App 冷启动可能发生在 Worker 所在进程刚被拉起时，不能 REPLACE 正在执行的自身任务。
-                scheduleNextSlot(context, hour, DEFAULT_MINUTE, ExistingWorkPolicy.KEEP)
+                val policy = if (replaceDelays) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+                scheduleNextSlot(context, hour, DEFAULT_MINUTE, policy)
             }
             persistScheduledSlots(context, configuredSlots)
         }
@@ -253,6 +265,7 @@ class DailySummaryWorker(
             // 不会因为每次保存设置而启动多个长期循环。
             val configuredSlotsFlow: Flow<List<Int>?> = settings.dailySummarySlotsFlow.map { slots -> slots }
             configuredSlotsFlow
+                .combine(ScheduleClockWorker.changes) { slots, _ -> slots }
                 .catch { error ->
                     Logger.w(TAG, "每日总结时段 Flow 读取失败,暂停进程内调度: ${error.message}", error)
                     emit(null)
@@ -308,8 +321,12 @@ class DailySummaryWorker(
             else -> configured
         }
 
-        private fun enqueueDueSlot(context: Context, targetHour: Int, targetMinute: Int) {
-            val targetDate = java.time.LocalDate.now().toString()
+        private fun enqueueDueSlot(
+            context: Context,
+            targetHour: Int,
+            targetMinute: Int,
+            targetDate: String = java.time.LocalDate.now().toString(),
+        ) {
             val key = slotKey(targetDate, targetHour, targetMinute)
             val request = OneTimeWorkRequestBuilder<DailySummaryWorker>()
                 .setInputData(
@@ -365,7 +382,7 @@ class DailySummaryWorker(
             val key = slotKey(targetDate, due, DEFAULT_MINUTE)
             if (!settings.isDailySummarySlotCompleted(key)) {
                 Logger.i(TAG, "前台补触发每日总结: $key")
-                enqueueDueSlot(context, due, DEFAULT_MINUTE)
+                enqueueDueSlot(context, due, DEFAULT_MINUTE, targetDate)
             } else {
                 Logger.d(TAG, "前台补触发跳过已完成时点: $key")
             }

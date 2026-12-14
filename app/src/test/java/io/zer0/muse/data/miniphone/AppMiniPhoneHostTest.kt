@@ -134,8 +134,11 @@ class AppMiniPhoneHostTest {
         coEvery { archiver.persist(any(), "晚安${KEY_SEPARATOR}${KEY_SEPARATOR}fish:character-voice") } returns ARCHIVED_URI
         every { archiver.probeDurationMs(any()) } returns DURATION_MS
         val events = host(
-            repo = repo, runner = runner, contextBuilder = conversationBuilder(),
-            voiceSynth = synth, voiceArchive = archiver,
+            repo = repo,
+            runner = runner,
+            contextBuilder = conversationBuilder(),
+            voiceSynth = synth,
+            voiceArchive = archiver,
         ).respond("a1", listOf(MpChatTurn(MpActorType.USER, "明天见"))).toList()
         assertEquals(listOf(MpReplyEvent.Voice(ARCHIVED_URI, DURATION_MS)), events)
         coVerify(exactly = 1) { synth.synthesizeToWithVoice("晚安", any(), null, "character-voice", "fish") }

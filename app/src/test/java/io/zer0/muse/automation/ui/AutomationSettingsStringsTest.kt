@@ -26,7 +26,8 @@ class AutomationSettingsStringsTest {
     /** 页面直接引用的全部字符串资源 key。 */
     private val pageKeys = listOf(
         R.string.automation_settings_title,
-        R.string.automation_settings_intro,
+        R.string.automation_master_title,
+        R.string.automation_master_desc,
         R.string.automation_settings_unavailable,
         R.string.automation_tier_level,
         R.string.automation_tier_accessibility,
@@ -62,7 +63,8 @@ class AutomationSettingsStringsTest {
     /** 需要文案的 key 名(资源名),用于逐语言目录的存在性检查。 */
     private val pageKeyNames = listOf(
         "automation_settings_title",
-        "automation_settings_intro",
+        "automation_master_title",
+        "automation_master_desc",
         "automation_settings_unavailable",
         "automation_tier_level",
         "automation_tier_accessibility",

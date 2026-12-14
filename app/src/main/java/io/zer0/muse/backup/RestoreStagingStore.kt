@@ -30,6 +30,17 @@ class RestoreStagingStore(context: Context) {
     private val directory = File(context.filesDir, DIRECTORY_NAME)
     private val json = AppJson
 
+    @Serializable
+    internal data class TaskMergeRecovery(val previous: String?, val added: List<String>, val transactionSession: String?)
+
+    internal fun writeTaskMerge(entry: RestoreJournal.Entry, state: TaskMergeRecovery) {
+        directory.mkdirs()
+        AtomicFileStore.writeText(fileFor(entry.recoveryFileName), json.encodeToString(TaskMergeRecovery.serializer(), state))
+    }
+
+    internal fun readTaskMerge(entry: RestoreJournal.Entry): TaskMergeRecovery =
+        json.decodeFromString(TaskMergeRecovery.serializer(), fileFor(entry.recoveryFileName).readText())
+
     fun writeTarget(entry: RestoreJournal.Entry, backup: BackupService.Backup) {
         write(fileFor(entry.stagingFileName), backup)
     }

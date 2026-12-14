@@ -26,6 +26,18 @@ class PluginMarketInstallerTest {
     }
 
     @Test
+    fun duplicateConfirmationsShareOneCommit() = runBlocking {
+        val manager = mockk<PluginManager>()
+        val installed = PluginManager.InstalledPlugin(id = "safe-plugin", name = "Example", version = "1.0.0")
+        val plan = plan(stagedFile("verified"), sha256("verified"), 10_000L)
+        coEvery { manager.installConfirmedFromFile(any(), any(), any(), any()) } returns Result.success(installed)
+        val installer = PluginMarketInstaller(manager) { 1_000L }
+        assertTrue(installer.confirmAndInstall(plan, true).isSuccess)
+        assertTrue(installer.confirmAndInstall(plan, true).isFailure)
+        coVerify(exactly = 1) { manager.installConfirmedFromFile(any(), any(), any(), any()) }
+    }
+
+    @Test
     fun expiredPlanIsRejectedWithoutCallingPluginManager() = runBlocking {
         val manager = mockk<PluginManager>(relaxed = true)
         val staged = stagedFile("package")
@@ -36,7 +48,7 @@ class PluginMarketInstallerTest {
 
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("过期"))
-        coVerify(exactly = 0) { manager.installConfirmedFromFile(any(), any(), any()) }
+        coVerify(exactly = 0) { manager.installConfirmedFromFile(any(), any(), any(), any()) }
     }
 
     @Test
@@ -51,7 +63,7 @@ class PluginMarketInstallerTest {
 
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("变化"))
-        coVerify(exactly = 0) { manager.installConfirmedFromFile(any(), any(), any()) }
+        coVerify(exactly = 0) { manager.installConfirmedFromFile(any(), any(), any(), any()) }
     }
 
     @Test
@@ -74,14 +86,22 @@ class PluginMarketInstallerTest {
         val staged = stagedFile("verified-bytes")
         val plan = plan(staged, sha256("verified-bytes"), expiresAtEpochMs = 10_000L)
         coEvery {
-            manager.installConfirmedFromFile(staged, plan.preview, true)
+            manager.installConfirmedFromFile(staged, plan.preview, true, plan.installedBaseline)
         } returns Result.success(installed)
 
         val result = PluginMarketInstaller(manager, nowEpochMs = { 1_000L })
             .confirmAndInstall(plan, trustPublisher = true)
 
         assertEquals(installed, result.getOrNull())
-        coVerify(exactly = 1) { manager.installConfirmedFromFile(staged, plan.preview, true) }
+        coVerify(exactly = 1) { manager.installConfirmedFromFile(staged, plan.preview, true, plan.installedBaseline) }
+    }
+
+    @Test
+    fun planWithoutAnInstalledBaselineCannotCommit() = runBlocking {
+        val manager = mockk<PluginManager>()
+        val plan = plan(stagedFile("verified"), sha256("verified"), 10_000L).copy(installedBaseline = null)
+        assertTrue(PluginMarketInstaller(manager) { 1_000L }.confirmAndInstall(plan, false).isFailure)
+        coVerify(exactly = 0) { manager.installConfirmedFromFile(any(), any(), any(), any()) }
     }
 
     @Test
@@ -105,6 +125,7 @@ class PluginMarketInstallerTest {
         preview = preview(artifactSha),
         createdAtEpochMs = 0L,
         expiresAtEpochMs = expiresAtEpochMs,
+        installedBaseline = MarketInstallBaseline("safe-plugin", emptyList()),
     )
 
     private fun preview(contentSha256: String) = PluginSecurityGate.InstallPreview(

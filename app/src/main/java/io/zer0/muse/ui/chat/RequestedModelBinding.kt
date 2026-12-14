@@ -86,19 +86,17 @@ internal fun ProviderConfig.canSubmitChat(): Boolean = enabled && hasProviderCre
 
 internal fun Model.supportsTextChat(): Boolean = "text" in inputModalities && "text" in outputModalities
 
-internal fun requestedReasoning(
-    state: ChatUiState,
-    assistant: io.zer0.muse.data.assistant.AssistantEntity?,
-): ReasoningSelection = if (state.isAgentMode) {
-    ThinkingPolicyResolver.selectAgent(state.chatPreferences, assistant?.reasoningLevel)
-} else {
-    ThinkingPolicyResolver.select(
-        state.chatPreferences,
-        state.reasoningSelections[effectiveGenerationSessionId(state)]
-            ?: state.deepThinkingLevel.takeIf { state.deepThinkingEnabled },
-        assistant?.reasoningLevel,
-    )
-}
+internal fun requestedReasoning(state: ChatUiState, assistant: io.zer0.muse.data.assistant.AssistantEntity?): ReasoningSelection =
+    if (state.isAgentMode) {
+        ThinkingPolicyResolver.selectAgent(state.chatPreferences, assistant?.reasoningLevel)
+    } else {
+        ThinkingPolicyResolver.select(
+            state.chatPreferences,
+            state.reasoningSelections[effectiveGenerationSessionId(state)]
+                ?: state.deepThinkingLevel.takeIf { state.deepThinkingEnabled },
+            assistant?.reasoningLevel,
+        )
+    }
 
 private val NO_BINDING = RequestedModelBinding(
     providerMissing = false,

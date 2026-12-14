@@ -55,14 +55,17 @@ class TranscriptRestorer(
      * 降级本身是对的（不能让一次读失败把整个页面打崩），
      * 但**降级必须留痕**，否则故障就变成"功能莫名其妙没反应"。
      */
-    suspend fun read(sessionId: String, limit: Int): Page {
+    suspend fun read(sessionId: String, limit: Int, boundary: Long? = null): Page {
         val repo = sessions ?: run {
             // 不能静默返回空列表：那看起来和"这个会话真的没有消息"一模一样，
             // 用户会以为历史丢了，而实际是装配没接上。
             Logger.e("TranscriptRestorer", "没有注入 SessionRepository，对话流无法重建")
             return Page(emptyList(), sessionId)
         }
-        val restored = runCatching { repo.getRecentMessages(sessionId, limit) }
+        val restored = runCatching {
+            if (boundary == null) repo.getRecentMessages(sessionId, limit)
+            else repo.getRecentAgentContextMessages(sessionId, boundary, limit)
+        }
             .onFailure {
                 Logger.e(
                     "TranscriptRestorer",
@@ -74,13 +77,32 @@ class TranscriptRestorer(
         return Page(restored.map(UIMessage::toAgentTranscriptMessage), sessionId)
     }
 
-    suspend fun readOlder(sessionId: String, beforeSeq: Long, limit: Int): Page {
+    suspend fun readOlder(sessionId: String, beforeSeq: Long, limit: Int, boundary: Long? = null): Page {
         val repo = sessions ?: run {
             Logger.e("TranscriptRestorer", "没有注入 SessionRepository，对话历史无法分页")
             return Page(emptyList(), sessionId)
         }
-        val restored = repo.getOlderMessages(sessionId, beforeSeq, limit)
-        return Page(restored.map(UIMessage::toAgentTranscriptMessage), sessionId)
+        if (boundary == null) {
+            return Page(repo.getOlderMessages(sessionId, beforeSeq, limit).map(UIMessage::toAgentTranscriptMessage), sessionId)
+        }
+        var cursor = beforeSeq
+        val older = mutableListOf<UIMessage>()
+        while (older.size < limit && cursor > boundary) {
+            val batch = repo.getOlderMessages(sessionId, cursor, limit)
+            if (batch.isEmpty()) break
+            val nextCursor = batch.minOf { it.commitSeq.takeIf { commit -> commit > 0L } ?: it.seq }
+            if (nextCursor >= cursor) break
+            cursor = nextCursor
+            val current = batch.filter { message ->
+                message.seq > boundary && (message.role == MessageRole.USER || message.parentMessageId?.let { parentId ->
+                    repo.getMessageById(parentId)?.let {
+                        it.sessionId == sessionId && it.deletedAt == null && it.seq > boundary && it.role == MessageRole.USER.name
+                    } == true
+                } == true)
+            }
+            older.addAll(0, current.takeLast(limit - older.size))
+        }
+        return Page(older.map(UIMessage::toAgentTranscriptMessage), sessionId)
     }
 
     /**
@@ -137,4 +159,6 @@ internal fun UIMessage.toAgentTranscriptMessage() = AgentBotUiState.PublishedMes
     citationUrls = citationUrls,
     ragCitations = ragCitations,
     modelId = modelId,
+    userBubbles = userBubbles,
+    goalPlanDraftSource = role == MessageRole.ASSISTANT,
 )

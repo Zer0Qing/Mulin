@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.screen
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -15,18 +13,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -35,7 +29,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,13 +37,13 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.constrainHeight
@@ -60,22 +53,19 @@ import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.GlassIsland
 import io.zer0.muse.ui.theme.GlassRole
 import io.zer0.muse.ui.theme.LiquidGlassConfig
-import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseActionColors
-import io.zer0.muse.ui.theme.MuseBottomDockSizes
 import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseBottomDockSizes
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import io.zer0.muse.ui.theme.classicHomeTitle
 import io.zer0.muse.ui.theme.classicHomeWordmark
 import io.zer0.muse.ui.theme.drawerWordmark
 import io.zer0.muse.ui.theme.pill
-import io.zer0.muse.ui.theme.titleSmallStrong
-import io.zer0.muse.ui.theme.bodyLargeStrong
 import kotlin.math.abs
 
 @Composable
@@ -119,27 +109,28 @@ internal const val CLASSIC_HOME_WORDMARK_TAG = "classic-home-wordmark"
 @Composable
 internal fun ClassicHomeWordmark(modifier: Modifier = Modifier, inDrawer: Boolean = false) {
     val ink = MaterialTheme.colorScheme.onSurface
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(
-            MuseSpacing.smTight,
-            if (inDrawer) Alignment.Start else Alignment.CenterHorizontally,
-        ),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Image(
-            painter = painterResource(R.drawable.onboarding_mulin_mark),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(ink),
-            modifier = Modifier.size(MuseIconSizes.iconSmall),
-        )
-        Text(
-            text = stringResource(R.string.app_name),
-            style = if (inDrawer) MaterialTheme.typography.drawerWordmark else MaterialTheme.typography.classicHomeWordmark,
-            color = ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    val name = stringResource(R.string.app_name)
+    val style = if (inDrawer) MaterialTheme.typography.drawerWordmark else MaterialTheme.typography.classicHomeWordmark
+    val measuredWidth = rememberTextMeasurer().measure(name, style, maxLines = 1).size.width
+    BoxWithConstraints(modifier, contentAlignment = if (inDrawer) Alignment.CenterStart else Alignment.Center) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val markWidth = with(density) { (MuseIconSizes.iconSmall + MuseSpacing.smTight).roundToPx() }
+        val fits = constraints.maxWidth >= measuredWidth + markWidth &&
+            constraints.maxWidth >= with(density) { MuseIconSizes.touchTarget.roundToPx() } + markWidth
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.smTight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.onboarding_mulin_mark),
+                contentDescription = if (fits) null else name,
+                colorFilter = ColorFilter.tint(ink),
+                modifier = Modifier.size(if (fits) MuseIconSizes.iconSmall else MuseIconSizes.iconLarge),
+            )
+            if (fits) {
+                Text(name, style = style, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 
@@ -151,55 +142,6 @@ internal fun ClassicHomePageTitle(title: String, modifier: Modifier = Modifier) 
         color = MaterialTheme.colorScheme.onSurface,
         modifier = modifier.semantics { heading() },
     )
-}
-
-@Composable
-internal fun PaperHomeResources(tools: List<DrawerTool>, onBack: () -> Unit) {
-    BackHandler(onBack = onBack)
-    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            Box(Modifier.padding(horizontal = MusePaddings.screen, vertical = MuseSpacing.xs)) {
-                DrawerFloatingCircleButton(MuseIcons.chevronLeft, stringResource(R.string.action_back), onBack)
-            }
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth().weight(1f).testTag("paper_home_resources"),
-                contentPadding = PaddingValues(
-                    horizontal = MuseSpacing.xxl,
-                    vertical = MuseSpacing.lg,
-                ),
-            ) {
-                item("tools_title") {
-                    ClassicHomePageTitle(stringResource(R.string.home_drawer_hub_title))
-                }
-                tools.groupBy(DrawerTool::group).forEach { (group, entries) ->
-                    item("heading_$group") {
-                        Text(
-                            text = stringResource(group),
-                            style = MaterialTheme.typography.titleSmallStrong,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier
-                                .padding(top = MuseSpacing.xxl, bottom = MuseSpacing.sm)
-                                .semantics { heading() },
-                        )
-                    }
-                    items(entries, key = DrawerTool::title) { tool ->
-                        HomeDirectoryRow(
-                            stringResource(tool.title),
-                            tool.onClick,
-                            icon = tool.icon,
-                            selected = tool.selected,
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -263,8 +205,7 @@ internal fun ClassicHomeBottomBar(
     onSelect: (Int) -> Unit,
     createLabel: String?,
     onCreate: () -> Unit,
-    pageOffset: Float,
-    isDragging: Boolean,
+    pageOffset: () -> Float,
     glassConfig: LiquidGlassConfig,
     modifier: Modifier = Modifier,
 ) {
@@ -313,16 +254,7 @@ internal fun ClassicHomeBottomBar(
                 ) {
                     tabs.forEachIndexed { index, label ->
                         val selected = selectedIndex == index
-                        val animatedFraction by animateFloatAsState(
-                            targetValue = if (selected) 1f else 0f,
-                            animationSpec = MuseMotion.tween(MuseAnimation.TACTILE_MS),
-                            label = "classic_home_tab",
-                        )
-                        val fraction = if (isDragging) {
-                            (1f - abs(selectedIndex + pageOffset - index)).coerceIn(0f, 1f)
-                        } else {
-                            animatedFraction
-                        }
+                        val fraction = (1f - abs(selectedIndex + pageOffset() - index)).coerceIn(0f, 1f)
                         Surface(
                             shape = MuseShapes.pill,
                             color = colors.surfaceContainer.copy(alpha = fraction),
@@ -405,4 +337,3 @@ private fun ClassicHomeTabLabel(label: String, icon: ImageVector) {
         )
     }
 }
-

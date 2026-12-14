@@ -27,9 +27,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
@@ -40,8 +40,15 @@ data class ThemeSettingsSnapshot(
     val baseMode: BaseThemeMode,
     val schedule: ThemeScheduleConfig,
 ) {
-    fun decisionAt(now: Instant, systemIsDark: Boolean, zoneId: ZoneId): ThemeDecision =
-        ThemeDecisionCalculator.evaluate(baseMode, schedule.autoPolicy, schedule, now, systemIsDark, schedule.solarCache?.toSolarScheduleOrNull(), zoneId)
+    fun decisionAt(now: Instant, systemIsDark: Boolean, zoneId: ZoneId): ThemeDecision = ThemeDecisionCalculator.evaluate(
+        baseMode,
+        schedule.autoPolicy,
+        schedule,
+        now,
+        systemIsDark,
+        schedule.solarCache?.toSolarScheduleOrNull(),
+        zoneId,
+    )
 }
 
 interface ThemeScheduleStore {
@@ -91,29 +98,26 @@ class ThemeScheduler(
     val decisionFlow: StateFlow<ThemeDecision?> = _decisionFlow.asStateFlow()
     private val reconcileMutex = Mutex()
 
-    suspend fun reconcile(
-        reason: ThemeReconcileReason,
-        appendCatchUp: Boolean = false,
-        refreshLocation: Boolean = false,
-    ): ThemeDecision = reconcileMutex.withLock {
-        refreshSolarCache(refreshLocation)
-        val snapshot = settings.read()
-        val now = clock()
-        val zoneId = zoneIdProvider()
-        val decision = snapshot.decisionAt(now, systemIsDark(), zoneId)
-        _decisionFlow.value = decision
-        Logger.i(TAG, "reconcile reason=${reason.wireValue}, policy=${snapshot.schedule.autoPolicy}, dark=${decision.isDark}")
+    suspend fun reconcile(reason: ThemeReconcileReason, appendCatchUp: Boolean = false, refreshLocation: Boolean = false): ThemeDecision =
+        reconcileMutex.withLock {
+            refreshSolarCache(refreshLocation)
+            val snapshot = settings.read()
+            val now = clock()
+            val zoneId = zoneIdProvider()
+            val decision = snapshot.decisionAt(now, systemIsDark(), zoneId)
+            _decisionFlow.value = decision
+            Logger.i(TAG, "reconcile reason=${reason.wireValue}, policy=${snapshot.schedule.autoPolicy}, dark=${decision.isDark}")
 
-        val nextAt = listOfNotNull(decision.nextChangeAt, decision.nextRefreshAt).minOrNull()
-        if (nextAt == null) {
-            triggers.cancelAlarm()
-            triggers.cancelCatchUp()
-        } else {
-            triggers.scheduleAlarm(nextAt)
-            triggers.scheduleCatchUp(nextAt, appendCatchUp)
+            val nextAt = listOfNotNull(decision.nextChangeAt, decision.nextRefreshAt).minOrNull()
+            if (nextAt == null) {
+                triggers.cancelAlarm()
+                triggers.cancelCatchUp()
+            } else {
+                triggers.scheduleAlarm(nextAt)
+                triggers.scheduleCatchUp(nextAt, appendCatchUp)
+            }
+            decision
         }
-        decision
-    }
 
     suspend fun refreshSolarCacheIfNeeded() = reconcileMutex.withLock { refreshSolarCache(forceLocation = false) }
 
@@ -190,7 +194,6 @@ class ThemeScheduler(
                 systemIsDark = resolvedSystemIsDark,
             )
         }
-
     }
 }
 

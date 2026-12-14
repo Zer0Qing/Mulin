@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,16 +39,16 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import io.zer0.material3.MuseDropdownMenu
+import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.AppJson
 import io.zer0.muse.R
 import io.zer0.muse.data.card.CardEntity
-import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.SectionLabel
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.markdown.CardAction
 import io.zer0.muse.ui.markdown.RichContentCard
 import io.zer0.muse.ui.theme.MuseAlpha
@@ -58,16 +59,15 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import io.zer0.muse.ui.theme.statusColors
+import java.text.DateFormat as JavaDateFormat
+import java.util.Date
 import kotlinx.coroutines.delay
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
-import java.util.Date
-import java.text.DateFormat as JavaDateFormat
 
 /** 一个零配置模板生成的卡片草稿；ViewModel 只消费字段，不关心模板如何拼装。 */
 /**
@@ -88,7 +88,7 @@ fun WorkbenchSpacesTab(
     onUnpin: (String) -> Unit,
     onRefineInChat: (cardId: String, title: String) -> Unit,
     onCreateTemplate: (SpaceTemplateDraft) -> Unit,
-    onCardAction: (cardId: String, CardAction) -> Unit = { _, _ -> },
+    onCardAction: ((cardId: String, CardAction) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -110,36 +110,51 @@ fun WorkbenchSpacesTab(
         } else {
             SectionLabel(text = stringResource(R.string.agent_space_pinned_title))
             cards.forEach { card ->
-                SpaceCardItem(
-                    card = card,
-                    refreshing = card.id in refreshingIds,
-                    refreshFailed = card.id in refreshFailures,
-                    onRefresh = { onRefresh(card.id) },
-                    onSetRefreshPolicy = { minutes -> onSetRefreshPolicy(card.id, minutes, card.refreshPrompt) },
-                    onUnpin = { onUnpin(card.id) },
-                    onRefineInChat = { onRefineInChat(card.id, card.title) },
-                    onCardAction = { action -> onCardAction(card.id, action) },
-                )
+                key(card.id) {
+                    SpaceCardItem(
+                        card = card,
+                        refreshing = card.id in refreshingIds,
+                        refreshFailed = card.id in refreshFailures,
+                        onRefresh = { onRefresh(card.id) },
+                        onSetRefreshPolicy = { minutes -> onSetRefreshPolicy(card.id, minutes, card.refreshPrompt) },
+                        onUnpin = { onUnpin(card.id) },
+                        onRefineInChat = { onRefineInChat(card.id, card.title) },
+                        onCardAction = onCardAction?.let { handle -> { action -> handle(card.id, action) } },
+                    )
+                }
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-            SectionLabel(text = stringResource(R.string.agent_space_templates_title))
-            Text(
-                text = stringResource(R.string.agent_space_templates_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                templates.forEach { template ->
-                    SpaceTemplateChip(
-                        template = template,
-                        onClick = { onCreateTemplate(template) },
-                    )
+        if (cards.isEmpty()) {
+            WorkbenchSpaceTemplates(templates, onCreateTemplate)
+        } else {
+            Ui106BotDeskSurface {
+                Ui106BotDeskDisclosure(title = stringResource(R.string.agent_space_templates_title)) {
+                    WorkbenchSpaceTemplates(templates, onCreateTemplate, showTitle = false)
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WorkbenchSpaceTemplates(
+    templates: List<SpaceTemplateDraft>,
+    onCreateTemplate: (SpaceTemplateDraft) -> Unit,
+    showTitle: Boolean = true,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(MusePaddings.contentGap),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+    ) {
+        if (showTitle) SectionLabel(text = stringResource(R.string.agent_space_templates_title))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        ) {
+            templates.forEach { template ->
+                SpaceTemplateChip(template = template, onClick = { onCreateTemplate(template) })
             }
         }
     }
@@ -154,9 +169,9 @@ private fun SpaceCardItem(
     onSetRefreshPolicy: (Int) -> Unit,
     onUnpin: () -> Unit,
     onRefineInChat: () -> Unit,
-    onCardAction: (CardAction) -> Unit,
+    onCardAction: ((CardAction) -> Unit)?,
 ) {
-    var cardExpanded by rememberSaveable(card.id) { mutableStateOf(true) }
+    var cardExpanded by rememberSaveable(card.id) { mutableStateOf(false) }
     var refreshMenuOpen by rememberSaveable(card.id) { mutableStateOf(false) }
     var nowMillis by remember(card.id) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(card.id, card.lastRefreshedAt, card.refreshIntervalMinutes) {
@@ -216,23 +231,17 @@ private fun SpaceCardItem(
                         size = MuseIconSizes.controlTouch,
                         iconSize = MuseIconSizes.iconSmall,
                     )
-                    MuseAnchoredMenu(
+                    MuseDropdownMenu(
                         expanded = refreshMenuOpen,
                         onDismissRequest = { refreshMenuOpen = false },
-                        alignEnd = true,
                     ) {
                         SPACE_REFRESH_OPTIONS.forEach { minutes ->
-                            MuseListItem(
+                            MuseDropdownOption(
+                                text = { Text(refreshIntervalLabel(minutes)) },
+                                selected = minutes == card.refreshIntervalMinutes,
                                 onClick = {
                                     refreshMenuOpen = false
                                     onSetRefreshPolicy(minutes)
-                                },
-                                headlineContent = {
-                                    Text(
-                                        text = refreshIntervalLabel(minutes),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
                                 },
                             )
                         }
@@ -269,7 +278,7 @@ private fun SpaceCardItem(
             AnimatedVisibility(visible = cardExpanded) {
                 RichContentCard(
                     language = if (card.isSvg) "svg" else "html",
-                    content = card.code,
+                    content = rememberSpaceCode(card),
                     modifier = Modifier.fillMaxWidth(),
                     showPreviewButton = true,
                     onCardAction = onCardAction,
@@ -404,7 +413,43 @@ private fun refreshIntervalLabel(minutes: Int): String = when {
  * 四个零配置模板：每个模板只依赖系统时间或卡片内本地状态，生成后无需任何配置即可使用。
  * 文案全部来自字符串资源，模板源码只保留结构与脚本。
  */
-private object SpaceTemplateFactory {
+@Composable
+internal fun rememberSpaceCode(card: CardEntity): String {
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val configuration = LocalConfiguration.current
+    return remember(card.code, card.originMessageId, resources, configuration) {
+        SpaceTemplateFactory.upgradeLegacy(resources, card.originMessageId, card.code)
+    }
+}
+
+internal object SpaceTemplateFactory {
+
+    // 旧模板的脚本已随卡片存储。只替换原版脚本，保留用户修改、外层标记和数据库原文。
+    private val localized = Regex("""(?m)^ *(?:var (?:fallback|startText|pauseText|doneText)|empty\.textContent) = .*;$""")
+
+    fun upgradeLegacy(resources: Resources, origin: String?, code: String): String {
+        if (origin?.startsWith("space-template:") != true) return code
+        val id = origin.substringAfter(':').substringBefore(':')
+        val expected = when (id) {
+            HABITS_ID -> "1d0f8363e53653e100ad6061be0798889a99895b1a90fb9e4dc6b6531647cd35"
+            TODO_ID -> "829166005df241dbebaea85d84b5ed6f64f2893ba7cc0f2d20726f4c4b47e9fe"
+            FOCUS_ID -> "1a89d1968f6a24ff747ddda3474c86f0e17a17317d10eb3b09948b1719a365f6"
+            else -> return code
+        }
+        val script = code.substringAfter("<script>", "").substringBefore("</script>", "").trim()
+        if (script.isEmpty() || script.contains("window.muse.saveState") || script.contains("var deadline")) return code
+        val normalized = localized.replace(script.replace("\r\n", "\n"), "")
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        if (digest != expected) return code
+        val draft = when (id) {
+            HABITS_ID -> habitTracker(resources)
+            TODO_ID -> todoList(resources)
+            FOCUS_ID -> focusTimer(resources)
+            else -> return code
+        }
+        return code.replaceFirst(script, draft.html.substringAfter("<script>").substringBefore("</script>").trim())
+    }
 
     const val DAILY_ID = "daily_overview"
     const val HABITS_ID = "habit_tracker"
@@ -483,17 +528,17 @@ private object SpaceTemplateFactory {
                 addJsonObject {
                     put("id", "read")
                     put("name", resources.getString(R.string.agent_space_template_habits_read))
-                    putJsonArray("days") { repeat(7) { add(false) } }
+                    putJsonArray("dates") {}
                 }
                 addJsonObject {
                     put("id", "exercise")
                     put("name", resources.getString(R.string.agent_space_template_habits_exercise))
-                    putJsonArray("days") { repeat(7) { add(false) } }
+                    putJsonArray("dates") {}
                 }
                 addJsonObject {
                     put("id", "sleep")
                     put("name", resources.getString(R.string.agent_space_template_habits_sleep))
-                    putJsonArray("days") { repeat(7) { add(false) } }
+                    putJsonArray("dates") {}
                 }
             }
         }.toString()
@@ -530,8 +575,18 @@ private object SpaceTemplateFactory {
                 }
                 return out;
               }
+              function dayKey(day){
+                return day.getFullYear() + '-' + (day.getMonth()+1) + '-' + day.getDate();
+              }
+              var renderedWeek;
+              function checkWeek(){
+                if (renderedWeek !== dayKey(weekDates()[0])) render();
+              }
+              document.addEventListener('visibilitychange', checkWeek);
+              setInterval(checkWeek, 60000);
               function render(){
                 var week = weekDates();
+                renderedWeek = dayKey(week[0]);
                 host.innerHTML = '';
                 (data.habits || []).forEach(function(habit){
                   var row = document.createElement('div');
@@ -543,16 +598,22 @@ private object SpaceTemplateFactory {
                   var grid = document.createElement('div');
                   grid.className = 'm-flow';
                   grid.style.marginTop = '8px';
-                  week.forEach(function(day, index){
+                  if (!Array.isArray(habit.dates)) {
+                    habit.dates = week.filter(function(day, i){ return habit.days && habit.days[i]; }).map(dayKey);
+                  }
+                  week.forEach(function(day){
                     var button = document.createElement('button');
                     button.type = 'button';
                     button.className = 'm-tab';
                     button.textContent = String(day.getDate());
-                    var done = !!(habit.days && habit.days[index]);
+                    var key = dayKey(day);
+                    var done = habit.dates.indexOf(key) >= 0;
                     button.setAttribute('aria-selected', done ? 'true' : 'false');
                     button.addEventListener('click', function(){
-                      if (!habit.days) habit.days = [false, false, false, false, false, false, false];
-                      habit.days[index] = !habit.days[index];
+                      if (renderedWeek !== dayKey(weekDates()[0])) { render(); return; }
+                      var before = habit.dates;
+                      habit.dates = done ? before.filter(function(d){ return d !== key; }) : before.concat(key);
+                      if (!window.muse.saveState(data)) habit.dates = before;
                       render();
                     });
                     grid.appendChild(button);
@@ -636,7 +697,12 @@ private object SpaceTemplateFactory {
                   box.type = 'checkbox';
                   box.checked = !!item.done;
                   box.addEventListener('change', function(){
+                    var before = item.done;
                     item.done = box.checked;
+                    if (!window.muse.saveState(data)) {
+                      item.done = before;
+                      box.checked = Boolean(before);
+                    }
                   });
                   var text = document.createElement('span');
                   text.textContent = item.text || '';
@@ -651,12 +717,13 @@ private object SpaceTemplateFactory {
                 if (!text) return;
                 if (!data.items) data.items = [];
                 data.items.push({text: text, done: false});
+                if (!window.muse.saveState(data)) { data.items.pop(); return; }
                 input.value = '';
                 render();
               }
               document.getElementById('todo-add').addEventListener('click', add);
               document.getElementById('todo-input').addEventListener('keydown', function(event){
-                if (event.key === 'Enter') {
+                if (event.key === 'Enter' && !event.isComposing) {
                   event.preventDefault();
                   add();
                 }
@@ -690,7 +757,7 @@ private object SpaceTemplateFactory {
         val start = resources.getString(R.string.agent_space_template_focus_start)
         val pause = jsString(resources.getString(R.string.agent_space_template_focus_pause))
         val reset = resources.getString(R.string.agent_space_template_focus_reset)
-        val done = jsString(resources.getString(R.string.agent_space_template_focus_done))
+        val rest = jsString(resources.getString(R.string.interactive_card_break))
         val startHtml = htmlEscape(start)
         val resetHtml = htmlEscape(reset)
         val html = """
@@ -710,7 +777,9 @@ private object SpaceTemplateFactory {
               var timer = null;
               var startText = ${jsString(start)};
               var pauseText = $pause;
-              var doneText = $done;
+              var breakText = $rest;
+              var onBreak = false;
+              var deadline = 0;
               var clock = document.getElementById('focus-clock');
               var status = document.getElementById('focus-status');
               var startButton = document.getElementById('focus-start');
@@ -721,39 +790,45 @@ private object SpaceTemplateFactory {
                 startButton.textContent = running ? pauseText : startText;
               }
               function tick(){
+                if (!running) return;
+                var now = Date.now();
+                if (!onBreak && now >= deadline) {
+                  onBreak = true;
+                  deadline += 5 * 60 * 1000;
+                  status.textContent = breakText;
+                }
+                remaining = Math.ceil((deadline - now) / 1000);
                 if (remaining <= 0) {
-                  clearInterval(timer);
-                  timer = null;
-                  running = false;
-                  remaining = 25 * 60;
-                  status.textContent = doneText;
-                  paint();
+                  resetTimer();
                   return;
                 }
-                remaining -= 1;
+                paint();
+              }
+              function resetTimer(){
+                clearInterval(timer);
+                timer = null;
+                running = false;
+                onBreak = false;
+                remaining = 25 * 60;
+                status.textContent = '';
                 paint();
               }
               function toggle(){
                 if (running) {
+                  tick();
                   clearInterval(timer);
                   timer = null;
                   running = false;
                 } else {
-                  status.textContent = '';
                   running = true;
+                  deadline = Date.now() + remaining * 1000;
                   timer = setInterval(tick, 1000);
                 }
                 paint();
               }
+              document.addEventListener('visibilitychange', tick);
               document.getElementById('focus-start').addEventListener('click', toggle);
-              document.getElementById('focus-reset').addEventListener('click', function(){
-                clearInterval(timer);
-                timer = null;
-                running = false;
-                remaining = 25 * 60;
-                status.textContent = '';
-                paint();
-              });
+              document.getElementById('focus-reset').addEventListener('click', resetTimer);
               paint();
             })();
             </script>

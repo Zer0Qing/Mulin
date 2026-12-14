@@ -2,11 +2,14 @@ package io.zer0.muse.computenode
 
 import android.database.SQLException
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.agentbot.ReconnectActionKind
 import io.zer0.muse.data.agentbot.ReconnectCardPayload
 import io.zer0.muse.data.computenode.ComputeNodeStatus
+import io.zer0.muse.data.computenode.HeartbeatRestoreInterrupted
 import io.zer0.muse.data.computenode.RemoteComputeNodeDao
 import io.zer0.muse.data.computenode.RemoteComputeNodeEntity
+import io.zer0.muse.data.computenode.matchesHeartbeatTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -21,6 +24,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * 云电脑节点生命周期管理器。
@@ -50,6 +55,12 @@ class ComputeNodeManager(
     /** 各节点最近一次心跳快照，按 nodeId 索引。 */
     val snapshots: StateFlow<Map<String, ComputeNodeSnapshot>> = mutableSnapshots.asStateFlow()
 
+    private class Probe(val node: RemoteComputeNodeEntity, val generation: Long)
+
+    private val probeLock = Mutex()
+    private val stateLock = Any()
+    private val probes = mutableMapOf<String, Probe>()
+    private val snapshotTargets = mutableMapOf<String, RemoteComputeNodeEntity>()
     private var loopJob: Job? = null
 
     /** 启动心跳循环；重复调用无副作用。 */
@@ -77,56 +88,106 @@ class ComputeNodeManager(
             return
         }
         for (node in nodes) {
-            refresh(node)
+            try {
+                refresh(node)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.w(TAG, "node refresh deferred until next heartbeat: " + e.javaClass.simpleName)
+            }
         }
     }
 
     /** 刷新一个节点并写回状态；网络/鉴权失败会被收敛成状态值，不向调用方抛出。 */
     suspend fun refresh(node: RemoteComputeNodeEntity): ComputeNodeStatus {
-        val previous = ComputeNodeStatus.fromWire(node.status) ?: ComputeNodeStatus.UNINITIALIZED
-        val wasOnlineInSession = mutableSnapshots.value[node.nodeId]?.status == ComputeNodeStatus.ONLINE
-        return try {
-            val health = client.health(node)
-            val now = clock()
-            dao.updateStatus(node.nodeId, ComputeNodeStatus.ONLINE.wireValue, now, now)
-            updateSnapshot(ComputeNodeSnapshot(node.nodeId, ComputeNodeStatus.ONLINE, health, ""))
-            if (!wasOnlineInSession) {
-                mutableEvents.emit(ComputeNodeEvent.Online(node.nodeId, health))
+        val generation = ProcessWriteGate.generation
+        val probe = probeLock.withLock {
+            if (ProcessWriteGate.restoring) return ComputeNodeStatus.ERROR
+            val current = dao.getById(node.nodeId) ?: return ComputeNodeStatus.ERROR
+            if (!current.matchesHeartbeatTarget(node) || generation != ProcessWriteGate.generation) {
+                return current.computeStatus()
             }
-            if (!health.browserProfilesEnabled) pullOutboxQuietly(node.nodeId)
-            ComputeNodeStatus.ONLINE
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: MuseNodeException) {
-            val reason = failureReason(e)
-            val status = if (isConfigurationFailure(e)) ComputeNodeStatus.ERROR else ComputeNodeStatus.OFFLINE
-            val now = clock()
-            dao.updateStatus(node.nodeId, status.wireValue, node.lastSeenAt, now)
-            updateSnapshot(ComputeNodeSnapshot(node.nodeId, status, null, reason))
-            if (previous != status && previous != ComputeNodeStatus.OFFLINE) {
-                mutableEvents.emit(ComputeNodeEvent.Offline(node.nodeId, reason))
-                if (previous == ComputeNodeStatus.ONLINE) {
-                    mutableEvents.emit(
-                        ComputeNodeEvent.ReconnectRequired(
-                            nodeId = node.nodeId,
-                            payload = ReconnectCardPayload(
-                                action = ReconnectActionKind.COMPUTE_NODE,
-                                taskId = node.nodeId,
-                                reason = reason.take(MAX_REASON_LENGTH),
-                            ),
-                        ),
-                    )
+            Probe(current, generation).also { synchronized(stateLock) { probes[node.nodeId] = it } }
+        }
+        return try {
+            val snapshot = checkHealth(probe.node)
+            val published = probeLock.withLock {
+                if (!isActive(probe)) return@withLock false
+                val previous = try {
+                    dao.updateHeartbeatIfCurrent(probe.node, snapshot.status, clock(), probe.generation)
+                } catch (interrupted: HeartbeatRestoreInterrupted) {
+                    // 恢复开始后由下一轮探测读取恢复后的配对。
+                    return@withLock false
+                } ?: return@withLock false
+                if (dao.getById(node.nodeId)?.matchesHeartbeatTarget(probe.node) != true) return@withLock false
+                synchronized(stateLock) {
+                    if (!isActiveLocked(probe)) return@synchronized false
+                    publishHeartbeat(probe, previous.computeStatus(), snapshot)
+                    true
                 }
             }
-            status
-        } catch (e: IllegalStateException) {
-            val reason = failureReason(e)
-            val now = clock()
-            dao.updateStatus(node.nodeId, ComputeNodeStatus.OFFLINE.wireValue, node.lastSeenAt, now)
-            updateSnapshot(ComputeNodeSnapshot(node.nodeId, ComputeNodeStatus.OFFLINE, null, reason))
-            ComputeNodeStatus.OFFLINE
+            if (!published) return currentStatus(node.nodeId)
+            if (snapshot.health?.browserProfilesEnabled == false && isCurrent(probe)) {
+                pullOutboxQuietly(probe)
+            }
+            if (isCurrent(probe)) snapshot.status else currentStatus(node.nodeId)
+        } finally {
+            synchronized(stateLock) {
+                if (probes[node.nodeId] === probe) probes.remove(node.nodeId)
+            }
         }
     }
+
+    private suspend fun checkHealth(node: RemoteComputeNodeEntity): ComputeNodeSnapshot = try {
+        ComputeNodeSnapshot(node.nodeId, ComputeNodeStatus.ONLINE, client.health(node))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: MuseNodeException) {
+        val status = if (isConfigurationFailure(e)) ComputeNodeStatus.ERROR else ComputeNodeStatus.OFFLINE
+        ComputeNodeSnapshot(node.nodeId, status, lastError = failureReason(e))
+    } catch (e: IllegalStateException) {
+        ComputeNodeSnapshot(node.nodeId, ComputeNodeStatus.OFFLINE, lastError = failureReason(e))
+    }
+
+    private fun publishHeartbeat(probe: Probe, previous: ComputeNodeStatus, snapshot: ComputeNodeSnapshot) {
+        val nodeId = snapshot.nodeId
+        val wasOnline = snapshotTargets[nodeId]?.matchesHeartbeatTarget(probe.node) == true &&
+            mutableSnapshots.value[nodeId]?.status == ComputeNodeStatus.ONLINE
+        snapshotTargets[nodeId] = probe.node
+        mutableSnapshots.update { it + (nodeId to snapshot) }
+        val health = snapshot.health
+        if (health != null) {
+            if (!wasOnline) mutableEvents.tryEmit(ComputeNodeEvent.Online(nodeId, health))
+        } else if (previous != snapshot.status && previous != ComputeNodeStatus.OFFLINE) {
+            mutableEvents.tryEmit(ComputeNodeEvent.Offline(nodeId, snapshot.lastError))
+            if (previous == ComputeNodeStatus.ONLINE) {
+                mutableEvents.tryEmit(
+                    ComputeNodeEvent.ReconnectRequired(
+                        nodeId = nodeId,
+                        payload = ReconnectCardPayload(
+                            action = ReconnectActionKind.COMPUTE_NODE,
+                            taskId = nodeId,
+                            reason = snapshot.lastError.take(MAX_REASON_LENGTH),
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun isActiveLocked(probe: Probe): Boolean =
+        probes[probe.node.nodeId] === probe && !ProcessWriteGate.restoring && ProcessWriteGate.generation == probe.generation
+
+    private fun isActive(probe: Probe): Boolean = synchronized(stateLock) { isActiveLocked(probe) }
+
+    private suspend fun isCurrent(probe: Probe): Boolean =
+        isActive(probe) && dao.getById(probe.node.nodeId)?.matchesHeartbeatTarget(probe.node) == true && isActive(probe)
+
+    private suspend fun currentStatus(nodeId: String): ComputeNodeStatus =
+        if (ProcessWriteGate.restoring) ComputeNodeStatus.ERROR else dao.getById(nodeId)?.computeStatus() ?: ComputeNodeStatus.ERROR
+
+    private fun RemoteComputeNodeEntity.computeStatus(): ComputeNodeStatus =
+        ComputeNodeStatus.fromWire(status) ?: ComputeNodeStatus.UNINITIALIZED
 
     /** 刷新指定节点；节点不存在时抛出 [MuseNodeException]。 */
     suspend fun refresh(nodeId: String): ComputeNodeStatus {
@@ -167,9 +228,16 @@ class ComputeNodeManager(
         loopJob = null
     }
 
-    private suspend fun pullOutboxQuietly(nodeId: String) {
+    private suspend fun pullOutboxQuietly(probe: Probe) {
+        val nodeId = probe.node.nodeId
         try {
-            pullOutbox(nodeId)
+            // 使用已探测的配对。重读节点后借用新配对会把旧心跳变成新请求。
+            val page = client.listOutbox(probe.node, since = 0L)
+            if (page.events.isNotEmpty() && isCurrent(probe)) {
+                synchronized(stateLock) {
+                    if (isActiveLocked(probe)) mutableEvents.tryEmit(ComputeNodeEvent.OutboxReceived(nodeId, page.events))
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: MuseNodeException) {
@@ -180,8 +248,13 @@ class ComputeNodeManager(
         }
     }
 
-    private fun updateSnapshot(snapshot: ComputeNodeSnapshot) {
-        mutableSnapshots.update { current -> current + (snapshot.nodeId to snapshot) }
+    internal fun forgetSnapshot(nodeId: String) {
+        synchronized(stateLock) {
+            probes.remove(nodeId)
+            snapshotTargets.remove(nodeId)
+            mutableSnapshots.update { it - nodeId }
+        }
+        client.closeTunnel(nodeId)
     }
 
     private fun isConfigurationFailure(e: Exception): Boolean {

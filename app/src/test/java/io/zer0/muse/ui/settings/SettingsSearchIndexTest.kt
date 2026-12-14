@@ -5,8 +5,9 @@ import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.R
 import io.zer0.muse.ui.navigation.AccountRoute
 import io.zer0.muse.ui.navigation.ConnectorSettingsRoute
-import io.zer0.muse.ui.navigation.SettingsLiquidGlassRoute
 import io.zer0.muse.ui.navigation.SettingsDataRoute
+import io.zer0.muse.ui.navigation.SettingsLiquidGlassRoute
+import io.zer0.muse.ui.navigation.ToolsScreenRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -73,6 +74,15 @@ class SettingsSearchIndexTest {
                 hits.contains(record),
             )
         }
+    }
+
+    @Test
+    fun resourcesAndToolsUsesTheNewTitleAndKeepsThePreviousSearchTerm() {
+        val entry = records.single { it.entryId == SettingsEntryId.TOOLS }
+        assertEquals(R.string.ui106_workspace_tools_title, entry.displayTitleRes)
+        assertEquals(SettingsEntryAction.Navigate(ToolsScreenRoute), entry.action)
+        assertTrue(entry in search(text(R.string.ui106_workspace_tools_title)))
+        assertTrue(entry in search(text(R.string.settings_screen_tools)))
     }
 
     @Test
@@ -169,6 +179,25 @@ class SettingsSearchIndexTest {
         for (query in listOf("液态玻璃", "不透明度", "折射", "Liquid Glass")) {
             assertTrue("Missing Liquid Glass result for $query", search(query).contains(result))
         }
+    }
+
+    @Test
+    fun `chat text color searches find both roles inside chat appearance`() {
+        val own = records.single { it.titleRes == R.string.settings_chat_text_color_own }
+        val assistant = records.single { it.titleRes == R.string.settings_chat_text_color_assistant }
+        for (record in listOf(own, assistant)) {
+            assertEquals(SettingsGroupKind.GENERAL, record.group)
+            assertEquals(R.string.settings_directory_chat_style, record.breadcrumbRes)
+            assertEquals(
+                SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.SettingsAppearanceSectionRoute(AppearanceSection.CHAT_STYLE.name)),
+                record.action,
+            )
+        }
+        for (query in listOf("聊天字体颜色", "智能反色", "chat text color", "font color")) {
+            assertTrue(query, search(query).containsAll(listOf(own, assistant)))
+        }
+        assertTrue(search("my text color").contains(own))
+        assertTrue(search("assistant text color").contains(assistant))
     }
 
     @Test
@@ -284,8 +313,31 @@ class SettingsSearchIndexTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "zh-rCN")
+    fun renderedTitlesAndAvatarOpenTheRightFirstResult() {
+        listOf("头像", "avatar", "touxiang").forEach {
+            assertEquals(it, SettingsEntryAction.Navigate(AccountRoute), search(it).first().action)
+        }
+        assertEquals(
+            SettingsEntryAction.Navigate(io.zer0.muse.ui.navigation.LicensesRoute),
+            search("开源许可").first().action,
+        )
+        val titles = listOf(
+            "提交问题", "支持作者", "自动检查更新", "自定义快捷按钮", "快速回复模式", "触感反馈",
+            "预测性返回", "工具轮次上限", "回车键发送消息", "自动滚动到底部", "分段策略", "搜索引擎", "流式响应", "消息时间戳",
+            "我的消息文字颜色", "助手消息文字颜色", "长记忆压缩",
+        )
+        val hits = titles.map { title ->
+            val first = search(title).first()
+            assertTrue(title, title == text(first.displayTitleRes) || title == text(first.titleRes))
+            first.titleRes
+        }
+        assertEquals(SettingsSearchFocus.entries.map { it.title }.toSet(), hits.toSet())
+    }
+
     private fun search(query: String): List<SettingsSearchRecord> = filterSettingsSearch(
-        records = records,
+        records = records + ui106MemoryExperimentRecord,
         query = query,
         titleOf = { text(it) },
         groupTitleOf = { groupTitles.getValue(it) },

@@ -49,6 +49,7 @@ fun MuseTopBar(
     actions: @Composable () -> Unit = {},
     modifier: Modifier = Modifier,
     titleModifier: Modifier = Modifier,
+    backEnabled: Boolean = true,
 ) {
     Column(
         modifier = modifier
@@ -78,6 +79,7 @@ fun MuseTopBar(
                         tint = MaterialTheme.colorScheme.onSurface,
                         iconSize = MuseIconSizes.iconMedium,
                         onClick = onBack,
+                        enabled = backEnabled,
                     )
                 }
             }

@@ -5,9 +5,9 @@ import android.content.Context
 import android.graphics.Point
 import io.zer0.common.Logger
 import io.zer0.muse.R
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.roundToInt
 
 internal const val PET_MIN_DP = 48
 internal const val PET_MAX_DP = 144
@@ -19,6 +19,8 @@ internal enum class PetAction(val key: String, val titleRes: Int) {
     NEW_CHAT("new_chat", R.string.shortcut_new_chat_short),
     QUICK_NOTES("quick_notes", R.string.quick_notes_title),
     INBOX("inbox", R.string.quick_task_inbox_title),
+    SEARCH("search", R.string.ui107_pet_search),
+    ASSISTANT_MANAGEMENT("assistant_management", R.string.ui107_pet_assistant_management),
     BRIEFING("briefing", R.string.daily_briefing_title),
     WORKSPACE("workspace", R.string.workspace_title),
     SCHEDULED_TASKS("scheduled_tasks", R.string.schedule_title),
@@ -42,11 +44,10 @@ internal data class PetPlacement(val right: Boolean = true, val heightFraction: 
     )
 
     companion object {
-        fun fromPosition(x: Int, y: Int, horizontalTravel: Int, verticalTravel: Int, previous: PetPlacement): PetPlacement =
-            PetPlacement(
-                right = if (horizontalTravel > 0) x >= horizontalTravel / 2f else previous.right,
-                heightFraction = if (verticalTravel > 0) (y.toFloat() / verticalTravel).coerceIn(0f, 1f) else previous.heightFraction,
-            )
+        fun fromPosition(x: Int, y: Int, horizontalTravel: Int, verticalTravel: Int, previous: PetPlacement): PetPlacement = PetPlacement(
+            right = if (horizontalTravel > 0) x >= horizontalTravel / 2f else previous.right,
+            heightFraction = if (verticalTravel > 0) (y.toFloat() / verticalTravel).coerceIn(0f, 1f) else previous.heightFraction,
+        )
     }
 }
 
@@ -84,16 +85,30 @@ internal class DesktopPetSettings private constructor(private val application: C
                 blink = preferences.getBoolean("idle_blink", true),
                 clickWave = preferences.getBoolean("click_wave", true),
             ),
-            appearance = preferences.getString("art_base", null)?.let { base ->
-                PetAppearance(base, buildMap {
-                    PetMotion.entries.forEach { motion ->
-                        preferences.getString("art_${motion.key}", null)?.let { put(motion, it) }
-                    }
-                })
-            } ?: PetAppearance(),
+            appearance = readAppearance(),
         ),
     )
     val state = mutableState.asStateFlow()
+
+    private fun readAppearance(): PetAppearance {
+        val custom = preferences.getString("art_base", null)?.let { base ->
+            PetCustomArt(
+                base,
+                buildMap {
+                    PetMotion.entries.forEach { motion ->
+                        preferences.getString("art_${motion.key}", null)?.let { put(motion, it) }
+                    }
+                },
+            )
+        }
+        val key = preferences.getString("art_built_in", null)
+        val builtIn = BuiltInPet.entries.firstOrNull { it.key == key } ?: BuiltInPet.XIAOMU
+        return PetAppearance(
+            builtIn = builtIn,
+            custom = custom,
+            useCustom = custom != null && preferences.getBoolean("art_use_custom", true),
+        )
+    }
 
     private fun readShortcuts(target: ComponentName?): Set<PetAction> {
         val current = preferences.getStringSet("quick_actions", null)
@@ -131,6 +146,14 @@ internal class DesktopPetSettings private constructor(private val application: C
         }
     }
 
+    fun selectBuiltIn(pet: BuiltInPet): Boolean = update {
+        it.copy(appearance = it.appearance.copy(builtIn = pet, useCustom = false))
+    }
+
+    fun selectCustom(): Boolean = update {
+        if (it.appearance.custom == null) it else it.copy(appearance = it.appearance.copy(useCustom = true))
+    }
+
     @Synchronized
     fun update(change: (DesktopPetState) -> DesktopPetState): Boolean {
         val old = state.value
@@ -149,8 +172,10 @@ internal class DesktopPetSettings private constructor(private val application: C
             .putString("idle_fixed", next.motionOptions.fixed.key)
             .putBoolean("idle_blink", next.motionOptions.blink)
             .putBoolean("click_wave", next.motionOptions.clickWave)
-            .putString("art_base", next.appearance.base)
-        PetMotion.entries.forEach { motion -> editor.putString("art_${motion.key}", next.appearance.frames[motion]) }
+            .putString("art_built_in", next.appearance.builtIn.key)
+            .putBoolean("art_use_custom", next.appearance.useCustom)
+            .putString("art_base", next.appearance.custom?.base)
+        PetMotion.entries.forEach { motion -> editor.putString("art_${motion.key}", next.appearance.custom?.frames?.get(motion)) }
         if (old.appearance != next.appearance) {
             // A replacement must be durable before its previous private images can be removed.
             if (!editor.commit()) {

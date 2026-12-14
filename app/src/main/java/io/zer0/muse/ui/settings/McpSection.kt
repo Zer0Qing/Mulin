@@ -1,9 +1,8 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.common.surface.MuseDivider
-import io.zer0.muse.ui.common.form.MuseCheckbox
 import android.content.Intent
 import android.net.Uri
+import android.text.format.DateUtils
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -35,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -44,9 +47,16 @@ import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.material3.MuseDropdownMenu
+import io.zer0.material3.MuseDropdownOption
 import io.zer0.common.resultOf
 import io.zer0.muse.R
+import io.zer0.muse.extension.ExtensionOperation
+import io.zer0.muse.extension.ExtensionRunHistory
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.mcp.MCP_HEADER_NAME
 import io.zer0.muse.mcp.McpConfigImport
@@ -65,8 +75,9 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
-import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseCheckbox
+import io.zer0.muse.ui.common.form.MuseChoiceRow
 import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -74,6 +85,7 @@ import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.CardGroupScope
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -84,6 +96,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 
@@ -107,51 +120,102 @@ internal fun McpSection(
     val context = LocalContext.current
     val servers by mcpRegistry.servers.collectAsStateWithLifecycle()
     val statuses by mcpRegistry.serverStatuses.collectAsStateWithLifecycle()
-    val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
+    val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle<List<AssistantEntity>?>(initialValue = null)
+    val readFailed by mcpRegistry.readFailed.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
-    var editServerId by remember { mutableStateOf<String?>(null) }
+    var editing by remember { mutableStateOf<McpServerConfig?>(null) }
     var detailsServerId by remember(focusServerId) { mutableStateOf(focusServerId) }
+    var contentTarget by remember { mutableStateOf<Pair<String, McpContentBrowserKind>?>(null) }
 
     LaunchedEffect(openAddTrigger) {
         if (openAddTrigger > 0) showAddDialog = true
     }
 
     var riskNoteExpanded by remember { mutableStateOf(false) }
-    CardGroup {
-        content(key = "mcp_desc") {
-            Text(
-                text = stringResource(R.string.mcp_add_lede),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(MusePaddings.cardInner),
-            )
+    if (readFailed) {
+        CardGroup {
+            content(key = "mcp_read_failed") {
+                Text(
+                    stringResource(R.string.mcp_read_failed),
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(MusePaddings.cardInner),
+                )
+            }
+            actionItem(key = "retry", title = stringResource(R.string.common_retry), onClick = mcpRegistry::startAll)
         }
+    }
+    val history by mcpRegistry.runHistory.state.collectAsStateWithLifecycle()
+    val groups = servers.groupBy { server ->
+        val state = ui106ExtensionMcpState(server, statuses[server.id])
+        if (state == Ui106ExtensionMcpState.Available && history.recentMcpIssue(ExtensionRunHistory.key(server.id)) != null) {
+            Ui106ExtensionMcpState.Issue
+        } else {
+            state
+        }
+    }
+    val listState = McpServerListState(
+        statuses = statuses,
+        assistants = assistants.orEmpty(),
+        assistantRepository = assistantRepository,
+        registry = mcpRegistry,
+        scope = scope,
+        context = context,
+    )
+    for (group in Ui106ExtensionMcpState.entries) {
+        val members = groups[group].orEmpty()
+        if (members.isEmpty()) continue
+        androidx.compose.runtime.key(group) {
+            CardGroup(
+                title = { Text(stringResource(group.title)) },
+                modifier = Modifier.padding(top = MusePaddings.cardGap),
+            ) {
+                McpServerList(
+                    servers = members,
+                    state = listState,
+                    onOpenDetails = { detailsServerId = it },
+                    onEdit = { id -> editing = servers.firstOrNull { it.id == id } },
+                    onBrowse = { id, kind -> contentTarget = id to kind },
+                )
+            }
+        }
+    }
+    CardGroup(modifier = Modifier.padding(top = MusePaddings.cardGap)) {
+        if (servers.isEmpty() && !readFailed) {
+            content(key = "mcp_empty") {
+                Text(
+                    stringResource(R.string.ui106_extension_no_mcp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(MusePaddings.cardInner),
+                )
+            }
+        }
+        actionItem(key = "mcp_add", title = stringResource(R.string.settings_mcp_add_action), onClick = { showAddDialog = true })
+        actionItem(key = "mcp_import", title = stringResource(R.string.mcp_import_action), onClick = { showImportDialog = true })
         content(key = "mcp_risk_note") {
             McpRiskNote(expanded = riskNoteExpanded, onToggle = { riskNoteExpanded = !riskNoteExpanded })
         }
     }
-
-    CardGroup(modifier = Modifier.padding(top = MusePaddings.cardGap)) {
-        McpServerList(
-            state = McpServerListState(
-                servers = servers,
-                statuses = statuses,
-                assistants = assistants,
-                assistantRepository = assistantRepository,
+    contentTarget?.let { (id, kind) ->
+        servers.firstOrNull { it.id == id }?.let { server ->
+            val target = assistants.orEmpty().firstOrNull {
+                it.enabled && id in assistantRepository.parseMcpServerIds(it)
+            }
+            McpContentBrowser(
+                server = server,
+                kind = kind,
                 registry = mcpRegistry,
-                scope = scope,
-                context = context,
-            ),
-            onOpenDetails = { detailsServerId = it },
-            onEdit = { editServerId = it },
-            onOpenRuntime = onOpenRuntime,
-            onOpenChatDraft = onOpenChatDraft,
-            onShowAdd = { showAddDialog = true },
-            onShowImport = { showImportDialog = true },
-        )
+                onDismiss = { contentTarget = null },
+                onDraft = target?.let { assistant ->
+                    { draft ->
+                        contentTarget = null
+                        onOpenChatDraft(assistant.id, draft)
+                    }
+                },
+            )
+        }
     }
-    val editing = servers.firstOrNull { it.id == editServerId }
+    val original = editing
     val details = servers.firstOrNull { it.id == detailsServerId }
     McpSectionDialogs(
         data = McpSectionDialogData(
@@ -178,17 +242,17 @@ internal fun McpSection(
             },
             onDismissAdd = {
                 showAddDialog = false
-                editServerId = null
+                editing = null
             },
             onSave = { config ->
-                val saved = if (editing == null) {
+                val saved = if (original == null) {
                     mcpRegistry.addServer(config)
                 } else {
-                    mcpRegistry.updateServer(config)
+                    mcpRegistry.updateServer(config, original)
                 }
                 if (saved) {
                     showAddDialog = false
-                    editServerId = null
+                    editing = null
                     detailsServerId = config.id
                 }
                 saved
@@ -198,7 +262,7 @@ internal fun McpSection(
                 detailsServerId = null
                 onOpenRuntime()
             },
-            onEditDetails = { editServerId = details?.id },
+            onEditDetails = { editing = details },
         ),
     )
 }
@@ -206,7 +270,7 @@ internal fun McpSection(
 private data class McpSectionDialogData(
     val registry: McpRegistry,
     val statuses: Map<String, McpRegistry.ServerStatus>,
-    val assistants: List<io.zer0.muse.data.assistant.AssistantEntity>,
+    val assistants: List<AssistantEntity>?,
     val assistantRepository: AssistantRepository,
     val scope: kotlinx.coroutines.CoroutineScope,
     val context: android.content.Context,
@@ -232,11 +296,7 @@ private data class McpSectionDialogActions(
 )
 
 @Composable
-private fun McpSectionDialogs(
-    data: McpSectionDialogData,
-    visibility: McpSectionDialogVisibility,
-    actions: McpSectionDialogActions,
-) {
+private fun McpSectionDialogs(data: McpSectionDialogData, visibility: McpSectionDialogVisibility, actions: McpSectionDialogActions) {
     if (visibility.showImport) {
         McpImportDialog(
             onDismiss = actions.onDismissImport,
@@ -289,15 +349,14 @@ private data class McpServerRowSpec(
     val registry: McpRegistry,
     val boundNames: List<String>,
     val actions: McpServerRowActions,
-    val onInstallRuntime: () -> Unit,
-    val onDraft: ((String) -> Unit)?,
+    val onBrowse: (McpContentBrowserKind) -> Unit,
     val onDelete: () -> Unit,
 )
 
 private data class McpServerDetailsState(
     val details: McpServerConfig,
     val status: McpRegistry.ServerStatus,
-    val assistants: List<io.zer0.muse.data.assistant.AssistantEntity>,
+    val assistants: List<AssistantEntity>?,
     val assistantRepository: AssistantRepository,
     val registry: McpRegistry,
     val scope: kotlinx.coroutines.CoroutineScope,
@@ -320,7 +379,6 @@ private fun McpServerRow(spec: McpServerRowSpec) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var menuExpanded by remember { mutableStateOf(false) }
-    var contentKind by remember { mutableStateOf<McpContentBrowserKind?>(null) }
     // 删除是不可撤销的配置丢失，必须先二次确认再执行。
     var confirmDelete by remember { mutableStateOf(false) }
     val connectionState = status.connection
@@ -339,7 +397,7 @@ private fun McpServerRow(spec: McpServerRowSpec) {
         stateDisabledText = stateDisabledText,
         oauthSupported = oauthSupported,
     )
-    McpServerRowHeader(rowData, spec.actions, mcpRegistry) { menuExpanded = true }
+    McpServerRowHeader(rowData, spec.actions) { menuExpanded = true }
     McpServerRowMenu(
         state = McpServerRowMenuState(
             data = rowData,
@@ -351,20 +409,10 @@ private fun McpServerRow(spec: McpServerRowSpec) {
             expanded = menuExpanded,
             callbacks = McpServerRowMenuCallbacks(
                 onDismiss = { menuExpanded = false },
-                onOpenContent = { contentKind = it },
+                onOpenContent = spec.onBrowse,
                 onConfirmDelete = { confirmDelete = true },
             ),
         ),
-    )
-
-    McpRecoveryActions(
-        status,
-        server.enabled,
-        authorize,
-        spec.onInstallRuntime,
-        spec.actions.onEdit,
-        spec.actions.onReconnect,
-        modifier = Modifier.padding(horizontal = MuseSpacing.lg),
     )
 
     if (confirmDelete) {
@@ -378,24 +426,9 @@ private fun McpServerRow(spec: McpServerRowSpec) {
         )
     }
 
-    contentKind?.let { kind ->
-        McpContentBrowser(
-            server = server,
-            kind = kind,
-            registry = mcpRegistry,
-            onDismiss = { contentKind = null },
-            onDraft = spec.onDraft?.let { use ->
-                { draft ->
-                    contentKind = null
-                    use(draft)
-                }
-            },
-        )
-    }
 }
 
 private data class McpServerListState(
-    val servers: List<McpServerConfig>,
     val statuses: Map<String, McpRegistry.ServerStatus>,
     val assistants: List<io.zer0.muse.data.assistant.AssistantEntity>,
     val assistantRepository: AssistantRepository,
@@ -409,6 +442,7 @@ private fun McpRiskNote(expanded: Boolean, onToggle: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = MusePaddings.touchTarget)
             .clickable(onClick = onToggle)
             .padding(MusePaddings.cardInner),
     ) {
@@ -420,8 +454,6 @@ private fun McpRiskNote(expanded: Boolean, onToggle: () -> Unit) {
                 text = stringResource(R.string.settings_mcp_risk_note_title),
                 style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Icon(
                 imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
@@ -451,15 +483,13 @@ private fun McpRiskNote(expanded: Boolean, onToggle: () -> Unit) {
 
 @Composable
 private fun CardGroupScope.McpServerList(
+    servers: List<McpServerConfig>,
     state: McpServerListState,
     onOpenDetails: (String) -> Unit,
     onEdit: (String) -> Unit,
-    onOpenRuntime: () -> Unit,
-    onOpenChatDraft: (String, String) -> Unit,
-    onShowAdd: () -> Unit,
-    onShowImport: () -> Unit,
+    onBrowse: (String, McpContentBrowserKind) -> Unit,
 ) {
-    state.servers.forEach { server ->
+    servers.forEach { server ->
         val status = state.statuses[server.id] ?: McpRegistry.ServerStatus()
         val bound = state.assistants.filter { server.id in state.assistantRepository.parseMcpServerIds(it) }
         content(key = "mcp_server_${server.id}") {
@@ -478,12 +508,13 @@ private fun CardGroupScope.McpServerList(
                                     .onError { _, _ -> MuseToast.show(state.context.getString(R.string.mcp_save_failed)) }
                             }
                         },
-                        onReconnect = { state.registry.reconnect(server.id) },
+                        onReconnect = {
+                            if (!state.registry.reconnect(server.id)) {
+                                MuseToast.show(state.context.getString(R.string.mcp_status_failed))
+                            }
+                        },
                     ),
-                    onInstallRuntime = onOpenRuntime,
-                    onDraft = bound.firstOrNull { it.enabled }?.let { assistant ->
-                        { draft -> onOpenChatDraft(assistant.id, draft) }
-                    },
+                    onBrowse = { kind -> onBrowse(server.id, kind) },
                     onDelete = {
                         state.scope.launch {
                             resultOf { state.registry.removeServer(server.id) }
@@ -494,151 +525,215 @@ private fun CardGroupScope.McpServerList(
             )
         }
     }
-    actionItem(key = "mcp_add", title = stringResource(R.string.settings_mcp_add_action), onClick = onShowAdd)
-    actionItem(key = "mcp_import", title = stringResource(R.string.mcp_import_action), onClick = onShowImport)
 }
 
 @Composable
-private fun McpServerDetailsDialog(
-    state: McpServerDetailsState,
-    actions: McpServerDetailsActions,
-) {
+private fun McpServerDetailsDialog(state: McpServerDetailsState, actions: McpServerDetailsActions) {
     val details = state.details
     val status = state.status
-    val assistants = state.assistants
+    val assistants = state.assistants.orEmpty()
+    val loaded = state.assistants != null
     val assistantRepository = state.assistantRepository
     val registry = state.registry
     val scope = state.scope
     val context = state.context
-    val onDismiss = actions.onDismiss
     val onOpenRuntime = actions.onOpenRuntime
     val onEdit = actions.onEdit
+    val reconnect: () -> Unit = {
+        if (!registry.reconnect(details.id)) MuseToast.show(context.getString(R.string.mcp_status_failed))
+    }
     val onOpenChatDraft = actions.onOpenChatDraft
     val current = assistants.filter { details.id in assistantRepository.parseMcpServerIds(it) }.map { it.id }.toSet()
     var selected by remember(details.id, current) { mutableStateOf(current) }
     var saving by remember(details.id) { mutableStateOf(false) }
+    val onDismiss = { if (!saving) actions.onDismiss() }
     val policies by koinInject<ToolConfigStore>().policiesFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
     val deniedTools = policies.filterValues { it == ToolApprovalPolicy.ALWAYS_DENY }.keys
     val authorize = rememberMcpAuthorize(details.id, registry)
+    var browser by remember(details.id) { mutableStateOf<McpContentBrowserKind?>(null) }
+    val browserKind = browser
+    if (browserKind != null) {
+        val assistant = assistants.firstOrNull { it.enabled && it.id in current }
+        McpContentBrowser(
+            server = details,
+            kind = browserKind,
+            registry = registry,
+            onDismiss = { browser = null },
+            onDraft = assistant?.let { target ->
+                { draft ->
+                    browser = null
+                    onDismiss()
+                    onOpenChatDraft(target.id, draft)
+                }
+            },
+        )
+        return
+    }
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = details.name,
+        title = details.name.ifBlank { details.id },
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                Text(mcpStatusText(details, status), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    mcpStatusText(details, status),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                val lastConnection = maxOf(details.lastConnectedAt, status.lastConnectedAt)
+                if (lastConnection > 0) {
+                    val date = DateUtils.formatDateTime(
+                        context,
+                        lastConnection,
+                        DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME,
+                    )
+                    Text(stringResource(R.string.ui106_extension_last_connected, date), style = MaterialTheme.typography.bodySmall)
+                }
                 status.protocolVersion?.let { version ->
                     Text(stringResource(R.string.mcp_connection_protocol_version, version), style = MaterialTheme.typography.bodySmall)
                 }
                 McpAuthorizationStatus(details.id, registry)
-                if (status.connection == McpConnectionState.FAILED) {
+                if (status.connection == McpConnectionState.FAILED && status.issue != McpRegistry.ConnectionIssue.TIMED_OUT) {
                     status.issue?.let { Text(stringResource(it.label()), style = MaterialTheme.typography.bodySmall) }
                 }
                 McpRecoveryActions(
                     status = status,
-                    enabled = details.enabled,
+                    enabled = details.enabled && !saving,
                     onAuthorize = authorize,
                     onInstallRuntime = onOpenRuntime,
                     onEdit = onEdit,
-                    onRetry = { registry.reconnect(details.id) },
+                    onRetry = reconnect,
                 )
-                McpToolsList(status)
-                Text(
-                    stringResource(
-                        if (status.lastSuccessfulToolAt > 0) R.string.mcp_connection_first_call_done
-                        else R.string.mcp_connection_first_call_waiting,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
+                if (details.enabled && status.issue == null &&
+                    status.connection in setOf(McpConnectionState.CONNECTED, McpConnectionState.DISCONNECTED)
+                ) {
+                    MuseActionSheetRow(
+                        text = stringResource(R.string.ui106_extension_check_connection),
+                        enabled = !saving && details.isConnectable(),
+                        onClick = reconnect,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                    MuseActionSheetRow(
+                        text = stringResource(R.string.mcp_resource_browser),
+                        enabled = !saving,
+                        onClick = { browser = McpContentBrowserKind.RESOURCES },
+                    )
+                    MuseActionSheetRow(
+                        text = stringResource(R.string.mcp_prompt_browser),
+                        enabled = !saving,
+                        onClick = { browser = McpContentBrowserKind.PROMPTS },
+                    )
+                }
+                val owner = ExtensionRunHistory.key(details.id)
+                ExtensionRunHistorySection(
+                    registry.runHistory, owner, operations = MCP_CHECK_OPERATIONS,
+                    startExpanded = status.issue != null,
                 )
-                McpAssistantBindingList(assistants, selected) { assistantId ->
+                McpToolsList(status, registry.runHistory, owner)
+                ExtensionRunHistorySection(registry.runHistory, owner, operations = MCP_REQUEST_OPERATIONS)
+                McpAssistantBindingList(assistants, selected, enabled = loaded && !saving) { assistantId ->
+                    if (saving) return@McpAssistantBindingList
                     selected = if (assistantId in selected) selected - assistantId else selected + assistantId
                 }
-                val trialAssistant = assistants.firstOrNull { it.enabled && it.id in selected }
-                if (trialAssistant != null && status.connection == McpConnectionState.CONNECTED &&
-                    status.tools?.isNotEmpty() == true
-                ) {
-                    val access = registry.trialAccess(details.id, trialAssistant, deniedTools)
-                    when (access) {
-                        McpRegistry.TrialAccess.Unavailable -> Text(
-                            stringResource(R.string.mcp_tool_trial_unavailable),
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        McpRegistry.TrialAccess.Ready, is McpRegistry.TrialAccess.NeedsTools -> {
-                            val label = if (access is McpRegistry.TrialAccess.NeedsTools) {
-                                stringResource(R.string.mcp_tool_trial_enable, trialAssistant.name)
-                            } else {
-                                stringResource(R.string.mcp_tool_trial, trialAssistant.name)
-                            }
-                            MuseCapsuleButton(
-                                text = label,
-                                onClick = {
-                                    val selectedIds = selected
-                                    saving = true
-                                    scope.launch {
-                                        resultOf {
-                                            registry.prepareAssistantTrial(details.id, trialAssistant.id, access)
-                                            registry.setAssistantBindings(details.id, selectedIds)
-                                        }.onSuccess {
-                                            onDismiss()
-                                            onOpenChatDraft(
-                                                trialAssistant.id,
-                                                context.getString(R.string.mcp_tool_trial_message, details.name),
-                                            )
-                                        }.onError { _, _ ->
-                                            MuseToast.show(context.getString(R.string.mcp_tool_trial_failed))
-                                        }
-                                        saving = false
+                val boundAssistants = assistants.filter { it.enabled && it.id in current }
+                val trialAssistant = boundAssistants.firstOrNull {
+                    registry.trialAccess(details.id, it, deniedTools) == McpRegistry.TrialAccess.Ready
+                }
+                if (trialAssistant != null) {
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.mcp_tool_trial, trialAssistant.name),
+                        onClick = {
+                            if (saving) return@MuseCapsuleButton
+                            saving = true
+                            scope.launch {
+                                try {
+                                    if (registry.canOpenAssistantTrial(details.id, trialAssistant.id)) {
+                                        actions.onDismiss()
+                                        onOpenChatDraft(
+                                            trialAssistant.id,
+                                            context.getString(R.string.mcp_tool_trial_message, details.name),
+                                        )
+                                    } else {
+                                        MuseToast.show(context.getString(R.string.mcp_tool_trial_failed))
                                     }
-                                },
-                                fillWidth = false,
-                                enabled = !saving,
-                            )
-                        }
-                    }
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        },
+                        fillWidth = false,
+                        enabled = !saving,
+                    )
+                } else if (boundAssistants.isNotEmpty() && !status.tools.isNullOrEmpty()) {
+                    Text(stringResource(R.string.ui107_mcp_trial_permissions), style = MaterialTheme.typography.bodySmall)
                 }
             }
         },
         confirmText = stringResource(R.string.common_save),
-        confirmEnabled = !saving,
+        confirmEnabled = loaded && !saving,
         onConfirm = {
+            if (saving || !loaded) return@MuseDialog
+            val selectedIds = selected.toSet()
             saving = true
             scope.launch {
-                resultOf { registry.setAssistantBindings(details.id, selected) }
-                    .onSuccess { onDismiss() }
+                resultOf { registry.setAssistantBindings(details.id, selectedIds, current) }
+                    .onSuccess { actions.onDismiss() }
                     .onError { _, _ -> MuseToast.show(context.getString(R.string.mcp_save_failed)) }
                 saving = false
             }
         },
-        dismissText = stringResource(R.string.common_close),
+        dismissText = if (saving) null else stringResource(R.string.common_close),
         onDismiss = onDismiss,
     )
 }
 
 @Composable
-private fun McpToolsList(status: McpRegistry.ServerStatus) {
+private fun McpToolsList(status: McpRegistry.ServerStatus, history: ExtensionRunHistory, owner: String) {
+    var selected by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf<String?>(null) }
     status.tools?.takeIf { it.isNotEmpty() }?.let { tools ->
         Text(stringResource(R.string.mcp_details_tools), style = MaterialTheme.typography.titleSmall)
         tools.forEach { tool ->
-            Column {
-                Text(tool.name, style = MaterialTheme.typography.bodyMedium)
-                tool.description?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                MuseActionSheetRow(
+                    text = tool.name,
+                    icon = if (selected == tool.name) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                    onClick = { selected = if (selected == tool.name) null else tool.name },
+                )
+                if (selected == tool.name) {
+                    tool.description?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    tool.inputSchema?.let { schema ->
+                        val names = ((schema as? JsonObject)?.get("properties") as? JsonObject)?.keys.orEmpty()
+                        if (names.isNotEmpty()) {
+                            Text(
+                                stringResource(R.string.ui107_mcp_tool_inputs, names.joinToString()),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    }
+                    ExtensionRunHistorySection(
+                        history, owner, target = ExtensionRunHistory.key(tool.name),
+                        operations = setOf(ExtensionOperation.MCP_CALL),
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun McpAssistantBindingList(
+internal fun McpAssistantBindingList(
     assistants: List<io.zer0.muse.data.assistant.AssistantEntity>,
     selected: Set<String>,
+    enabled: Boolean,
     onToggle: (String) -> Unit,
 ) {
     Text(stringResource(R.string.mcp_choose_assistants), style = MaterialTheme.typography.titleSmall)
     assistants.forEach { assistant ->
         val checked = assistant.id in selected
         MuseListItem(
-            onClick = { onToggle(assistant.id) },
+            onClick = if (enabled) ({ onToggle(assistant.id) }) else null,
             headlineContent = { Text(assistant.name) },
-            trailingContent = { MuseCheckbox(checked = checked, onCheckedChange = null) },
+            trailingContent = { MuseCheckbox(checked = checked, onCheckedChange = null, enabled = enabled) },
         )
     }
 }
@@ -677,12 +772,7 @@ private data class McpServerRowMenuCallbacks(
 )
 
 @Composable
-private fun McpServerRowHeader(
-    data: McpServerRowData,
-    actions: McpServerRowActions,
-    registry: McpRegistry,
-    onOpenMenu: () -> Unit,
-) {
+private fun McpServerRowHeader(data: McpServerRowData, actions: McpServerRowActions, onOpenMenu: () -> Unit) {
     val server = data.server
     val status = data.status
     Row(
@@ -702,37 +792,32 @@ private fun McpServerRowHeader(
             size = MuseSpacing.xs,
             pulse = status.connection == McpConnectionState.CONNECTING,
         )
-        Column(modifier = Modifier.weight(1f).clickable(onClick = actions.onOpen)) {
+        Column(
+            modifier = Modifier.weight(1f)
+                .heightIn(min = MusePaddings.touchTarget)
+                .clickable(onClick = actions.onOpen),
+            verticalArrangement = Arrangement.Center,
+        ) {
             Text(
                 text = server.name.ifBlank { server.id },
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (server.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
             )
             Text(
-                text = stringResource(server.transportType.label()),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
                 text = mcpStatusText(server, status),
                 style = MaterialTheme.typography.labelMedium,
                 color = if (status.issue != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            McpAuthorizationStatus(server.id, registry)
-            if (status.connection == McpConnectionState.FAILED) {
-                status.issue?.let { Text(stringResource(it.label()), style = MaterialTheme.typography.bodySmall) }
+            if (data.boundNames.isNotEmpty()) {
+                Text(
+                    text = data.boundNames.joinToString(", "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            Text(
-                text = if (data.boundNames.isEmpty()) {
-                    stringResource(R.string.mcp_none_bound)
-                } else {
-                    data.boundNames.joinToString(", ")
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
         MuseSwitch(
+            contentDescription = server.name.ifBlank { server.id },
             checked = server.enabled,
             onCheckedChange = actions.onToggleEnabled,
             modifier = Modifier.semantics {
@@ -748,9 +833,7 @@ private fun McpServerRowHeader(
 }
 
 @Composable
-private fun McpServerRowMenu(
-    state: McpServerRowMenuState,
-) {
+private fun McpServerRowMenu(state: McpServerRowMenuState) {
     if (!state.expanded) return
     val data = state.data
     val actions = state.actions
@@ -764,7 +847,7 @@ private fun McpServerRowMenu(
     val server = data.server
     MuseDialog(
         onDismissRequest = onDismiss,
-        title = server.name,
+        title = server.name.ifBlank { server.id },
         content = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -800,7 +883,12 @@ private fun McpServerRowMenu(
                     onDismiss = onDismiss,
                     onClick = { onOpenContent(McpContentBrowserKind.PROMPTS) },
                 )
-                McpServerAction(textRes = R.string.settings_mcp_reconnect, onDismiss = onDismiss, onClick = actions.onReconnect)
+                McpServerAction(
+                    textRes = R.string.settings_mcp_reconnect,
+                    enabled = server.isConnectable(),
+                    onDismiss = onDismiss,
+                    onClick = actions.onReconnect,
+                )
                 MuseActionSheetRow(
                     text = stringResource(R.string.common_delete),
                     contentColor = MaterialTheme.colorScheme.error,
@@ -818,23 +906,15 @@ private fun McpServerRowMenu(
 }
 
 @Composable
-private fun McpServerAction(
-    textRes: Int,
-    onDismiss: () -> Unit,
-    onClick: () -> Unit,
-) {
-    MuseActionSheetRow(text = stringResource(textRes)) {
+private fun McpServerAction(textRes: Int, onDismiss: () -> Unit, onClick: () -> Unit, enabled: Boolean = true) {
+    MuseActionSheetRow(text = stringResource(textRes), enabled = enabled) {
         onDismiss()
         onClick()
     }
 }
 
 @Composable
-private fun McpDeleteServerDialog(
-    serverName: String,
-    onDismiss: () -> Unit,
-    onDelete: () -> Unit,
-) {
+private fun McpDeleteServerDialog(serverName: String, onDismiss: () -> Unit, onDelete: () -> Unit) {
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.common_delete),
@@ -947,7 +1027,11 @@ private fun McpRecoveryActions(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (!enabled || (status.issue == null && status.connection != McpConnectionState.NEEDS_AUTH)) return
+    if (!enabled || status.connection == McpConnectionState.CONNECTING ||
+        status.connection == McpConnectionState.RECONNECTING ||
+        (status.issue == null && status.connection != McpConnectionState.NEEDS_AUTH &&
+            status.connection != McpConnectionState.FAILED)
+    ) return
     FlowRow(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
         when {
             status.connection == McpConnectionState.NEEDS_AUTH -> MuseCapsuleButton(
@@ -988,34 +1072,26 @@ private fun McpRecoveryActions(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun McpServerAddDialog(
+internal fun McpServerAddDialog(
     existing: McpServerConfig?,
     onOpenRuntime: () -> Unit,
     onDismiss: () -> Unit,
     onSave: suspend (McpServerConfig) -> Boolean,
-) {
+) = key(existing?.id) {
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var url by remember { mutableStateOf(existing?.url.orEmpty()) }
     var command by remember { mutableStateOf(existing?.command.orEmpty()) }
     var transportType by remember { mutableStateOf(existing?.transportType ?: McpTransportType.STREAMABLE_HTTP) }
-    var authToken by remember { mutableStateOf(existing?.authToken.orEmpty()) }
+    var credentials by remember(existing) { mutableStateOf(McpDraftCredentials.from(existing)) }
     var addError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var runtimeReady by remember { mutableStateOf<Boolean?>(null) }
     var showAdvanced by remember { mutableStateOf(false) }
-    var headersText by remember {
-        mutableStateOf(existing?.headers?.entries?.joinToString("\n") { "${it.key}: ${it.value}" }.orEmpty())
-    }
-    var environmentText by remember {
-        mutableStateOf(existing?.environment?.entries?.joinToString("\n") { "${it.key}=${it.value}" }.orEmpty())
-    }
     var autoReconnect by remember { mutableStateOf(existing?.autoReconnect ?: true) }
     var maxReconnectAttempts by remember { mutableStateOf((existing?.maxReconnectAttempts ?: 5).toString()) }
     var reconnectBaseMs by remember { mutableStateOf((existing?.reconnectBaseMs ?: 3000L).toString()) }
     var requestTimeoutMs by remember { mutableStateOf((existing?.requestTimeoutMs ?: 30000L).toString()) }
     var toolsReadyTimeoutMs by remember { mutableStateOf((existing?.toolsReadyTimeoutMs ?: 5000L).toString()) }
-    var feishuAppId by remember { mutableStateOf(existing?.feishuAuth?.appId.orEmpty()) }
-    var feishuAppSecret by remember { mutableStateOf(existing?.feishuAuth?.appSecret.orEmpty()) }
     var selectedTemplateId by remember {
         mutableStateOf(if (existing?.feishuAuth?.enabled == true) "feishu_remote" else McpServerTemplates.CUSTOM_ID)
     }
@@ -1037,13 +1113,16 @@ private fun McpServerAddDialog(
             url = url,
             command = command,
             transportType = transportType,
-            authToken = authToken,
-            environmentText = environmentText,
+            authToken = credentials.authToken,
+            environmentText = credentials.environmentText,
             runtimeReady = runtimeReady,
+            targetChanged = credentials.targetChanged,
         ),
         advanced = McpAdvancedDraftState(
             showAdvanced = showAdvanced,
-            headersText = headersText,
+            headersText = credentials.headersText,
+            headerAction = credentials.headerAction,
+            hasSavedHeaders = existing?.headers?.isNotEmpty() == true,
             autoReconnect = autoReconnect,
             maxReconnectAttempts = maxReconnectAttempts,
             reconnectBaseMs = reconnectBaseMs,
@@ -1051,8 +1130,8 @@ private fun McpServerAddDialog(
             toolsReadyTimeoutMs = toolsReadyTimeoutMs,
         ),
         template = McpTemplateDraftState(
-            feishuAppId = feishuAppId,
-            feishuAppSecret = feishuAppSecret,
+            feishuAppId = credentials.feishuAppId,
+            feishuAppSecret = credentials.feishuAppSecret,
             selectedTemplate = selectedTemplate,
             templateMenuExpanded = templateMenuExpanded,
         ),
@@ -1062,11 +1141,18 @@ private fun McpServerAddDialog(
     val actions = McpServerDraftActions(
         text = McpDraftTextActions(
             onNameChange = { name = it },
-            onUrlChange = { url = it },
-            onCommandChange = { command = it },
-            onAuthTokenChange = { authToken = it },
-            onHeadersChange = { headersText = it },
-            onEnvironmentChange = { environmentText = it },
+            onUrlChange = {
+                if (url.trim() != it.trim()) credentials = McpDraftCredentials.reset(selectedTemplate)
+                url = it
+            },
+            onCommandChange = {
+                if (command.trim() != it.trim()) credentials = McpDraftCredentials.reset(selectedTemplate)
+                command = it
+            },
+            onAuthTokenChange = { credentials = credentials.copy(authToken = it) },
+            onHeadersChange = { credentials = credentials.copy(headersText = it) },
+            onHeaderAction = { credentials = credentials.copy(headersText = "", headerAction = it) },
+            onEnvironmentChange = { credentials = credentials.copy(environmentText = it) },
         ),
         numeric = McpDraftNumericActions(
             onAutoReconnectChange = { autoReconnect = it },
@@ -1076,18 +1162,19 @@ private fun McpServerAddDialog(
             onToolsReadyTimeoutChange = { toolsReadyTimeoutMs = it.filter(Char::isDigit) },
         ),
         template = McpDraftTemplateActions(
-            onFeishuAppIdChange = { feishuAppId = it },
-            onFeishuAppSecretChange = { feishuAppSecret = it },
+            onFeishuAppIdChange = { credentials = credentials.copy(feishuAppId = it) },
+            onFeishuAppSecretChange = { credentials = credentials.copy(feishuAppSecret = it) },
             onTemplateSelected = { template ->
                 selectedTemplateId = template.id
-                name = if (template.id == McpServerTemplates.CUSTOM_ID) "" else template.displayNameResId
-                    ?.let { context.getString(it) } ?: template.displayName
+                name = if (template.id == McpServerTemplates.CUSTOM_ID) {
+                    ""
+                } else {
+                    template.displayNameResId
+                        ?.let { context.getString(it) } ?: template.displayName
+                }
                 url = ""
                 command = template.commandPlaceholder.takeIf { template.transportType == McpTransportType.STDIO }.orEmpty()
-                authToken = ""
-                headersText = template.defaultHeaders.entries.joinToString("\n") { "${it.key}: ${it.value}" }
-                feishuAppId = ""
-                feishuAppSecret = ""
+                credentials = McpDraftCredentials.reset(template)
                 transportType = template.transportType
                 addError = null
                 templateMenuExpanded = false
@@ -1095,10 +1182,17 @@ private fun McpServerAddDialog(
             onTemplateMenuChange = { templateMenuExpanded = it },
         ),
         dialog = McpDraftDialogActions(
-            onTransportChange = { transportType = it },
+            onTransportChange = {
+                if (transportType != it) credentials = McpDraftCredentials.reset(selectedTemplate)
+                transportType = it
+            },
             onAdvancedChange = { showAdvanced = it },
             onErrorChange = { addError = it },
-            onSavingChange = { saving = it },
+            onSavingChange = { next ->
+                val changed = saving != next
+                saving = next
+                changed
+            },
         ),
     )
     McpServerAddDialogContent(
@@ -1109,6 +1203,33 @@ private fun McpServerAddDialog(
     )
 }
 
+internal enum class McpHeaderAction { KEEP, REPLACE, REMOVE }
+
+internal data class McpDraftCredentials(
+    val authToken: String = "",
+    val headersText: String = "",
+    val headerAction: McpHeaderAction = McpHeaderAction.REPLACE,
+    val environmentText: String = "",
+    val feishuAppId: String = "",
+    val feishuAppSecret: String = "",
+    val targetChanged: Boolean = false,
+) {
+    companion object {
+        fun from(config: McpServerConfig?) = McpDraftCredentials(
+            authToken = config?.authToken.orEmpty(),
+            headerAction = if (config?.headers?.isNotEmpty() == true) McpHeaderAction.KEEP else McpHeaderAction.REPLACE,
+            environmentText = config?.environment?.entries?.joinToString("\n") { "${it.key}=${it.value}" }.orEmpty(),
+            feishuAppId = config?.feishuAuth?.appId.orEmpty(),
+            feishuAppSecret = config?.feishuAuth?.appSecret.orEmpty(),
+        )
+
+        fun reset(template: McpServerTemplate) = McpDraftCredentials(
+            headersText = template.defaultHeaders.entries.joinToString("\n") { "${it.key}: ${it.value}" },
+            targetChanged = true,
+        )
+    }
+}
+
 private data class McpConnectionDraftState(
     val name: String,
     val url: String,
@@ -1117,11 +1238,14 @@ private data class McpConnectionDraftState(
     val authToken: String,
     val environmentText: String,
     val runtimeReady: Boolean?,
+    val targetChanged: Boolean,
 )
 
 private data class McpAdvancedDraftState(
     val showAdvanced: Boolean,
     val headersText: String,
+    val headerAction: McpHeaderAction,
+    val hasSavedHeaders: Boolean,
     val autoReconnect: Boolean,
     val maxReconnectAttempts: String,
     val reconnectBaseMs: String,
@@ -1152,6 +1276,8 @@ private data class McpServerDraftState(
     val runtimeReady get() = connection.runtimeReady
     val showAdvanced get() = advanced.showAdvanced
     val headersText get() = advanced.headersText
+    val headerAction get() = advanced.headerAction
+    val canKeepSavedHeaders get() = advanced.hasSavedHeaders && !connection.targetChanged
     val autoReconnect get() = advanced.autoReconnect
     val maxReconnectAttempts get() = advanced.maxReconnectAttempts
     val reconnectBaseMs get() = advanced.reconnectBaseMs
@@ -1169,6 +1295,7 @@ private data class McpDraftTextActions(
     val onCommandChange: (String) -> Unit,
     val onAuthTokenChange: (String) -> Unit,
     val onHeadersChange: (String) -> Unit,
+    val onHeaderAction: (McpHeaderAction) -> Unit,
     val onEnvironmentChange: (String) -> Unit,
 )
 
@@ -1191,7 +1318,7 @@ private data class McpDraftDialogActions(
     val onTransportChange: (McpTransportType) -> Unit,
     val onAdvancedChange: (Boolean) -> Unit,
     val onErrorChange: (String?) -> Unit,
-    val onSavingChange: (Boolean) -> Unit,
+    val onSavingChange: (Boolean) -> Boolean,
 )
 
 private data class McpServerDraftActions(
@@ -1205,6 +1332,7 @@ private data class McpServerDraftActions(
     val onCommandChange get() = text.onCommandChange
     val onAuthTokenChange get() = text.onAuthTokenChange
     val onHeadersChange get() = text.onHeadersChange
+    val onHeaderAction get() = text.onHeaderAction
     val onEnvironmentChange get() = text.onEnvironmentChange
     val onAutoReconnectChange get() = numeric.onAutoReconnectChange
     val onMaxReconnectAttemptsChange get() = numeric.onMaxReconnectAttemptsChange
@@ -1234,11 +1362,28 @@ private sealed interface McpDraftValidation {
     data class Valid(val config: McpServerConfig) : McpDraftValidation
 }
 
+internal fun resolveMcpDraftHeaders(
+    saved: Map<String, String>,
+    action: McpHeaderAction,
+    draft: String,
+): Map<String, String>? = when (action) {
+    McpHeaderAction.KEEP -> saved
+    McpHeaderAction.REPLACE -> parseConfigPairs(draft, ':', MCP_HEADER_NAME::matches)
+        ?.takeIf { it.isNotEmpty() || saved.isEmpty() }
+    McpHeaderAction.REMOVE -> emptyMap()
+}
+
 private fun validateMcpDraft(existing: McpServerConfig?, state: McpServerDraftState): McpDraftValidation {
     val local = state.transportType == McpTransportType.STDIO
+    val sameEndpoint = existing != null && !state.connection.targetChanged && existing.transportType == state.transportType &&
+        if (local) existing.command.trim() == state.command.trim() else existing.url.trim() == state.url.trim()
     val address = io.zer0.muse.mcp.parseMcpRemoteAddress(state.url)
     val environment = if (local) parseConfigPairs(state.environmentText, '=', ::isMcpEnvironmentName) else emptyMap()
-    val headers = if (local) emptyMap() else parseConfigPairs(state.headersText, ':', MCP_HEADER_NAME::matches)
+    val headers = if (local) emptyMap() else resolveMcpDraftHeaders(
+        saved = existing?.headers.orEmpty().takeIf { sameEndpoint }.orEmpty(),
+        action = state.headerAction,
+        draft = state.headersText,
+    )
     val error = when {
         local && state.command.isBlank() -> R.string.settings_mcp_stdio_command_required
         !local && address == null -> R.string.mcp_issue_invalid_address
@@ -1251,7 +1396,6 @@ private fun validateMcpDraft(existing: McpServerConfig?, state: McpServerDraftSt
     if (error != null) return McpDraftValidation.Invalid(error)
     val id = existing?.id ?: "mcp-" + java.util.UUID.randomUUID().toString().take(12)
     val base = existing ?: McpServerConfig(id = id, name = "")
-    val sameEndpoint = base.url == state.url.trim() && base.transportType == state.transportType
     return McpDraftValidation.Valid(
         base.copy(
             name = state.name.trim().ifBlank {
@@ -1287,11 +1431,17 @@ private fun McpServerAddDialogContent(
     host: McpServerDialogHost,
 ) {
     MuseDialog(
-        onDismissRequest = host.onDismiss,
+        onDismissRequest = { if (!state.saving) host.onDismiss() },
         title = stringResource(if (existing == null) R.string.settings_mcp_add_action else R.string.mcp_edit_server),
+        properties = DialogProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            decorFitsSystemWindows = false,
+            usePlatformDefaultWidth = false,
+        ),
         content = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 state.addError?.let { InlineError(message = it, onDismiss = { actions.onErrorChange(null) }) }
+                McpServerConnectionFields(state, actions, host.context)
                 McpTemplatePicker(state, actions, host.context)
                 Text(
                     text = state.selectedTemplate.summaryResId?.let { host.context.getString(it) }
@@ -1299,12 +1449,13 @@ private fun McpServerAddDialogContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                McpServerConnectionFields(state, actions, host.context)
                 McpServerAdvancedFields(state, actions)
             }
         },
         confirmText = stringResource(
-            if (state.transportType == McpTransportType.STDIO && state.runtimeReady == false) {
+            if (existing?.enabled == false) {
+                R.string.common_save
+            } else if (state.transportType == McpTransportType.STDIO && state.runtimeReady == false) {
                 R.string.mcp_save_install
             } else {
                 R.string.mcp_save_connect
@@ -1316,13 +1467,13 @@ private fun McpServerAddDialogContent(
                 is McpDraftValidation.Invalid -> actions.onErrorChange(host.context.getString(result.messageRes))
                 is McpDraftValidation.Valid -> {
                     actions.onErrorChange(null)
-                    actions.onSavingChange(true)
+                    if (!actions.onSavingChange(true)) return@MuseDialog
                     host.scope.launch {
                         resultOf { host.onSave(result.config) }
                             .onSuccess { saved ->
                                 if (!saved) {
                                     actions.onErrorChange(host.context.getString(R.string.mcp_save_failed))
-                                } else if (state.transportType == McpTransportType.STDIO && state.runtimeReady == false) {
+                                } else if (result.config.enabled && state.transportType == McpTransportType.STDIO && state.runtimeReady == false) {
                                     host.onOpenRuntime()
                                 }
                             }
@@ -1332,38 +1483,32 @@ private fun McpServerAddDialogContent(
                 }
             }
         },
-        dismissText = stringResource(R.string.common_cancel),
-        onDismiss = host.onDismiss,
+        dismissText = if (state.saving) null else stringResource(R.string.common_cancel),
+        onDismiss = { if (!state.saving) host.onDismiss() },
     )
 }
 
 @Composable
-private fun McpTemplatePicker(
-    state: McpServerDraftState,
-    actions: McpServerDraftActions,
-    context: android.content.Context,
-) {
-    Text(
-        text = stringResource(R.string.code_gap_mcp_config_template),
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
+private fun McpTemplatePicker(state: McpServerDraftState, actions: McpServerDraftActions, context: android.content.Context) {
+    val label = stringResource(R.string.code_gap_mcp_config_template)
     Box {
-        MuseCapsuleButton(
-            text = state.selectedTemplate.displayNameResId?.let { context.getString(it) }
+        MuseChoiceRow(
+            title = state.selectedTemplate.displayNameResId?.let { context.getString(it) }
                 ?: state.selectedTemplate.displayName,
+            caption = label,
+            trailingIcon = MuseIcons.chevronDown,
+            enabled = !state.saving,
             onClick = { actions.onTemplateMenuChange(true) },
-            variant = IosCapsuleButtonVariant.Text,
-            fillWidth = false,
         )
-        MuseAnchoredMenu(
-            expanded = state.templateMenuExpanded,
+        MuseDropdownMenu(
+            expanded = state.templateMenuExpanded && !state.saving,
             onDismissRequest = { actions.onTemplateMenuChange(false) },
         ) {
             (listOf(McpServerTemplates.custom) + McpServerTemplates.all).forEach { template ->
-                MuseListItem(
+                MuseDropdownOption(
+                    selected = template == state.selectedTemplate,
                     onClick = { actions.onTemplateSelected(template) },
-                    headlineContent = {
+                    text = {
                         Column {
                             Text(template.displayNameResId?.let { context.getString(it) } ?: template.displayName)
                             Text(
@@ -1381,12 +1526,9 @@ private fun McpTemplatePicker(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun McpServerConnectionFields(
-    state: McpServerDraftState,
-    actions: McpServerDraftActions,
-    context: android.content.Context,
-) {
+private fun McpServerConnectionFields(state: McpServerDraftState, actions: McpServerDraftActions, context: android.content.Context) {
     SettingField(
+        enabled = !state.saving,
         label = stringResource(R.string.settings_mcp_display_name),
         value = state.name,
         onValueChange = actions.onNameChange,
@@ -1395,6 +1537,7 @@ private fun McpServerConnectionFields(
     if (state.transportType == McpTransportType.STDIO) {
         SettingField(
             label = stringResource(R.string.settings_mcp_stdio_command),
+            enabled = !state.saving,
             value = state.command,
             onValueChange = actions.onCommandChange,
             placeholder = stringResource(R.string.mcp_stdio_example),
@@ -1407,15 +1550,21 @@ private fun McpServerConnectionFields(
     } else {
         SettingField(
             label = stringResource(R.string.mcp_address),
+            enabled = !state.saving,
             value = state.url,
             onValueChange = actions.onUrlChange,
             placeholder = state.selectedTemplate.urlPlaceholderResId?.let { context.getString(it) }
                 ?: state.selectedTemplate.urlPlaceholder,
         )
     }
-    McpTransportSelector(selected = state.transportType, onSelect = actions.onTransportChange)
+    if (state.saving) {
+        Text(stringResource(state.transportType.label()), style = MaterialTheme.typography.bodyMedium)
+    } else {
+        McpTransportSelector(selected = state.transportType, onSelect = actions.onTransportChange)
+    }
     if (state.transportType == McpTransportType.STDIO) {
         MuseTextField(
+            enabled = !state.saving,
             value = state.environmentText,
             onValueChange = actions.onEnvironmentChange,
             modifier = Modifier.fillMaxWidth(),
@@ -1430,12 +1579,14 @@ private fun McpServerConnectionFields(
     if (state.selectedTemplate.id == "feishu_remote" && state.transportType != McpTransportType.STDIO) {
         SettingField(
             label = stringResource(R.string.code_gap_feishu_app_id),
+            enabled = !state.saving,
             value = state.feishuAppId,
             onValueChange = actions.onFeishuAppIdChange,
             placeholder = "cli_xxxxx",
         )
         SettingField(
             label = stringResource(R.string.code_gap_feishu_app_secret),
+            enabled = !state.saving,
             value = state.feishuAppSecret,
             onValueChange = actions.onFeishuAppSecretChange,
             visualTransformation = PasswordVisualTransformation(),
@@ -1448,6 +1599,7 @@ private fun McpServerConnectionFields(
     } else if (state.transportType != McpTransportType.STDIO) {
         SettingField(
             label = stringResource(R.string.settings_mcp_bearer_token),
+            enabled = !state.saving,
             value = state.authToken,
             onValueChange = actions.onAuthTokenChange,
             visualTransformation = PasswordVisualTransformation(),
@@ -1468,18 +1620,58 @@ internal fun McpTransportSelector(selected: McpTransportType, onSelect: (McpTran
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun McpServerAdvancedFields(
-    state: McpServerDraftState,
-    actions: McpServerDraftActions,
-) {
+private fun McpCustomHeaderFields(state: McpServerDraftState, actions: McpServerDraftActions) {
+    if (state.canKeepSavedHeaders) {
+        val status = when (state.headerAction) {
+            McpHeaderAction.KEEP -> R.string.ui107_mcp_headers_saved
+            McpHeaderAction.REPLACE -> R.string.ui107_mcp_headers_replacing
+            McpHeaderAction.REMOVE -> R.string.ui107_mcp_headers_removing
+        }
+        Text(stringResource(status), style = MaterialTheme.typography.bodySmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+            McpHeaderAction.entries.filter { it != state.headerAction }.forEach { action ->
+                val label = when (action) {
+                    McpHeaderAction.KEEP -> R.string.ui107_mcp_headers_keep
+                    McpHeaderAction.REPLACE -> R.string.ui107_mcp_headers_replace
+                    McpHeaderAction.REMOVE -> R.string.ui107_mcp_headers_remove
+                }
+                MuseCapsuleButton(
+                    text = stringResource(label),
+                    enabled = !state.saving,
+                    onClick = { actions.onHeaderAction(action) },
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                    labelMaxLines = 2,
+                )
+            }
+        }
+    } else if (state.advanced.hasSavedHeaders) {
+        Text(stringResource(R.string.ui107_mcp_headers_target_changed), style = MaterialTheme.typography.bodySmall)
+    }
+    if (state.headerAction == McpHeaderAction.REPLACE) {
+        MuseTextField(
+            enabled = !state.saving,
+            value = state.headersText,
+            onValueChange = actions.onHeadersChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text(stringResource(R.string.settings_mcp_custom_headers)) },
+            supportingText = { Text(stringResource(R.string.ui107_mcp_headers_format)) },
+            visualTransformation = McpHeaderMask,
+        )
+    }
+}
+
+@Composable
+private fun McpServerAdvancedFields(state: McpServerDraftState, actions: McpServerDraftActions) {
     val enabledState = stringResource(R.string.common_state_enabled)
     val disabledState = stringResource(R.string.common_state_disabled)
     MuseDivider(startIndent = 0.dp, modifier = Modifier.padding(vertical = 4.dp))
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { actions.onAdvancedChange(!state.showAdvanced) }
+            .clickable(enabled = !state.saving) { actions.onAdvancedChange(!state.showAdvanced) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1503,19 +1695,12 @@ private fun McpServerAdvancedFields(
     }
     if (state.showAdvanced) {
         if (state.transportType != McpTransportType.STDIO) {
-            MuseTextField(
-                value = state.headersText,
-                onValueChange = actions.onHeadersChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.settings_mcp_custom_headers)) },
-                placeholder = { Text("Authorization: Bearer xxx\nX-API-Key: yyy") },
-                singleLine = false,
-            )
+            McpCustomHeaderFields(state, actions)
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { actions.onAutoReconnectChange(!state.autoReconnect) },
+                .clickable(enabled = !state.saving) { actions.onAutoReconnectChange(!state.autoReconnect) },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
         ) {
@@ -1527,29 +1712,44 @@ private fun McpServerAdvancedFields(
                 modifier = Modifier.weight(1f),
             )
             MuseSwitch(
+                contentDescription = stringResource(R.string.settings_mcp_auto_reconnect),
                 checked = state.autoReconnect,
-                onCheckedChange = actions.onAutoReconnectChange,
+                onCheckedChange = if (state.saving) null else actions.onAutoReconnectChange,
                 modifier = Modifier.semantics {
                     stateDescription = if (state.autoReconnect) enabledState else disabledState
                 },
             )
         }
-        TimeoutField(R.string.settings_mcp_max_reconnect, state.maxReconnectAttempts, actions.onMaxReconnectAttemptsChange, "5")
-        TimeoutField(R.string.settings_mcp_reconnect_base, state.reconnectBaseMs, actions.onReconnectBaseMsChange, "3000")
-        TimeoutField(R.string.settings_mcp_request_timeout, state.requestTimeoutMs, actions.onRequestTimeoutChange, "30000")
-        TimeoutField(R.string.settings_mcp_tools_ready_timeout, state.toolsReadyTimeoutMs, actions.onToolsReadyTimeoutChange, "5000")
+        TimeoutField(
+            R.string.settings_mcp_max_reconnect,
+            state.maxReconnectAttempts,
+            actions.onMaxReconnectAttemptsChange,
+            "5",
+            !state.saving,
+        )
+        TimeoutField(R.string.settings_mcp_reconnect_base, state.reconnectBaseMs, actions.onReconnectBaseMsChange, "3000", !state.saving)
+        TimeoutField(R.string.settings_mcp_request_timeout, state.requestTimeoutMs, actions.onRequestTimeoutChange, "30000", !state.saving)
+        TimeoutField(
+            R.string.settings_mcp_tools_ready_timeout,
+            state.toolsReadyTimeoutMs,
+            actions.onToolsReadyTimeoutChange,
+            "5000",
+            !state.saving,
+        )
     }
 }
 
 @Composable
-private fun TimeoutField(labelRes: Int, value: String, onValueChange: (String) -> Unit, placeholder: String) {
+private fun TimeoutField(labelRes: Int, value: String, onValueChange: (String) -> Unit, placeholder: String, enabled: Boolean) {
     SettingField(
+        enabled = enabled,
         label = stringResource(labelRes),
         value = value,
         onValueChange = onValueChange,
         placeholder = placeholder,
     )
 }
+
 @Composable
 private fun McpImportDialog(onDismiss: () -> Unit, onImport: suspend (List<McpServerConfig>) -> Boolean) {
     val scope = rememberCoroutineScope()
@@ -1558,7 +1758,7 @@ private fun McpImportDialog(onDismiss: () -> Unit, onImport: suspend (List<McpSe
     var invalid by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     MuseDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = stringResource(R.string.mcp_import_action),
         content = {
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
@@ -1579,6 +1779,10 @@ private fun McpImportDialog(onDismiss: () -> Unit, onImport: suspend (List<McpSe
                     Text(stringResource(R.string.mcp_import_review))
                     configs.forEach { config ->
                         Text(config.name, style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            stringResource(if (config.enabled) R.string.common_state_enabled else R.string.common_state_disabled),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                         val destination = if (config.transportType == McpTransportType.STDIO) {
                             config.command
                         } else {
@@ -1589,9 +1793,16 @@ private fun McpImportDialog(onDismiss: () -> Unit, onImport: suspend (List<McpSe
                 }
             }
         },
-        confirmText = stringResource(if (preview == null) R.string.mcp_content_preview else R.string.mcp_save_connect),
+        confirmText = stringResource(
+            when {
+                preview == null -> R.string.mcp_content_preview
+                preview.orEmpty().none { it.enabled } -> R.string.common_save
+                else -> R.string.mcp_save_connect
+            },
+        ),
         confirmEnabled = input.isNotBlank() && !saving,
         onConfirm = {
+            if (saving) return@MuseDialog
             val configs = preview
             if (configs == null) {
                 preview = McpConfigImport.parse(input)
@@ -1607,7 +1818,10 @@ private fun McpImportDialog(onDismiss: () -> Unit, onImport: suspend (List<McpSe
             }
         },
         dismissText = stringResource(if (preview != null) R.string.mcp_content_back else R.string.common_cancel),
-        onDismiss = { if (preview == null) onDismiss() else preview = null },
+        onDismiss = {
+            if (saving) return@MuseDialog
+            if (preview == null) onDismiss() else preview = null
+        },
     )
 }
 
@@ -1669,7 +1883,10 @@ internal fun parseConfigPairs(raw: String, separator: Char, validName: (String) 
     return parsed
 }
 
-private val McpEnvironmentMask = VisualTransformation { source ->
+private val McpEnvironmentMask = maskMcpValues('=')
+private val McpHeaderMask = maskMcpValues(':')
+
+private fun maskMcpValues(separator: Char) = VisualTransformation { source ->
     var inValue = false
     val masked = buildString(source.length) {
         for (char in source.text) {
@@ -1681,7 +1898,7 @@ private val McpEnvironmentMask = VisualTransformation { source ->
                 inValue -> append('•')
                 else -> {
                     append(char)
-                    if (char == '=') inValue = true
+                    if (char == separator) inValue = true
                 }
             }
         }

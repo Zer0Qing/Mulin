@@ -184,23 +184,21 @@ class TeachSkillCompiler(
         }
     }
 
-    private fun buildRefinementRequest(
-        draft: AgentTeachRecorder.FinishedDraft,
-        steps: List<AgentTeachRecorder.RecordedStep>,
-    ): String = buildString {
-        appendLine("你是技能编译器。下面是一次已脱敏的手机操作示范，请提炼成可复用技能。")
-        appendLine("只输出一个 JSON 对象，不要 markdown，不要解释。格式：")
-        appendLine("""{"name":"不超过20字的技能名","description":"一句话说明用途和触发场景","confirmStepNumbers":[需要人工确认的步骤编号]}""")
-        appendLine("步骤编号从 1 开始。只有不可逆、涉及资金/账户/隐私、会对外发送内容或修改系统设置的步骤才列入 confirmStepNumbers。")
-        appendLine("不要改写步骤内容，不要新增步骤。")
-        appendLine("录制标题：${draft.title}")
-        appendLine("录制摘要：${draft.stepsSummary}")
-        appendLine("步骤：")
-        steps.forEach { step ->
-            val target = if (step.targetApp.isBlank()) "" else "（${step.targetApp}）"
-            appendLine("${step.index}. $target${step.action}")
+    private fun buildRefinementRequest(draft: AgentTeachRecorder.FinishedDraft, steps: List<AgentTeachRecorder.RecordedStep>): String =
+        buildString {
+            appendLine("你是技能编译器。下面是一次已脱敏的手机操作示范，请提炼成可复用技能。")
+            appendLine("只输出一个 JSON 对象，不要 markdown，不要解释。格式：")
+            appendLine("""{"name":"不超过20字的技能名","description":"一句话说明用途和触发场景","confirmStepNumbers":[需要人工确认的步骤编号]}""")
+            appendLine("步骤编号从 1 开始。只有不可逆、涉及资金/账户/隐私、会对外发送内容或修改系统设置的步骤才列入 confirmStepNumbers。")
+            appendLine("不要改写步骤内容，不要新增步骤。")
+            appendLine("录制标题：${draft.title}")
+            appendLine("录制摘要：${draft.stepsSummary}")
+            appendLine("步骤：")
+            steps.forEach { step ->
+                val target = if (step.targetApp.isBlank()) "" else "（${step.targetApp}）"
+                appendLine("${step.index}. $target${step.action}")
+            }
         }
-    }
 
     private fun parseRefinement(raw: String): ModelRefinement? {
         val jsonStart = raw.indexOf('{')
@@ -356,7 +354,6 @@ class TeachSkillCompiler(
         val description: String = "",
         val confirmStepNumbers: List<Int> = emptyList(),
     )
-
 }
 
 /** 可注入的模型提炼入口；无实现时编译器直接走规则路径。 */

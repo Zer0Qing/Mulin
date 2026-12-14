@@ -1,5 +1,8 @@
 package io.zer0.ai.core
 
+import io.zer0.common.ErrorCode
+import io.zer0.common.toMessage
+
 /**
  * Provider 无关的回复停止原因判定。
  *
@@ -7,6 +10,20 @@ package io.zer0.ai.core
  * Anthropic 为 `max_tokens`，Gemini 为 `MAX_TOKENS`。UI 和上层编排不应各自维护字符串表。
  */
 object ChatStopReason {
+
+    private val successfulTextStops = setOf("", "stop", "end_turn", "stop_sequence", "complete", "completed", "eos", "eos_token")
+
+    /** A normal terminal reason. Callers still check fallback, tool, privacy and cancellation state. */
+    fun isNormalCompletion(reason: String?): Boolean = reason.orEmpty().trim().lowercase() in successfulTextStops
+
+    private val safetyStops = setOf(
+        "content_filter", "safety", "blocklist", "recitation", "prohibited_content", "spii",
+        "refusal", "blocked", "image_safety", "image_prohibited_content", "image_recitation", "model_armor",
+    )
+
+    fun isSafetyStop(reason: String?): Boolean = reason?.trim()?.lowercase() in safetyStops
+
+    fun isSafetyError(message: String?): Boolean = message == ErrorCode.PERMISSION_DENIED.toMessage("safety")
 
     private val lengthLimitedReasons = setOf(
         "length",
@@ -32,6 +49,7 @@ object ChatStopReason {
         "tool_call",
         "function_call",
         "function_calls",
+        "tool_use",
     )
 
     /**

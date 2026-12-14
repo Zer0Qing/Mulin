@@ -21,14 +21,14 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.theme.MuseTheme
-import java.text.NumberFormat
-import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.text.NumberFormat
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ContextUsageDeviceTest {
@@ -57,31 +57,47 @@ class ContextUsageDeviceTest {
 
         try {
             runBlocking {
-                settings.upsertProvider(ProviderConfig(providerId, "Context fixture", ProviderType.OPENAI, models = listOf(model, unknown)))
+                settings.upsertProvider(
+                    ProviderConfig(
+                        providerId,
+                        "Context fixture",
+                        ProviderType.OPENAI,
+                        baseUrl = "https://context.invalid/v1",
+                        apiKey = "fixture",
+                        models = listOf(model, unknown),
+                    ),
+                )
                 settings.saveSessionProviderOverride(sessionId, providerId)
                 settings.saveSessionModelOverride(sessionId, model.id)
                 settings.saveTokenEstimateEnabled(true)
                 database.sessionDao().insert(SessionEntity(sessionId, "Context fixture", 1, 1))
                 sessions.appendMessage(sessionId, UIMessage(role = MessageRole.USER, content = "One question"))
-                sessions.appendMessage(sessionId, UIMessage(
-                    role = MessageRole.ASSISTANT,
-                    content = "A short reply",
-                    modelId = model.id,
-                    promptTokens = 50_000,
-                    completionTokens = 5,
-                ))
+                sessions.appendMessage(
+                    sessionId,
+                    UIMessage(
+                        role = MessageRole.ASSISTANT,
+                        content = "A short reply",
+                        modelId = model.id,
+                        promptTokens = 50_000,
+                        completionTokens = 5,
+                    ),
+                )
             }
             compose.setContent { MuseTheme { ChatScreen(onOpenProviderSettings = {}, viewModel = viewModel) } }
             compose.runOnIdle { viewModel.switchSession(sessionId) }
             compose.waitUntil(15_000) {
                 val state = viewModel.snapshot
                 effectiveChatSessionId(state) == sessionId && !state.isSwitchingSession &&
-                    state.selectedModelId == model.id && state.tokenEstimateEnabled
+                    state.activeProviderId == providerId && state.selectedModelId == model.id && state.tokenEstimateEnabled &&
+                    state.providers.any { it.id == providerId && it.canSubmitChat() }
             }
             compose.runOnIdle { viewModel.updateInput(draft) }
             compose.onNodeWithText(usage).assertIsDisplayed().performClick()
-            compose.waitUntil(15_000) { compose.onAllNodes(hasText(model.name) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(
+                15_000,
+            ) { compose.onAllNodes(hasText(model.name) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
             insideSheet(title).assertIsDisplayed()
+            insideSheet(model.name).assertIsDisplayed()
             insideSheet(number.format(16_000)).assertIsDisplayed()
             insideSheet(context.getString(R.string.chat_token_input)).assertIsDisplayed()
             val draftTokens = ContextTokenUsage.estimateMessages(listOf(UIMessage(role = MessageRole.USER, content = draft)))
@@ -93,7 +109,10 @@ class ContextUsageDeviceTest {
             compose.waitUntil(15_000) { viewModel.snapshot.selectedModelId == unknown.id }
             insideSheet(title).assertDoesNotExist()
             compose.onNodeWithText(usage).performClick()
-            compose.waitUntil(15_000) { compose.onAllNodes(hasText(unknown.name) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(
+                15_000,
+            ) { compose.onAllNodes(hasText(unknown.name) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
+            insideSheet(unknown.name).assertIsDisplayed()
             insideSheet(context.getString(R.string.msg_info_unknown)).assertIsDisplayed()
             insideSheet(remaining).assertDoesNotExist()
         } finally {

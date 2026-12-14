@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -16,6 +17,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
@@ -46,45 +49,21 @@ fun MuseSelectionSheet(
     MuseBottomSheet(
         onDismissRequest = onDismissRequest,
         maxHeightFraction = maxHeightFraction,
-        scrollContent = scrollContent,
-        dismissRequested = dismissRequested,
-        canDismiss = canDismiss,
-        returnToBottom = returnToBottom,
-        footerContent = footerContent,
         horizontalPadding = MusePaddings.screen,
+        canDismiss = canDismiss,
+        headerContent = {
+            val dismiss = LocalMuseSheetDismiss.current ?: onDismissRequest
+            SelectionSheetHeader(title, onCloseClick ?: dismiss)
+        },
+        scrollContent = scrollContent,
+        footerContent = footerContent,
+        dismissRequested = dismissRequested,
+        returnToBottom = returnToBottom,
     ) {
-        val dismiss = LocalMuseSheetDismiss.current ?: onDismissRequest
         Column(
-            modifier = modifier
-                .fillMaxWidth(),
+            modifier = modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    // LAYOUT-01: 共享组件标题取宽 + 限行（保留最多 2 行，不激进截断），
-                    // 防放大字号下被右侧关闭按钮挤成一列
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                IconButton(
-                    onClick = onCloseClick ?: dismiss,
-                    modifier = Modifier,
-                ) {
-                    Icon(
-                        imageVector = MuseIcons.x,
-                        contentDescription = stringResource(R.string.common_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(MuseIconSizes.iconMedium),
-                    )
-                }
-            }
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -95,4 +74,40 @@ fun MuseSelectionSheet(
             content()
         }
     }
+}
+
+@Composable
+private fun SelectionSheetHeader(title: String, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).semantics { heading() },
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        IconButton(onClick = onClose) {
+            Icon(
+                imageVector = MuseIcons.x,
+                contentDescription = stringResource(R.string.common_close),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
+            )
+        }
+    }
+}
+
+/** Keeps adjacent radio targets distinct inside a compact, scrollable panel. */
+@Composable
+internal fun MuseSelectionGroup(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().selectableGroup(),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
+        content = content,
+    )
 }

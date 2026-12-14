@@ -69,8 +69,11 @@ class ClipboardToolsRegistrar internal constructor(
         is ForegroundClipboard.Access.Error -> failure(result.reason)
         is ForegroundClipboard.Access.Success -> {
             val text = result.value
-            val content = if (text.isEmpty()) context.getString(R.string.tool_clipboard_empty)
-            else context.getString(R.string.tool_clipboard_content, text)
+            val content = if (text.isEmpty()) {
+                context.getString(R.string.tool_clipboard_empty)
+            } else {
+                context.getString(R.string.tool_clipboard_content, text)
+            }
             ToolOutcome.ok(content, mapOf("hasText" to text.isNotEmpty(), "length" to text.length))
         }
     }

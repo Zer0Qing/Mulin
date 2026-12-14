@@ -27,6 +27,40 @@ class FactDbLegacyResetTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
 
     @Test
+    fun unreadableVersionDoesNotMoveTheOriginalOrMarkItEmpty() {
+        val name = "facts-unreadable.db"
+        val file = context.getDatabasePath(name)
+        file.parentFile?.mkdirs()
+        val bytes = ByteArray(4096) { 42 }
+        file.writeBytes(bytes)
+        try {
+            assertTrue(runCatching { FactDb.create(context, name) }.isFailure)
+            assertTrue(file.readBytes().contentEquals(bytes))
+            assertFalse(context.getDatabasePath("$name.bak").exists())
+        } finally {
+            cleanup(name)
+        }
+    }
+
+    @Test
+    fun sidecarCollisionLeavesPriorArchiveIntact() {
+        val name = "facts-archive-sidecar.db"
+        createDatabase(name, version = 2)
+        val collision = context.getDatabasePath("$name.bak-wal")
+        collision.writeText("prior")
+        try {
+            FactDb.create(context, name).close()
+            assertEquals("prior", collision.readText())
+            assertTrue(context.getDatabasePath("$name.bak.1").isFile)
+        } finally {
+            collision.delete()
+            context.getDatabasePath("$name.bak.1").delete()
+            cleanup(name)
+            MemoryLegacyReset.consume(context)
+        }
+    }
+
+    @Test
     fun `legacy v1 database is archived and flagged for ui hint`() {
         val name = "facts_test_v1.db"
         createDatabase(name, version = 1)

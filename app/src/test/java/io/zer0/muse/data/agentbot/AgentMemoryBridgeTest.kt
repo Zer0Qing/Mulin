@@ -82,8 +82,11 @@ class AgentMemoryBridgeTest {
         assertEquals(
             SaveMemoryResult.Saved(7L),
             bridge.saveExplicitPreference(
-                scope, "  Keep responses short  ", "origin",
-                evidenceMessageId = "user-message", evidenceQuote = "Keep responses short",
+                scope,
+                "  Keep responses short  ",
+                "origin",
+                evidenceMessageId = "user-message",
+                evidenceQuote = "Keep responses short",
             ),
         )
         assertEquals(scope, request.captured.scope)

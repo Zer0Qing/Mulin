@@ -15,12 +15,34 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.ConcurrentHashMap
+
+internal class DingtalkStreamStatus(
+    private val config: ChannelConfig,
+    private val whileCurrent: (() -> Unit) -> Unit,
+) {
+    private val disconnected = CompletableDeferred<Unit>()
+
+    fun opened() = whileCurrent {
+        if (!disconnected.isCompleted) {
+            ChannelRuntimeRegistry.markConnected(config.id, config.platform, config.botDisplayName)
+        }
+    }
+
+    fun ended(reason: String) {
+        whileCurrent {
+            if (!disconnected.isCompleted) ChannelRuntimeRegistry.markReconnecting(config.id, config.platform, reason)
+        }
+        disconnected.complete(Unit)
+    }
+
+    suspend fun awaitEnd() = disconnected.await()
+}
 
 internal fun sanitizeDingtalkPayloadForStorage(payload: JsonObject): String = JsonObject(
     payload.toMutableMap().apply {
@@ -121,6 +143,7 @@ class DingtalkReceiver(
             runCatching {
                 connectOnce(config)
             }.onFailure { e ->
+                if (!currentCoroutineContext().isActive) return
                 Logger.w(TAG, "钉钉 Stream 连接异常: ${e.message}")
                 if (ChannelRuntimeRegistry.looksLikeAuthError(e.message)) {
                     ChannelRuntimeRegistry.markAuthError(config.id, platform, e.message.orEmpty())
@@ -140,6 +163,7 @@ class DingtalkReceiver(
             config.appSecret,
             config.dingtalkApiBase,
         ).getOrElse { e ->
+            if (!currentCoroutineContext().isActive) return
             Logger.w(TAG, "钉钉 Stream 注册失败: ${e.message}")
             if (ChannelRuntimeRegistry.looksLikeAuthError(e.message)) {
                 ChannelRuntimeRegistry.markAuthError(config.id, platform, e.message.orEmpty())
@@ -148,13 +172,22 @@ class DingtalkReceiver(
             }
             return
         }
-        val disconnected = CompletableDeferred<Unit>()
+        val owner = currentCoroutineContext()[Job]
+        val session = DingtalkStreamStatus(config) { publish ->
+            synchronized(lock) {
+                if (owner?.isActive == true &&
+                    channelManager.channels.value.any { it.id == config.id && it.replyScope == config.replyScope && it.hasActiveBinding }
+                ) {
+                    publish()
+                }
+            }
+        }
         val request = Request.Builder().url(DingtalkClient.streamUrl(connection)).build()
         val socket = DingtalkClient.WEB_SOCKET.newWebSocket(
             request,
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
-                    ChannelRuntimeRegistry.markConnected(config.id, platform, config.botDisplayName)
+                    session.opened()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -166,21 +199,17 @@ class DingtalkReceiver(
 
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     Logger.i(TAG, "钉钉 WebSocket 关闭: code=$code $reason")
-                    ChannelRuntimeRegistry.markReconnecting(config.id, platform, reason)
-                    disconnected.complete(Unit)
+                    session.ended(reason)
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     Logger.w(TAG, "钉钉 WebSocket 断开: ${t.message}")
-                    ChannelRuntimeRegistry.markReconnecting(config.id, platform, t.message.orEmpty())
-                    disconnected.complete(Unit)
+                    session.ended(t.message.orEmpty())
                 }
             },
         )
-        Logger.i(TAG, "钉钉 Stream 已连接(${config.id})")
-        ChannelRuntimeRegistry.markConnected(config.id, platform, config.botDisplayName)
         try {
-            disconnected.await()
+            session.awaitEnd()
         } finally {
             socket.cancel()
         }
@@ -274,8 +303,11 @@ class DingtalkReceiver(
             source,
             text.ifBlank { "[图片]" },
             "",
-            media = if (downloadCode == null) ChannelInbox.Media()
-                else ChannelInbox.Media(kind = "image", dingtalkImageCode = downloadCode),
+            media = if (downloadCode == null) {
+                ChannelInbox.Media()
+            } else {
+                ChannelInbox.Media(kind = "image", dingtalkImageCode = downloadCode)
+            },
         )
         ChannelRuntimeRegistry.markInbound(config.id, platform)
     }

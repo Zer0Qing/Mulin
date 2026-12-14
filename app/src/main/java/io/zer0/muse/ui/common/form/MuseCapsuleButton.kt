@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.common.form
 
-import io.zer0.muse.ui.theme.labelMediumStrong
-import io.zer0.muse.ui.theme.labelLargeStrong
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -38,6 +36,8 @@ import io.zer0.muse.ui.theme.MuseButtonSizes
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.labelLargeStrong
+import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.readableTextColor
 

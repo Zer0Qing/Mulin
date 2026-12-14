@@ -42,10 +42,10 @@ internal fun MiniPhoneForumFeature(
         currentUserId = MP_LOCAL_ACTOR_ID,
         characters = characters,
         onPublish = { content ->
-            scope.launchGuarded(TAG_FORUM, "发帖") { store.publish(MP_LOCAL_ACTOR_ID, selfName, content) }
+            checkNotNull(store.publish(MP_LOCAL_ACTOR_ID, selfName, content))
         },
         onComment = { postId, content ->
-            scope.launchGuarded(TAG_FORUM, "写评论") { store.comment(postId, MP_LOCAL_ACTOR_ID, selfName, content) }
+            checkNotNull(store.comment(postId, MP_LOCAL_ACTOR_ID, selfName, content))
         },
         onToggleLike = { postId ->
             scope.launchGuarded(TAG_FORUM, "点赞/取消点赞") { store.toggleLike(postId, MP_LOCAL_ACTOR_ID) }

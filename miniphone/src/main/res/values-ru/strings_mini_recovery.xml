@@ -1,0 +1,14 @@
+<resources>
+    <string name="mp_write_failed">Не удалось выполнить действие. Попробуйте ещё раз.</string>
+    <string name="mp_generation_failed">Не удалось создать ответ. Попробуйте ещё раз.</string>
+    <string name="mp_pick_failed">Не удалось открыть выбор фото. Попробуйте ещё раз.</string>
+    <string name="mp_simulated_video">Имитация видеозвонка (без камеры)</string>
+    <string name="mp_case_delete_confirm">Удалить это дело и все улики?</string>
+    <string name="mp_case_analyze">Проанализировать заново</string>
+    <string name="mp_replace_script">Удалить текущий черновик и редактировать этот сценарий?</string>
+    <string name="mp_discard_draft">Удалить черновик</string>
+    <string name="mp_pick_limit">Можно выбрать до 9 фото. Выбранные фото не добавлены.</string>
+    <string name="mp_publish_failed">Не удалось опубликовать. Черновик сохранён. Проверьте фото и попробуйте ещё раз.</string>
+    <string name="mp_remove_photo">Убрать фото</string>
+    <string name="mp_voice_permission">Разрешите доступ к микрофону в настройках устройства, затем снова нажмите «Запись».</string>
+</resources>

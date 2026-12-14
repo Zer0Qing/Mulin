@@ -273,9 +273,14 @@ class SessionRepositoryImageCleanupTest {
         val reply = Uuid.random()
         val quote = Uuid.random().toString()
         val row = MessageOutboxEntity(
-            id = Uuid.random().toString(), sessionId = sessionId, text = user.content,
-            userMessageId = user.id.toString(), assistantMessageId = reply.toString(), createdAt = user.createdAt,
-            replyToMessageId = quote, payloadJson = AppJson.encodeToString(ChatOutboxPayload(user.attachments)),
+            id = Uuid.random().toString(),
+            sessionId = sessionId,
+            text = user.content,
+            userMessageId = user.id.toString(),
+            assistantMessageId = reply.toString(),
+            createdAt = user.createdAt,
+            replyToMessageId = quote,
+            payloadJson = AppJson.encodeToString(ChatOutboxPayload(user.attachments)),
         )
         val generation = ProcessWriteGate.generation
         repository.acceptOutbox(row, generation)
@@ -297,17 +302,24 @@ class SessionRepositoryImageCleanupTest {
     fun deletingFromAnEarlierTurnClosesLaterOutboxAndCheckpointButKeepsDraft() = runTest {
         database.sessionDao().insert(SessionEntity(sessionId, "Delete through the queue", 1, 1))
         val user = UIMessage(role = MessageRole.USER, content = "Keep this question", createdAt = 10)
-        val target = UIMessage(role = MessageRole.ASSISTANT, content = "Delete this reply", createdAt = 11, parentGroupId = user.id.toString())
+        val target =
+            UIMessage(role = MessageRole.ASSISTANT, content = "Delete this reply", createdAt = 11, parentGroupId = user.id.toString())
         repository.appendMessage(sessionId, user)
         repository.appendMessage(sessionId, target)
         val row = MessageOutboxEntity(
-            id = Uuid.random().toString(), sessionId = sessionId, text = "Queued turn",
-            userMessageId = Uuid.random().toString(), assistantMessageId = Uuid.random().toString(), createdAt = 5,
+            id = Uuid.random().toString(),
+            sessionId = sessionId,
+            text = "Queued turn",
+            userMessageId = Uuid.random().toString(),
+            assistantMessageId = Uuid.random().toString(),
+            createdAt = 5,
         )
         val checkpointId = Uuid.random()
         val generation = ProcessWriteGate.generation
         repository.acceptOutbox(row, generation)
-        database.generationCheckpointDao().upsert(GenerationCheckpointEntity(checkpointId.toString(), sessionId, row.userMessageId, "Partial reply", 6, 6))
+        database.generationCheckpointDao().upsert(
+            GenerationCheckpointEntity(checkpointId.toString(), sessionId, row.userMessageId, "Partial reply", 6, 6),
+        )
         val draft = ChatInputDraft("Keep this draft").withRevision().encode()
         repository.saveInputDraft(sessionId, draft)
 
@@ -323,25 +335,60 @@ class SessionRepositoryImageCleanupTest {
     }
 
     @Test
+    fun deletingAQuotedSourceAlsoStripsTheDurableQueueReferenceWithoutDiscardingItsDraft() = runTest {
+        database.sessionDao().insert(SessionEntity(sessionId, "Queued quote", 1, 1))
+        val source = UIMessage(role = MessageRole.USER, content = "remove me")
+        repository.appendMessage(sessionId, source)
+        val draft = ChatInputDraft.capture("keep me", emptyList(), source, "quote")
+        val id = Uuid.random().toString()
+        val entry = MessageOutboxEntity(
+            id = id, sessionId = sessionId, text = draft.text, userMessageId = id, assistantMessageId = "",
+            createdAt = 1, queueOrder = 1, replyToMessageId = source.id.toString(),
+            payloadJson = AppJson.encodeToString(ChatOutboxPayload(composer = draft)),
+        )
+        val generation = ProcessWriteGate.generation
+        repository.saveComposerQueueChange(sessionId, generation, emptyList(), entry, null)
+        repository.deleteChatMessages(sessionId, setOf(source.id.toString()), false, ConversationTree(), generation)
+        val restored = repository.getComposerQueue(sessionId).single()
+        assertNull(restored.replyToMessageId)
+        val payload = AppJson.decodeFromString<ChatOutboxPayload>(requireNotNull(restored.payloadJson))
+        assertEquals(draft.copy(reply = null), payload.composer)
+        assertEquals(entry.queueOrder, restored.queueOrder)
+    }
+
+    @Test
     fun clearingHistoryClosesAcceptedSendsButKeepsTheDraftAndUnsentQueue() = runTest {
         database.sessionDao().insert(SessionEntity(sessionId, "Clear history", 1, 1))
         val older = UIMessage(role = MessageRole.USER, content = "Older message", createdAt = 1)
         repository.appendMessage(sessionId, older)
         val id = Uuid.random().toString()
         val accepted = MessageOutboxEntity(
-            id = id, sessionId = sessionId, text = "Accepted",
-            userMessageId = Uuid.random().toString(), assistantMessageId = Uuid.random().toString(), createdAt = 2,
+            id = id,
+            sessionId = sessionId,
+            text = "Accepted",
+            userMessageId = Uuid.random().toString(),
+            assistantMessageId = Uuid.random().toString(),
+            createdAt = 2,
         )
         val queuedId = Uuid.random().toString()
         val queued = accepted.copy(
-            id = queuedId, text = "Waiting for the user", userMessageId = queuedId, assistantMessageId = "", queueOrder = 1,
+            id = queuedId,
+            text = "Waiting for the user",
+            userMessageId = queuedId,
+            assistantMessageId = "",
+            queueOrder = 1,
         )
         val generation = ProcessWriteGate.generation
         repository.acceptOutbox(accepted, generation)
         repository.saveComposerQueueChange(sessionId, generation, emptyList(), queued, "Unsent draft")
 
         val removed = repository.deleteChatMessages(
-            sessionId, emptySet(), false, ConversationTree(), generation, allHistory = true,
+            sessionId,
+            emptySet(),
+            false,
+            ConversationTree(),
+            generation,
+            allHistory = true,
         )
 
         assertTrue(older.id in requireNotNull(removed))

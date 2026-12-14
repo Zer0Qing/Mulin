@@ -282,7 +282,7 @@ class ChatMessagesCasUpdateTest {
         val body = src.substringAfter("internal fun rollbackUnstartedReply(state: StreamRunState) {")
             .substringBefore("deps.messageController.rebuildConversationTree()")
         assertTrue(body.contains("accessor.updateMessages { list ->"))
-        assertTrue(body.contains("filterNot { msg -> msg.id == state.currentAssistantId && msg.content.isBlank() }"))
+        assertTrue(body.contains("filterNot { msg -> msg.id == state.currentAssistantId && msg.isEmptyChatReply() }"))
         assertFalse(body.contains("deps.stateStore.messages.value ="))
     }
 

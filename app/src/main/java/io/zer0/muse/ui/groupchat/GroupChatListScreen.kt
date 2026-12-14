@@ -1,15 +1,7 @@
 package io.zer0.muse.ui.groupchat
 
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
-import io.zer0.muse.ui.common.MuseFloatingActionItem
-import io.zer0.muse.ui.common.MuseFloatingActionMenu
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import androidx.compose.foundation.border
-import io.zer0.muse.ui.chat.ClassicConversationSectionTitle
-import io.zer0.muse.ui.theme.MuseSpacing
-
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,10 +14,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,41 +25,49 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.groupchat.GroupChatListEntry
 import io.zer0.muse.data.groupchat.GroupChatListPreview
+import io.zer0.muse.ui.chat.ClassicConversationSectionTitle
+import io.zer0.muse.ui.common.MuseFloatingActionItem
+import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.RegionErrorBoundary
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.media.WindowWidthClass
+import io.zer0.muse.ui.common.media.fillPageContent
 import io.zer0.muse.ui.common.media.rememberWindowWidthClass
 import io.zer0.muse.ui.common.museAnimateItem
 import io.zer0.muse.ui.common.state.MuseEmptyState
 import io.zer0.muse.ui.common.state.MuseLoadingState
 import io.zer0.muse.ui.common.surface.MuseCardPress
 import io.zer0.muse.ui.theme.MuseAvatarSize
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.bodyLargeEmphasis
 import io.zer0.muse.ui.theme.bodyLargeStrong
 import kotlinx.coroutines.delay
@@ -129,8 +128,19 @@ fun GroupChatListScreen(
     // I3: 群聊列表数据异常时只降级当前 Tab,不影响首页其它区域。
     RegionErrorBoundary(
         regionName = "groupChat",
-        data = { list.entries },
-    ) {
+        data = remember(list.entries, state.assistants, viewModel) {
+            val entries = list.entries
+            val assistants = state.assistants
+            val prepare = {
+                val byId = assistants.associateBy { it.id }
+                entries.map { chat ->
+                    val ids = viewModel.parseMemberIds(chat)
+                    Triple(chat, ids.mapNotNull(byId::get), ids.size)
+                }
+            }
+            prepare
+        },
+    ) { rows ->
         // P2-1: Box 包裹,Expanded 模式下居中限宽
         Box(
             modifier = Modifier.fillMaxSize(),
@@ -138,14 +148,7 @@ fun GroupChatListScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (widthClass == WindowWidthClass.Expanded) {
-                            Modifier.widthIn(max = 720.dp)
-                        } else {
-                            Modifier
-                        },
-                    )
+                    .fillPageContent(widthClass == WindowWidthClass.Expanded)
                     .navigationBarsPadding(),
             ) {
                 classicHeader?.invoke()
@@ -164,11 +167,11 @@ fun GroupChatListScreen(
                         onAction = { viewModel.retryGroupList(archived = false) },
                         modifier = Modifier.fillMaxSize().padding(bottom = floatingDockClearance),
                     )
-                } else if (list.entries.isEmpty()) {
+                } else if (rows.isEmpty()) {
                     // 空状态:统一 MuseEmptyState,保留"新建群聊"操作入口
                     MuseEmptyState(
                         icon = MuseIcons.plus,
-                        title = stringResource(R.string.groupchat_empty_hint),
+                        title = stringResource(R.string.groupchat_list_empty_title),
                         actionText = stringResource(R.string.groupchat_create_cd),
                         onAction = { showCreateDialog = true },
                         modifier = Modifier.fillMaxSize().padding(bottom = floatingDockClearance),
@@ -191,19 +194,15 @@ fun GroupChatListScreen(
                             }
                         }
                         items(
-                            items = list.entries,
-                            key = { it.id },
-                        ) { chat ->
+                            items = rows,
+                            key = { it.first.id },
+                        ) { (chat, members, memberCount) ->
                             // E5 (H4): 群聊列表项入场/位移动画
                             Box(museAnimateItem()) {
-                                val memberIds = remember(chat.memberIdsJson) { viewModel.parseMemberIds(chat) }
-                                val members = remember(memberIds, state.assistants) {
-                                    memberIds.mapNotNull { id -> state.assistants.find { it.id == id } }
-                                }
                                 GroupChatCard(
                                     chat = chat,
                                     members = members,
-                                    memberCount = memberIds.size,
+                                    memberCount = memberCount,
                                     now = timeTicker,
                                     maxVisibleAvatars = if (widthClass == WindowWidthClass.Expanded) 4 else 2,
                                     onClick = { onOpenChat(chat.id) },
@@ -215,41 +214,43 @@ fun GroupChatListScreen(
                                 )
                             }
                         }
-                        // v2.2: 底部"新建群聊"按钮(参考图:左侧绿色加号圆圈 + 居中绿色文字)
-                        if (classicHeader == null) item(key = "create_new") {
-                            MuseCardPress(
-                                onClick = { showCreateDialog = true },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = MuseShapes.extraLarge,
-                                containerColor = MaterialTheme.colorScheme.surface,
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center,
+                        // 经典顶栏缺席时在列表末尾提供新建入口。
+                        if (classicHeader == null) {
+                            item(key = "create_new") {
+                                MuseCardPress(
+                                    onClick = { showCreateDialog = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = MuseShapes.extraLarge,
+                                    containerColor = MaterialTheme.colorScheme.surface,
                                 ) {
-                                    Box(
+                                    Row(
                                         modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceContainer),
-                                        contentAlignment = Alignment.Center,
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center,
                                     ) {
-                                        Icon(
-                                            imageVector = MuseIcons.plus,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(22.dp),
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = MuseIcons.plus,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(22.dp),
+                                            )
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            text = stringResource(R.string.groupchat_create_cd),
+                                            style = MaterialTheme.typography.bodyLargeStrong,
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
-                                    Spacer(Modifier.width(12.dp))
-                                    Text(
-                                        text = stringResource(R.string.groupchat_create_cd),
-                                        style = MaterialTheme.typography.bodyLargeStrong,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
                                 }
                             }
                         }
@@ -303,10 +304,16 @@ private fun GroupChatCard(
 
     MuseCardPress(
         onClick = onClick,
-        onLongClick = if (actionsEnabled) ({
-            MuseHaptics.medium(hapticFeedback)
-            showMenu = true
-        }) else null,
+        onLongClick = if (actionsEnabled) {
+            (
+                {
+                    MuseHaptics.medium(hapticFeedback)
+                    showMenu = true
+                }
+                )
+        } else {
+            null
+        },
         modifier = Modifier.fillMaxWidth()
             .border(MuseBorderWidth.hairline, MaterialTheme.colorScheme.outlineVariant, MuseShapes.extraLarge),
         shape = MuseShapes.extraLarge,
@@ -315,7 +322,12 @@ private fun GroupChatCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = MusePaddings.screen, end = MusePaddings.tinyGap, top = MusePaddings.tightGap, bottom = MusePaddings.tightGap),
+                .padding(
+                    start = MusePaddings.screen,
+                    end = MusePaddings.tinyGap,
+                    top = MusePaddings.tightGap,
+                    bottom = MusePaddings.tightGap,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         ) {
@@ -371,7 +383,8 @@ private fun GroupChatCard(
                     MuseFloatingActionMenu(
                         items = listOf(
                             MuseFloatingActionItem(
-                                "pin", MuseIcons.pin,
+                                "pin",
+                                MuseIcons.pin,
                                 stringResource(if (chat.pinned) R.string.groupchat_unpin else R.string.groupchat_pin),
                                 enabled = actionsEnabled,
                             ) {
@@ -387,22 +400,30 @@ private fun GroupChatCard(
                                 }
                             },
                             MuseFloatingActionItem(
-                                "archive", MuseIcons.archive, stringResource(R.string.groupchat_archive),
+                                "archive",
+                                MuseIcons.archive,
+                                stringResource(R.string.groupchat_archive),
                                 enabled = actionsEnabled,
                             ) {
                                 showMenu = false
                                 onArchive()
                             },
                             MuseFloatingActionItem(
-                                "clear", MuseIcons.brain, stringResource(R.string.groupchat_clear_memory),
-                                enabled = actionsEnabled, destructive = true,
+                                "clear",
+                                MuseIcons.brain,
+                                stringResource(R.string.groupchat_clear_memory),
+                                enabled = actionsEnabled,
+                                destructive = true,
                             ) {
                                 showMenu = false
                                 showClearMemoryConfirm = true
                             },
                             MuseFloatingActionItem(
-                                "delete", MuseIcons.trash, stringResource(R.string.groupchat_delete_chat),
-                                enabled = actionsEnabled, destructive = true,
+                                "delete",
+                                MuseIcons.trash,
+                                stringResource(R.string.groupchat_delete_chat),
+                                enabled = actionsEnabled,
+                                destructive = true,
                             ) {
                                 showMenu = false
                                 showDeleteConfirm = true
@@ -444,12 +465,7 @@ private fun GroupChatCard(
  * v2.2: 成员头像平铺行 — 最多显示4个,紧凑排列。
  */
 @Composable
-private fun MemberAvatarRow(
-    members: List<AssistantEntity>,
-    memberCount: Int,
-    avatarSize: androidx.compose.ui.unit.Dp,
-    maxVisible: Int,
-) {
+private fun MemberAvatarRow(members: List<AssistantEntity>, memberCount: Int, avatarSize: androidx.compose.ui.unit.Dp, maxVisible: Int) {
     val visibleCount = minOf(maxVisible, members.size)
     Row(
         horizontalArrangement = Arrangement.spacedBy((-6).dp),
@@ -513,8 +529,11 @@ private fun latestMessagePreview(message: GroupChatListPreview?): String {
     } else {
         message.senderName
     }
-    return if (sender.isBlank() || message.messageType == "system") content
-    else stringResource(R.string.groupchat_preview_sender, sender, content)
+    return if (sender.isBlank() || message.messageType == "system") {
+        content
+    } else {
+        stringResource(R.string.groupchat_preview_sender, sender, content)
+    }
 }
 
 /**

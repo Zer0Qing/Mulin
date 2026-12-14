@@ -14,6 +14,11 @@ data class ArtifactLibraryRow(
     val sourceSessionTitle: String?,
 )
 
+data class ArtifactReplyVersion(
+    @Embedded val artifact: ArtifactEntity,
+    val versionIndex: Int,
+)
+
 data class WorkspaceArtifactReferenceRow(val id: String, val content: String)
 
 data class WorkspaceArtifactReferenceUpdate(val id: String, val previous: String, val next: String)
@@ -60,7 +65,9 @@ interface ArtifactDao {
         return artifact.takeIf { insertIfMissing(it) != -1L }
     }
 
-    @Query("UPDATE artifacts SET content = :content, updatedAt = :updatedAt WHERE id = :id AND type = 'checklist' AND content = :expectedContent")
+    @Query(
+        "UPDATE artifacts SET content = :content, updatedAt = :updatedAt WHERE id = :id AND type = 'checklist' AND content = :expectedContent",
+    )
     suspend fun updateChecklistVersion(id: String, expectedContent: String, content: String, updatedAt: Long): Int
 
     @Query(
@@ -76,7 +83,9 @@ interface ArtifactDao {
         updatedAt: Long,
     ): Int
 
-    @Query("UPDATE artifacts SET content = :content, updatedAt = :updatedAt WHERE id = :id AND type = 'mermaid' AND content = :expectedContent")
+    @Query(
+        "UPDATE artifacts SET content = :content, updatedAt = :updatedAt WHERE id = :id AND type = 'mermaid' AND content = :expectedContent",
+    )
     suspend fun updateMermaidCopy(id: String, expectedContent: String, content: String, updatedAt: Long): Int
 
     // L12 修复: 批量 upsert 事务,保证多条产物原子写入,避免部分写入失败导致数据不一致
@@ -103,6 +112,41 @@ interface ArtifactDao {
 
     @Query("SELECT * FROM artifacts WHERE id = :id")
     suspend fun getById(id: String): ArtifactEntity?
+
+    @Query(
+        """
+        SELECT peer.*, reply.variantIndex AS versionIndex
+        FROM artifacts AS anchor
+        JOIN messages AS source ON source.id = anchor.messageId AND source.sessionId = anchor.sessionId
+        JOIN sessions AS s ON s.id = source.sessionId
+        JOIN messages AS reply ON reply.sessionId = source.sessionId
+            AND COALESCE(NULLIF(reply.variantGroupId, ''), reply.id) =
+                COALESCE(NULLIF(source.variantGroupId, ''), source.id)
+        JOIN artifacts AS peer ON peer.messageId = reply.id AND peer.sessionId = source.sessionId
+        WHERE anchor.id = :id
+            AND s.deletedAt IS NULL AND source.deletedAt IS NULL AND reply.deletedAt IS NULL
+            AND source.role = 'ASSISTANT' COLLATE NOCASE AND reply.role = 'ASSISTANT' COLLATE NOCASE
+            AND (peer.id = anchor.id OR (
+                peer.title = anchor.title AND peer.type = anchor.type AND peer.language IS anchor.language
+                AND instr(source.content, '[artifact:' || anchor.id || ']') > 0
+                AND instr(reply.content, '[artifact:' || peer.id || ']') > 0
+                AND NOT EXISTS (
+                    SELECT 1 FROM artifacts AS other
+                    WHERE other.sessionId = anchor.sessionId AND other.messageId = anchor.messageId
+                        AND other.id != anchor.id AND other.type = anchor.type AND other.title = anchor.title
+                        AND other.language IS anchor.language
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM artifacts AS other
+                    WHERE other.sessionId = peer.sessionId AND other.messageId = peer.messageId
+                        AND other.id != peer.id AND other.type = peer.type AND other.title = peer.title
+                        AND other.language IS peer.language
+                )
+            ))
+        ORDER BY reply.variantIndex DESC, peer.id
+        """,
+    )
+    fun observeReplyVersions(id: String): Flow<List<ArtifactReplyVersion>>
 
     @Query("SELECT * FROM artifacts WHERE id = :id")
     fun observeById(id: String): Flow<ArtifactEntity?>

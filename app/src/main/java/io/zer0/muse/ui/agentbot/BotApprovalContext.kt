@@ -38,10 +38,11 @@ private val approvalTargetKeys = mapOf(
 
 private val urlCredentials = Regex("""(?i)(https?://)(?:[^/\s@?#]+@)?([^\s/?#]+)([^\s?#]*)(?:[?#][^\s]*)?""")
 
-internal fun safeBotApprovalValue(value: String): String =
-    ToolDataPrivacy.redactText(urlCredentials.replace(value) { match ->
+internal fun safeBotApprovalValue(value: String): String = ToolDataPrivacy.redactText(
+    urlCredentials.replace(value) { match ->
         match.groupValues[1] + match.groupValues[2] + match.groupValues[3]
-    }).take(240)
+    },
+).take(240)
 
 private val deviceAdjustmentTools = setOf("set_brightness", "set_volume")
 

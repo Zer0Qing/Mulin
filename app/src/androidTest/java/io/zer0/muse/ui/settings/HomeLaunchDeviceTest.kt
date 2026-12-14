@@ -2,14 +2,14 @@ package io.zer0.muse.ui.settings
 
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
@@ -44,37 +44,35 @@ class HomeLaunchDeviceTest {
             compose.setContent {
                 MuseTheme(darkTheme = false) {
                     if (homeMounted) HomeScreen(onOpenSettings = {})
-                    if (showPicker) DefaultHomePageSection(settings)
+                    if (showPicker) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) { DefaultHomePageSection(settings) }
+                    }
                 }
             }
-            awaitSelected(R.string.home_tab_group_chat)
+            compose.awaitClassicHomeTab(context.getString(R.string.home_tab_group_chat))
             runBlocking { appearance.saveDefaultHomePage(0) }
             compose.waitForIdle()
-            awaitSelected(R.string.home_tab_group_chat)
+            compose.awaitClassicHomeTab(context.getString(R.string.home_tab_group_chat))
 
             compose.runOnIdle {
                 homeMounted = false
                 showPicker = true
             }
-            awaitSelected(R.string.home_drawer_navigation_title)
-            compose.onNodeWithText(context.getString(R.string.home_tab_group_chat)).performClick()
+            compose.selectAppearanceOption(
+                context.getString(R.string.home_drawer_navigation_title),
+                context.getString(R.string.home_tab_group_chat),
+                context.getString(R.string.common_close),
+            )
             compose.runOnIdle { showPicker = false }
             compose.waitUntil(10_000) { runBlocking { appearance.defaultHomePageFlow.first() == 2 } }
 
             compose.runOnIdle { homeMounted = true }
-            awaitSelected(R.string.home_tab_group_chat)
+            compose.awaitClassicHomeTab(context.getString(R.string.home_tab_group_chat))
         } finally {
             runBlocking {
                 appearance.saveHomeLayoutMode(original.layout)
                 appearance.saveDefaultHomePage(original.defaultPage)
             }
-        }
-    }
-
-    private fun awaitSelected(label: Int) {
-        val description = context.getString(label) + context.getString(R.string.settings_selected_suffix)
-        compose.waitUntil(15_000) {
-            compose.onAllNodes(hasContentDescription(description) and isSelected()).fetchSemanticsNodes().isNotEmpty()
         }
     }
 }

@@ -1,10 +1,10 @@
 package io.zer0.muse.runtime
 
-import io.zer0.muse.workspace.WorkspaceScriptScope
 import android.content.Context
 import io.zer0.common.Logger
 import io.zer0.muse.tools.TOOL_OUTPUTS_DIR
 import io.zer0.muse.tools.ToolOutputCapture
+import io.zer0.muse.workspace.WorkspaceScriptScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,7 +45,7 @@ object PythonRuntime {
                 when {
                     !ProotRuntime(context, store).isAvailable() -> Availability.Unavailable("本机无法启动 Ubuntu 运行环境")
                     !hasPythonEntrypoint(rootfs) ->
-                        Availability.Unavailable("当前 Ubuntu 运行环境 ${state.revision} 的 Python 3 入口缺失或链接无效")
+                        Availability.Unavailable("当前 Ubuntu 运行环境 ${state.revision} 的 Python 3 入口缺失或链接无效，请使用包含 Python 的运行环境")
                     else -> Availability.Available(state.revision)
                 }
             }

@@ -5,15 +5,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
 internal object McpConfigImport {
-    fun parse(
-        json: String,
-        newId: () -> String = { "mcp-" + UUID.randomUUID().toString().take(12) },
-    ): List<McpServerConfig>? =
+    fun parse(json: String, newId: () -> String = { "mcp-" + UUID.randomUUID().toString().take(12) }): List<McpServerConfig>? =
         json.takeIf { it.length <= MAX_IMPORT_LENGTH }
             ?.let { runCatching { AppJson.parseToJsonElement(it) }.getOrNull() as? JsonObject }
             ?.let { root -> readEntries(root)?.let { parseEntries(it, newId) } }
@@ -35,29 +33,28 @@ internal object McpConfigImport {
         val address = config["url"].stringValue()?.takeIf(String::isNotBlank)?.toHttpUrlOrNull()
         val transport = parseTransport(config["type"].stringValue(), command) ?: return null
         val name = label.trim().ifBlank { address?.host ?: command.orEmpty() }.take(MAX_NAME_LENGTH)
-        return when (transport) {
+        val enabled = if ("enabled" in config) config["enabled"].flag() ?: return null else null
+        val disabled = if ("disabled" in config) config["disabled"].flag() ?: return null else null
+        if (enabled != null && enabled == disabled) return null
+        val parsed = when (transport) {
             McpTransportType.STDIO -> parseStdio(config, command, address, name, newId)
             McpTransportType.SSE, McpTransportType.STREAMABLE_HTTP ->
                 parseHttp(config, command, address, transport, name, newId)
         }
+        return parsed?.copy(enabled = enabled ?: disabled?.not() ?: true)
     }
 
-    private fun parseTransport(type: String?, command: String?): McpTransportType? =
-        when (type?.lowercase()?.replace('_', '-')) {
-            "stdio" -> McpTransportType.STDIO
-            "sse" -> McpTransportType.SSE
-            "http", "streamable-http", "streamablehttp" -> McpTransportType.STREAMABLE_HTTP
-            null -> if (command != null) McpTransportType.STDIO else McpTransportType.STREAMABLE_HTTP
-            else -> null
-        }
+    private fun JsonElement?.flag(): Boolean? = (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
 
-    private fun parseStdio(
-        config: JsonObject,
-        command: String?,
-        address: HttpUrl?,
-        name: String,
-        newId: () -> String,
-    ): McpServerConfig? {
+    private fun parseTransport(type: String?, command: String?): McpTransportType? = when (type?.lowercase()?.replace('_', '-')) {
+        "stdio" -> McpTransportType.STDIO
+        "sse" -> McpTransportType.SSE
+        "http", "streamable-http", "streamablehttp" -> McpTransportType.STREAMABLE_HTTP
+        null -> if (command != null) McpTransportType.STDIO else McpTransportType.STREAMABLE_HTTP
+        else -> null
+    }
+
+    private fun parseStdio(config: JsonObject, command: String?, address: HttpUrl?, name: String, newId: () -> String): McpServerConfig? {
         val args = parseArguments(config)
         val environment = stringMap(config, "env")
         return if (
@@ -105,11 +102,10 @@ internal object McpConfigImport {
         )
     }
 
-    private fun isSafeHttpAddress(address: HttpUrl, command: String?): Boolean =
-        address.username.isEmpty() &&
-            address.password.isEmpty() &&
-            address.fragment == null &&
-            command == null
+    private fun isSafeHttpAddress(address: HttpUrl, command: String?): Boolean = address.username.isEmpty() &&
+        address.password.isEmpty() &&
+        address.fragment == null &&
+        command == null
 
     private fun isSafeHeader(entry: Map.Entry<String, String>): Boolean =
         MCP_HEADER_NAME.matches(entry.key) && entry.value.none { it == '\r' || it == '\n' }

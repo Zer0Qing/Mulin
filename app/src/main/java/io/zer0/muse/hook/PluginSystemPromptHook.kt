@@ -27,7 +27,7 @@ class PluginSystemPromptHook(
             context.assistantId?.let { append(",\"assistantId\":").append(quote(it)) }
             append('}')
         }
-        return bridge.composeSystemPromptAppend(payload).orEmpty()
+        return bridge.composeSystemPromptAppend(payload, context.sessionId, context.assistantId).orEmpty()
     }
 
     private fun quote(value: String): String = io.zer0.common.AppJson.encodeToString(String.serializer(), value)

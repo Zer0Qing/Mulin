@@ -382,6 +382,7 @@ internal fun CustomStyleDialog(
             }
         },
         confirmText = stringResource(R.string.common_save),
+        confirmEnabled = name.isNotBlank(),
         onConfirm = {
             if (name.isBlank()) return@MuseDialog
             onAdd(name.trim(), prompt.trim())
@@ -402,7 +403,7 @@ internal fun CustomStyleDialog(
 internal fun GlossaryDialog(
     glossary: Map<String, String>,
     onDismiss: () -> Unit,
-    onAdd: (original: String, translated: String) -> Unit,
+    onAdd: (original: String, translated: String) -> Boolean,
     onRemove: (original: String) -> Unit,
 ) {
     var original by rememberSaveable { mutableStateOf("") }
@@ -518,9 +519,10 @@ internal fun GlossaryDialog(
             }
         },
         confirmText = stringResource(R.string.translate_page_glossary_add),
+        confirmEnabled = original.isNotBlank() && translated.isNotBlank(),
         onConfirm = {
             if (original.isBlank() || translated.isBlank()) return@MuseDialog
-            onAdd(original.trim(), translated.trim())
+            if (!onAdd(original.trim(), translated.trim())) return@MuseDialog
             original = ""
             translated = ""
         },

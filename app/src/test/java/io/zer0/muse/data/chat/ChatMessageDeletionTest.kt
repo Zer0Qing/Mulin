@@ -2,9 +2,9 @@ package io.zer0.muse.data.chat
 
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
-import kotlin.uuid.Uuid
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import kotlin.uuid.Uuid
 
 class ChatMessageDeletionTest {
     @Test

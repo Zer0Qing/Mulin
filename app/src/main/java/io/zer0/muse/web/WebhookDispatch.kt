@@ -4,14 +4,14 @@ import io.ktor.http.HttpStatusCode
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelInbox
 import io.zer0.muse.channel.ChannelPlatform
-import io.zer0.muse.channel.FeishuInboundAttachment
 import io.zer0.muse.channel.FeishuBotIdentity
-import io.zer0.muse.channel.feishuMessageAnchor
-import io.zer0.muse.channel.feishuDestination
-import io.zer0.muse.channel.verifiedFeishuWorkflowSender
+import io.zer0.muse.channel.FeishuInboundAttachment
 import io.zer0.muse.channel.QqInboundEvent
+import io.zer0.muse.channel.feishuDestination
+import io.zer0.muse.channel.feishuMessageAnchor
 import io.zer0.muse.channel.parseQqInbound
 import io.zer0.muse.channel.qqConversationEvents
+import io.zer0.muse.channel.verifiedFeishuWorkflowSender
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -82,8 +82,11 @@ private fun resolveFeishuEvent(payload: JsonObject, header: JsonObject?, config:
     val chatType = (message?.get("chat_type") as? JsonPrimitive)?.contentOrNull.orEmpty()
     val isGroup = chatType == "group"
     val senderIds = sender?.get("sender_id") as? JsonObject
-    val from = if (isGroup) message?.get("chat_id")?.jsonPrimitive?.contentOrNull.orEmpty()
-    else (senderIds?.get("open_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+    val from = if (isGroup) {
+        message?.get("chat_id")?.jsonPrimitive?.contentOrNull.orEmpty()
+    } else {
+        (senderIds?.get("open_id") as? JsonPrimitive)?.contentOrNull.orEmpty()
+    }
     val mentionedIds = FeishuBotIdentity.mentionedOpenIds(message)
     val anchor = feishuMessageAnchor(message, eventId, (senderIds?.get("open_id") as? JsonPrimitive)?.contentOrNull.orEmpty())
     val attachment = FeishuInboundAttachment.fromMessage(message)

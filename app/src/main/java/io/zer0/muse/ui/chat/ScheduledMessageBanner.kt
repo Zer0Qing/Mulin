@@ -27,8 +27,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,9 +48,9 @@ import io.zer0.muse.ui.theme.MuseButtonSize
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Calendar
-import kotlinx.coroutines.launch
 
 internal data class ScheduledComposerDraft(val sessionId: String, val recipient: String, val text: String)
 
@@ -65,11 +65,13 @@ internal fun ScheduledMessageEditorDialog(
 ) {
     val context = LocalContext.current
     var time by remember(text, initialTime) {
-        mutableLongStateOf(initialTime ?: Calendar.getInstance().apply {
-            add(Calendar.HOUR_OF_DAY, 1)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis)
+        mutableLongStateOf(
+            initialTime ?: Calendar.getInstance().apply {
+                add(Calendar.HOUR_OF_DAY, 1)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis,
+        )
     }
     var timePassed by remember(text, initialTime) { mutableStateOf(time <= System.currentTimeMillis()) }
     var pickingTime by remember { mutableStateOf(false) }
@@ -257,9 +259,10 @@ internal fun ScheduledMessageBanner(
                         savingTime = true
                         scope.launch {
                             try {
-                                when (resultOf { onReschedule(editing, time) }
-                                    .onError { _, cause -> Logger.w("ScheduledMessage", "Cannot reschedule message", cause) }
-                                    .getOrNull()
+                                when (
+                                    resultOf { onReschedule(editing, time) }
+                                        .onError { _, cause -> Logger.w("ScheduledMessage", "Cannot reschedule message", cause) }
+                                        .getOrNull()
                                 ) {
                                     true -> rescheduleId = null
                                     false -> {
@@ -280,7 +283,9 @@ internal fun ScheduledMessageBanner(
 }
 
 private fun formatScheduledDate(context: Context, time: Long): String = DateUtils.formatDateTime(
-    context, time, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME,
+    context,
+    time,
+    DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_YEAR or DateUtils.FORMAT_SHOW_TIME,
 )
 
 @Composable

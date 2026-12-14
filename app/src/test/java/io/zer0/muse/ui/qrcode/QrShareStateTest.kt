@@ -7,6 +7,14 @@ import org.junit.Test
 
 class QrShareStateTest {
     @Test
+    fun onlyOnePickOrDecodeMayBeActive() {
+        assertEquals(true, canStartQrScan(pickerOpen = false, decoding = false))
+        assertEquals(false, canStartQrScan(pickerOpen = true, decoding = false))
+        assertEquals(false, canStartQrScan(pickerOpen = false, decoding = true))
+        assertEquals(false, canStartQrScan(pickerOpen = true, decoding = true))
+    }
+
+    @Test
     fun blankInputAndRejectedPayloadHaveAnExplicitFailureState() {
         assertEquals(QrShareState.Failed, generateQrShareState(" ") { error("Blank input reached the encoder") })
         val largePayload = "x".repeat(8000)

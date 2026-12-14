@@ -1,7 +1,7 @@
 package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -16,28 +16,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.ProxyConfig
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSecretTextField
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.common.surface.switchItem
-import io.zer0.common.Logger
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 
 /**
@@ -50,8 +50,17 @@ import org.koin.compose.koinInject
 @Suppress("LongMethod")
 fun ProxySettingsPage(onBack: () -> Unit) {
     val settings: SettingsRepository = koinInject()
-    val proxyConfig by settings.proxyConfigFlow.collectAsStateWithLifecycle(initialValue = ProxyConfig())
+    val loaded by settings.proxyConfigFlow.collectAsStateWithLifecycle(initialValue = null)
+    val proxyConfig = loaded
+    if (proxyConfig == null) {
+        SettingsSubPageScaffold(title = stringResource(R.string.proxy_title), onBack = onBack) {
+            item { io.zer0.muse.ui.common.state.MuseLoadingState() }
+        }
+        return
+    }
+    val invalidProxy = stringResource(R.string.proxy_test_invalid_config)
     val scope = rememberCoroutineScope()
+    val focus = LocalFocusManager.current
 
     // 本地草稿：口令不进 saved state（部分 ROM 会落盘），其余字段仍走 rememberSaveable 保草稿。
     var enabled by rememberSaveable(proxyConfig.enabled) { mutableStateOf(proxyConfig.enabled) }
@@ -62,6 +71,9 @@ fun ProxySettingsPage(onBack: () -> Unit) {
     var password by remember(proxyConfig.password) { mutableStateOf(proxyConfig.password) }
     var bypass by rememberSaveable(proxyConfig.bypassHosts) { mutableStateOf(proxyConfig.bypassHosts) }
     var saving by remember { mutableStateOf(false) }
+    var connectionExpanded by rememberSaveable { mutableStateOf(proxyConfig.enabled) }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
+    var attemptedSave by remember { mutableStateOf(false) }
 
     val proxyTypes = listOf(
         "HTTP" to stringResource(R.string.proxy_type_http),
@@ -81,7 +93,15 @@ fun ProxySettingsPage(onBack: () -> Unit) {
 
     fun save() {
         if (saving) return
-        val port = portText.toIntOrNull()?.coerceIn(1, 65535) ?: 7890
+        val port = parseProxyPort(portText)
+        if (port == null || (enabled && host.isBlank())) {
+            attemptedSave = true
+            connectionExpanded = true
+            MuseToast.show(invalidProxy)
+            return
+        }
+        focus.clearFocus()
+        attemptedSave = false
         saving = true
         scope.launch {
             try {
@@ -96,6 +116,10 @@ fun ProxySettingsPage(onBack: () -> Unit) {
                         bypassHosts = bypass.trim(),
                     ),
                 )
+                host = host.trim()
+                portText = port.toString()
+                username = username.trim()
+                bypass = bypass.trim()
                 MuseToast.show(proxySavedText)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -120,13 +144,13 @@ fun ProxySettingsPage(onBack: () -> Unit) {
                 switchItem(
                     key = "proxy_enable",
                     title = stringResource(R.string.proxy_enable),
-                    subtitle = if (enabled) {
-                        stringResource(R.string.common_state_enabled)
-                    } else {
-                        stringResource(R.string.proxy_disabled)
-                    },
                     checked = enabled,
-                    onCheckedChange = { enabled = it },
+                    enabled = !saving,
+                    onCheckedChange = {
+                        enabled = it
+                        connectionExpanded = it
+                    },
+                    titleMaxLines = Int.MAX_VALUE,
                     leadingContent = {
                         Icon(
                             imageVector = MuseIcons.route,
@@ -138,116 +162,120 @@ fun ProxySettingsPage(onBack: () -> Unit) {
                 )
             }
         }
-
         item(key = "proxy_connection_group") {
-            CardGroup(title = { Text(stringResource(R.string.proxy_title)) }) {
-                content(key = "proxy_type") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MusePaddings.cardInner),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.proxy_type),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
+            CardGroup {
+                navigationItem(
+                    key = "proxy_connection",
+                    title = stringResource(R.string.ui106_safety_proxy_connection),
+                    expanded = connectionExpanded,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = { connectionExpanded = !connectionExpanded },
+                )
+                if (connectionExpanded) {
+                    content(key = "proxy_type") {
+                        MusePropertyOptions(
+                            title = stringResource(R.string.proxy_type),
+                            options = proxyTypes.map { it.second },
+                            selectedIndex = proxyTypes.indexOfFirst { it.first == type }.coerceAtLeast(0),
+                            onSelect = { if (!saving) type = proxyTypes[it].first },
+                            modifier = Modifier.padding(MusePaddings.cardInner),
                         )
-                        proxyTypes.forEach { (value, label) ->
-                            MuseChip(
-                                selected = type == value,
-                                onClick = { type = value },
-                                label = label,
+                    }
+                    content(key = "proxy_fields") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                        ) {
+                            MuseTextField(
+                                value = host,
+                                onValueChange = { host = it },
+                                label = { Text(stringResource(R.string.proxy_host)) },
+                                isError = attemptedSave && enabled && host.isBlank(),
+                                enabled = !saving,
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            MuseTextField(
+                                value = portText,
+                                onValueChange = { portText = it },
+                                label = { Text(stringResource(R.string.proxy_port)) },
+                                isError = attemptedSave && parseProxyPort(portText) == null,
+                                enabled = !saving,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
                 }
-                content(key = "proxy_fields") {
-                    androidx.compose.foundation.layout.Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MusePaddings.cardInner),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    ) {
-                        MuseTextField(
-                            value = host,
-                            onValueChange = { host = it },
-                            label = { Text(stringResource(R.string.proxy_host)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        MuseTextField(
-                            value = portText,
-                            onValueChange = { v -> portText = v.filter { it.isDigit() }.take(5) },
-                            label = { Text(stringResource(R.string.proxy_port)) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        MuseTextField(
-                            value = username,
-                            onValueChange = { username = it },
-                            label = { Text(stringResource(R.string.proxy_username)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        MuseSecretTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = stringResource(R.string.proxy_password),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        // 不走代理的域名（bypass）：本地模型与内网服务若也走代理会直接失败。
-                        MuseTextField(
-                            value = bypass,
-                            onValueChange = { bypass = it },
-                            label = { Text(stringResource(R.string.proxy_bypass)) },
-                            placeholder = { Text(stringResource(R.string.proxy_bypass_placeholder)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                content(key = "proxy_bypass_hint") {
-                    Text(
-                        text = stringResource(R.string.proxy_bypass_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(MusePaddings.cardInner),
-                    )
-                }
-            }
-        }
-
-        // 连接测试：以前配完代理完全没有反馈，用户只能到对话里试。
-        item(key = "proxy_test_group") {
-            CardGroup {
                 content(key = "proxy_test") {
                     ProxyTestRow(
                         proxyConfig = ProxyConfig(
                             enabled = enabled,
                             type = type,
                             host = host.trim(),
-                            port = portText.toIntOrNull()?.coerceIn(1, 65535) ?: 7890,
+                            port = parseProxyPort(portText) ?: 0,
                             username = username.trim(),
                             password = password,
                             bypassHosts = bypass,
                         ),
                     )
                 }
-                content(key = "proxy_restart_hint") {
-                    Text(
-                        text = stringResource(R.string.proxy_restart_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(MusePaddings.cardInner),
-                    )
+            }
+        }
+        item(key = "proxy_advanced_group") {
+            CardGroup {
+                navigationItem(
+                    key = "proxy_advanced",
+                    title = stringResource(R.string.settings_directory_advanced),
+                    expanded = advancedExpanded,
+                    titleMaxLines = Int.MAX_VALUE,
+                    onClick = { advancedExpanded = !advancedExpanded },
+                )
+                if (advancedExpanded) {
+                    content(key = "proxy_advanced_fields") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                        ) {
+                            MuseTextField(
+                                value = username,
+                                onValueChange = { username = it },
+                                label = { Text(stringResource(R.string.proxy_username)) },
+                                enabled = !saving,
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            MuseSecretTextField(
+                                value = password,
+                                onValueChange = { if (!saving) password = it },
+                                label = stringResource(R.string.proxy_password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            MuseTextField(
+                                value = bypass,
+                                onValueChange = { bypass = it },
+                                label = { Text(stringResource(R.string.proxy_bypass)) },
+                                placeholder = { Text(stringResource(R.string.proxy_bypass_placeholder)) },
+                                supportingText = { Text(stringResource(R.string.proxy_bypass_hint)) },
+                                enabled = !saving,
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
             }
         }
+        item(key = "proxy_restart_hint") {
+            Text(
+                text = stringResource(R.string.proxy_restart_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
+
+internal fun parseProxyPort(value: String): Int? = value.takeIf { it.length in 1..5 && it.all { digit -> digit in '0'..'9' } }
+    ?.toIntOrNull()?.takeIf { it in 1..65535 }

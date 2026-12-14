@@ -26,6 +26,20 @@ data class SnapshotChatMessage(
     val createdAt: Long,
 )
 
+internal sealed interface SnapshotMessageRequest {
+    data object Latest : SnapshotMessageRequest
+    data class Around(val messageId: String) : SnapshotMessageRequest
+    data class Earlier(val messageId: String) : SnapshotMessageRequest
+    data class Later(val messageId: String) : SnapshotMessageRequest
+}
+
+internal data class SnapshotMessagePage(
+    val messages: List<SnapshotChatMessage>,
+    val earlier: SnapshotMessageRequest.Earlier?,
+    val later: SnapshotMessageRequest.Later?,
+    val matchedId: String?,
+)
+
 /** 快照搜索命中；[snippet] 只围绕命中位置截取，不回写任何内容。 */
 data class SnapshotSearchHit(
     val sessionId: String,
@@ -50,8 +64,18 @@ class SnapshotChatBrowser private constructor(
     private val messageColumns: Set<String> = columns("messages")
     private val assistantColumns: Set<String> = columns("assistants")
 
+    private val messageOrderColumn = when {
+        "seq" in messageColumns -> "seq"
+        "createdAt" in messageColumns -> "createdAt"
+        else -> null
+    }
+    private val pageColumns = listOfNotNull("id", "role", "content", "createdAt".takeIf { it in messageColumns }, messageOrderColumn)
+        .distinct().joinToString { "m.$it" }
+
+    @Synchronized
     fun listSessions(limit: Int = 500): List<SnapshotChatSession> = readSessions(null, limit)
 
+    @Synchronized
     fun session(id: String): SnapshotChatSession? = readSessions(id, 1).singleOrNull()
 
     private fun readSessions(id: String?, limit: Int): List<SnapshotChatSession> {
@@ -68,7 +92,7 @@ class SnapshotChatBrowser private constructor(
         val deleted = if ("deletedAt" in sessionColumns) "deletedAt IS NULL" else "1=1"
         val where = if (id == null) "WHERE $deleted" else "WHERE $deleted AND id = ?"
         val order = if ("updatedAt" in sessionColumns) "ORDER BY updatedAt DESC" else ""
-        val counts = if ("messageCount" in sessionColumns) emptyMap() else messageCounts()
+        val counts = if ("messageCount" in sessionColumns) emptyMap() else messageCounts(id)
         val sessions = mutableListOf<SnapshotChatSession>()
         val sql = "SELECT " + selected.joinToString(", ") + " FROM sessions " + where + " " + order + " LIMIT " + limit
         database.rawQuery(sql, id?.let { arrayOf(it) }).use { cursor ->
@@ -89,7 +113,8 @@ class SnapshotChatBrowser private constructor(
         return sessions
     }
 
-    fun messages(sessionId: String, limit: Int = 5000): List<SnapshotChatMessage> {
+    @Synchronized
+    fun messages(sessionId: String, limit: Int = 5000, hitId: String? = null): List<SnapshotChatMessage> {
         if (session(sessionId) == null || "sessionId" !in messageColumns) return emptyList()
         val order = when {
             "seq" in messageColumns -> "ORDER BY seq ASC"
@@ -97,9 +122,11 @@ class SnapshotChatBrowser private constructor(
             else -> ""
         }
         val whereDeleted = if ("deletedAt" in messageColumns) "AND deletedAt IS NULL" else ""
+        val hit = hitId?.takeIf { it.isNotEmpty() }
+        val filter = if (hit == null) "" else "AND id = ?"
         return database.rawQuery(
-            "SELECT * FROM messages WHERE sessionId = ? " + whereDeleted + " " + order + " LIMIT " + limit,
-            arrayOf(sessionId),
+            "SELECT * FROM messages WHERE sessionId = ? $whereDeleted $filter $order LIMIT ?",
+            listOfNotNull(sessionId, hit, limit.toString()).toTypedArray(),
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
@@ -116,6 +143,100 @@ class SnapshotChatBrowser private constructor(
         }
     }
 
+    @Synchronized
+    internal fun messagePage(sessionId: String, request: SnapshotMessageRequest): SnapshotMessagePage? {
+        if (!messageColumns.containsAll(listOf("id", "sessionId", "role", "content"))) {
+            return SnapshotMessagePage(emptyList(), null, null, null)
+        }
+        val anchorId = when (request) {
+            SnapshotMessageRequest.Latest -> null
+            is SnapshotMessageRequest.Around -> request.messageId
+            is SnapshotMessageRequest.Earlier -> request.messageId
+            is SnapshotMessageRequest.Later -> request.messageId
+        }
+        val anchor = if (anchorId == null) null else findPageMessage(sessionId, anchorId) ?: return null
+        val rows = when (request) {
+            SnapshotMessageRequest.Latest -> readPageRows(sessionId, null, descending = true).asReversed()
+            is SnapshotMessageRequest.Earlier -> readPageRows(sessionId, anchor, descending = true).asReversed()
+            is SnapshotMessageRequest.Later -> readPageRows(sessionId, anchor, descending = false)
+            is SnapshotMessageRequest.Around -> {
+                val matched = checkNotNull(anchor)
+                val earlier = readPageRows(sessionId, matched, descending = true, limit = PAGE_SIZE / 2)
+                earlier.asReversed() + matched +
+                    readPageRows(sessionId, matched, descending = false, limit = PAGE_SIZE - earlier.size - 1)
+            }
+        }
+        return SnapshotMessagePage(
+            messages = rows.map { it.message },
+            earlier = rows.firstOrNull()?.takeIf { hasPageRows(sessionId, it, descending = true) }
+                ?.let { SnapshotMessageRequest.Earlier(it.message.id) },
+            later = rows.lastOrNull()?.takeIf { hasPageRows(sessionId, it, descending = false) }
+                ?.let { SnapshotMessageRequest.Later(it.message.id) },
+            matchedId = (request as? SnapshotMessageRequest.Around)?.messageId,
+        )
+    }
+
+    private data class PageMessage(val message: SnapshotChatMessage, val order: Long?)
+
+    private fun visibleMessages(): String {
+        val visibleSession = if ("deletedAt" in sessionColumns) "AND s.deletedAt IS NULL" else ""
+        val visibleMessage = if ("deletedAt" in messageColumns) "AND m.deletedAt IS NULL" else ""
+        return "FROM messages m JOIN sessions s ON s.id = m.sessionId " +
+            "WHERE m.sessionId = ? AND m.id <> '' $visibleSession $visibleMessage"
+    }
+
+    private fun findPageMessage(sessionId: String, messageId: String): PageMessage? = database.rawQuery(
+        "SELECT $pageColumns ${visibleMessages()} AND m.id = ? LIMIT 1",
+        arrayOf(sessionId, messageId),
+    ).use { cursor -> if (cursor.moveToFirst()) cursor.pageMessage() else null }
+
+    private fun readPageRows(sessionId: String, anchor: PageMessage?, descending: Boolean, limit: Int = PAGE_SIZE): List<PageMessage> {
+        val (boundary, arguments) = pageBoundary(anchor, descending)
+        val direction = if (descending) "DESC" else "ASC"
+        val order = listOfNotNull(messageOrderColumn, "id").joinToString { "m.$it $direction" }
+        return database.rawQuery(
+            "SELECT $pageColumns ${visibleMessages()} $boundary ORDER BY $order LIMIT ?",
+            (listOf(sessionId) + arguments + limit.toString()).toTypedArray(),
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.pageMessage()) }
+        }
+    }
+
+    private fun hasPageRows(sessionId: String, anchor: PageMessage, descending: Boolean): Boolean {
+        val (boundary, arguments) = pageBoundary(anchor, descending)
+        return database.rawQuery(
+            "SELECT 1 ${visibleMessages()} $boundary LIMIT 1",
+            (listOf(sessionId) + arguments).toTypedArray(),
+        ).use { it.moveToFirst() }
+    }
+
+    private fun pageBoundary(anchor: PageMessage?, descending: Boolean): Pair<String, List<String>> {
+        if (anchor == null) return "" to emptyList()
+        val comparison = if (descending) "<" else ">"
+        val id = anchor.message.id
+        val idBoundary = "m.id $comparison ?"
+        val column = messageOrderColumn ?: return "AND $idBoundary" to listOf(id)
+        val position = anchor.order?.toString()
+        // SQLite sorts NULL first in ascending order, including in snapshots from older schemas.
+        if (position == null) {
+            val differentPosition = if (descending) "" else "m.$column IS NOT NULL OR "
+            return "AND ($differentPosition(m.$column IS NULL AND $idBoundary))" to listOf(id)
+        }
+        val nulls = if (descending) "m.$column IS NULL OR " else ""
+        return "AND ($nulls" + "m.$column $comparison ? OR (m.$column = ? AND $idBoundary))" to
+            listOf(position, position, id)
+    }
+
+    private fun Cursor.pageMessage(): PageMessage {
+        val column = messageOrderColumn?.let(::getColumnIndex)
+        val order = if (column != null && column >= 0 && !isNull(column)) getLong(column) else null
+        return PageMessage(
+            message = SnapshotChatMessage(string("id"), string("role"), string("content"), long("createdAt")),
+            order = order,
+        )
+    }
+
+    @Synchronized
     fun search(query: String, limit: Int = 100): List<SnapshotSearchHit> {
         val needle = query.trim()
         if (needle.isEmpty() || limit <= 0 || !sessionColumns.containsAll(listOf("id", "title"))) return emptyList()
@@ -167,6 +288,7 @@ class SnapshotChatBrowser private constructor(
         return titleHits + bodyHits
     }
 
+    @Synchronized
     override fun close() {
         runCatching { database.close() }.onFailure { Logger.w(TAG, "关闭快照数据库失败", it) }
         temporaryCopy?.let { file ->
@@ -217,11 +339,18 @@ class SnapshotChatBrowser private constructor(
         }
     }
 
-    private fun messageCounts(): Map<String, Int> {
+    private fun messageCounts(sessionId: String?): Map<String, Int> {
         if ("messages" !in tables() || "sessionId" !in messageColumns) return emptyMap()
-        val whereDeleted = if ("deletedAt" in messageColumns) "WHERE deletedAt IS NULL" else ""
+        val filters = listOfNotNull(
+            "deletedAt IS NULL".takeIf { "deletedAt" in messageColumns },
+            "sessionId = ?".takeIf { sessionId != null },
+        )
+        val where = if (filters.isEmpty()) "" else filters.joinToString(" AND ", prefix = "WHERE ")
         return runCatching {
-            database.rawQuery("SELECT sessionId, COUNT(*) FROM messages " + whereDeleted + " GROUP BY sessionId", null).use { cursor ->
+            database.rawQuery(
+                "SELECT sessionId, COUNT(*) FROM messages $where GROUP BY sessionId",
+                sessionId?.let { arrayOf(it) },
+            ).use { cursor ->
                 buildMap {
                     while (cursor.moveToNext()) put(cursor.getString(0), cursor.getInt(1))
                 }
@@ -249,6 +378,7 @@ class SnapshotChatBrowser private constructor(
 
     companion object {
         private const val TAG = "SnapshotChatBrowser"
+        private const val PAGE_SIZE = 50
         private const val MAX_DATABASE_BYTES = 512L * 1024 * 1024
 
         /** 打开快照；ZIP 中取 muse.db 的临时副本，`.db` 直接只读打开。 */

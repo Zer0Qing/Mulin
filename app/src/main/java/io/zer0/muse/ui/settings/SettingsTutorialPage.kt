@@ -15,8 +15,10 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +31,8 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.form.LinearScrollGesture
@@ -51,6 +55,7 @@ internal fun SettingsTutorialPage(onBack: () -> Unit, onOpenTopic: (TutorialTopi
     var query by rememberSaveable { mutableStateOf("") }
     var expandedChapters by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val searching = query.isNotBlank()
+    val progress = rememberUi106TutorialProgress(rememberUi106TutorialStore())
     val browseState = rememberLazyListState()
     val searchState = rememberLazyListState()
     val focus = LocalFocusManager.current
@@ -107,9 +112,9 @@ internal fun SettingsTutorialPage(onBack: () -> Unit, onOpenTopic: (TutorialTopi
                             verticalArrangement = Arrangement.spacedBy(MuseSettingsSizes.groupGap),
                         ) {
                             if (searching) {
-                                tutorialResults(matches, openTopic)
+                                tutorialResults(matches, progress.read, openTopic)
                             } else {
-                                tutorialDirectory(expandedChapters, toggleChapter, openTopic)
+                                tutorialDirectory(expandedChapters, progress, toggleChapter, openTopic)
                             }
                         }
                         if (showRail) {
@@ -125,7 +130,11 @@ internal fun SettingsTutorialPage(onBack: () -> Unit, onOpenTopic: (TutorialTopi
     )
 }
 
-private fun LazyListScope.tutorialResults(matches: List<TutorialTopic>, onOpenTopic: (TutorialTopic) -> Unit) {
+private fun LazyListScope.tutorialResults(
+    matches: List<TutorialTopic>,
+    read: Set<String>,
+    onOpenTopic: (TutorialTopic) -> Unit,
+) {
     if (matches.isEmpty()) {
         item("empty") {
             MuseEmptyState(
@@ -136,7 +145,7 @@ private fun LazyListScope.tutorialResults(matches: List<TutorialTopic>, onOpenTo
     } else {
         item("results") {
             CardGroup {
-                matches.forEach { topic -> topicRow(topic, onOpenTopic) }
+                matches.forEach { topic -> topicRow(topic, topic.name in read, onOpenTopic) }
             }
         }
     }
@@ -144,12 +153,21 @@ private fun LazyListScope.tutorialResults(matches: List<TutorialTopic>, onOpenTo
 
 private fun LazyListScope.tutorialDirectory(
     expandedChapters: List<String>,
+    progress: Ui106TutorialProgress,
     onToggleChapter: (TutorialChapter) -> Unit,
     onOpenTopic: (TutorialTopic) -> Unit,
 ) {
     item("start") {
         CardGroup(title = { Text(stringResource(TutorialChapter.START.titleRes)) }) {
-            TutorialChapter.START.topics.forEach { topic -> topicRow(topic, onOpenTopic) }
+            TutorialChapter.START.topics.forEach { topic -> topicRow(topic, topic.name in progress.read, onOpenTopic) }
+        }
+    }
+    val resume = progress.lastOpened?.takeUnless { it.name in progress.read || it.chapter == TutorialChapter.START }
+    if (resume != null) {
+        item("resume") {
+            CardGroup(title = { Text(stringResource(R.string.ui106_settings_tutorial_resume)) }) {
+                topicRow(resume, false, onOpenTopic)
+            }
         }
     }
     items(TutorialChapter.directory, key = { it.name }) { chapter ->
@@ -160,9 +178,12 @@ private fun LazyListScope.tutorialDirectory(
                 icon = chapter.icon,
                 titleMaxLines = TUTORIAL_TITLE_LINES,
                 expanded = expanded,
+                value = chapter.topics.count { it.name in progress.read }.takeIf { it > 0 }?.let { count ->
+                    stringResource(R.string.ui106_settings_tutorial_progress, count, chapter.topics.size)
+                },
                 onClick = { onToggleChapter(chapter) },
             )
-            if (expanded) chapter.topics.forEach { topic -> topicRow(topic, onOpenTopic) }
+            if (expanded) chapter.topics.forEach { topic -> topicRow(topic, topic.name in progress.read, onOpenTopic) }
         }
     }
 }
@@ -174,14 +195,18 @@ internal fun SettingsTutorialTopicPage(
     onOpen: (TutorialDestination) -> Unit,
 ) {
     val body = stringResource(topic.bodyRes)
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_tutorial_title), onBack = onBack) {
+    val store = rememberUi106TutorialStore()
+    val progress = rememberUi106TutorialProgress(store)
+    val read = topic.name in progress.read
+    LaunchedEffect(store, topic) { store.openUi106TutorialTopic(topic) }
+    SettingsSubPageScaffold(
+        title = stringResource(topic.titleRes),
+        onBack = onBack,
+        titleMaxLines = TUTORIAL_TITLE_LINES,
+        titleModifier = Modifier.semantics { heading() },
+    ) {
         item("topic") {
-            CardGroup(title = {
-                Text(
-                    text = stringResource(topic.titleRes),
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }) {
+            CardGroup {
                 content {
                     Column(
                         modifier = Modifier.padding(MusePaddings.cardInner),
@@ -208,15 +233,21 @@ internal fun SettingsTutorialTopicPage(
                 }
             }
         }
+        item("reading_status") {
+            TextButton(onClick = { store.updateUi106TutorialRead(topic, !read) }) {
+                Text(stringResource(if (read) R.string.ui106_settings_tutorial_mark_unread else R.string.ui106_settings_tutorial_mark_read))
+            }
+        }
     }
 }
 
 @Composable
-private fun CardGroupScope.topicRow(topic: TutorialTopic, onOpenTopic: (TutorialTopic) -> Unit) {
+private fun CardGroupScope.topicRow(topic: TutorialTopic, read: Boolean, onOpenTopic: (TutorialTopic) -> Unit) {
     navigationItem(
         title = stringResource(topic.titleRes),
         key = topic.name,
         icon = topic.icon,
+        value = if (read) stringResource(R.string.ui106_settings_tutorial_read) else null,
         titleMaxLines = TUTORIAL_TITLE_LINES,
         onClick = { onOpenTopic(topic) },
     )

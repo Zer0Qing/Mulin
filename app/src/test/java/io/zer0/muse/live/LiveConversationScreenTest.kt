@@ -11,19 +11,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [33], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
@@ -52,7 +55,10 @@ class LiveConversationScreenTest {
         compose.setContent {
             MuseTheme(darkTheme = false) {
                 LiveConversationScreen(
-                    assistant, state, "00:27", setup,
+                    assistant,
+                    state,
+                    "00:27",
+                    setup,
                     LiveCallActions(
                         mute = { state = state.copy(muted = !state.muted) },
                         chooseRoute = { route -> state = state.copy(route = route) },
@@ -87,7 +93,9 @@ class LiveConversationScreenTest {
             MuseTheme(darkTheme = true) {
                 LiveConversationScreen(
                     AssistantEntity("custom", "Mira", avatarEmoji = "✦"),
-                    state, "01:42", setup,
+                    state,
+                    "01:42",
+                    setup,
                     LiveCallActions(
                         interrupt = {
                             state = state.copy(
@@ -125,7 +133,10 @@ class LiveConversationScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(deviceDensity.density, 1.75f)) {
                 MuseTheme(darkTheme = false) {
                     LiveConversationScreen(
-                        assistant, state, null, preflight,
+                        assistant,
+                        state,
+                        null,
+                        preflight,
                         LiveCallActions(
                             openAppSettings = { permissionSettings++ },
                             start = { retryCount++ },
@@ -168,7 +179,10 @@ class LiveConversationScreenTest {
         compose.setContent {
             MuseTheme(darkTheme = false) {
                 LiveConversationScreen(
-                    assistant, LiveState(phase = LivePhase.LISTENING, approval = approval), "02:06", setup,
+                    assistant,
+                    LiveState(phase = LivePhase.LISTENING, approval = approval),
+                    "02:06",
+                    setup,
                     LiveCallActions(minimize = { minimizeCount++ }, approve = { _, accept -> decision = accept }),
                 )
             }
@@ -185,17 +199,53 @@ class LiveConversationScreenTest {
     }
 
     @Test
+    fun refusedVoiceActionDoesNotCommitOnRelease() {
+        var commits = 0
+        compose.setContent {
+            MuseTheme(darkTheme = false) {
+                LiveConversationScreen(
+                    assistant,
+                    LiveState(phase = LivePhase.LISTENING, handsFree = false),
+                    "00:07",
+                    setup,
+                    LiveCallActions(manualDown = { false }, manualUp = { commits++ }),
+                )
+            }
+        }
+        val control = compose.onNodeWithContentDescription("Hold to talk").performScrollTo()
+        control.performSemanticsAction(SemanticsActions.OnClick) { assertFalse(it()) }
+        control.performTouchInput {
+            down(center)
+            advanceEventTime(300)
+            up()
+        }
+        assertEquals(0, commits)
+    }
+
+    @Test
     fun releasingAndDraggingAwayUseDifferentManualRecordingActions() {
         var recording by mutableStateOf(false)
         val events = mutableListOf<String>()
         compose.setContent {
             MuseTheme(darkTheme = false) {
                 LiveConversationScreen(
-                    assistant, LiveState(phase = LivePhase.LISTENING, handsFree = false, recording = recording), "00:07", setup,
+                    assistant,
+                    LiveState(phase = LivePhase.LISTENING, handsFree = false, recording = recording),
+                    "00:07",
+                    setup,
                     LiveCallActions(
-                        manualDown = { recording = true; events.add("hold") },
-                        manualUp = { if (recording) events.add("send"); recording = false },
-                        manualCancel = { if (recording) events.add("cancel"); recording = false },
+                        manualDown = {
+                            recording = true
+                            events.add("hold")
+                        },
+                        manualUp = {
+                            if (recording) events.add("send")
+                            recording = false
+                        },
+                        manualCancel = {
+                            if (recording) events.add("cancel")
+                            recording = false
+                        },
                     ),
                 )
             }
@@ -222,10 +272,16 @@ class LiveConversationScreenTest {
         compose.setContent {
             MuseTheme {
                 LiveConversationScreen(
-                    assistant, LiveState(phase = LivePhase.LISTENING), "00:20", setup,
+                    assistant,
+                    LiveState(phase = LivePhase.LISTENING),
+                    "00:20",
+                    setup,
                     LiveCallActions(
                         share = { shareMode = it },
-                        stopSharing = { stops++; share = null },
+                        stopSharing = {
+                            stops++
+                            share = null
+                        },
                     ),
                     share = share,
                 )
@@ -247,7 +303,10 @@ class LiveConversationScreenTest {
         compose.setContent {
             MuseTheme {
                 LiveConversationScreen(
-                    assistant, LiveState(), null, callSetup,
+                    assistant,
+                    LiveState(),
+                    null,
+                    callSetup,
                     LiveCallActions(
                         chooseMaterial = { callSetup = callSetup.copy(materialId = it) },
                         start = { starts++ },

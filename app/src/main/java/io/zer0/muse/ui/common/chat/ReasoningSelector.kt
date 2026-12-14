@@ -46,11 +46,7 @@ internal val visibleReasoningLevels = listOf(
 )
 
 @Composable
-internal fun ReasoningSelector(
-    decision: ReasoningDecision,
-    onDismiss: () -> Unit,
-    onSelect: (ReasoningLevel?) -> Unit,
-) {
+internal fun ReasoningSelector(decision: ReasoningDecision, onDismiss: () -> Unit, onSelect: (ReasoningLevel?) -> Unit) {
     val source = decision.selection.source
     val locked = source == ReasoningSource.GLOBAL
     val colors = MaterialTheme.colorScheme
@@ -90,8 +86,11 @@ internal fun ReasoningSelector(
         Column(Modifier.selectableGroup()) {
             val selected = decision.selection.requested.takeIf { source == ReasoningSource.CONVERSATION || locked }
             (listOf(null) + visibleReasoningLevels).forEach { level ->
-                val label = if (level == null) stringResource(R.string.thinking_selector_follow_default)
-                    else stringResource(reasoningLevelLabelRes(level))
+                val label = if (level == null) {
+                    stringResource(R.string.thinking_selector_follow_default)
+                } else {
+                    stringResource(reasoningLevelLabelRes(level))
+                }
                 ReasoningLevelRow(label, selected == level, enabled = !locked) {
                     onSelect(level)
                     onDismiss()
@@ -166,12 +165,7 @@ private fun ReasoningSource.labelRes() = when (this) {
 }
 
 @Composable
-internal fun replyReasoningMetadata(
-    raw: String?,
-    showModel: Boolean,
-    modelLabel: String? = null,
-    showReceipt: Boolean = false,
-): String? {
+internal fun replyReasoningMetadata(raw: String?, showModel: Boolean, modelLabel: String? = null, showReceipt: Boolean = false): String? {
     if (!showModel && !showReceipt) return null
     val receipt = remember(raw) { raw?.let(::decodeReplyReasoningReceipt) }
     val model = if (showModel) receipt?.request?.modelId ?: modelLabel?.takeIf(String::isNotBlank) else null

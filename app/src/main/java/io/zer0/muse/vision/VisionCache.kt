@@ -194,18 +194,30 @@ class VisionCache(context: Context) {
      * 用于会话删除时清理。由于缓存跨 session 共享,只清理仅被该 session 使用过的条目,
      * 其他 session 也在用的条目保留。
      */
-    suspend fun clearSession(sessionId: String) {
+    suspend fun clearSession(sessionId: String) = clearSessions(setOf(sessionId))
+
+    internal suspend fun clearSessions(sessionIds: Set<String>) {
         ensureLoaded()
         mutex.withLock {
-            val toRemove = memoryCache.entries.filter { (_, entry) ->
-                entry.sessionIds.contains(sessionId) && entry.sessionIds.size == 1
-            }.map { it.key }
-            toRemove.forEach { memoryCache.remove(it) }
-            if (toRemove.isNotEmpty()) {
-                // 全量重写 sidecar(删除操作较少,全量写可接受)
-                flushToDiskLocked(full = true)
-                Logger.d(TAG, "清理 session $sessionId 的视觉缓存,删除 ${toRemove.size} 条")
+            // 只删掉已解除的引用，保留同一图片在其他会话中的描述。
+            val entries = loadSidecar(strict = true).associateBy(::keyOf).toMutableMap()
+            entries.putAll(memoryCache)
+            entries.putAll(pendingFlush)
+            val changed = entries.values.any { entry -> entry.sessionIds.any(sessionIds::contains) }
+            if (!changed) return@withLock
+            val remaining = entries.mapNotNull { (key, entry) ->
+                val kept = entry.sessionIds.filterNot(sessionIds::contains)
+                if (kept.isEmpty() && entry.sessionIds.isNotEmpty()) null else key to entry.copy(sessionIds = kept)
+            }.toMap()
+            val before = memoryCache.toMap()
+            memoryCache.clear()
+            memoryCache.putAll(remaining)
+            if (flushToDiskLocked(full = true).getOrNull() == null) {
+                memoryCache.clear()
+                memoryCache.putAll(before)
+                error("Could not remove vision cache entries")
             }
+            evictIfNeeded()
         }
     }
 
@@ -269,7 +281,7 @@ class VisionCache(context: Context) {
 
     private fun keyOf(entry: CacheEntry): String = "${entry.imageHash}|${entry.modelId}|${entry.userRequestHash}|v${entry.promptVersion}"
 
-    private suspend fun loadSidecar(): List<CacheEntry> = withContext(Dispatchers.IO) {
+    private suspend fun loadSidecar(strict: Boolean = false): List<CacheEntry> = withContext(Dispatchers.IO) {
         if (!sidecarFile.exists()) return@withContext emptyList()
         resultOf {
             val text = sidecarFile.readText()
@@ -280,6 +292,7 @@ class VisionCache(context: Context) {
             }
         }.onError { msg, t ->
             Logger.w(TAG, "加载视觉缓存 sidecar 失败: $msg", t)
+            if (strict) throw java.io.IOException("Cannot read vision cache", t)
         }.getOrNull() ?: emptyList()
     }
 

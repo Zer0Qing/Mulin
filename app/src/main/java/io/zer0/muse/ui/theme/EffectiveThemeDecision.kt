@@ -2,19 +2,19 @@ package io.zer0.muse.ui.theme
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.compositionLocalOf
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.ThemeScheduleConfig
-import java.time.Instant
-import java.time.ZoneId
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
+import java.time.Instant
+import java.time.ZoneId
 
 internal val LocalEffectiveThemeDecision = compositionLocalOf<ThemeDecision?> { null }
 

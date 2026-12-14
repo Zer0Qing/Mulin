@@ -22,6 +22,28 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
 class MemoryAutoSaveSchedulerParseTest {
+    @Test
+    fun terminalModelErrorSurvivesExtraction() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val scheduler = MemoryAutoSaveScheduler(
+            factDbProvider = FactDbProvider(context),
+            scope = this,
+            llmClient = object : MemoryLlmClient {
+                override suspend fun callText(
+                    systemPrompt: String,
+                    userContent: String,
+                    model: Model?,
+                    temperature: Float,
+                    maxTokens: Int,
+                    timeoutMs: Long,
+                ): String = throw java.io.IOException("HTTP 401")
+            },
+        )
+        val failure = runCatching {
+            scheduler.extractEntities(listOf(UIMessage(role = MessageRole.USER, content = "test")), null, null)
+        }.exceptionOrNull()
+        assertTrue(io.zer0.memory.observe.FailureClassifier.isTerminalQuotaOrAuth(failure))
+    }
 
     @Test
     fun `fingerprint includes the full LLM input window instead of only the first 200 chars`() {
@@ -173,6 +195,7 @@ class MemoryAutoSaveSchedulerParseTest {
         assertFalse(capturedHistory.contains("**助手**: system instruction"))
         assertFalse(capturedHistory.contains("**助手**: tool result"))
     }
+
     @Test
     fun ambiguousTitlesCannotUpdateOrMergeButExactTargetIdentifiersCan() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
@@ -212,7 +235,12 @@ class MemoryAutoSaveSchedulerParseTest {
                         ParsedMerge(sourceTitles = listOf("M1", "M2", "M3"), mergedContent = "Invalid merge"),
                     ),
                 ),
-                store, db.memoryLinkDao(), "session", "default", "main", targets = targets,
+                store,
+                db.memoryLinkDao(),
+                "session",
+                "default",
+                "main",
+                targets = targets,
             )
             assertEquals(1, result.updated)
             assertEquals(0, result.merged)
@@ -222,5 +250,4 @@ class MemoryAutoSaveSchedulerParseTest {
             db.close()
         }
     }
-
 }

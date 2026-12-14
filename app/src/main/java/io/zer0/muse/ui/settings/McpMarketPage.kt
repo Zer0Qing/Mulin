@@ -6,10 +6,10 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.Alignment
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,9 +24,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -45,21 +47,21 @@ import io.zer0.muse.mcp.McpTransportType
 import io.zer0.muse.runtime.MuseRuntime
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseDropdown
-import io.zer0.muse.ui.common.form.MuseTextField
-import io.zer0.muse.ui.common.form.MuseChoiceRow
-import io.zer0.muse.ui.common.form.LocalMuseSheetDismiss
-import io.zer0.muse.ui.common.form.MuseSelectionSheet
-import io.zer0.muse.ui.common.form.MuseSearchField
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.LocalMuseSheetDismiss
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseDropdown
+import io.zer0.muse.ui.common.form.MuseSearchField
+import io.zer0.muse.ui.common.form.MuseSelectionSheet
+import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
+import io.zer0.muse.ui.common.surface.CardGroup
+import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.MuseSpacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -132,17 +134,71 @@ private data class MarketFilter(val label: Int, val options: List<Pair<String, I
 
 private val marketFilters = listOf(
     MarketFilter(R.string.mcp_market_auth_filter, Auth.entries.map { it.name to it.label() }),
-    MarketFilter(R.string.mcp_market_access_filter, listOf(
-        McpMarketDirectory.Access.LOCAL_CODE.name to R.string.mcp_market_access_local,
-        McpMarketDirectory.Access.REMOTE_CONNECTION.name to R.string.mcp_market_access_remote,
-    )),
-    MarketFilter(R.string.mcp_market_runtime_filter, listOf(
-        "ready" to R.string.mcp_market_runtime_ready,
-        "node" to R.string.mcp_market_runtime_node,
-        "remote" to R.string.mcp_market_runtime_remote,
-    )),
+    MarketFilter(
+        R.string.mcp_market_access_filter,
+        listOf(
+            McpMarketDirectory.Access.LOCAL_CODE.name to R.string.mcp_market_access_local,
+            McpMarketDirectory.Access.REMOTE_CONNECTION.name to R.string.mcp_market_access_remote,
+        ),
+    ),
+    MarketFilter(
+        R.string.mcp_market_runtime_filter,
+        listOf(
+            "ready" to R.string.mcp_market_runtime_ready,
+            "node" to R.string.mcp_market_runtime_node,
+            "remote" to R.string.mcp_market_runtime_remote,
+        ),
+    ),
     MarketFilter(R.string.settings_mcp_transport_type, McpTransportType.entries.map { it.name to it.label() }),
 )
+
+internal fun resetMcpMarketFilters() = ArrayList(List(marketFilters.size) { "" })
+
+internal enum class McpMarketNotice(val message: Int) {
+    LOAD_FAILED(R.string.mcp_market_load_failed),
+    FILTER_EMPTY(R.string.mcp_market_filter_empty),
+    EMPTY(R.string.mcp_market_empty),
+}
+
+internal fun mcpMarketNotice(
+    failed: Boolean,
+    completed: Boolean,
+    loading: Boolean,
+    hasEntries: Boolean,
+    hasFilters: Boolean,
+): McpMarketNotice? {
+    if (failed) return McpMarketNotice.LOAD_FAILED
+    if (!completed || loading || hasEntries) return null
+    return if (hasFilters) McpMarketNotice.FILTER_EMPTY else McpMarketNotice.EMPTY
+}
+
+@Composable
+internal fun McpMarketNoticeRow(notice: McpMarketNotice, onRetry: () -> Unit, onResetFilters: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        Text(
+            text = stringResource(notice.message),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        when (notice) {
+            McpMarketNotice.LOAD_FAILED -> MuseCapsuleButton(
+                text = stringResource(R.string.common_retry),
+                onClick = onRetry,
+                fillWidth = false,
+            )
+            McpMarketNotice.FILTER_EMPTY -> MuseCapsuleButton(
+                text = stringResource(R.string.mcp_market_reset_active_filters),
+                onClick = onResetFilters,
+                fillWidth = false,
+                labelMaxLines = 2,
+            )
+            McpMarketNotice.EMPTY -> Unit
+        }
+    }
+}
+
+@Composable
+internal fun rememberMarketFilterDraft(applied: List<String>) = rememberSaveable { mutableStateOf(ArrayList(applied)) }
 
 @Composable
 private fun MarketFiltersSheet(
@@ -163,7 +219,7 @@ private fun MarketFiltersSheet(
                     text = stringResource(R.string.mcp_market_filter_reset),
                     modifier = Modifier.weight(1f),
                     variant = IosCapsuleButtonVariant.Secondary,
-                    onClick = { onDraftChange(ArrayList(List(marketFilters.size) { "" })) },
+                    onClick = { onDraftChange(resetMcpMarketFilters()) },
                 )
                 MuseCapsuleButton(
                     text = stringResource(R.string.mcp_market_filter_apply),
@@ -222,8 +278,7 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
     val focus = LocalFocusManager.current
     var query by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf("") }
-    var filters by rememberSaveable { mutableStateOf(ArrayList(List(marketFilters.size) { "" })) }
-    var filterDraft by rememberSaveable { mutableStateOf(ArrayList(List(marketFilters.size) { "" })) }
+    var filters by rememberSaveable { mutableStateOf(resetMcpMarketFilters()) }
     var showFilters by rememberSaveable { mutableStateOf(false) }
     val (authSelection, accessSelection, runtimeSelection, transportSelection) = filters
     val accessFilter = McpMarketDirectory.Access.entries.firstOrNull { it.name == accessSelection }
@@ -243,8 +298,10 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
             "node" -> entry.npmPackage != null
             "remote" -> entry.npmPackage == null
             else -> true
-        } && (entry.title.contains(term, ignoreCase = true) ||
-            entry.summaryRes?.let { localizedResources.getString(it).contains(term, ignoreCase = true) } == true)
+        } && (
+            entry.title.contains(term, ignoreCase = true) ||
+                entry.summaryRes?.let { localizedResources.getString(it).contains(term, ignoreCase = true) } == true
+            )
     }
     val catalogEntries = results.entries.filter { entry ->
         entry.matches(auth, transport, accessFilter) && when (runtimeSelection) {
@@ -257,6 +314,10 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
 
     val activeLabels = marketFilters.mapIndexedNotNull { index, filter ->
         filter.options.firstOrNull { it.first == filters[index] }?.let { stringResource(it.second) }
+    }
+
+    fun applyFilters(selection: ArrayList<String>) {
+        filters = selection
     }
 
     fun search() {
@@ -283,33 +344,30 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
                     searchActionLabel = stringResource(R.string.mcp_market_search),
                     minHeight = MusePaddings.touchTarget,
                 )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                    verticalAlignment = Alignment.CenterVertically,
+                MuseChoiceRow(
+                    title = stringResource(R.string.mcp_market_filter, activeLabels.size),
+                    trailingIcon = MuseIcons.chevronDown,
+                    modifier = Modifier.heightIn(min = MusePaddings.touchTarget),
                 ) {
-                    MuseChoiceRow(
-                        title = stringResource(R.string.mcp_market_filter, activeLabels.size),
-                        singleLine = true,
-                        trailingIcon = MuseIcons.chevronDown,
-                    ) {
-                        focus.clearFocus()
-                        showFilters = true
-                    }
-                    if (activeLabels.isNotEmpty()) {
-                        Text(
-                            activeLabels.joinToString(" · "),
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    focus.clearFocus()
+                    showFilters = true
+                }
+                if (activeLabels.isNotEmpty()) {
+                    Text(
+                        activeLabels.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
         if (featured.isNotEmpty()) {
             item(key = "featured_title") {
-                Text(stringResource(R.string.mcp_market_featured), style = MaterialTheme.typography.titleSmall)
+                Text(
+                    stringResource(R.string.mcp_market_featured),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() },
+                )
             }
         }
         items(featured + catalogEntries, key = { it.id }) { entry ->
@@ -317,8 +375,8 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
             val purpose = entry.summaryRes?.let { stringResource(it) }
                 ?: entry.description.ifBlank { entry.serverName }
             val authLabel = stringResource(entry.auth.label())
-            val subtitle = if (server == null) "$purpose\n$authLabel"
-                else "$purpose\n$authLabel · ${stringResource(R.string.mcp_market_added)}"
+            val status = if (server == null) authLabel else stringResource(R.string.mcp_market_added)
+            val subtitle = "$status · $purpose"
             Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
                 if (entry.id == catalogEntries.firstOrNull()?.id) {
                     Text(stringResource(R.string.mcp_market_registry), style = MaterialTheme.typography.titleSmall)
@@ -328,6 +386,7 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
                         key = entry.id,
                         title = entry.title,
                         subtitle = subtitle,
+                        titleMaxLines = 3,
                         onClick = {
                             if (server != null && entry.addressTemplate == null) onOpenServer(server.id) else selected = entry
                         },
@@ -341,25 +400,20 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
                 MuseIndeterminateProgressBar()
             }
         }
-        if (results.failed || (results.completed && !results.loading && featured.isEmpty() && catalogEntries.isEmpty())) {
+        val notice = mcpMarketNotice(
+            failed = results.failed,
+            completed = results.completed,
+            loading = results.loading,
+            hasEntries = featured.isNotEmpty() || catalogEntries.isNotEmpty(),
+            hasFilters = activeLabels.isNotEmpty(),
+        )
+        if (notice != null) {
             item(key = "notice") {
-                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                    Text(
-                        text = stringResource(when {
-                            results.failed -> R.string.mcp_market_load_failed
-                            activeLabels.isNotEmpty() -> R.string.mcp_market_filter_empty
-                            else -> R.string.mcp_market_empty
-                        }),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (results.failed) {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.common_retry),
-                            onClick = results::more,
-                        )
-                    }
-                }
+                McpMarketNoticeRow(
+                    notice,
+                    onRetry = results::more,
+                    onResetFilters = { applyFilters(resetMcpMarketFilters()) },
+                )
             }
         }
         if (results.cursor != null && !results.failed) {
@@ -368,15 +422,21 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
                     text = stringResource(R.string.mcp_market_next),
                     loading = results.loading,
                     onClick = results::more,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
                 )
             }
         }
     }
 
     if (showFilters) {
-        MarketFiltersSheet(filterDraft, onDraftChange = { filterDraft = it }, onDismiss = { showFilters = false }) {
-            filters = it
-        }
+        var filterDraft by rememberMarketFilterDraft(filters)
+        MarketFiltersSheet(
+            filterDraft,
+            onDraftChange = { filterDraft = it },
+            onDismiss = { showFilters = false },
+            onApply = ::applyFilters,
+        )
     }
 
     selected?.let { entry ->
@@ -404,6 +464,11 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
             title = entry.title,
             content = {
                 Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    val description = entry.summaryRes?.let { stringResource(it) } ?: entry.description
+                    if (description.isNotBlank()) {
+                        Text(description, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    Text(stringResource(entry.auth.label()), style = MaterialTheme.typography.labelMedium)
                     if (entry.summaryRes == null) {
                         entry.namespace.takeIf(String::isNotBlank)?.let {
                             Text(stringResource(R.string.mcp_market_publisher_namespace, it), style = MaterialTheme.typography.bodySmall)
@@ -415,13 +480,25 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
                     }
                     Text(stringResource(entry.transport.label()), style = MaterialTheme.typography.labelMedium)
                     if (npm != null) {
-                        McpMarketNpmDetails(npm, packageCommand, packageValid, packageValues, nodeReady, saving, onOpenRuntime) { name, value ->
+                        McpMarketNpmDetails(
+                            npm,
+                            packageCommand,
+                            packageValid,
+                            packageValues,
+                            nodeReady,
+                            saving,
+                            onOpenRuntime,
+                        ) { name, value ->
                             packageValues = packageValues + (name to value)
                         }
                     } else if (variables.isEmpty()) {
                         Text(entry.url)
                     } else {
                         McpMarketAddressFields(variables, addressValues, saving) { name, value ->
+                            if (addressValues[name] != value) {
+                                token = ""
+                                headerValues = entry.headers.associate { it.name to it.suggestedValue }
+                            }
                             addressValues = addressValues + (name to value)
                         }
                         Text(stringResource(R.string.mcp_address), style = MaterialTheme.typography.labelMedium)
@@ -472,19 +549,24 @@ internal fun McpMarketPage(onBack: () -> Unit, onOpenServer: (String) -> Unit, o
                                 enabled = !saving,
                                 singleLine = true,
                                 isError = value.isNotEmpty() && !header.accepts(value),
-                                keyboardOptions = if (header.secret) KeyboardOptions(keyboardType = KeyboardType.Password)
-                                else KeyboardOptions.Default,
+                                keyboardOptions = if (header.secret) {
+                                    KeyboardOptions(keyboardType = KeyboardType.Password)
+                                } else {
+                                    KeyboardOptions.Default
+                                },
                                 visualTransformation = if (header.secret) PasswordVisualTransformation() else VisualTransformation.None,
                             )
                         }
                     }
                 }
             },
-            confirmText = stringResource(when {
-                existing != null -> R.string.mcp_market_open_connection
-                addDisabled -> R.string.mcp_market_add
-                else -> R.string.mcp_save_connect
-            }),
+            confirmText = stringResource(
+                when {
+                    existing != null -> R.string.mcp_market_open_connection
+                    addDisabled -> R.string.mcp_market_add
+                    else -> R.string.mcp_save_connect
+                },
+            ),
             confirmEnabled = !saving && address != null && (existing != null || tokenValid && headersValid && packageValid),
             onConfirm = {
                 if (existing != null) {

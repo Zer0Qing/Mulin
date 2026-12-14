@@ -25,12 +25,18 @@ internal data class RoutineTriggerSettings(val type: String, val expression: Str
             RoutineTriggerType.MANUAL -> RoutineTriggerPreview.Manual
             RoutineTriggerType.CRON -> {
                 val time = parsedCron()?.nextRunAfter(timestamp) ?: return RoutineTriggerPreview.Invalid
-                if (time == CronExpression.NO_MATCH) RoutineTriggerPreview.NoOccurrence
-                else RoutineTriggerPreview.Scheduled(time)
+                if (time == CronExpression.NO_MATCH) {
+                    RoutineTriggerPreview.NoOccurrence
+                } else {
+                    RoutineTriggerPreview.Scheduled(time)
+                }
             }
             RoutineTriggerType.NOTIFICATION, RoutineTriggerType.CHANNEL -> {
-                if (eventText.isBlank()) RoutineTriggerPreview.NeedsSample
-                else evaluateEvent(eventText)
+                if (eventText.isBlank()) {
+                    RoutineTriggerPreview.NeedsSample
+                } else {
+                    evaluateEvent(eventText)
+                }
             }
             else -> RoutineTriggerPreview.Invalid
         }
@@ -78,7 +84,9 @@ internal fun BotRoutineEntity.matchRoutineEvent(
     val earliest = maxOf(createdAt, updatedAt, lastRunAt, now - 24 * 60 * 60 * 1000L)
     if (!enabled || isScopedSkillRoutine || triggerType != eventType || occurredAt <= earliest ||
         occurredAt > now || eventId.isBlank()
-    ) return null
+    ) {
+        return null
+    }
     val source = when (eventType) {
         RoutineTriggerType.NOTIFICATION -> RoutineDispatchSource.NOTIFICATION
         RoutineTriggerType.CHANNEL -> RoutineDispatchSource.CHANNEL

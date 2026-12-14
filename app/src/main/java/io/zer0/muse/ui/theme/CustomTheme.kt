@@ -16,7 +16,7 @@ import kotlin.uuid.Uuid
  *
  * 用户在设置页选择 1~3 个种子色(primary 必填,secondary/tertiary 可选),
  * 调用 [generateColorScheme] 时通过 Material Color Utilities 的 HCT 色彩空间
- * 与 Variant.TONAL_SPOT 算法(Android 12+ 壁纸动态色同款)自动派生完整配色。
+ * 与 Variant.TONAL_SPOT 派生完整配色。
  *
  * 持久化:序列化为 JSON 存入 DataStore Preferences(见 SettingsRepository.customThemesFlow)。
  * 与 [PresetTheme] 的区别:PresetTheme 是手工调校的固定 ColorScheme;CustomTheme 由算法生成,
@@ -49,9 +49,8 @@ data class CustomTheme(
      *  3. 若 secondary/tertiary 显式指定,用 [TonalPalette.fromInt] 覆盖对应 palette
      *  4. 组装 [DynamicScheme] → 调用 [toColorScheme] 扩展转换为 Compose ColorScheme
      *
-     * 使用 Variant.TONAL_SPOT — 与 Android 12+ 壁纸动态色使用的同一 variant,
-     * 保证生成结果与系统级动态色风格一致。contrastLevel=0.0 表示标准对比度
-     * (设计规范基线,-1 为最低对比度,1 为最高对比度)。
+     * 使用 Variant.TONAL_SPOT 从种子色生成各角色色板。
+     * contrastLevel=0.0 表示标准对比度，-1 为最低对比度，1 为最高对比度。
      *
      * @param dark true 生成深色 ColorScheme,false 生成浅色
      * @return 完整的 Compose Material3 ColorScheme(含 surfaceContainer 梯度与 fixed 色)

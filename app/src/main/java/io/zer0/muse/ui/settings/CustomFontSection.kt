@@ -40,13 +40,13 @@ import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.rememberLoadedCustomFont
 import io.zer0.muse.util.launchSafely
-import java.io.File
-import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
 
 internal data class FontSelection(val previous: CustomFontReference?, val generation: Long)
 internal data class FontPreview(val selection: FontSelection, val draft: CustomFontDraft)
@@ -117,12 +117,7 @@ internal class CustomFontEditorState : ViewModel() {
         applyFont(context, settings, FontSelection(previous, ProcessWriteGate.generation), draft = null)
     }
 
-    private fun applyFont(
-        context: Context,
-        settings: AppearanceSettingsStore,
-        selection: FontSelection,
-        draft: CustomFontDraft?,
-    ) {
+    private fun applyFont(context: Context, settings: AppearanceSettingsStore, selection: FontSelection, draft: CustomFontDraft?) {
         val app = context.applicationContext
         saving = true
         issue = null
@@ -215,7 +210,10 @@ internal fun CustomFontSection(settings: AppearanceSettingsStore) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm), verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                ) {
                     MuseCapsuleButton(
                         text = stringResource(if (active == null) R.string.settings_font_import else R.string.settings_font_replace),
                         onClick = {
@@ -273,8 +271,12 @@ internal fun CustomFontSection(settings: AppearanceSettingsStore) {
 }
 
 private fun fontMimeTypes() = arrayOf(
-    "font/*", "application/octet-stream", "application/x-font-ttf", "application/x-font-opentype",
-    "application/font-sfnt", "application/vnd.ms-opentype",
+    "font/*",
+    "application/octet-stream",
+    "application/x-font-ttf",
+    "application/x-font-opentype",
+    "application/font-sfnt",
+    "application/vnd.ms-opentype",
 )
 
 @Composable

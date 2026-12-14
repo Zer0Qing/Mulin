@@ -7,6 +7,8 @@ import io.zer0.muse.tools.reminder.ReminderAlarmScheduler
 import io.zer0.muse.tools.reminder.ReminderEntry
 import io.zer0.muse.tools.reminder.ReminderStore
 import io.zer0.muse.ui.theme.MuseDateFormats
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -37,8 +39,6 @@ class ReminderToolsRegistrar(
                 parameters = mapOf(
                     "title" to "提醒标题",
                     "message" to "提醒正文",
-                    // B-08: 示例必须是实现可解析的格式 — "2026-07-21T15:30:00"(无时区偏移)
-                    // 过不了 Instant.parse;本地时间格式或带 Z/偏移的 ISO 才可解析。
                     "time" to "触发时间,如 2026-07-21 15:30 或 2026-07-21T15:30:00Z,必须是未来时间",
                 ),
                 required = setOf("title", "message", "time"),
@@ -73,7 +73,7 @@ class ReminderToolsRegistrar(
                 targetType = ReminderAlarmReceiver.TARGET_HOME,
                 targetId = "",
             )
-            val whenText = MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL, triggerAt)
+            val whenText = MuseDateFormats.format(MuseDateFormats.DATE_TIME_FULL_SEC, triggerAt)
             if (!result.scheduled) {
                 // 排期彻底失败：保留条目（而非悄悄删除），并记录原因，让 list_reminders 能如实标注。
                 reminderStore.markScheduleFailed(id, result.error ?: "alarm_schedule_failed")
@@ -101,8 +101,16 @@ class ReminderToolsRegistrar(
         ) { args ->
             val id = args["id"]?.takeIf { it.isNotBlank() }
                 ?: return@register context.getString(R.string.tool_reminder_missing_id)
-            ReminderAlarmScheduler.cancel(context, id)
-            if (reminderStore.remove(id)) {
+            val cancelled = withContext(Dispatchers.IO) {
+                val entry = reminderStore.get(id) ?: return@withContext false
+                if (entry.isNote) {
+                    reminderStore.cancelNote(entry.targetId, entry.triggerAtMillis)
+                } else {
+                    ReminderAlarmScheduler.cancel(context, id)
+                    reminderStore.remove(id)
+                }
+            }
+            if (cancelled) {
                 context.getString(R.string.tool_reminder_cancelled, id)
             } else {
                 context.getString(R.string.tool_reminder_not_found, id)
@@ -120,13 +128,13 @@ class ReminderToolsRegistrar(
                 riskLevel = ToolRiskLevel.SAFE,
             ),
         ) { args ->
-            // 提醒列表文件损坏时，先把「列表坏了、已备份」这件事转述给用户，而不是假装列表为空。
-            reminderStore.consumeError()?.let { return@register it }
+            // 读取失败时不能把空列表当作没有提醒。
             val limit = args["limit"]?.toIntOrNull()?.takeIf { it > 0 } ?: 20
             val list = reminderStore.list().sortedBy { it.triggerAtMillis }.take(limit)
+            if (reminderStore.consumeError() != null) return@register context.getString(R.string.notes_reminder_file_error)
             if (list.isEmpty()) return@register context.getString(R.string.tool_reminder_list_empty)
             val sb = StringBuilder(context.getString(R.string.tool_reminder_list_header, list.size))
-            val sdf = SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, Locale.getDefault())
+            val sdf = SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault())
             list.forEach {
                 sb.appendLine(
                     context.getString(
@@ -153,22 +161,5 @@ class ReminderToolsRegistrar(
         else -> context.getString(R.string.tool_reminder_status_lost)
     }
 
-    private fun parseReminderTime(input: String): Long? {
-        val trimmed = input.trim()
-        val patterns = listOf(
-            "yyyy-MM-dd HH:mm" to SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL, Locale.getDefault()),
-            "yyyy-MM-dd HH:mm:ss" to SimpleDateFormat(MuseDateFormats.DATE_TIME_FULL_SEC, Locale.getDefault()),
-            "yyyy/MM/dd HH:mm" to SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()),
-        )
-        patterns.forEach { (_, sdf) ->
-            try {
-                return sdf.parse(trimmed)?.time
-            } catch (_: Exception) { /* ignore */ }
-        }
-        return try {
-            java.time.Instant.parse(trimmed).toEpochMilli()
-        } catch (_: Exception) {
-            null
-        }
-    }
+    internal fun parseReminderTime(input: String): Long? = CalendarSemantics.parseTime(input, java.time.ZoneId.systemDefault())?.epochMillis
 }

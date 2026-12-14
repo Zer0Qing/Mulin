@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -32,9 +33,12 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -52,6 +56,8 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.mockk.mockk
+import io.zer0.ai.core.Model
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.OnboardingProgress
@@ -112,10 +118,10 @@ class OnboardingWelcomeLayoutTest {
             assertEquals(word, resources.getString(R.string.onboarding_first_run_hello))
         }
         assertEquals(
-            "輕觸繼續",
+            "繼續",
             context.createConfigurationContext(
                 Configuration(context.resources.configuration).apply { setLocale(Locale.TAIWAN) },
-            ).getString(R.string.onboarding_first_run_hint),
+            ).getString(R.string.onboarding_first_run_continue),
         )
         val unsupported = Configuration(context.resources.configuration).apply {
             setLocales(LocaleList(Locale.forLanguageTag("ar"), Locale.JAPAN))
@@ -175,7 +181,8 @@ class OnboardingWelcomeLayoutTest {
         assertEquals(changedMode, runBlocking { settings.homeLayoutModeFlow.first() })
         node(changedLayout).assertIsSelected()
         node(R.string.onboarding_first_run_continue).performClick()
-        awaitText(R.string.onboarding_model_provider_title)
+        awaitText(R.string.settings_paper_providers)
+        awaitText(R.string.ux89_first_no_provider)
         assertEquals(OnboardingProgress.PROVIDER, runBlocking { settings.readOnboardingPage() })
         capture("model-paper-light")
         node(R.string.settings_provider_add).performClick()
@@ -183,14 +190,14 @@ class OnboardingWelcomeLayoutTest {
         node(R.string.settings_preset_custom).performClick()
         awaitText(R.string.settings_provider_new)
         goBack()
-        awaitText(R.string.onboarding_model_provider_title)
+        awaitText(R.string.settings_paper_providers)
         assertTrue(runBlocking { settings.providersFlow.first().isEmpty() })
         node(R.string.onboarding_paper_defer).performClick()
         awaitText(R.string.onboarding_local_title)
         node(R.string.onboarding_button_open_home).assertIsDisplayed()
         capture("local-downloads-paper-light")
         goBack()
-        awaitText(R.string.onboarding_model_provider_title)
+        awaitText(R.string.settings_paper_providers)
         goBack()
         awaitText(R.string.onboarding_paper_preferences)
         goBack()
@@ -201,6 +208,36 @@ class OnboardingWelcomeLayoutTest {
         node(R.string.onboarding_skip_setup).performClick()
         compose.waitUntil(5_000) { completed }
         assertTrue(runBlocking { settings.onboardingShownFlow.first() })
+    }
+
+    @Test
+    fun welcomeKeepsOneNamedButtonAndAnnouncesAProgressSaveFailure() {
+        setAnimatorScale(0f)
+        var attempts = 0
+        var saveFailed by mutableStateOf(false)
+        compose.setContent {
+            MuseTheme {
+                StepWelcome(
+                    onContinue = {
+                        attempts++
+                        saveFailed = true
+                    },
+                    saveFailed = saveFailed,
+                )
+            }
+        }
+
+        val buttonLabel = compose.activity.getString(R.string.onboarding_first_run_continue)
+        visibleWord(buttonLabel)
+        compose.onAllNodes(hasClickAction()).assertCountEquals(1)
+        welcome().assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performTouchInput { click(Offset(width * .5f, height * .5f)) }
+        node(R.string.onboarding_progress_save_failed)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onAllNodes(hasClickAction()).assertCountEquals(1)
+        compose.onNodeWithText(buttonLabel, useUnmergedTree = true).assertIsDisplayed()
+            .performTouchInput { click() }
+        compose.runOnIdle { assertEquals(2, attempts) }
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -298,8 +335,8 @@ class OnboardingWelcomeLayoutTest {
         compose.mainClock.advanceTimeBy(WELCOME_WORD_INTERVAL_MS * 2)
         visibleWord("你好")
         dispatchWindowFocus(true)
-        compose.mainClock.advanceTimeBy(650)
-        compose.mainClock.advanceTimeBy(WELCOME_WORD_INTERVAL_MS)
+        val resumedWord = compose.onNodeWithText("Hello", useUnmergedTree = true)
+        compose.mainClock.advanceTimeUntil(WELCOME_WORD_INTERVAL_MS + 1_000) { resumedWord.isDisplayed() }
         visibleWord("Hello")
         compose.runOnIdle { screenOwner.lifecycle.currentState = Lifecycle.State.STARTED }
         compose.mainClock.advanceTimeBy(WELCOME_WORD_INTERVAL_MS * 2)
@@ -337,7 +374,7 @@ class OnboardingWelcomeLayoutTest {
         capture("preferences-custom-dark-rtl-large-layout")
         node(R.string.onboarding_paper_restore).performScrollTo().assertIsDisplayed().performClick()
         node(R.string.onboarding_first_run_continue).performClick()
-        awaitText(R.string.onboarding_model_provider_title)
+        awaitText(R.string.settings_paper_providers)
         capture("model-custom-dark-rtl-large")
         node(R.string.settings_provider_add).assertIsDisplayed()
         node(R.string.onboarding_paper_defer).performClick()
@@ -345,7 +382,7 @@ class OnboardingWelcomeLayoutTest {
         node(R.string.onboarding_button_open_home).assertIsDisplayed()
         capture("local-downloads-custom-dark-rtl-large")
         goBack()
-        awaitText(R.string.onboarding_model_provider_title)
+        awaitText(R.string.settings_paper_providers)
         goBack()
         awaitText(R.string.onboarding_paper_preferences)
         node(R.string.onboarding_skip_setup).assertIsDisplayed().performClick()
@@ -353,7 +390,7 @@ class OnboardingWelcomeLayoutTest {
     }
 
     @Test
-    fun completedProviderSaveReturnsToSetupAndFinishesFromOptionalDownloads() {
+    fun savedProviderWithoutCredentialsCanBeDeferredFromOptionalDownloads() {
         val settings = SettingsRepository(compose.activity.applicationContext, mockk(relaxed = true))
         runBlocking {
             settings.saveOnboardingPage(OnboardingProgress.PROVIDER)
@@ -368,7 +405,7 @@ class OnboardingWelcomeLayoutTest {
                 }
             }
         }
-        awaitText(R.string.onboarding_model_provider_title)
+        awaitText(R.string.settings_paper_providers)
         node(R.string.settings_provider_add).performClick()
         awaitText(R.string.settings_preset_select_provider)
         node(R.string.settings_preset_custom).performClick()
@@ -377,11 +414,16 @@ class OnboardingWelcomeLayoutTest {
         compose.onAllNodes(hasSetTextAction())[1].performScrollTo().performTextInput("https://fixture.invalid/v1")
         node(R.string.common_save).performClick()
         awaitText(R.string.provider_edit_test_needs_key)
+        compose.waitUntil(10_000) {
+            runBlocking { settings.providersFlow.first().any { it.displayName == "Fixture provider" } }
+        }
         goBack()
-        awaitText(R.string.onboarding_provider_added)
+        awaitText(R.string.ux89_first_provider_needs_setup)
+        node(R.string.ux89_first_open_provider).assertIsDisplayed()
+        node(R.string.onboarding_first_run_continue).assertDoesNotExist()
         assertFalse(completed)
         assertEquals("Fixture provider", runBlocking { settings.providersFlow.first().single().displayName })
-        node(R.string.onboarding_first_run_continue).performClick()
+        node(R.string.onboarding_paper_defer).performClick()
         awaitText(R.string.onboarding_local_title)
         node(R.string.onboarding_button_open_home).assertIsDisplayed().performClick()
         compose.waitUntil(5_000) { completed }
@@ -390,11 +432,107 @@ class OnboardingWelcomeLayoutTest {
         assertEquals(null, runBlocking { settings.defaultChatBindingFlow.first() })
     }
 
+    @Test
+    fun discoveredModelsOpenDefaultChooserAndCancelKeepsSelectionUnset() {
+        val settings = SettingsRepository(compose.activity.applicationContext, mockk(relaxed = true))
+        val model = Model(id = "onboarding-fixture", name = "Fixture chat model", providerId = "onboarding-provider")
+        val provider = ProviderConfig(
+            id = model.providerId,
+            displayName = "Fixture provider",
+            baseUrl = "https://fixture.invalid/v1",
+            allowMissingApiKey = true,
+            allowImplicitChatSelection = false,
+            models = listOf(model),
+        )
+        runBlocking {
+            settings.saveOnboardingPage(OnboardingProgress.PROVIDER)
+            settings.addProvider(provider)
+        }
+        val koin = onboardingServices(settings)
+        compose.setContent {
+            KoinIsolatedContext(koin) {
+                MuseTheme {
+                    OnboardingScreen(onComplete = {}, onRestoreBackup = {})
+                }
+            }
+        }
+
+        awaitText(R.string.ux89_first_model_not_selected)
+        node(R.string.ux89_first_choose_model).performClick()
+        awaitText(R.string.provider_edit_default_model)
+        node(R.string.provider_edit_choose_later).performClick()
+        node(R.string.provider_edit_default_model).assertDoesNotExist()
+        assertEquals(null, runBlocking { settings.defaultChatBindingFlow.first() })
+        goBack()
+        awaitText(R.string.ux89_first_model_not_selected)
+
+        node(R.string.ux89_first_choose_model).performClick()
+        awaitText(R.string.provider_edit_default_model)
+        val modelChoice = SemanticsMatcher.expectValue(
+            androidx.compose.ui.semantics.SemanticsProperties.Role,
+            androidx.compose.ui.semantics.Role.RadioButton,
+        )
+        compose.onNode(hasText(model.name) and modelChoice).performScrollTo().performClick()
+        compose.onNode(hasText(compose.activity.getString(R.string.provider_edit_confirm_default)) and hasAnyAncestor(isDialog()))
+            .performClick()
+        awaitText(R.string.onboarding_first_run_continue)
+        node(R.string.provider_edit_default_model).assertDoesNotExist()
+        node(R.string.ux89_first_model_ready).assertDoesNotExist()
+        node(R.string.onboarding_first_run_continue).assertIsDisplayed()
+        compose.onNodeWithText(model.name).assertIsDisplayed()
+        assertEquals(model.id, runBlocking { settings.defaultChatBindingFlow.first()?.modelId })
+    }
+
+    @Test
+    fun modelSetupAnnouncesRecoveryThenTheSelectedNameAndContinues() {
+        var setup by mutableStateOf<FirstChatModelSetup?>(null)
+        var continued = false
+        val model = Model(id = "fixture-model", name = "Selected fixture model", providerId = "fixture")
+        val provider = ProviderConfig(id = "fixture", displayName = "Fixture provider", allowMissingApiKey = true, models = listOf(model))
+        val live = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+        compose.setContent {
+            MuseTheme {
+                Ui106OnboardModelPage(
+                    setup = setup,
+                    enabled = true,
+                    error = null,
+                    onBack = {},
+                    onAdvance = { useLocal -> continued = !useLocal },
+                    onOpenProvider = { _, _ -> },
+                    onAdd = {},
+                )
+            }
+        }
+        node(R.string.onboarding_first_run_continue).assertDoesNotExist()
+        val recoveryStates = listOf(
+            FirstChatModelSetup(FirstChatModelStatus.NO_PROVIDER) to R.string.ux89_first_no_provider,
+            FirstChatModelSetup(FirstChatModelStatus.MODEL_NOT_SELECTED, providerWithChoices = provider) to
+                R.string.ux89_first_model_not_selected,
+            FirstChatModelSetup(FirstChatModelStatus.PROVIDER_DISABLED, providerToEdit = provider) to
+                R.string.ux89_first_provider_disabled,
+            FirstChatModelSetup(FirstChatModelStatus.MODEL_DISABLED, providerToEdit = provider) to R.string.ux89_first_model_disabled,
+            FirstChatModelSetup(FirstChatModelStatus.MODEL_UNAVAILABLE) to R.string.ux89_first_model_unavailable,
+            FirstChatModelSetup(FirstChatModelStatus.STORAGE_UNREADABLE) to R.string.provider_storage_unreadable,
+        )
+        for ((state, message) in recoveryStates) {
+            compose.runOnIdle { setup = state }
+            node(message).assert(live).assertIsDisplayed()
+            node(R.string.onboarding_first_run_continue).assertDoesNotExist()
+        }
+        compose.runOnIdle { setup = FirstChatModelSetup(FirstChatModelStatus.READY, selectedModel = model) }
+        compose.onNode(hasText(model.name) and live).assertIsDisplayed()
+        node(R.string.ux89_first_model_ready).assertDoesNotExist()
+        node(R.string.onboarding_first_run_continue).performClick()
+        compose.runOnIdle { assertTrue(continued) }
+    }
+
     private fun onboardingServices(settings: SettingsRepository) = koinApplication {
-        modules(module {
-            single { settings }
-            single { PresetProviders(compose.activity.applicationContext) }
-        })
+        modules(
+            module {
+                single { settings }
+                single { PresetProviders(compose.activity.applicationContext) }
+            },
+        )
     }
 
     private fun setAnimatorScale(value: Float) {
@@ -414,8 +552,9 @@ class OnboardingWelcomeLayoutTest {
 
     private fun goBack() = compose.onNodeWithContentDescription(compose.activity.getString(R.string.action_back)).performClick()
 
-    private fun awaitText(resource: Int) {
-        val label = compose.activity.getString(resource)
+    private fun awaitText(resource: Int) = awaitText(compose.activity.getString(resource))
+
+    private fun awaitText(label: String) {
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasText(label)).fetchSemanticsNodes().isNotEmpty()
         }
@@ -424,7 +563,8 @@ class OnboardingWelcomeLayoutTest {
     private fun dispatchWindowFocus(focused: Boolean) {
         compose.runOnIdle {
             val controller = ReflectionHelpers.getField<ActivityController<ComponentActivity>>(
-                shadowOf(compose.activity), "controller",
+                shadowOf(compose.activity),
+                "controller",
             )
             controller.windowFocusChanged(focused)
         }

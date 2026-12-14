@@ -17,8 +17,6 @@ import io.zer0.muse.diagnostics.WorkflowKind
 import io.zer0.muse.diagnostics.WorkflowSource
 import io.zer0.muse.diagnostics.WorkflowStage
 import io.zer0.muse.diagnostics.WorkflowTraceRecorder
-import java.util.UUID
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -32,7 +30,9 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.uuid.Uuid
 
 internal enum class LivePhase { IDLE, CONNECTING, LISTENING, THINKING, SPEAKING, FAILED }
 internal enum class LiveFailure { CONNECTION, ACCESS, AUDIO, STORAGE, SCREEN, BACKGROUND }
@@ -49,6 +49,7 @@ internal data class LiveState(
     val handsFree: Boolean = true,
     val recording: Boolean = false,
     val userCaption: String = "",
+    val shortRecording: Boolean = false,
     val caption: String = "",
     val captions: List<LiveCaption> = emptyList(),
     val connectedAt: Long? = null,
@@ -61,6 +62,15 @@ internal data class LiveState(
 ) {
     val connected: Boolean get() = phase in setOf(LivePhase.LISTENING, LivePhase.THINKING, LivePhase.SPEAKING)
 }
+
+internal fun LiveState.connecting(providerName: String): LiveState = LiveState(
+    phase = LivePhase.CONNECTING,
+    providerName = providerName,
+    muted = phase == LivePhase.FAILED && muted,
+    handsFree = phase != LivePhase.FAILED || handsFree,
+)
+
+internal fun LiveState.allowsMicrophone() = !muted && (handsFree || recording)
 
 internal fun liveId(owner: String, kind: String, remote: String): String =
     UUID.nameUUIDFromBytes("muse-live:$owner:$kind:$remote".toByteArray(Charsets.UTF_8)).toString()
@@ -87,13 +97,7 @@ internal class LiveSession(
         link.voice = voice
         link.material = material?.take(8_000)
         current = link
-        ui.value = LiveState(
-            phase = LivePhase.CONNECTING,
-            failure = null,
-            providerName = provider.displayName,
-            userCaption = "",
-            caption = "",
-        )
+        ui.value = ui.value.connecting(provider.displayName)
         link.history = history.asSequence().flatMap { message ->
             val receipt = message.callReceipt
             when {
@@ -125,20 +129,23 @@ internal class LiveSession(
             delay(15_000)
             if (current === link && ui.value.phase == LivePhase.CONNECTING) fail(link, LiveFailure.CONNECTION)
         }
-        link.socket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) = publish(link, Transport.Open)
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (text.length <= 512_000) publish(link, Transport.Message(text)) else publish(link, Transport.Lost)
-            }
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                publish(link, Transport.Lost)
-            }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = publish(link, Transport.Lost)
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val failure = if (response?.code in setOf(401, 403, 404, 429)) LiveFailure.ACCESS else LiveFailure.CONNECTION
-                publish(link, Transport.Failed(failure))
-            }
-        })
+        link.socket = client.newWebSocket(
+            request,
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) = publish(link, Transport.Open)
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (text.length <= 512_000) publish(link, Transport.Message(text)) else publish(link, Transport.Lost)
+                }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    publish(link, Transport.Lost)
+                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = publish(link, Transport.Lost)
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    val failure = if (response?.code in setOf(401, 403, 404, 429)) LiveFailure.ACCESS else LiveFailure.CONNECTION
+                    publish(link, Transport.Failed(failure))
+                }
+            },
+        )
     }
 
     private fun publish(link: Connection, event: Transport) {
@@ -163,7 +170,11 @@ internal class LiveSession(
             LiveEvent.Speech -> if (link.capture && canInterruptByVoice(link)) interrupt(link)
             LiveEvent.BufferCleared -> if (link.pendingClears > 0) {
                 link.pendingClears--
-                if (link.pendingClears == 0) link.clearTimeout?.cancel()
+                if (link.pendingClears == 0) {
+                    link.clearTimeout?.cancel()
+                    if (!link.manual.flush { sendFrame(link, it) }) return
+                    if (link.awaitingCommit && !send(link, LiveProtocol.commit())) return
+                }
                 refreshCapture(link)
             }
             is LiveEvent.Committed -> acceptCommit(link, event)
@@ -171,7 +182,6 @@ internal class LiveSession(
                 val position = link.userTurns.remove(event.id) ?: return
                 val text = event.text.take(12_000)
                 link.transcript[position] = LiveCaption(event.id, text, isUser = true)
-                ui.value = ui.value.copy(userCaption = text)
                 updateCaptions(link)
             }
             is LiveEvent.Started -> {
@@ -248,12 +258,21 @@ internal class LiveSession(
             if (active == playback && canInterruptByVoice(link)) interrupt(link, playback)
         }
         for (pcm in event.audio.frames) {
-            if (!send(link, LiveProtocol.microphone(Base64.encodeToString(pcm, Base64.NO_WRAP)))) return
+            if (link.pendingClears > 0) {
+                if (!link.manual.buffer(pcm)) {
+                    fail(link, LiveFailure.CONNECTION)
+                    return
+                }
+            } else if (!sendFrame(link, pcm)) return
             link.byteCount = (link.byteCount + pcm.size).coerceAtMost(LIVE_SAMPLE_RATE * 2)
         }
     }
 
+    private fun sendFrame(link: Connection, pcm: ByteArray) =
+        send(link, LiveProtocol.microphone(Base64.encodeToString(pcm, Base64.NO_WRAP)))
+
     private fun clearInput(link: Connection): Boolean {
+        link.manual.clear()
         link.awaitingCommit = false
         link.pendingClears++
         refreshCapture(link)
@@ -279,19 +298,22 @@ internal class LiveSession(
         val link = current ?: return
         if (!ui.value.connected || link.requested || link.awaitingCommit || link.response != null || link.item != null ||
             ui.value.recording || link.suspended
-        ) return
-        ui.value = ui.value.copy(handsFree = !ui.value.handsFree)
+        ) {
+            return
+        }
+        ui.value = ui.value.copy(handsFree = !ui.value.handsFree, shortRecording = false)
         if (clearInput(link)) send(link, LiveProtocol.changeTurnMode(ui.value.handsFree))
     }
 
-    fun manualDown() {
-        val link = current ?: return
-        if (!ui.value.connected || ui.value.handsFree || ui.value.muted || ui.value.recording || link.suspended || link.awaitingCommit) return
+    fun manualDown(): Boolean {
+        val link = current ?: return false
+        if (!ui.value.connected || ui.value.handsFree || ui.value.muted || ui.value.recording || link.suspended || link.awaitingCommit) return false
         interrupt(link)
         link.byteCount = 0
-        if (link.pendingClears == 0 && !clearInput(link)) return
-        ui.value = ui.value.copy(recording = true)
+        if (link.pendingClears == 0 && !clearInput(link)) return false
+        ui.value = ui.value.copy(recording = true, shortRecording = false)
         refreshCapture(link)
+        return current === link && ui.value.recording
     }
 
     fun manualUp() {
@@ -307,11 +329,11 @@ internal class LiveSession(
         if (!ui.value.recording) return
         ui.value = ui.value.copy(recording = false)
         refreshCapture(link)
-        val enough = commit && link.byteCount >= LIVE_SAMPLE_RATE * 2 * 110 / 1_000
-        if (enough) {
+        if (commit && link.byteCount >= LIVE_SAMPLE_RATE * 2 * 110 / 1_000) {
             link.awaitingCommit = true
-            send(link, LiveProtocol.commit())
+            if (link.pendingClears == 0) send(link, LiveProtocol.commit())
         } else {
+            ui.value = ui.value.copy(shortRecording = commit)
             clearInput(link)
         }
     }
@@ -337,8 +359,8 @@ internal class LiveSession(
 
     private fun refreshCapture(link: Connection) {
         val value = ui.value
-        val shouldCapture = link.ready && !link.closed && !link.suspended && !value.muted && link.pendingClears == 0 &&
-            (value.handsFree || value.recording)
+        val shouldCapture = link.ready && !link.closed && !link.suspended && value.allowsMicrophone() &&
+            (!value.handsFree || link.pendingClears == 0)
         if (link.capture == shouldCapture) return
         val capture = ++link.captureGeneration
         link.capture = shouldCapture
@@ -349,7 +371,9 @@ internal class LiveSession(
         }
     }
 
-    fun selectRoute(route: LiveRoute) { current?.sound?.selectRoute(route) }
+    fun selectRoute(route: LiveRoute) {
+        current?.sound?.selectRoute(route)
+    }
 
     fun interrupt() {
         current?.let { interrupt(it) }
@@ -389,8 +413,7 @@ internal class LiveSession(
         if (current === link) ui.value = ui.value.copy(phase = LivePhase.LISTENING, caption = "")
     }
 
-    private fun isOutput(link: Connection, response: String): Boolean =
-        link.response == response && !link.cancelled && !link.suspended
+    private fun isOutput(link: Connection, response: String): Boolean = link.response == response && !link.cancelled && !link.suspended
 
     private fun ask(link: Connection, withScreen: Boolean, turn: String? = null, screenOnly: Boolean = false) {
         if (link.suspended) return
@@ -516,7 +539,10 @@ internal class LiveSession(
 
     private fun updateCaptions(link: Connection) {
         if (current !== link) return
-        ui.value = ui.value.copy(captions = link.transcript.filter { it.interrupted || it.text.isNotBlank() }.takeLast(100))
+        ui.value = ui.value.copy(
+            captions = link.transcript.filter { it.interrupted || it.text.isNotBlank() }.takeLast(100),
+            userCaption = latestUserCaption(link.transcript),
+        )
     }
 
     fun report(problem: LiveFailure) {
@@ -538,7 +564,9 @@ internal class LiveSession(
         ui.value = ui.value.copy(phase = LivePhase.FAILED, failure = problem)
     }
 
-    fun endOutsideApp() { current?.let { fail(it, LiveFailure.BACKGROUND) } }
+    fun endOutsideApp() {
+        current?.let { fail(it, LiveFailure.BACKGROUND) }
+    }
 
     fun stop(interrupted: Boolean = false) {
         val link = current ?: return
@@ -547,6 +575,7 @@ internal class LiveSession(
         if (!link.connectionRecorded) link.trace.record(WorkflowStage.CONNECT, WorkflowCode.CANCELLED)
         link.closed = true
         link.capture = false
+        link.manual.clear()
         link.socket?.cancel()
         link.sound.close { released ->
             link.trace.record(
@@ -604,7 +633,8 @@ internal class LiveSession(
         val id = UUID.randomUUID().toString()
         val events = Channel<Transport>(96)
         val sound = LiveAudio(
-            context, scope,
+            context,
+            scope,
             failed = { scope.launch { fail(this@Connection, LiveFailure.AUDIO) } },
             routeChanged = { route, choices, failed ->
                 if (current === this) ui.value = ui.value.copy(route = route, routes = choices, routeFailed = failed)
@@ -633,10 +663,13 @@ internal class LiveSession(
         var timeout: Job? = null
         var clearTimeout: Job? = null
         var approvalWrite: Job? = null
+
         @Volatile var socket: WebSocket? = null
+
         @Volatile var closed = false
         var capture = false
         var captureGeneration = 0L
+        val manual = ManualAudioBuffer()
         var pendingClears = 0
         var awaitingCommit = false
         var suspended = false
@@ -680,3 +713,32 @@ internal class LiveSession(
 
 internal fun ProviderConfig.isLiveProvider(): Boolean = enabled && !hiddenFromSettings &&
     apiKey.isNotBlank() && apiKey.trim().all { it in '!'..'~' } && LiveProtocol.isOfficialEndpoint(baseUrl)
+
+internal fun latestUserCaption(history: List<LiveCaption>) = history.lastOrNull { it.isUser && it.text.isNotBlank() }?.text.orEmpty()
+
+/** 远端清空确认最多等五秒，超时或丢弃时不能把帧带到下一轮。 */
+internal class ManualAudioBuffer {
+    private val frames = ArrayDeque<ByteArray>()
+    private var bytes = 0
+
+    fun buffer(frame: ByteArray): Boolean {
+        if (frame.size > LIVE_SAMPLE_RATE * 2 * 5 - bytes) return false
+        frames.addLast(frame.copyOf())
+        bytes += frame.size
+        return true
+    }
+
+    fun flush(send: (ByteArray) -> Boolean): Boolean {
+        while (frames.isNotEmpty()) {
+            val frame = frames.removeFirst()
+            bytes -= frame.size
+            if (!send(frame)) return false
+        }
+        return true
+    }
+
+    fun clear() {
+        frames.clear()
+        bytes = 0
+    }
+}

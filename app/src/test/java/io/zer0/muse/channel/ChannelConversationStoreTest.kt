@@ -176,7 +176,11 @@ class ChannelConversationStoreTest {
         ChannelConversationStore.clear(channel, peer)
         try {
             val received = ChannelConversationStore.Turn(
-                "user", "file", at = 1L, mediaKind = "file", mediaPath = "/private/channel_media/attached.pdf",
+                "user",
+                "file",
+                at = 1L,
+                mediaKind = "file",
+                mediaPath = "/private/channel_media/attached.pdf",
             )
             val sent = ChannelConversationStore.Turn("assistant", "photo", at = 2L, mediaPath = "/cache/upload.jpg")
             ChannelConversationStore.appendTurn(channel, peer, received)

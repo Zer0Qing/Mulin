@@ -97,6 +97,13 @@ const MAX_OUTBOX_TAIL_CHARS = 16 * 1024;
 const DEFAULT_BROWSER_IDLE_MS = 5 * 60 * 1000;
 const MAX_BROWSER_FRAME_BYTES = 80 * 1024;
 const MAX_BROWSER_PROFILE_BYTES = 1024 * 1024;
+const BOT_LIVE_PROTOCOL = 1;
+const BOT_LIVE_MAX_LEASE_MS = 5 * 60_000;
+const BOT_LIVE_REQUEST_MS = 20_000;
+const BOT_LIVE_DESKTOP_MS = 25_000;
+const BOT_LIVE_MAX_LEASES = 256;
+const BOT_LIVE_UUID = new RegExp('^' + ACP_UUID + '$');
+const BOT_LIVE_ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 const CONTENT_TYPES = new Map([
@@ -152,6 +159,38 @@ function browserProfileOrigin(value) {
     if (url.protocol === 'https:' && !url.port && !url.username && !url.password) return url.origin;
   } catch { /* Invalid URL. */ }
   throw httpError(400, 'INVALID_BROWSER_PROFILE', '请输入使用标准端口的 HTTPS 网站地址');
+}
+
+function botLiveOrigin(value) {
+  if (typeof value !== 'string' || value.length > 253) return null;
+  try {
+    const url = new URL(value);
+    if (value === url.origin && url.protocol === 'https:' &&
+        /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname) && /[a-z]/.test(url.hostname.split('.').at(-1))) {
+      return value;
+    }
+  } catch {
+    // Invalid input has no grantable origin.
+  }
+  return null;
+}
+
+function validBotLiveGrant(grant) {
+  const binding = grant?.binding;
+  return grant && binding && BOT_LIVE_UUID.test(grant.leaseId) && BOT_LIVE_UUID.test(grant.approvalId) &&
+    ['taskId', 'botId', 'originSessionId', 'requestMessageId', 'runId', 'spaceId'].every((key) =>
+      typeof binding[key] === 'string' && BOT_LIVE_ID.test(binding[key])) &&
+    typeof grant.nodeId === 'string' && BOT_LIVE_ID.test(grant.nodeId) &&
+    [grant.planVersion, grant.planControlSequence, binding.generation, binding.revision, grant.expiresAt]
+      .every((value) => Number.isSafeInteger(value) && value >= 0) &&
+    botLiveOrigin(grant.origin) === grant.origin && typeof grant.origin === 'string';
+}
+
+function botLiveGrantIdentity(grant) {
+  const b = grant.binding;
+  return JSON.stringify([grant.leaseId, grant.approvalId, grant.nodeId, grant.origin, grant.expiresAt,
+    grant.planVersion, grant.planControlSequence, b.taskId, b.botId, b.originSessionId, b.requestMessageId,
+    b.runId, b.spaceId, b.revision, b.generation]);
 }
 
 function filterBrowserProfileState(state, origin) {
@@ -531,6 +570,14 @@ class MuseNodeServer {
     this.browserProfilesDir = path.join(this.dataDir, 'browser-profiles');
     // A node that accepts same-UID agent code is not an isolation boundary for browser credentials.
     this.browserProfilesEnabled = options.browserProfilesEnabled ?? process.env.MUSE_NODE_BROWSER_PROFILES === '1';
+    this.botLiveDeviceKeys = new Set((options.botLiveDeviceKeys ??
+      (process.env.MUSE_NODE_BOT_LIVE_DEVICE_KEYS || '').split(','))
+      .map((value) => value.trim()).filter((value) => /^[a-f0-9]{64}$/.test(value)));
+    this.botLiveOrigins = new Set((options.botLiveOrigins ??
+      (process.env.MUSE_NODE_BOT_LIVE_ORIGINS || '').split(','))
+      .map((value) => botLiveOrigin(value.trim())).filter(Boolean));
+    this.botLiveEpoch = crypto.randomUUID();
+    this.botLiveLeases = new Map();
     this.toolsDir = path.join(this.dataDir, 'tools');
     this.venvDir = path.join(this.dataDir, 'venv');
     this.port = options.port ?? DEFAULT_PORT;
@@ -604,6 +651,7 @@ class MuseNodeServer {
     }
     this.browserSweepTimer = setInterval(() => {
       this.sweepIdleBrowserSessions().catch((error) => this.logger.warn('browser sweep failed: ' + error.message));
+      this.sweepBotLiveLeases().catch(() => this.logger.warn('Task browser cleanup requires reconciliation'));
     }, Math.min(30000, Math.max(1000, Math.floor(this.browserIdleMs / 2))));
     if (typeof this.browserSweepTimer.unref === 'function') this.browserSweepTimer.unref();
   }
@@ -685,7 +733,8 @@ class MuseNodeServer {
     if (this.browserSweepTimer) clearInterval(this.browserSweepTimer);
     for (const timer of this.watcherTimers.values()) clearInterval(timer);
     this.watcherTimers.clear();
-    for (const job of this.jobs.values()) {
+    const execJobs = [...this.jobs.values()];
+    for (const job of execJobs) {
       if (job.timer) clearTimeout(job.timer);
       if (job.retentionTimer) clearTimeout(job.retentionTimer);
       if (job.child && job.status === 'running') {
@@ -696,12 +745,17 @@ class MuseNodeServer {
         socket.destroy();
       }
     }
+    await Promise.allSettled(execJobs.map((job) => job.done));
     this.jobs.clear();
     this.execCancelFences.clear();
     for (const job of this.documentJobs.values()) job.controller.abort();
     await Promise.allSettled([...this.documentJobs.values()].map((job) => job.done));
     for (const session of this.acpSessions.values()) this.closeAcpSession(session);
     this.acpSessions.clear();
+    await Promise.allSettled([...this.botLiveLeases.values()].map((lease) => {
+      clearTimeout(lease.expiry);
+      return this.withBotLiveLease(lease, () => this.closeBotLiveBrowser(lease));
+    }));
     await this.closeBrowser();
     for (const session of [...this.browserSessions.values()]) {
       await this.closeBrowserSession(session, 'server_stop').catch(() => {});
@@ -744,6 +798,10 @@ class MuseNodeServer {
       }
       if (this.browserProfilesEnabled && !url.pathname.startsWith('/browser/')) {
         throw httpError(403, 'BROWSER_ONLY_NODE', '私密浏览器节点不运行 Agent 命令、文件工具或跟进脚本');
+      }
+      if (method === 'POST' && url.pathname === '/browser/task/v1') {
+        await this.handleBotLiveBrowser(req, res);
+        return;
       }
       const acp = ACP_ROUTE.exec(url.pathname);
       if (acp) {
@@ -851,6 +909,8 @@ class MuseNodeServer {
       runningJobs,
       outboxCount,
       browserProfilesEnabled: this.browserProfilesEnabled,
+      botLiveBrowserProtocol: this.botLiveSupported ? BOT_LIVE_PROTOCOL : 0,
+      ...this.botLiveSupported && { botLiveBrowserEpoch: this.botLiveEpoch },
       acpAvailable,
     });
   }
@@ -1828,6 +1888,7 @@ class MuseNodeServer {
       lastSeq: 0,
       exitFrame: null,
       child: null,
+      done: null,
       timer: null,
       retentionTimer: null,
     };
@@ -1839,10 +1900,12 @@ class MuseNodeServer {
     if (this.execCancelFences.has(runId) || this.stopped) {
       job.cancelled = true;
       await this.finishJob(job, 130, null);
-    } else this.runJob(job).catch((error) => {
-      this.logger.error('job ' + runId + ' crashed: ' + error.message);
-      this.finishJob(job, null, null).catch((failure) => this.logger.warn('finish job failed: ' + failure.message));
-    });
+    } else {
+      job.done = this.runJob(job).catch(async (error) => {
+        this.logger.error('job ' + runId + ' crashed: ' + error.message);
+        await this.finishJob(job, null, null);
+      });
+    }
     sendJson(res, 200, this.execSnapshot(job));
   }
 
@@ -2001,8 +2064,8 @@ class MuseNodeServer {
     child.stdout.on('data', (chunk) => this.pushChunk(job, 'stdout', chunk));
     child.stderr.on('data', (chunk) => this.pushChunk(job, 'stderr', chunk));
     child.on('error', (error) => this.pushChunk(job, 'stderr', Buffer.from(String(error.message) + '\n', 'utf8')));
-    child.on('close', (code, signal) => {
-      this.finishJob(job, code, signal).catch((error) => this.logger.warn('finish job failed: ' + error.message));
+    const closed = new Promise((resolve) => {
+      child.once('close', (code, signal) => resolve({ code, signal }));
     });
     job.timer = setTimeout(() => {
       if (job.status !== 'running') return;
@@ -2015,6 +2078,8 @@ class MuseNodeServer {
       if (typeof killTimer.unref === 'function') killTimer.unref();
     }, job.timeoutSec * 1000);
     if (typeof job.timer.unref === 'function') job.timer.unref();
+    const { code, signal } = await closed;
+    await this.finishJob(job, code, signal);
   }
 
   pushChunk(job, type, buffer) {
@@ -2067,6 +2132,7 @@ class MuseNodeServer {
     } catch (error) {
       this.logger.warn('outbox write failed for ' + job.runId + ': ' + error.message);
     }
+    if (this.stopped) return;
     job.retentionTimer = setTimeout(() => {
       if (this.jobs.get(job.runId) === job) this.jobs.delete(job.runId);
       for (const socket of job.subscribers.keys()) socket.destroy();
@@ -2697,6 +2763,277 @@ class MuseNodeServer {
     if (message.type === 'handoff_done') {
       for (const socket of session.subscribers) sendWsText(socket, { type: 'ack', action: 'handoff_done', ts: Date.now() });
     }
+  }
+
+  get botLiveSupported() {
+    return this.browserProfilesEnabled && this.botLiveDeviceKeys.size > 0 && this.botLiveOrigins.size > 0;
+  }
+
+  withBotLiveLease(lease, operation) {
+    const pending = lease.queue.then(operation);
+    lease.queue = pending.catch(() => {
+      // A rejected request must not leave the lease locked.
+    });
+    return pending;
+  }
+
+  botLiveReceipt(lease, request) {
+    return {
+      protocol: BOT_LIVE_PROTOCOL, epoch: this.botLiveEpoch,
+      leaseId: lease.grant.leaseId, approvalId: lease.grant.approvalId, nodeId: lease.grant.nodeId,
+      requestId: request.id, lastCommandId: lease.lastCommandId, sequence: lease.sequence,
+      phase: lease.phase, checkedAt: lease.checkedAt, pageStatus: lease.pageStatus,
+    };
+  }
+
+  async handleBotLiveBrowser(req, res) {
+    if (!this.botLiveSupported || this.stopped) {
+      throw httpError(403, 'TASK_BROWSER_UNAVAILABLE', 'Task browser unavailable');
+    }
+    const envelope = await readJsonBody(req, 8192);
+    if (typeof envelope?.payload !== 'string') throw httpError(400, 'TASK_BROWSER_PROTOCOL', 'Invalid request');
+    let actor;
+    let request;
+    try {
+      actor = materialSyncIdentity(envelope.key, envelope.signature, 'muse-bot-live-v1\n' + envelope.payload);
+      request = JSON.parse(envelope.payload);
+    } catch {
+      throw httpError(403, 'TASK_BROWSER_IDENTITY', 'Native device signature required');
+    }
+    if (!this.botLiveDeviceKeys.has(actor)) throw httpError(403, 'TASK_BROWSER_IDENTITY', 'Device not approved');
+    const currentTime = Date.now();
+    if (!request || request.epoch !== this.botLiveEpoch || request.protocol !== BOT_LIVE_PROTOCOL ||
+        !validBotLiveGrant(request.grant) || !BOT_LIVE_UUID.test(request.id) ||
+        !Number.isSafeInteger(request.sequence) || request.sequence < 0 ||
+        !Number.isSafeInteger(request.issuedAt) || Math.abs(currentTime - request.issuedAt) > BOT_LIVE_REQUEST_MS ||
+        !['prepare', 'open', 'status', 'read', 'pause', 'takeover', 'return', 'cancel', 'alive'].includes(request.command)) {
+      throw httpError(409, 'TASK_BROWSER_STALE', 'Request expired or unsupported');
+    }
+    const { grant } = request;
+    const identity = botLiveGrantIdentity(grant);
+    if (request.command === 'prepare') {
+      if (!this.botLiveOrigins.has(grant.origin) || request.sequence !== 0 || grant.expiresAt <= currentTime ||
+          grant.expiresAt > currentTime + BOT_LIVE_MAX_LEASE_MS + BOT_LIVE_REQUEST_MS) {
+        throw httpError(409, 'TASK_BROWSER_DENIED', 'Site or expiry is outside the approved scope');
+      }
+      sendJson(res, 200, this.botLiveReceipt({
+        grant, sequence: 0, phase: 'agent', lastCommandId: request.id, checkedAt: currentTime, pageStatus: 0,
+      }, request));
+      return;
+    }
+    let lease = this.botLiveLeases.get(grant.leaseId);
+    if (!lease && request.command === 'open') {
+      if (!this.botLiveOrigins.has(grant.origin) || request.sequence !== 0 || grant.expiresAt <= currentTime ||
+          grant.expiresAt > currentTime + BOT_LIVE_MAX_LEASE_MS + BOT_LIVE_REQUEST_MS ||
+          this.botLiveLeases.size >= BOT_LIVE_MAX_LEASES ||
+          [...this.botLiveLeases.values()].some((other) => other.actor === actor &&
+            other.grant.binding.taskId === grant.binding.taskId && !['cancelled', 'expired'].includes(other.phase))) {
+        throw httpError(409, 'TASK_BROWSER_DENIED', 'Site, task or expiry is outside the approved scope');
+      }
+      lease = {
+        grant, actor, identity, sequence: 0, phase: 'agent', lastCommandId: request.id, lastCommand: request.command,
+        checkedAt: currentTime, pageStatus: 0, queue: Promise.resolve(),
+        browser: null, desktopUntil: 0, expiry: null, desktopTimer: null,
+      };
+      this.botLiveLeases.set(grant.leaseId, lease);
+      lease.expiry = setTimeout(() => {
+        this.withBotLiveLease(lease, () => this.expireBotLiveLease(lease))
+          .catch(() => this.logger.warn('Task browser expiry requires reconciliation'));
+      }, grant.expiresAt - currentTime);
+      lease.expiry.unref?.();
+      sendJson(res, 200, this.botLiveReceipt(lease, request));
+      return;
+    }
+    if (!lease || lease.actor !== actor || lease.identity !== identity) {
+      throw httpError(404, 'TASK_BROWSER_NOT_FOUND', 'Task browser receipt unavailable');
+    }
+    const receipt = await this.withBotLiveLease(lease, async () => {
+      if (this.stopped || Math.abs(Date.now() - request.issuedAt) > BOT_LIVE_REQUEST_MS) {
+        throw httpError(409, 'TASK_BROWSER_STALE', 'Request expired before execution');
+      }
+      if (Date.now() >= grant.expiresAt) await this.expireBotLiveLease(lease);
+      if (lease.phase === 'human' && Date.now() >= lease.desktopUntil) await this.stopBotLiveDesktop(lease);
+      if (request.command === 'status' || (request.id === lease.lastCommandId && request.command === lease.lastCommand)) {
+        return this.botLiveReceipt(lease, request);
+      }
+      if (request.sequence !== lease.sequence || request.command === 'open') {
+        throw httpError(409, 'TASK_BROWSER_SEQUENCE', 'Request superseded');
+      }
+      if (request.command === 'alive') {
+        if (lease.phase !== 'human') throw httpError(409, 'TASK_BROWSER_STALE', 'Desktop control ended');
+        this.keepBotLiveDesktop(lease);
+        return this.botLiveReceipt(lease, request);
+      }
+      const admissible = (request.command === 'read' && lease.phase === 'agent') ||
+        (request.command === 'takeover' && ['agent', 'paused'].includes(lease.phase)) ||
+        (request.command === 'return' && lease.phase === 'human') ||
+        ['pause', 'cancel'].includes(request.command);
+      if (!admissible) throw httpError(409, 'TASK_BROWSER_DENIED', 'Current operator does not allow this command');
+
+      lease.sequence++;
+      lease.lastCommandId = request.id;
+      lease.lastCommand = request.command;
+      try {
+        await this.applyBotLiveCommand(lease, request.command);
+      } catch {
+        // Close the browser when an accepted operation cannot be verified.
+        lease.phase = 'unknown';
+        try {
+          await this.closeBotLiveBrowser(lease);
+          lease.phase = 'manual';
+        } catch {
+          this.logger.warn('Task browser closure could not be confirmed');
+        }
+      }
+      lease.checkedAt = Date.now();
+      return this.botLiveReceipt(lease, request);
+    });
+    sendJson(res, 200, receipt);
+  }
+
+  async applyBotLiveCommand(lease, command) {
+    if (command === 'read') {
+      if (lease.pageStatus === 0) {
+        lease.pageStatus = await this.openBotLiveBrowser(lease, false);
+        await this.closeBotLiveBrowser(lease);
+      }
+      return;
+    }
+
+    const previous = lease.phase;
+    lease.phase = 'stopping';
+    await this.closeBotLiveBrowser(lease);
+    if (command === 'takeover') {
+      lease.phase = 'human';
+      this.keepBotLiveDesktop(lease);
+      await this.openBotLiveBrowser(lease, true);
+    } else if (command === 'return') {
+      // Human browsing state never becomes an agent-observable profile.
+      lease.phase = 'agent';
+      lease.pageStatus = 0;
+    } else if (command === 'cancel' || previous === 'cancelled') {
+      lease.phase = 'cancelled';
+      clearTimeout(lease.expiry);
+    } else {
+      lease.phase = previous === 'expired' ? 'expired' : 'paused';
+    }
+  }
+
+  keepBotLiveDesktop(lease) {
+    clearTimeout(lease.desktopTimer);
+    lease.desktopUntil = Date.now() + BOT_LIVE_DESKTOP_MS;
+    lease.desktopTimer = setTimeout(() => {
+      this.withBotLiveLease(lease, async () => {
+        if (Date.now() >= lease.desktopUntil) await this.stopBotLiveDesktop(lease);
+      }).catch(() => this.logger.warn('Task browser desktop control requires reconciliation'));
+    }, BOT_LIVE_DESKTOP_MS);
+    lease.desktopTimer.unref?.();
+  }
+
+  async stopBotLiveDesktop(lease) {
+    if (lease.phase !== 'human') return;
+    lease.phase = 'stopping';
+    await this.closeBotLiveBrowser(lease);
+    lease.phase = 'paused';
+    lease.sequence++;
+    lease.lastCommandId = null;
+    lease.checkedAt = Date.now();
+  }
+
+  async expireBotLiveLease(lease) {
+    if (['expired', 'cancelled'].includes(lease.phase)) return;
+    lease.phase = 'stopping';
+    await this.closeBotLiveBrowser(lease);
+    lease.phase = 'expired';
+    lease.sequence++;
+    lease.lastCommandId = null;
+    lease.checkedAt = Date.now();
+  }
+
+  async sweepBotLiveLeases() {
+    const now = Date.now();
+    for (const [id, lease] of this.botLiveLeases) {
+      if (now < lease.grant.expiresAt) continue;
+      await this.withBotLiveLease(lease, () => this.expireBotLiveLease(lease));
+      if (now > lease.grant.expiresAt + BOT_LIVE_MAX_LEASE_MS) this.botLiveLeases.delete(id);
+    }
+  }
+
+  async closeBotLiveBrowser(lease) {
+    clearTimeout(lease.desktopTimer);
+    lease.desktopTimer = null;
+    if (lease.browser) {
+      await lease.browser.close();
+      lease.browser = null;
+    }
+  }
+
+  async openBotLiveBrowser(lease, manual) {
+    const playwright = await this.loadPlaywright();
+    if (!playwright || (manual && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY)) {
+      throw new Error('Isolated desktop browser unavailable');
+    }
+    const origin = lease.grant.origin;
+    const browser = await playwright.chromium.launch({
+      chromiumSandbox: true,
+      headless: !manual,
+      timeout: 8000,
+      args: ['--disable-sync', '--disable-extensions', '--no-proxy-server', '--no-first-run', '--app=about:blank'],
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        ...(manual ? { DISPLAY: process.env.DISPLAY, WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+          XAUTHORITY: process.env.XAUTHORITY, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR } : {}),
+        PLAYWRIGHT_BROWSERS_PATH: path.join(this.toolsDir, 'ms-playwright'),
+      },
+    });
+    lease.browser = browser;
+    const context = await browser.newContext({
+      acceptDownloads: false, serviceWorkers: 'block', javaScriptEnabled: false, permissions: [],
+    });
+    const page = await context.newPage();
+    context.on('page', (opened) => {
+      if (opened !== page) opened.close().catch(() => this.logger.warn('Task browser blocked an extra page'));
+    });
+    const active = () => Date.now() < lease.grant.expiresAt && (manual
+      ? lease.phase === 'human' && Date.now() < lease.desktopUntil : lease.phase === 'agent');
+    await context.routeWebSocket('**/*', (socket) => socket.close());
+    await context.route('**/*', async (route) => {
+      const request = route.request();
+      try {
+        const url = new URL(request.url());
+        if (!active() || url.origin !== origin || url.username || url.password ||
+            (manual ? !['GET', 'HEAD', 'POST'].includes(request.method()) :
+              request.method() !== 'GET' || url.href !== origin + '/' || !request.isNavigationRequest())) {
+          await route.abort();
+          return;
+        }
+        // The intermediary applies the origin policy before any redirect can reach the browser.
+        const response = await route.fetch({ timeout: 6000, maxRedirects: 0, maxRetries: 0 });
+        try {
+          const headers = response.headers();
+          if (!active() || (response.status() >= 300 && response.status() < 400) ||
+              /attachment/i.test(headers['content-disposition'] || '')) {
+            await route.abort();
+            return;
+          }
+          // Public checks only consume the HTTP status and never import response bodies.
+          if (manual) await route.fulfill({ response });
+          else await route.fulfill({ status: response.status(), body: '' });
+        } finally {
+          await response.dispose();
+        }
+      } catch {
+        // Browser errors can carry URLs or account data. Keep diagnostics generic.
+        await route.abort().catch(() => {});
+      }
+    });
+    const response = await page.goto(origin + '/', { waitUntil: 'domcontentloaded', timeout: 8000 });
+    if (!response || !active() || new URL(page.url()).origin !== origin) throw new Error('Task site unavailable');
+    if (manual) {
+      await page.bringToFront();
+    }
+    return response.status();
   }
 
   async sweepIdleBrowserSessions() {

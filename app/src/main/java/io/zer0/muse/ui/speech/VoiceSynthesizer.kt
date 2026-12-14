@@ -31,8 +31,14 @@ fun interface VoiceSynthesizer {
         synthesizeTo(text, outputFile, emotionOverride)
 
     suspend fun synthesizeToWithVoice(
-        text: String, outputFile: File, emotionOverride: String?, voiceId: String, providerId: String,
-    ): TtsSynthResult =
-        if (providerId == "elevenlabs") synthesizeToWithVoice(text, outputFile, emotionOverride, voiceId)
-        else synthesizeTo(text, outputFile, emotionOverride)
+        text: String,
+        outputFile: File,
+        emotionOverride: String?,
+        voiceId: String,
+        providerId: String,
+    ): TtsSynthResult = if (providerId == "elevenlabs") {
+        synthesizeToWithVoice(text, outputFile, emotionOverride, voiceId)
+    } else {
+        synthesizeTo(text, outputFile, emotionOverride)
+    }
 }

@@ -62,11 +62,21 @@ class MemoryBackfillMigration(
         if (!settings.tryStartMemoryBackfillMigration()) {
             return@withContext false
         }
+        try {
+            runMigration()
+        } finally {
+            settings.releaseMemoryBackfillMigration()
+        }
+    }
+
+    private suspend fun runMigration(): Boolean {
+        // 另一调用可能在第一次读取和取得运行权之间完成。
+        if (settings.memoryBackfillMigrationDoneFlow.first()) return false
         // 守卫 3: 记忆开关关闭则不跑(尊重用户设置),但仍标记为已迁移避免下次再检查
         if (!settings.memoryEnabledFlow.first()) {
             Logger.i(TAG, "记忆开关关闭,跳过 backfill 迁移")
             settings.saveMemoryBackfillMigrationDone(true)
-            return@withContext false
+            return false
         }
 
         Logger.i(TAG, "开始存量记忆迁移:扫描无摘要的历史 session")
@@ -77,30 +87,42 @@ class MemoryBackfillMigration(
 
         val allSessions = resultOf { sessionRepository.getAllActiveSessionsForBackfill() }
             .onError { msg, t -> Logger.w(TAG, "获取 session 列表失败: $msg", t) }
-            .getOrNull() ?: emptyList()
+            .getOrNull() ?: return false
         val summarizedIds = resultOf { memoryTicker.getAllSummarizedSessionIds() }
             .onError { msg, t -> Logger.w(TAG, "获取已有摘要列表失败: $msg", t) }
-            .getOrNull() ?: emptySet()
+            .getOrNull() ?: return false
         val toBackfill = allSessions.filter { !it.ignoreMemory && it.id !in summarizedIds }
 
         if (toBackfill.isEmpty()) {
             Logger.i(TAG, "无需迁移:所有 ${allSessions.size} 个 session 均已有摘要")
             settings.saveMemoryBackfillMigrationDone(true)
-            return@withContext false
+            return false
         }
 
         Logger.i(TAG, "需补跑 ${toBackfill.size}/${allSessions.size} 个 session 的摘要")
         var succeeded = 0
         var failed = 0
-        val batchTicket = ConversationMemoryAuthorization.capture("default")
+        var processed = 0
+        val batchTicket = ConversationMemoryAuthorization.capture("default") ?: return false
         for ((i, session) in toBackfill.withIndex()) {
-            if (batchTicket?.isCurrent() != true || !settings.memoryEnabledFlow.first()) break
-            val ticket = ConversationMemoryAuthorization.capture(session.assistantId, session.id) ?: continue
-            val current = sessionRepository.getSessionById(session.id) ?: continue
-            val owner = assistants.getById(session.assistantId) ?: continue
+            if (!batchTicket.isCurrent() || !settings.memoryEnabledFlow.first()) break
+            val ticket = ConversationMemoryAuthorization.capture(session.assistantId, session.id) ?: break
+            processed = i + 1
+            val scope = resultOf {
+                sessionRepository.getSessionById(session.id) to assistants.getById(session.assistantId)
+            }.onError { _, cause -> Logger.w(TAG, "Could not read memory policy for history", cause) }.getOrNull()
+            if (scope == null) {
+                failed++
+                continue
+            }
+            val current = scope.first ?: continue
+            val owner = scope.second ?: continue
             if (current.ignoreMemory || current.deletedAt != null || current.assistantId != owner.id || !owner.memoryEnabled) continue
             val allowed = { batchTicket.isCurrent() && ticket.isCurrent() }
-            if (!allowed()) continue
+            if (!allowed()) {
+                failed++
+                continue
+            }
             // 报告进度(当前正在处理第 i+1 个)
             memoryTicker.reportBackfillProgress(
                 MemoryTicker.BackfillProgress(
@@ -117,21 +139,27 @@ class MemoryBackfillMigration(
                 sessionRepository.historyForModel(session.id, sessionRepository.getAllMessagesForBackfill(session.id))
             }
                 .onError { msg, t -> Logger.w(TAG, "读取 session ${session.id.take(8)}… 消息失败: $msg", t) }
-                .getOrNull() ?: emptyList()
+                .getOrNull()
+            if (messages == null) {
+                failed++
+                continue
+            }
             if (messages.isEmpty()) {
                 // 空会话无摘要属正常,不计入 failed
                 continue
             }
 
+            val authorizedSince = maxOf(
+                settings.memoryPolicyChangedAtFlow.first(),
+                current.memoryPolicyChangedAt,
+                owner.memoryPolicyChangedAt,
+            )
+            val eligible = messages.filter { it.createdAt > authorizedSince }
+            if (eligible.isEmpty()) continue
             val changed = resultOf {
-                val authorizedSince = maxOf(
-                    settings.memoryPolicyChangedAtFlow.first(),
-                    current.memoryPolicyChangedAt,
-                    owner.memoryPolicyChangedAt,
-                )
                 memoryTicker.backfillSession(
                     session.id,
-                    messages.filter { it.createdAt > authorizedSince },
+                    eligible,
                     model,
                     locale,
                     timeZone,
@@ -146,27 +174,36 @@ class MemoryBackfillMigration(
             if (changed) succeeded++ else failed++
         }
 
-        // 最终进度报告(done=true,UI 据此显示完成状态后自动隐藏)
+        val complete = backfillComplete(
+            processed,
+            toBackfill.size,
+            failed,
+            batchTicket.isCurrent() && settings.memoryEnabledFlow.first(),
+        )
         memoryTicker.reportBackfillProgress(
             MemoryTicker.BackfillProgress(
                 total = toBackfill.size,
-                processed = toBackfill.size,
+                processed = processed,
                 succeeded = succeeded,
                 failed = failed,
                 currentSessionId = null,
+                // This pass has ended. Only a complete pass below marks the migration as durable.
                 done = true,
             ),
         )
         Logger.i(TAG, "摘要补跑完成: 成功 $succeeded, 失败 $failed, 共 ${toBackfill.size}")
 
-        // 跑完整 daily pipeline,让新摘要进入 memory.md(compileToday/Daily/Facts/longterm)
-        resultOf { if (batchTicket?.isCurrent() == true) memoryTicker.tick(model, locale, timeZone) }
-            .onError { msg, t -> Logger.w(TAG, "迁移后 tick() 失败: $msg", t) }
-
-        // 持久化迁移完成标志
-        settings.saveMemoryBackfillMigrationDone(true)
-        // v1.0.51: 不在此 clear 进度流 — 保留 done=true 状态,
-        // 让用户进入记忆中心时能看到"已完成"提示(页面展示后自行 clear)
-        true
+        if (!complete) {
+            return true
+        }
+        resultOf { memoryTicker.tick(model, locale, timeZone) }
+            .onError { _, error -> Logger.w(TAG, "迁移后 tick() 失败", error) }
+            .onSuccess {
+                if (batchTicket.isCurrent() && settings.memoryEnabledFlow.first()) settings.saveMemoryBackfillMigrationDone(true)
+            }
+        return true
     }
 }
+
+internal fun backfillComplete(processed: Int, total: Int, failed: Int, authorized: Boolean): Boolean =
+    authorized && processed == total && failed == 0

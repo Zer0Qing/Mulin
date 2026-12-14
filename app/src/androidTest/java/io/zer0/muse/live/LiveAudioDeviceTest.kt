@@ -8,7 +8,6 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.P)
@@ -36,7 +36,10 @@ class LiveAudioDeviceTest {
     @Test
     fun recordsPcmAndInterruptsQueuedPlayback() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(context.packageName, Manifest.permission.RECORD_AUDIO)
+        InstrumentationRegistry.getInstrumentation().uiAutomation.grantRuntimePermission(
+            context.packageName,
+            Manifest.permission.RECORD_AUDIO,
+        )
         compose.setContent {}
         compose.waitForIdle()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -46,7 +49,9 @@ class LiveAudioDeviceTest {
         val played = CompletableDeferred<LiveAudioItem>()
         val audible = CompletableDeferred<LiveAudioItem>()
         val audio = LiveAudio(
-            context, scope, failed = { failed.complete(Unit) },
+            context,
+            scope,
+            failed = { failed.complete(Unit) },
             audible = { audible.complete(it) },
         ) { item, _ -> played.complete(item) }
         try {

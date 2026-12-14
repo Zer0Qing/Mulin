@@ -17,9 +17,8 @@ internal fun UIMessage.encodeReasoningSignature(): String? {
     return ORIGIN_PREFIX + AppJson.encodeToString(StoredReasoningSignature(origin, thinkingSignature))
 }
 
-internal fun decodeReasoningSignature(value: String?): StoredReasoningSignature? =
-    value?.takeIf { it.startsWith(ORIGIN_PREFIX) }?.let {
-        runCatching { AppJson.decodeFromString<StoredReasoningSignature>(it.removePrefix(ORIGIN_PREFIX)) }
-            .onFailure { error -> Logger.w("SessionRepository", "Could not decode the reasoning origin", error) }
-            .getOrNull()
-    }
+internal fun decodeReasoningSignature(value: String?): StoredReasoningSignature? = value?.takeIf { it.startsWith(ORIGIN_PREFIX) }?.let {
+    runCatching { AppJson.decodeFromString<StoredReasoningSignature>(it.removePrefix(ORIGIN_PREFIX)) }
+        .onFailure { error -> Logger.w("SessionRepository", "Could not decode the reasoning origin", error) }
+        .getOrNull()
+}

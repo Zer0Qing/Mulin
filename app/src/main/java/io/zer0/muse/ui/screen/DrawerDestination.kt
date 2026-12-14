@@ -10,4 +10,3 @@ enum class DrawerDestination {
     CONNECTION_SERVICE,
     DESKTOP_PET,
 }
-

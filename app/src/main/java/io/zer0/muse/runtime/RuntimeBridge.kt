@@ -78,8 +78,11 @@ object RuntimeBridge {
         return MuseRuntime.ExecResult(
             exitCode = result.exitCode,
             stdout = result.stdout,
-            stderr = result.stderr,
+            stderr = result.failureMessage ?: result.stderr,
             timedOut = result.timedOut,
+            stdoutFile = result.stdoutFile,
+            stderrFile = result.stderrFile,
+            captureError = result.captureError,
         )
     }
 

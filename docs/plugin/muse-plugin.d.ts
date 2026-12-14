@@ -42,6 +42,8 @@ type Capability =
   | "clipboard"
   | "notify"
   | "device.info"
+  /** ToolPkg 的 Tools.System.bluetooth。设备由用户在当前插件页面选择，默认关。action: toolpkg_bluetooth */
+  | "device.bluetooth"
   | "storage"
   /**
    * 共享 KV 名字空间（例如 `storage.shared:notes`）。

@@ -96,8 +96,7 @@ class KnowledgeChunkFtsSelfHealTest {
 
         override suspend fun searchBm25(query: String, limit: Int): List<KnowledgeChunkFtsHit> = emptyList()
 
-        override suspend fun searchBm25ByDocIds(query: String, docIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit> =
-            emptyList()
+        override suspend fun searchBm25ByDocIds(query: String, docIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit> = emptyList()
 
         override suspend fun searchBm25VisibleRaw(
             query: String,

@@ -607,4 +607,19 @@
     <string name="settings_bubble_color_theme">Suivre le thème</string>
     <string name="settings_bubble_color_reset">Rétablir la couleur par défaut</string>
     <string name="settings_group_tools">Outils et plugins</string>
+    <string name="settings_pet_restore_art_consequence">L’image personnalisée et les images de mouvement seront supprimées.</string>
+    <string name="groupchat_reply_missing">%1$s n’a pas pu répondre</string>
+    <string name="groupchat_reply_retry">Réessayer la réponse</string>
+    <string name="groupchat_reply_retry_running">Nouvelle tentative de réponse</string>
+    <string name="groupchat_reply_retry_failed">La réponse n’a toujours pas pu être générée. Réessayez plus tard.</string>
+    <string name="groupchat_reply_retry_unavailable">Le message d’origine ou le membre est indisponible.</string>
+    <string name="settings_import_rikkahub_history_not_imported">Les conversations n’ont pas été importées. Conservez la sauvegarde d’origine.</string>
+    <string name="provider_edit_stream_probe">Tester la réponse en continu</string>
+    <string name="provider_edit_stream_probe_verified">Réponse en continu terminée</string>
+    <string name="provider_edit_stream_probe_unconfirmed">Du texte a été reçu, mais la fin de la réponse n’a pas pu être confirmée.</string>
+    <string name="provider_edit_stream_probe_failed">Échec du test de la réponse en continu. %1$s</string>
+    <string name="settings_experiments_parallel_tools_choice">Exécuter les outils en lecture seule en parallèle (peuvent se terminer dans un autre ordre)</string>
+    <string name="settings_experiments_self_reflection_choice">Relire les réponses complexes (peut prendre plus de temps)</string>
+    <string name="settings_experiments_force_mood_choice">Demander l’humeur même si son affichage est désactivé (peut utiliser plus de jetons)</string>
+    <string name="settings_experiments_debug_mode_choice">Enregistrer plus de données sur les réponses et les appels aux outils</string>
 </resources>

@@ -1,5 +1,6 @@
 package io.zer0.muse.miniphone.data.roleplay
 
+import android.database.sqlite.SQLiteConstraintException
 import io.zer0.muse.miniphone.api.MiniPhoneHost
 import io.zer0.muse.miniphone.api.MpCharacter
 import io.zer0.muse.miniphone.api.MpChatTurn
@@ -14,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -162,7 +164,7 @@ class MpRoleplayStoreTest {
         assertFalse(host.briefs.last().contains("Walk away"))
         assertTrue(store.conclude(branch) != parentEnding)
         assertEquals(before, db.rpSaveDao().get(original))
-        store.deleteSave(original)
+        assertTrue(store.deleteSave(before))
         assertEquals(original, stateOf(requireNotNull(db.rpSaveDao().get(branch)).stateJson).branch?.parentSaveId)
         assertEquals(1, store.observeEndings(scriptId).first().size)
     }
@@ -196,20 +198,24 @@ class MpRoleplayStoreTest {
     @Test
     fun `删除存档清掉它唯一的结局但保留剧本`() = runBlocking {
         val scriptId = createScript()
-        val saveId = store.startRun(scriptId, "c1") ?: error("开局失败")
+        val saveId = requireNotNull(store.startRun(scriptId, "c1"))
+        val otherSave = requireNotNull(store.startRun(scriptId, "c1"))
         host.scene = "故事收束了。"
-        store.conclude(saveId)
+        requireNotNull(store.conclude(saveId))
+        val keptEnding = requireNotNull(store.conclude(otherSave))
+        val keptScript = requireNotNull(db.rpScriptDao().get(scriptId))
 
-        store.deleteSave(saveId)
+        assertTrue(store.deleteSave(requireNotNull(db.rpSaveDao().get(saveId))))
         assertEquals(null, db.rpSaveDao().get(saveId))
-        assertEquals(0, store.observeEndings(scriptId).first().size)
-        assertTrue(db.rpScriptDao().get(scriptId) != null)
+        assertEquals(listOf(otherSave), store.observeSaves(scriptId).first().map { it.id })
+        assertEquals(listOf(keptEnding), store.observeEndings(scriptId).first().map { it.id })
+        assertEquals(keptScript, db.rpScriptDao().get(scriptId))
     }
 
     @Test
     fun `删除剧本级联清掉存档与所有结局`() = runBlocking {
         val scriptId = createScript()
-        val otherScriptId = createScript("白塔", "另一场冒险")
+        val otherScriptId = createScript("雾港", "另一场冒险")
         val firstSave = store.startRun(scriptId, "c1") ?: error("第一次开局失败")
         val secondSave = store.startRun(scriptId, "c2") ?: error("第二次开局失败")
         val keptSave = store.startRun(otherScriptId, "c1") ?: error("对照存档开局失败")
@@ -220,12 +226,68 @@ class MpRoleplayStoreTest {
         host.scene = "保留的结局。"
         store.conclude(keptSave)
 
-        store.deleteScript(scriptId)
+        assertTrue(store.deleteScript(requireNotNull(db.rpScriptDao().get(scriptId))))
         assertEquals(null, db.rpScriptDao().get(scriptId))
         assertEquals(0, store.observeSaves(scriptId).first().size)
         assertEquals(0, store.observeEndings(scriptId).first().size)
         assertEquals(1, store.observeSaves(otherScriptId).first().size)
         assertEquals(1, store.observeEndings(otherScriptId).first().size)
+        assertEquals(listOf(otherScriptId), store.observeScripts().first().map { it.id })
+    }
+
+    @Test
+    fun changedOrMissingTargetsNeverDeleteTheCurrentRows() = runBlocking {
+        val scriptId = createScript()
+        val saveId = requireNotNull(store.startRun(scriptId, "c1"))
+        val script = requireNotNull(db.rpScriptDao().get(scriptId))
+        val save = requireNotNull(db.rpSaveDao().get(saveId))
+        host.scene = "The lights come on."
+        assertTrue(store.advance(saveId))
+        assertTrue(store.updateScript(scriptId, script.title, "A new opening"))
+        val ending = requireNotNull(store.conclude(saveId))
+
+        assertFalse(store.deleteSave(save))
+        assertFalse(store.deleteScript(script))
+        assertEquals(1, db.rpSaveDao().get(saveId)?.turn)
+        assertEquals(ending, db.rpEndingDao().forSave(saveId)?.id)
+        assertEquals("A new opening", db.rpScriptDao().get(scriptId)?.body)
+
+        val currentScript = requireNotNull(db.rpScriptDao().get(scriptId))
+        assertTrue(store.deleteScript(currentScript))
+        val replacementId = createScript(script.title)
+        val replacementSave = requireNotNull(store.startRun(replacementId, "c1"))
+        assertFalse(store.deleteScript(currentScript))
+        assertFalse(store.deleteSave(save))
+        assertEquals(listOf(replacementId), store.observeScripts().first().map { it.id })
+        assertEquals(listOf(replacementSave), store.observeSaves(replacementId).first().map { it.id })
+    }
+
+    @Test
+    fun failedCascadeRollsBackPreviouslyDeletedSaveAndEndingAndCanRetry() = runBlocking {
+        val scriptId = createScript()
+        val saveId = requireNotNull(store.startRun(scriptId, "c1"))
+        val script = requireNotNull(db.rpScriptDao().get(scriptId))
+        val save = requireNotNull(db.rpSaveDao().get(saveId))
+        host.scene = "The lights go out."
+        val ending = requireNotNull(store.conclude(saveId))
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL(
+            "CREATE TRIGGER reject_script_delete BEFORE DELETE ON mp_rp_script " +
+                "BEGIN SELECT RAISE(ABORT, 'fixture delete failure'); END",
+        )
+        try {
+            assertThrows(SQLiteConstraintException::class.java) { runBlocking { store.deleteScript(script) } }
+            assertEquals(script, db.rpScriptDao().get(scriptId))
+            assertEquals(save, db.rpSaveDao().get(saveId))
+            assertEquals(ending, db.rpEndingDao().forSave(saveId)?.id)
+        } finally {
+            sql.execSQL("DROP TRIGGER reject_script_delete")
+        }
+
+        assertTrue(store.deleteScript(script))
+        assertEquals(null, db.rpScriptDao().get(scriptId))
+        assertEquals(null, db.rpSaveDao().get(saveId))
+        assertEquals(null, db.rpEndingDao().forSave(saveId))
     }
 }
 

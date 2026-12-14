@@ -23,11 +23,9 @@ import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
-import io.zer0.muse.ui.screen.FavoritesScreen
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.screen.FavoritesScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -35,6 +33,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import kotlin.uuid.Uuid
 
 @RunWith(AndroidJUnit4::class)
 class FavoriteMessageSourceDeviceTest {
@@ -149,10 +149,14 @@ class FavoriteMessageSourceDeviceTest {
                         val sequence = index + 1L
                         val isFavorite = index == 1
                         MessageEntity(
-                            if (isFavorite) distantId else UUID.randomUUID().toString(), distant,
+                            if (isFavorite) distantId else UUID.randomUUID().toString(),
+                            distant,
                             if (index % 2 == 0) MessageRole.USER.name else MessageRole.ASSISTANT.name,
-                            if (isFavorite) oldBody else "History message $index", createdAt = sequence, seq = sequence,
-                            favorite = isFavorite, favoriteTag = customGroup.takeIf { isFavorite },
+                            if (isFavorite) oldBody else "History message $index",
+                            createdAt = sequence,
+                            seq = sequence,
+                            favorite = isFavorite,
+                            favoriteTag = customGroup.takeIf { isFavorite },
                         )
                     },
                 )

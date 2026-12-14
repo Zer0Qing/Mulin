@@ -7,6 +7,7 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.util.isStrictlyInside
 import io.zer0.muse.util.readZipEntryWithLimit
 import kotlinx.coroutines.Dispatchers
@@ -174,56 +175,7 @@ class StickerLibraryRepository(private val appContext: Context) {
         uri: Uri,
         displayName: String,
         onProgress: ((phase: String, done: Int, total: Int?) -> Unit)? = null,
-    ): Result<Int> = withContext(Dispatchers.IO) {
-        resultOf {
-            Logger.i("StickerLibraryRepository", "importImage: 开始导入单张图片, uri=$uri, name=$displayName")
-            val now = System.currentTimeMillis()
-            val category = STICKER_DEFAULT_CATEGORY
-            val targetDir = File(rootDir, category).apply { mkdirs() }
-
-            // 文件名冲突时附加短 uuid 后缀
-            var finalName = displayName
-            var targetFile = File(targetDir, finalName)
-            if (targetFile.exists()) {
-                val dotIdx = displayName.lastIndexOf('.')
-                val base = if (dotIdx > 0) displayName.substring(0, dotIdx) else displayName
-                val ext = if (dotIdx > 0) displayName.substring(dotIdx) else ""
-                finalName = "${base}_${UUID.randomUUID().toString().take(6)}$ext"
-                targetFile = File(targetDir, finalName)
-                Logger.i("StickerLibraryRepository", "importImage: 文件名冲突,重命名为 $finalName")
-            }
-
-            // 读取图片并写入目标文件
-            appContext.contentResolver.openInputStream(uri).use { input ->
-                if (input == null) error("无法打开所选图片")
-                targetFile.outputStream().use { output ->
-                    input.copyTo(output)
-                }
-            }
-            val fileSize = targetFile.length()
-            Logger.i("StickerLibraryRepository", "importImage: 图片已写入 ${targetFile.path} ($fileSize bytes)")
-
-            // 写清单
-            val item = StickerItem(
-                id = UUID.randomUUID().toString(),
-                category = category,
-                fileName = finalName,
-                relativePath = "stickers/$category/$finalName",
-                addedAt = now,
-                // E4:注册时打标签。文件名与包名是用户自己写的,这是最便宜的信号。
-                emotions = StickerEmotionTagger.tagOf(finalName, category = category),
-            )
-            manifestMutex.withLock {
-                val current = readManifest().toMutableList()
-                current.add(item)
-                writeManifest(current)
-            }
-            Logger.i("StickerLibraryRepository", "importImage: 导入成功, id=${item.id}")
-            1
-        }.onError { msg, t ->
-            Logger.w("StickerLibraryRepository", "importImage 失败: $msg", t)
-        }
-    }
+    ): Result<Int> = importImages(listOf(uri), onProgress = onProgress, singleName = displayName)
 
     /**
      * v1.0.53: 查询 Uri 的显示文件名(通过 ContentResolver OPENABLE_COLUMNS)。
@@ -392,40 +344,59 @@ class StickerLibraryRepository(private val appContext: Context) {
         now: Long,
         onProgress: ((phase: String, done: Int, total: Int?) -> Unit)?,
     ): List<StickerItem> = manifestMutex.withLock {
-        val current = readManifest().toMutableList()
+        val current = loadManifest().toMutableList()
         val imported = mutableListOf<StickerItem>()
         // 每个包从"现有最大序 + 1"起排；批内顺序即调用方给的顺序（切格顺序 / 勾选顺序）
         val nextOrder = mutableMapOf<String, Int>()
-        for ((idx, pe) in pending.withIndex()) {
-            if (idx % 10 == 0) onProgress?.invoke("正在写入", idx, pending.size)
-            val targetDir = File(rootDir, pe.category).apply { mkdirs() }
-            val targetFile = uniqueTargetFile(targetDir, pe.fileName)
-            // Zip Slip / 路径穿越防护：目标必须仍在 stickers 根内
-            if (!isStrictlyInside(targetFile.canonicalPath, rootDir.canonicalPath)) {
-                Logger.w("StickerLibraryRepository", "跳过越界条目: ${pe.category}/${pe.fileName}")
-                continue
-            }
-            if (!pe.stagingFile.renameTo(targetFile)) {
-                pe.stagingFile.copyTo(targetFile, overwrite = false)
-            }
-            val item = StickerItem(
-                id = UUID.randomUUID().toString(),
-                category = pe.category,
-                fileName = targetFile.name,
-                relativePath = "stickers/${pe.category}/${targetFile.name}",
-                addedAt = now,
-                order = orderFor(nextOrder, current, pe.category),
-                caption = pe.caption?.takeIf { it.isNotBlank() },
-                emotions = StickerEmotionTagger.tagOf(
-                    fileName = targetFile.name,
-                    caption = pe.caption,
+        val destinations = mutableListOf<File>()
+        val moved = mutableMapOf<File, File>()
+        var committed = false
+        try {
+            for ((idx, pe) in pending.withIndex()) {
+                if (idx % 10 == 0) onProgress?.invoke("正在写入", idx, pending.size)
+                val targetDir = File(rootDir, pe.category).apply { mkdirs() }
+                val targetFile = uniqueTargetFile(targetDir, pe.fileName)
+                // Zip Slip / 路径穿越防护：目标必须仍在 stickers 根内
+                if (!isStrictlyInside(targetFile.canonicalPath, rootDir.canonicalPath)) {
+                    Logger.w("StickerLibraryRepository", "跳过越界条目: ${pe.category}/${pe.fileName}")
+                    continue
+                }
+                check(targetFile.createNewFile())
+                destinations.add(targetFile)
+                if (pe.stagingFile.renameTo(targetFile)) {
+                    moved[targetFile] = pe.stagingFile
+                } else {
+                    pe.stagingFile.inputStream().use { input ->
+                        targetFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                val item = StickerItem(
+                    id = UUID.randomUUID().toString(),
                     category = pe.category,
-                ),
-            )
-            current.add(item)
-            imported.add(item)
+                    fileName = targetFile.name,
+                    relativePath = "stickers/${pe.category}/${targetFile.name}",
+                    addedAt = now,
+                    order = orderFor(nextOrder, current, pe.category),
+                    caption = pe.caption?.takeIf { it.isNotBlank() },
+                    emotions = StickerEmotionTagger.tagOf(
+                        fileName = targetFile.name,
+                        caption = pe.caption,
+                        category = pe.category,
+                    ),
+                )
+                current.add(item)
+                imported.add(item)
+            }
+            writeManifest(current)
+            committed = true
+        } finally {
+            if (!committed) {
+                destinations.forEach { file ->
+                    val restored = moved[file]?.let { source -> file.renameTo(source) } ?: file.delete()
+                    if (!restored) Logger.w("StickerLibraryRepository", "导入失败，部分临时文件未能还原")
+                }
+            }
         }
-        writeManifest(current)
         imported
     }
 
@@ -688,11 +659,11 @@ class StickerLibraryRepository(private val appContext: Context) {
         return draft
     }
 
-    /** 向导里的"就导这些"。keepTokens 为空表示全部。 */
-    suspend fun commitDraft(draftId: String, keepTokens: Set<String> = emptySet()): Result<Int> = withContext(Dispatchers.IO) {
+    /** 向导里的"就导这些"。省略选择时导入整包，显式空集表示未选择。 */
+    suspend fun commitDraft(draftId: String, keepTokens: Set<String>? = null): Result<Int> = withContext(Dispatchers.IO) {
         resultOf {
             val draft = draftStore.load(draftId) ?: error("草稿已失效，请重新选取文件")
-            val keep = if (keepTokens.isEmpty()) draft.items else draft.items.filter { it.token in keepTokens }
+            val keep = if (keepTokens == null) draft.items else draft.items.filter { it.token in keepTokens }
             if (keep.isEmpty()) error("一张都没选")
             val imported = commitStaged(
                 keep.map { entry ->
@@ -720,14 +691,14 @@ class StickerLibraryRepository(private val appContext: Context) {
      */
     suspend fun downloadDraftOriginals(
         draftId: String,
-        keepTokens: Set<String> = emptySet(),
+        keepTokens: Set<String>? = null,
         onProgress: ((phase: String, done: Int, total: Int?) -> Unit)? = null,
         fetcher: (String, File) -> String? = StickerUrlFetch::fetch,
     ): Result<Pair<Int, List<String>>> = withContext(Dispatchers.IO) {
         resultOf {
             val draft = draftStore.load(draftId) ?: error("草稿已失效，请重新选取文件")
             val targets = draft.items.filter { entry ->
-                entry.sourceUrl != null && (keepTokens.isEmpty() || entry.token in keepTokens)
+                entry.sourceUrl != null && (keepTokens == null || entry.token in keepTokens)
             }.take(StickerUrlFetch.MAX_BATCH_ITEMS)
             if (targets.isEmpty()) error("这批里没有可用的原图链接")
             val runner = OriginalBatchRunner(fetcher, onProgress, targets.size)
@@ -864,11 +835,13 @@ class StickerLibraryRepository(private val appContext: Context) {
     private val categoryForbidden = Regex("""[/\\:*?"<>|\x00-\x1F]""")
 
     /** 分类名当目录名用，必须去掉路径分隔符与控制字符；空了回落"文档导入"。 */
-    private fun safeCategoryName(raw: String): String {
+    internal fun safeCategoryName(raw: String): String {
         val cleaned = raw.trim()
             .replace(categoryForbidden, "_")
             .trim('.', ' ')
             .take(40)
+            .dropLastWhile { it.isHighSurrogate() }
+            .trimEnd('.', ' ')
         return cleaned.ifBlank { "文档导入" }
     }
 
@@ -908,6 +881,13 @@ class StickerLibraryRepository(private val appContext: Context) {
         uris: List<Uri>,
         category: String? = null,
         onProgress: ((phase: String, done: Int, total: Int?) -> Unit)? = null,
+    ): Result<Int> = importImages(uris, category, onProgress, singleName = null)
+
+    private suspend fun importImages(
+        uris: List<Uri>,
+        category: String? = null,
+        onProgress: ((phase: String, done: Int, total: Int?) -> Unit)?,
+        singleName: String?,
     ): Result<Int> = withContext(Dispatchers.IO) {
         resultOf {
             val target = category?.takeIf { it.isNotBlank() }?.let(::safeCategoryName) ?: STICKER_DEFAULT_CATEGORY
@@ -918,11 +898,11 @@ class StickerLibraryRepository(private val appContext: Context) {
                 val pending = mutableListOf<PendingEntry>()
                 uris.forEachIndexed { index, uri ->
                     onProgress?.invoke("正在读取", index, uris.size)
-                    val given = queryDisplayName(uri)?.takeIf { isImageFile(it) }
+                    val given = (singleName ?: queryDisplayName(uri))?.takeIf { isImageFile(it) }
                     val staged = File(stagingDir, index.toString() + "_in")
                     val copied = resultOf {
                         appContext.contentResolver.openInputStream(uri).use { input ->
-                            requireNotNull(input).copyTo(staged.outputStream())
+                            staged.outputStream().use { output -> requireNotNull(input).copyTo(output) }
                         }
                         staged.length() > 0
                     }.getOrNull() == true
@@ -967,80 +947,91 @@ class StickerLibraryRepository(private val appContext: Context) {
      */
     suspend fun renameCategory(from: String, to: String): Result<Int> = withContext(Dispatchers.IO) {
         resultOf {
+            require(to.trim('.', ' ').isNotBlank()) { "请输入表情包名称" }
             val target = safeCategoryName(to)
             if (target == from) error("名字没变")
             manifestMutex.withLock {
-                val current = readManifest().toMutableList()
+                val current = loadManifest()
                 if (current.any { it.category == target }) error("已经有一个叫「$target」的表情包，换个名字或逐张挪过去")
                 val moving = current.filter { it.category == from }
                 if (moving.isEmpty()) error("没有找到「$from」")
-                val now = System.currentTimeMillis()
-                moving.forEach { item ->
-                    val dir = File(rootDir, target).apply { mkdirs() }
-                    val file = uniqueTargetFile(dir, item.fileName)
-                    val source = File(appContext.filesDir, item.relativePath)
-                    if (!source.renameTo(file)) source.copyTo(file, overwrite = false)
-                    current[current.indexOf(item)] = item.copy(
-                        category = target,
-                        fileName = file.name,
-                        relativePath = "stickers/$target/${file.name}",
-                        addedAt = now,
-                    )
-                }
-                writeManifest(current)
-                resultOf {
-                    val oldDir = File(rootDir, from)
-                    if (oldDir.isDirectory && oldDir.listFiles()?.isEmpty() == true) oldDir.delete()
-                }
+                relocate(current, moving, target, renaming = true)
                 moving.size
             }
         }.onError { msg, t -> Logger.w("StickerLibraryRepository", "renameCategory 失败: $msg", t) }
     }
 
-    /** 把一张表情挪到另一个包（不存在就新建这个包）。 */
-    suspend fun moveSticker(id: String, toCategory: String): Boolean = withContext(Dispatchers.IO) {
-        manifestMutex.withLock {
-            val current = readManifest().toMutableList()
-            val index = current.indexOfFirst { it.id == id }
-            if (index < 0) return@withLock false
-            val item = current[index]
-            val target = safeCategoryName(toCategory)
-            if (item.category == target) return@withLock false
-            val dir = File(rootDir, target).apply { mkdirs() }
-            val file = uniqueTargetFile(dir, item.fileName)
-            val source = File(appContext.filesDir, item.relativePath)
-            val moved = resultOf {
-                source.renameTo(file) || run {
-                    source.copyTo(file, overwrite = false)
-                    true
-                }
+    /** 先复制到独占文件，清单原子替换后再释放旧路径，避免中途失败使原清单失效。 */
+    private fun relocate(current: List<StickerItem>, moving: List<StickerItem>, target: String, renaming: Boolean) {
+        val dir = File(rootDir, target)
+        require(isStrictlyInside(dir.canonicalPath, rootDir.canonicalPath))
+        check(dir.isDirectory || dir.mkdirs())
+        val created = mutableListOf<File>()
+        var committed = false
+        try {
+            val now = System.currentTimeMillis()
+            val replacements = moving.associate { item ->
+                val source = fileOf(item)
+                check(source.isFile && isStrictlyInside(source.canonicalPath, rootDir.canonicalPath))
+                val file = uniqueTargetFile(dir, safeFileName(item.fileName))
+                check(isStrictlyInside(file.canonicalPath, dir.canonicalPath) && file.createNewFile())
+                created.add(file)
+                source.inputStream().use { input -> file.outputStream().use { output -> input.copyTo(output) } }
+                item.id to item.copy(
+                    category = target,
+                    fileName = file.name,
+                    relativePath = "stickers/$target/${file.name}",
+                    order = if (renaming) item.order else orderFor(mutableMapOf(), current, target),
+                    addedAt = if (renaming) now else item.addedAt,
+                )
             }
-                .getOrNull() == true
-            if (!moved) return@withLock false
-            val appendedToTarget = if (target == item.category) {
-                item.order
-            } else {
-                (current.filter { it.category == target }.maxOfOrNull { it.order } ?: -1) + 1
-            }
-            current[index] = item.copy(
-                category = target,
-                fileName = file.name,
-                relativePath = "stickers/$target/${file.name}",
-                order = appendedToTarget,
-            )
-            // 原包收拢序号：挪走中间一张会留下空洞，重编一次让 0..n-1 连续
-            val sourceLeft = current.filter { it.category == item.category && it.id != item.id }
+            val sourceOrder = current.filter { it.category == moving.first().category && it.id !in replacements }
                 .sortedWith(compareBy({ it.order }, { it.fileName }))
-            val tight = sourceLeft.withIndex().associate { (i, it) -> it.id to i }
-            val rewritten = current.map { cur -> tight[cur.id]?.let { cur.copy(order = it) } ?: cur }
-            writeManifest(rewritten)
-            resultOf {
-                val oldDir = File(rootDir, item.category)
-                if (oldDir.isDirectory && oldDir.listFiles()?.isEmpty() == true) oldDir.delete()
+                .withIndex().associate { (i, item) -> item.id to i }
+            writeManifest(
+                current.map { item ->
+                    replacements[item.id] ?: sourceOrder[item.id]?.let { item.copy(order = it) } ?: item
+                },
+            )
+            committed = true
+        } finally {
+            val obsolete = if (committed) moving.map(::fileOf) else created
+            obsolete.forEach { file ->
+                if (!file.delete()) Logger.w("StickerLibraryRepository", "未能清理移动后的副本")
             }
-            true
+            val emptyDir = if (committed) fileOf(moving.first()).parentFile else dir
+            if (emptyDir?.listFiles()?.isEmpty() == true) emptyDir.delete()
         }
     }
+
+    suspend fun moveSticker(id: String, toCategory: String): Boolean = updateSticker(id, toCategory) { it }
+
+    /** 配文和目标分类一起提交，移动失败时也保留原配文。 */
+    internal suspend fun editSticker(id: String, caption: String?, toCategory: String?): Boolean =
+        updateSticker(id, toCategory) { it.copy(caption = normalizedCaption(caption)) }
+
+    private suspend fun updateSticker(id: String, destination: String?, edit: (StickerItem) -> StickerItem): Boolean =
+        withContext(Dispatchers.IO) {
+            resultOf {
+                manifestMutex.withLock {
+                    val current = loadManifest().toMutableList()
+                    val index = current.indexOfFirst { it.id == id }
+                    if (index < 0) return@withLock false
+                    val item = edit(current[index])
+                    if (destination == null) {
+                        current[index] = item
+                        writeManifest(current)
+                    } else {
+                        val target = safeCategoryName(destination)
+                        if (target == item.category) return@withLock false
+                        relocate(current, listOf(item), target, renaming = false)
+                    }
+                    true
+                }
+            }.onError { _, error -> Logger.w("StickerLibraryRepository", "更新表情失败", error) }.getOrNull() == true
+        }
+
+    private fun normalizedCaption(caption: String?): String? = caption?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_CAPTION_CHARS)
 
     /**
      * 改配文。
@@ -1048,105 +1039,44 @@ class StickerLibraryRepository(private val appContext: Context) {
      * 上限 200 字：配文是给"这张图什么意思"用的说明，不是正文；
      * 允许清空（null），因为导入时自动带上的描述有时只是噪声。
      */
-    suspend fun setCaption(id: String, caption: String?): Boolean = withContext(Dispatchers.IO) {
-        manifestMutex.withLock {
-            val current = readManifest().toMutableList()
-            val index = current.indexOfFirst { it.id == id }
-            if (index < 0) return@withLock false
-            current[index] = current[index].copy(caption = caption?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_CAPTION_CHARS))
-            writeManifest(current)
-            true
-        }
-    }
+    suspend fun setCaption(id: String, caption: String?): Boolean = editSticker(id, caption, null)
 
-    /**
-     * 删除单个表情包(删物理文件 + 从清单移除)。
-     * @return true 表示删除成功;false 表示未找到对应条目
-     */
-    suspend fun deleteSticker(id: String): Boolean = withContext(Dispatchers.IO) {
-        manifestMutex.withLock {
-            val current = readManifest().toMutableList()
-            val target = current.firstOrNull { it.id == id } ?: return@withLock false
-            // 删物理文件(失败仅记日志,不阻断清单更新)
-            resultOf {
-                val file = File(appContext.filesDir, target.relativePath)
-                if (file.exists()) file.delete()
-            }.onError { msg, t -> Logger.w("StickerLibraryRepository", "删除表情包文件失败: $msg", t) }
-            current.remove(target)
-            writeManifest(current)
-            true
-        }
-    }
+    suspend fun deleteSticker(id: String): Boolean = deleteStickers(setOf(id)) == 1
 
-    /**
-     * v1.112 (F1-F2): 批量删除表情包(删物理文件 + 从清单移除)。
-     *
-     * @param ids 要删除的表情包 id 列表
-     * @return 实际删除数量
-     */
-    suspend fun deleteStickers(ids: Set<String>): Int = withContext(Dispatchers.IO) {
-        if (ids.isEmpty()) return@withContext 0
-        manifestMutex.withLock {
-            val current = readManifest().toMutableList()
-            val toRemove = current.filter { it.id in ids }
-            if (toRemove.isEmpty()) return@withLock 0
-            // 逐个删物理文件(失败仅记日志)
-            for (item in toRemove) {
-                resultOf {
-                    val file = File(appContext.filesDir, item.relativePath)
-                    if (file.exists()) file.delete()
-                }.onError { msg, t -> Logger.w("StickerLibraryRepository", "批量删除表情包文件失败: $msg", t) }
+    suspend fun deleteStickers(ids: Set<String>): Int = if (ids.isEmpty()) 0 else deleteMatching { it.id in ids }.deleted
+
+    suspend fun deleteCategory(category: String): Int = deleteMatching { it.category == category }.deleted
+
+    suspend fun clearAll(): Int = clearWithResult().deleted
+
+    internal data class Deletion(val deleted: Int, val failed: Int)
+
+    internal suspend fun clearWithResult(): Deletion = deleteMatching { true }
+
+    /** 只处理清单里的图片，保留未确认的草稿、并发导入的暂存文件和失败项。 */
+    private suspend fun deleteMatching(matches: (StickerItem) -> Boolean): Deletion = withContext(Dispatchers.IO) {
+        resultOf {
+            manifestMutex.withLock {
+                val current = loadManifest()
+                val targets = current.filter(matches)
+                val removed = targets.filter { item ->
+                    resultOf {
+                        val file = fileOf(item)
+                        isStrictlyInside(file.canonicalPath, rootDir.canonicalPath) &&
+                            (java.nio.file.Files.notExists(file.toPath()) || (file.isFile && file.delete()))
+                    }.onError { _, error -> Logger.w("StickerLibraryRepository", "删除表情失败", error) }
+                        .getOrNull() == true
+                }
+                if (removed.isNotEmpty()) {
+                    writeManifest(current - removed.toSet())
+                    removed.mapNotNull { fileOf(it).parentFile }.distinct().forEach { dir ->
+                        if (dir.listFiles()?.isEmpty() == true) dir.delete()
+                    }
+                }
+                Deletion(removed.size, targets.size - removed.size)
             }
-            current.removeAll(toRemove)
-            writeManifest(current)
-            toRemove.size
-        }
-    }
-
-    /**
-     * v1.112 (F1-F2): 删除指定分类下的所有表情包。
-     *
-     * @param category 分类名
-     * @return 实际删除数量
-     */
-    suspend fun deleteCategory(category: String): Int = withContext(Dispatchers.IO) {
-        manifestMutex.withLock {
-            val current = readManifest().toMutableList()
-            val toRemove = current.filter { it.category == category }
-            if (toRemove.isEmpty()) return@withContext 0
-            for (item in toRemove) {
-                resultOf {
-                    val file = File(appContext.filesDir, item.relativePath)
-                    if (file.exists()) file.delete()
-                }.onError { msg, t -> Logger.w("StickerLibraryRepository", "删除分类表情包文件失败: $msg", t) }
-            }
-            // 删除空分类目录
-            resultOf {
-                val dir = File(rootDir, category)
-                if (dir.exists() && dir.isDirectory && dir.listFiles()?.isEmpty() == true) dir.delete()
-            }
-            current.removeAll(toRemove)
-            writeManifest(current)
-            toRemove.size
-        }
-    }
-
-    /**
-     * v1.112 (F1-F2): 清空所有表情包。
-     *
-     * @return 实际删除数量
-     */
-    suspend fun clearAll(): Int = withContext(Dispatchers.IO) {
-        manifestMutex.withLock {
-            val current = readManifest()
-            if (current.isEmpty()) return@withContext 0
-            // 删除整个 stickers 目录(递归)
-            resultOf {
-                if (rootDir.exists()) rootDir.deleteRecursively()
-            }.onError { msg, t -> Logger.w("StickerLibraryRepository", "清空表情包目录失败: $msg", t) }
-            writeManifest(emptyList())
-            current.size
-        }
+        }.onError { _, error -> Logger.w("StickerLibraryRepository", "未能更新表情清单", error) }
+            .getOrNull() ?: Deletion(0, 1)
     }
 
     /** 根据 id 获取表情包文件(文件不存在返回 null)。 */
@@ -1325,33 +1255,27 @@ class StickerLibraryRepository(private val appContext: Context) {
         val sourceUrl: String? = null,
     )
 
-    /** 读取清单文件(调用方需持锁)。清单不存在或解析失败返回空列表。 */
-    private fun readManifest(): List<StickerItem> {
-        if (!manifestFile.exists()) return emptyList()
-        return resultOf {
-            AppJson.decodeFromString(ListSerializer(StickerItem.serializer()), manifestFile.readText())
-        }.onError { msg, t ->
-            Logger.w("StickerLibraryRepository", "清单解析失败,回退空列表: $msg", t)
-        }.getOrNull() ?: emptyList()
+    /** 追加前必须区分新库和读取失败，避免把损坏的清单当作空库写回。 */
+    private fun loadManifest(): List<StickerItem> {
+        if (java.nio.file.Files.notExists(manifestFile.toPath())) return emptyList()
+        return when (
+            val loaded = resultOf {
+                AppJson.decodeFromString(ListSerializer(StickerItem.serializer()), manifestFile.readText())
+            }
+        ) {
+            is Result.Success -> loaded.data
+            is Result.Error -> throw java.io.IOException("无法读取表情包库，未更改已有表情", loaded.throwable)
+        }
     }
 
-    /** 写入清单文件(调用方需持锁)。v1.117: 原子写(temp+rename)避免写中途崩溃损坏清单。 */
+    private fun readManifest(): List<StickerItem> = resultOf { loadManifest() }
+        .onError { _, error -> Logger.w("StickerLibraryRepository", "无法读取表情清单", error) }
+        .getOrNull().orEmpty()
+
     private fun writeManifest(items: List<StickerItem>) {
-        // v2.x: 清单变更 → 分类快照缓存失效(标记链路读取)
-        snapshotCache = null
-        if (!rootDir.exists()) rootDir.mkdirs()
         val json = AppJson.encodeToString(ListSerializer(StickerItem.serializer()), items)
-        // 原子写:先写 .tmp 再 rename,避免 writeText 中途崩溃留下半截 JSON 导致全部元数据丢失
-        val tmpFile = File(rootDir, "manifest.json.tmp")
-        try {
-            tmpFile.writeText(json)
-            if (!tmpFile.renameTo(manifestFile)) {
-                // rename 失败的罕见情况(同分区一般不会失败),回退直接写
-                manifestFile.writeText(json)
-            }
-        } finally {
-            if (tmpFile.exists()) tmpFile.delete()
-        }
+        AtomicFileStore.writeText(manifestFile, json)
+        snapshotCache = null
     }
 
     /**

@@ -1,6 +1,5 @@
 package io.zer0.muse.quicktask
 
-import java.time.LocalDateTime
 import io.zer0.common.AppJson
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -9,6 +8,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.time.LocalDateTime
 
 internal enum class NativeTaskKind(val action: QuickTaskAction?) {
     MATERIAL(null),
@@ -73,7 +73,7 @@ internal object NativeTaskCard {
         Other root components: Material with title and body; CalendarReview with title, start and optional end
         (local YYYY-MM-DDTHH:mm) and location; Approval with kind material, checklist, or calendar and the same fields.
         Use the user's language for titles and content. Creating the card proposes content for review.
-        Leave unknown dates in the conversation. Report a draft as saved only after the user confirms in Muse.
+        Leave unknown dates in the conversation. Report a draft as saved only after the user confirms in the app.
     """.trimIndent()
 
     fun parse(input: String): NativeTaskCardResult {
@@ -118,9 +118,11 @@ internal object NativeTaskCard {
                     else -> return NativeTaskCardResult.Unsupported
                 }
             }
-            NativeTaskCardResult.Ready(surfaces.map { (id, surface) ->
-                NativeTaskSurface(id, surface.node("root", mutableSetOf()))
-            })
+            NativeTaskCardResult.Ready(
+                surfaces.map { (id, surface) ->
+                    NativeTaskSurface(id, surface.node("root", mutableSetOf()))
+                },
+            )
         } catch (error: IllegalArgumentException) {
             NativeTaskCardResult.Invalid
         }
@@ -160,7 +162,9 @@ internal object NativeTaskCard {
                 (component["@accessibility"] as? JsonObject)?.get("hidden") == JsonPrimitive(true) ||
                 component["disabled"] != null && resolve(component["disabled"]) != JsonPrimitive(false) ||
                 component["enabled"] != null && resolve(component["enabled"]) != JsonPrimitive(true)
-            ) return NativeTaskNode.Unavailable
+            ) {
+                return NativeTaskNode.Unavailable
+            }
             return when (component.text("component")) {
                 "Text" -> string(component["text"], 2_400)?.let { NativeTaskNode.Text(it) } ?: NativeTaskNode.Unavailable
                 "Column" -> children(component["children"], visited, depth, NativeTaskNode.Group.Layout.COLUMN)
@@ -193,10 +197,13 @@ internal object NativeTaskCard {
         ): NativeTaskNode {
             val ids = value as? JsonArray ?: return NativeTaskNode.Unavailable
             if (ids.size !in 1..MAX_COMPONENTS) return NativeTaskNode.Unavailable
-            return NativeTaskNode.Group(ids.map { entry ->
-                val id = entry.asText() ?: return@map NativeTaskNode.Unavailable
-                node(id, visited, depth + 1)
-            }, layout)
+            return NativeTaskNode.Group(
+                ids.map { entry ->
+                    val id = entry.asText() ?: return@map NativeTaskNode.Unavailable
+                    node(id, visited, depth + 1)
+                },
+                layout,
+            )
         }
 
         private fun button(id: String, component: JsonObject): NativeTaskNode {
@@ -231,22 +238,30 @@ internal object NativeTaskCard {
                 }
                 NativeTaskKind.CALENDAR -> {
                     val start = localDateTime(string(fields["start"], 24)) ?: return NativeTaskNode.Unavailable
-                    val end = if (fields["end"] == null || fields["end"] == JsonNull) null else {
+                    val end = if (fields["end"] == null || fields["end"] == JsonNull) {
+                        null
+                    } else {
                         localDateTime(string(fields["end"], 24))?.takeIf { it > start } ?: return NativeTaskNode.Unavailable
                     }
-                    QuickTaskDraft(title = title, whenText = start.toString(), endText = end?.toString().orEmpty(),
-                        location = string(fields["location"], 240).orEmpty())
+                    QuickTaskDraft(
+                        title = title,
+                        whenText = start.toString(),
+                        endText = end?.toString().orEmpty(),
+                        location = string(fields["location"], 240).orEmpty(),
+                    )
                 }
             }
             val candidate = NativeTaskProposal(id, kind, title, body, draft, approval)
-            return if (candidate.materialText.length <= QuickTaskDrafts.SOURCE_LIMIT) NativeTaskNode.Proposal(candidate)
-            else NativeTaskNode.Unavailable
+            return if (candidate.materialText.length <= QuickTaskDrafts.SOURCE_LIMIT) {
+                NativeTaskNode.Proposal(candidate)
+            } else {
+                NativeTaskNode.Unavailable
+            }
         }
 
-        private fun string(value: JsonElement?, limit: Int): String? =
-            resolve(value).asText()?.trim()?.takeIf {
-                it.length in 1..limit && it.none { char -> char.isISOControl() && char != '\n' && char != '\t' }
-            }
+        private fun string(value: JsonElement?, limit: Int): String? = resolve(value).asText()?.trim()?.takeIf {
+            it.length in 1..limit && it.none { char -> char.isISOControl() && char != '\n' && char != '\t' }
+        }
 
         private fun resolve(value: JsonElement?): JsonElement? {
             if (value !is JsonObject) return value
@@ -298,8 +313,11 @@ internal object NativeTaskCard {
         }
         require(parent == null || parent is JsonObject)
         val entries = parent.orEmpty().toMutableMap()
-        if (value == JsonNull && position == keys.lastIndex) entries.remove(key)
-        else entries[key] = replaceData(entries[key], keys, position + 1, value)
+        if (value == JsonNull && position == keys.lastIndex) {
+            entries.remove(key)
+        } else {
+            entries[key] = replaceData(entries[key], keys, position + 1, value)
+        }
         return JsonObject(entries)
     }
 

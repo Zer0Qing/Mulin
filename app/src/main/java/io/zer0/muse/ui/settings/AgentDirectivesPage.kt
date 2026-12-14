@@ -1,13 +1,17 @@
 package io.zer0.muse.ui.settings
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -16,29 +20,37 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AgentDirective
 import io.zer0.muse.data.assistant.AgentDirectiveStore
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.assistant.DirectivePolarity
+import io.zer0.muse.data.assistant.ProactiveDeliveryChannel
+import io.zer0.muse.ui.common.form.MusePropertyOptions
+import io.zer0.common.AppJson
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.actionItem
 import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.screen.Ui106RolebookSummary
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -53,11 +65,19 @@ fun AgentDirectivesPage(onBack: () -> Unit, onOpenVoiceSettings: () -> Unit = {}
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { AgentDirectiveStore.of(context) }
+    val saveError = stringResource(R.string.common_save_failed)
+    fun report(result: io.zer0.common.Result<Unit>): Boolean {
+        result.onError { _, cause ->
+            io.zer0.common.Logger.w("AgentDirectives", "Could not save assistant directive", cause)
+            MuseToast.show(saveError)
+        }
+        return result.isSuccess
+    }
     val assistantRepository: AssistantRepository = koinInject()
 
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = emptyList())
     val allDirectives by store.all.collectAsStateWithLifecycle()
-    var selectedAgent by remember { mutableStateOf<String?>(null) }
+    var selectedAgent by rememberSaveable { mutableStateOf<String?>(null) }
 
     val agentId = AgentDirectivesUiState.resolveAgentId(
         selected = selectedAgent,
@@ -80,10 +100,31 @@ fun AgentDirectivesPage(onBack: () -> Unit, onOpenVoiceSettings: () -> Unit = {}
         omittedCount = omittedCount,
         onBack = onBack,
         onSelectAgent = { selectedAgent = it },
-        onSave = { polarity, text -> scope.launch { store.add(agentId, polarity, text) } },
-        onToggle = { id, enabled -> scope.launch { store.setEnabled(id, enabled) } },
-        onMove = { id, delta -> scope.launch { store.move(id, delta) } },
-        onDelete = { id -> scope.launch { store.remove(id) } },
+        onSave = { polarity, text ->
+            if (agentId.isBlank() || io.zer0.common.resultOf { assistantRepository.getById(agentId) }.getOrNull() == null) {
+                MuseToast.show(saveError)
+                false
+            } else {
+                report(store.add(agentId, polarity, text))
+            }
+        },
+        onSaveRule = { original, polarity, text, condition, channel ->
+            if (agentId.isBlank() || original?.agentId?.let { it != agentId } == true ||
+                io.zer0.common.resultOf { assistantRepository.getById(agentId) }
+                    .onError { _, cause -> io.zer0.common.Logger.w("AgentDirectives", "Could not verify assistant", cause) }
+                    .getOrNull() == null
+            ) {
+                MuseToast.show(saveError)
+                false
+            } else {
+                val result = if (original == null) store.add(agentId, polarity, text, condition, channel)
+                else store.rewrite(original, text, condition, channel)
+                report(result)
+            }
+        },
+        onToggle = { id, enabled -> scope.launch { report(store.setEnabled(id, enabled)) } },
+        onMove = { id, delta -> scope.launch { report(store.move(id, delta)) } },
+        onDelete = { id -> scope.launch { report(store.remove(id)) } },
         onOpenTimbre = onOpenVoiceSettings,
     )
 }
@@ -97,30 +138,64 @@ internal fun AgentDirectivesContent(
     omittedCount: Int,
     onBack: () -> Unit,
     onSelectAgent: (String) -> Unit,
-    onSave: (DirectivePolarity, String) -> Unit,
+    onSave: suspend (DirectivePolarity, String) -> Boolean,
     onToggle: (String, Boolean) -> Unit,
     onMove: (String, Int) -> Unit,
     onDelete: (String) -> Unit,
     onOpenTimbre: () -> Unit,
+    onSaveRule: (suspend (AgentDirective?, DirectivePolarity, String, String, ProactiveDeliveryChannel?) -> Boolean)? = null,
 ) {
-    var drafting by remember { mutableStateOf<DirectivePolarity?>(null) }
+    val canAdd = agentId.isNotBlank() && assistants.any { it.id == agentId }
+    var draftOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var drafting by rememberSaveable { mutableStateOf<DirectivePolarity?>(null) }
+    var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftSnapshot by rememberSaveable { mutableStateOf<String?>(null) }
+    var draftGeneration by rememberSaveable { mutableStateOf(ProcessWriteGate.generation) }
+    val original = remember(draftSnapshot) {
+        draftSnapshot?.let { AppJson.decodeFromString(AgentDirective.serializer(), it) }
+    }
+    val openEdit: ((AgentDirective) -> Unit)? = onSaveRule?.let {
+        { directive ->
+            draftSnapshot = AppJson.encodeToString(AgentDirective.serializer(), directive)
+            draftGeneration = ProcessWriteGate.generation
+            draftOwner = agentId
+            drafting = directive.polarity
+        }
+    }
+    val enabledCount = forbidden.count { it.enabled } + desired.count { it.enabled }
+    val deleting = (forbidden + desired).firstOrNull { it.id == deletingId }
 
     SettingsSubPageScaffold(title = stringResource(R.string.settings_screen_agent_directives), onBack = onBack) {
         if (assistants.size > 1) {
             item(key = "directives_assistant_picker") {
                 Row(
-                    modifier = Modifier.padding(top = MusePaddings.contentGap),
+                    modifier = Modifier.selectableGroup()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(top = MusePaddings.contentGap),
                     horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                 ) {
                     assistants.forEach { assistant ->
                         MuseChip(
+                            chipRole = MuseChipRole.RadioButton,
                             label = assistant.name,
                             selected = assistant.id == agentId,
+                            modifier = Modifier.heightIn(min = MusePaddings.touchTarget),
                             onClick = { onSelectAgent(assistant.id) },
                         )
                     }
                 }
             }
+        }
+        if (forbidden.isNotEmpty() || desired.isNotEmpty()) {
+            item(key = "directive_summary") {
+                Ui106RolebookSummary(
+                    title = stringResource(R.string.ui106_rolebook_enabled_count, enabledCount),
+                    detail = stringResource(R.string.agent_directives_hint),
+                )
+            }
+        }
+        if (omittedCount > 0) {
+            item(key = "directives_omitted") { DirectiveFootnote(omittedCount = omittedCount) }
         }
         directiveSection(
             key = "directives_forbidden",
@@ -130,10 +205,17 @@ internal fun AgentDirectivesContent(
                 emptyRes = R.string.agent_directives_empty,
             ),
             rows = forbidden,
-            onAdd = { drafting = DirectivePolarity.MUST_NOT },
+            canAdd = canAdd,
+            onAdd = {
+                draftOwner = agentId
+                draftSnapshot = null
+                draftGeneration = ProcessWriteGate.generation
+                drafting = DirectivePolarity.MUST_NOT
+            },
             onToggle = onToggle,
             onMove = onMove,
-            onDelete = onDelete,
+            onDelete = { deletingId = it },
+            onEdit = openEdit,
         )
         directiveSection(
             key = "directives_desired",
@@ -143,28 +225,50 @@ internal fun AgentDirectivesContent(
                 emptyRes = R.string.agent_directives_empty_desired,
             ),
             rows = desired,
-            onAdd = { drafting = DirectivePolarity.SHOULD },
+            canAdd = canAdd,
+            onAdd = {
+                draftOwner = agentId
+                draftSnapshot = null
+                draftGeneration = ProcessWriteGate.generation
+                drafting = DirectivePolarity.SHOULD
+            },
             onToggle = onToggle,
             onMove = onMove,
-            onDelete = onDelete,
+            onDelete = { deletingId = it },
+            onEdit = openEdit,
         )
-        if (omittedCount > 0) {
-            item(key = "directives_omitted") {
-                DirectiveFootnote(omittedCount = omittedCount)
-            }
-        }
         item(key = "directives_voice_entry") {
             VoiceTimbreEntry(onOpenTimbre = onOpenTimbre)
         }
     }
 
+    deleting?.let { directive ->
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.common_delete),
+            itemName = directive.text,
+            onConfirm = {
+                onDelete(directive.id)
+                deletingId = null
+            },
+            onDismiss = { deletingId = null },
+        )
+    }
+
     drafting?.let { polarity ->
         DirectiveEditor(
             polarity = polarity,
-            onDismiss = { drafting = null },
-            onSave = { text ->
+            initial = original,
+            supportsRules = onSaveRule != null,
+            onDismiss = {
                 drafting = null
-                onSave(polarity, text)
+                draftSnapshot = null
+            },
+            targetAvailable = canAdd && draftOwner == agentId && !ProcessWriteGate.restoring &&
+                draftGeneration == ProcessWriteGate.generation,
+            onSave = { text, condition, channel ->
+                val valid = canAdd && draftOwner == agentId && !ProcessWriteGate.restoring &&
+                    draftGeneration == ProcessWriteGate.generation
+                valid && (onSaveRule?.invoke(original, polarity, text, condition, channel) ?: onSave(polarity, text))
             },
         )
     }
@@ -180,10 +284,12 @@ private fun LazyListScope.directiveSection(
     key: String,
     copy: DirectiveSectionCopy,
     rows: List<AgentDirective>,
+    canAdd: Boolean,
     onAdd: () -> Unit,
     onToggle: (String, Boolean) -> Unit,
     onMove: (String, Int) -> Unit,
     onDelete: (String) -> Unit,
+    onEdit: ((AgentDirective) -> Unit)?,
 ) {
     item(key = key) {
         val addTitle = stringResource(copy.addRes)
@@ -205,13 +311,10 @@ private fun LazyListScope.directiveSection(
                 rows.forEachIndexed { index, directive ->
                     item(
                         key = directive.id,
-                        onClick = { onToggle(directive.id, !directive.enabled) },
-                        headlineContent = {
-                            Text(
-                                text = directive.text,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        onClick = { if (onEdit != null) onEdit(directive) else onToggle(directive.id, !directive.enabled) },
+                        headlineContent = { Text(directive.text) },
+                        supportingContent = directive.deliveryCondition.takeIf(String::isNotBlank)?.let { condition ->
+                            { Text(stringResource(R.string.ui107_rolebook_rule_match, condition)) }
                         },
                         trailingContent = {
                             var menuExpanded by remember { mutableStateOf(false) }
@@ -230,13 +333,22 @@ private fun LazyListScope.directiveSection(
                                         onClick = { menuExpanded = true },
                                         contentDescription = stringResource(R.string.settings_mcp_more),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        compact = true,
+                                        size = MusePaddings.touchTarget,
                                     )
                                     MuseAnchoredMenu(
                                         expanded = menuExpanded,
                                         onDismissRequest = { menuExpanded = false },
                                         alignEnd = true,
                                     ) {
+                                        if (onEdit != null) {
+                                            MuseListItem(
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onEdit(directive)
+                                                },
+                                                headlineContent = { Text(stringResource(R.string.common_edit)) },
+                                            )
+                                        }
                                         if (index > 0) {
                                             MuseListItem(
                                                 onClick = {
@@ -305,6 +417,7 @@ private fun LazyListScope.directiveSection(
             actionItem(
                 key = "${key}_add",
                 title = addTitle,
+                enabled = canAdd,
                 onClick = onAdd,
             )
         }
@@ -323,24 +436,54 @@ private fun DirectiveFootnote(omittedCount: Int) {
 }
 
 @Composable
-private fun DirectiveEditor(polarity: DirectivePolarity, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-    var text by remember(polarity) { mutableStateOf("") }
+private fun DirectiveEditor(
+    polarity: DirectivePolarity,
+    initial: AgentDirective?,
+    supportsRules: Boolean,
+    targetAvailable: Boolean,
+    onDismiss: () -> Unit,
+    onSave: suspend (String, String, ProactiveDeliveryChannel?) -> Boolean,
+) {
+    val scope = rememberCoroutineScope()
+    val canSetCondition = supportsRules && polarity == DirectivePolarity.SHOULD
+    var text by rememberSaveable(polarity, initial?.id) { mutableStateOf(initial?.text.orEmpty()) }
+    var condition by rememberSaveable(polarity, initial?.id) { mutableStateOf(initial?.deliveryCondition.orEmpty()) }
+    var channel by rememberSaveable(polarity, initial?.id) { mutableStateOf(initial?.deliveryChannel) }
+    var saving by remember { mutableStateOf(false) }
     MuseDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = stringResource(
-            if (polarity == DirectivePolarity.MUST_NOT) {
+            if (initial != null) {
+                R.string.ui107_rolebook_rule_edit
+            } else if (polarity == DirectivePolarity.MUST_NOT) {
                 R.string.agent_directives_add_forbidden
             } else {
                 R.string.agent_directives_add_desired
             },
         ),
-        confirmEnabled = text.isNotBlank(),
-        onConfirm = { onSave(text.trim()) },
+        confirmText = stringResource(R.string.common_save),
+        confirmEnabled = targetAvailable && !saving && text.trim().length in 1..AgentDirectiveStore.MAX_TEXT_CHARS &&
+            condition.trim().length <= AgentDirectiveStore.MAX_CONDITION_CHARS,
+        onConfirm = {
+            if (!saving) {
+                saving = true
+                scope.launch {
+                    try {
+                        if (onSave(text.trim(), condition.trim(), channel)) onDismiss()
+                    } finally {
+                        saving = false
+                    }
+                }
+            }
+        },
         content = {
             Column {
+                if (!targetAvailable) Text(stringResource(R.string.persona_directive_target_missing))
                 MuseTextField(
                     value = text,
                     onValueChange = { text = it },
+                    enabled = !saving,
+                    isError = text.trim().length > AgentDirectiveStore.MAX_TEXT_CHARS,
                     placeholder = {
                         Text(
                             stringResource(
@@ -353,8 +496,29 @@ private fun DirectiveEditor(polarity: DirectivePolarity, onDismiss: () -> Unit, 
                         )
                     },
                 )
+                if (canSetCondition) {
+                    MuseTextField(
+                        value = condition,
+                        onValueChange = { condition = it },
+                        enabled = !saving,
+                        singleLine = true,
+                        isError = condition.trim().length > AgentDirectiveStore.MAX_CONDITION_CHARS,
+                        label = { Text(stringResource(R.string.ui107_rolebook_rule_condition)) },
+                    )
+                    if (condition.isNotBlank() && !saving) {
+                        val choices = listOf(null, ProactiveDeliveryChannel.INBOX, ProactiveDeliveryChannel.CONVERSATION)
+                        MusePropertyOptions(
+                            title = stringResource(R.string.ui107_rolebook_delivery_channel),
+                            options = choices.map {
+                                stringResource(it?.labelRes() ?: R.string.ui107_rolebook_delivery_default)
+                            },
+                            selectedIndex = choices.indexOf(channel).coerceAtLeast(0),
+                            onSelect = { channel = choices[it] },
+                        )
+                    }
+                }
                 Text(
-                    text = stringResource(R.string.agent_directives_text_limit),
+                    text = "${text.trim().length}/${AgentDirectiveStore.MAX_TEXT_CHARS}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = MusePaddings.itemGap),
@@ -362,6 +526,12 @@ private fun DirectiveEditor(polarity: DirectivePolarity, onDismiss: () -> Unit, 
             }
         },
     )
+}
+
+internal fun ProactiveDeliveryChannel.labelRes(): Int = when (this) {
+    ProactiveDeliveryChannel.BOTH -> R.string.ui107_rolebook_delivery_both
+    ProactiveDeliveryChannel.INBOX -> R.string.ui107_rolebook_delivery_inbox
+    ProactiveDeliveryChannel.CONVERSATION -> R.string.ui107_rolebook_delivery_conversation
 }
 
 @Composable

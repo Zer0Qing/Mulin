@@ -61,7 +61,9 @@ internal class A2aResultFiles(private val directory: File, private val cipher: S
 
     private fun storedBytes(): Long = files().sumOf(File::length)
 
-    private fun files(): List<File> = directory.listFiles()?.filter { it.extension == "enc" && idPattern.matches(it.nameWithoutExtension) }.orEmpty()
+    private fun files(): List<File> = directory.listFiles()?.filter {
+        it.extension == "enc" && idPattern.matches(it.nameWithoutExtension)
+    }.orEmpty()
 
     private fun file(id: String): File? = id.takeIf(idPattern::matches)?.let { File(directory, "$it.enc") }
 

@@ -18,6 +18,7 @@ android {
 
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // v1.0.18: 注入 SiliconFlow 免费模型 fallback key
         // 优先级: -P > 环境变量 > local.properties > PLACEHOLDER
@@ -110,6 +111,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.kotlinx.serialization.json)
     testImplementation("com.squareup.okhttp3:mockwebserver:5.3.2")
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
 }
 kover {
     reports {

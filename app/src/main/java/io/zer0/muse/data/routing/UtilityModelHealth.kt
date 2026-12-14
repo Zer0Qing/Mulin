@@ -1,8 +1,11 @@
 package io.zer0.muse.data.routing
 
+import io.zer0.common.Result
+import io.zer0.muse.data.provider.probeFailure
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * 辅助模型最近一次调用失败。
@@ -31,11 +34,14 @@ object UtilityModelHealth {
     val failures: StateFlow<Map<String, Failure>> = _failures.asStateFlow()
 
     /** 记一次失败。同一绑定只保留最近一条；同时落入持久化调用健康，重启后仍可解释。 */
+    internal fun recordFailure(providerId: String?, modelId: String, error: Throwable) {
+        val reason = Result.Error(error.message.orEmpty(), error).probeFailure()
+        record(providerId, modelId, reason.name)
+    }
+
     fun record(providerId: String?, modelId: String, message: String, at: Long = System.currentTimeMillis()) {
         if (modelId.isBlank()) return
-        _failures.value = _failures.value.toMutableMap().apply {
-            put(key(providerId, modelId), Failure(modelId, message.take(200), at))
-        }
+        _failures.update { it + (key(providerId, modelId) to Failure(modelId, message.take(200), at)) }
         ModelCallHealthStore.recordFailure(
             providerId = providerId,
             modelId = modelId,
@@ -62,7 +68,11 @@ object UtilityModelHealth {
     /** 清空（更换绑定后调用，旧失败不该继续挂在新模型上）。 */
     fun clear(providerId: String?, modelId: String?) {
         if (modelId.isNullOrBlank()) return
-        _failures.value = _failures.value.toMutableMap().apply { remove(key(providerId, modelId)) }
+        _failures.update { it - key(providerId, modelId) }
+    }
+
+    internal fun clearForProvider(providerId: String) {
+        _failures.update { entries -> entries.filterKeys { !it.startsWith("$providerId|") } }
     }
 
     private fun key(providerId: String?, modelId: String): String = "${providerId.orEmpty()}|$modelId"

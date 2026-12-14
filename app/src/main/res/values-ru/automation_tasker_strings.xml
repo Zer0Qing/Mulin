@@ -2,4 +2,6 @@
 <resources>
     <string name="automation_tasker_title">Tasker / внешняя автоматизация</string>
     <string name="automation_tasker_desc">Разрешает другим приложениям отправлять один запрос на дополнение текста. Доступ к инструментам не предоставляется, но может расходоваться квота модели.</string>
+    <string name="automation_master_title">Разрешить автоматизацию экрана</string>
+    <string name="automation_master_desc">Разрешает Mulin читать экран и управлять устройством. При отключении сразу блокируются запросы на чтение экрана, касания, ввод и многошаговые задачи.</string>
 </resources>

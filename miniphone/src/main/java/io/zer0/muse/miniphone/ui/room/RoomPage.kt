@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -32,8 +34,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.zer0.common.avatarInitial
 import io.zer0.muse.miniphone.R
 import io.zer0.muse.miniphone.data.room.MpRoomAnchor
 import io.zer0.muse.miniphone.data.room.MpRoomState
@@ -205,7 +209,7 @@ private fun Figure(name: String, isLocalUser: Boolean, modifier: Modifier = Modi
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = name.take(1),
+            text = name.avatarInitial(),
             style = typography.body.copy(
                 color = if (isLocalUser) colors.onAccent else colors.bubbleOtherText,
                 fontSize = typography.body.fontSize * 0.8f,
@@ -224,6 +228,7 @@ private fun RoomSwitcher(selectedRoomId: String, onSwitch: (String) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
+            .selectableGroup()
             .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -234,7 +239,7 @@ private fun RoomSwitcher(selectedRoomId: String, onSwitch: (String) -> Unit) {
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (selected) colors.accent else colors.surface)
                     .border(1.dp, if (selected) colors.accent else colors.divider, RoundedCornerShape(14.dp))
-                    .clickable { onSwitch(candidate.id) }
+                    .selectable(selected = selected, role = Role.RadioButton) { onSwitch(candidate.id) }
                     .testTag(MiniPhoneTags.roomSwitcher(candidate.id))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {

@@ -33,6 +33,16 @@ class TextChunker(
     )
 
     companion object {
+        internal fun safeEnd(text: String, start: Int, end: Int): Int {
+            if (end >= text.length || end <= start || !text[end].isLowSurrogate() || !text[end - 1].isHighSurrogate()) return end
+            return if (end - start == 1) end + 1 else end - 1
+        }
+
+        private fun CharSequence.safeTail(count: Int): String {
+            val start = (length - count).coerceAtLeast(0)
+            return substring(if (start > 0 && start < length && this[start].isLowSurrogate()) start - 1 else start)
+        }
+
         private val sentenceEnd = Regex("(?<=[。！？!?])|(?<=[.!?])\\s+")
 
         /** ``` 代码块边界识别(开/闭成对)。 */
@@ -91,7 +101,7 @@ class TextChunker(
             } else {
                 var i = 0
                 while (i < part.length) {
-                    val end = minOf(i + targetSize, part.length)
+                    val end = safeEnd(part, i, minOf(i + targetSize, part.length))
                     result.add(part.substring(i, end))
                     i = end
                 }
@@ -107,7 +117,7 @@ class TextChunker(
         for (piece in pieces) {
             if (current.isNotEmpty() && current.length + 1 + piece.length > targetSize) {
                 chunks.add(current.toString().trim())
-                val tail = current.takeLast(overlap)
+                val tail = current.safeTail(overlap)
                 current.clear()
                 current.append(tail)
                 current.append(piece)
@@ -236,7 +246,7 @@ class TextChunker(
                 // 旧实现先 flush() 清空 current，再 current.toString().takeLast(...)，
                 // 拿到的永远是空串——markdownAware 默认开启，导致所有用户的
                 // 「分块重叠」设置完全失效（UI 可调、DB 存着，但从未生效）。
-                val tail = current.toString().takeLast(overlap.coerceAtLeast(0))
+                val tail = current.safeTail(overlap.coerceAtLeast(0))
                 flush()
                 if (tail.isNotBlank()) current.append(tail).append("\n")
             }
@@ -275,19 +285,19 @@ class TextChunker(
     /** 把无结构的超长纯文本拆成可合并的目标大小片段,重叠由 [mergeMarkdownPieces] 统一处理。 */
     private fun splitOversizedPlainText(text: String): List<String> {
         val boundedTarget = targetSize.coerceAtLeast(1)
-        if (!chunkByToken) return text.chunked(boundedTarget)
 
         val result = mutableListOf<String>()
         var start = 0
         while (start < text.length) {
             var end = minOf(
                 text.length,
-                start + estimateTokensToChars(boundedTarget).coerceAtLeast(1),
+                start + if (chunkByToken) estimateTokensToChars(boundedTarget).coerceAtLeast(1) else boundedTarget,
             )
-            while (end > start + 1 && estimateTokens(text.substring(start, end)) > boundedTarget) {
+            while (chunkByToken && end > start + 1 && estimateTokens(text.substring(start, end)) > boundedTarget) {
                 end--
             }
             if (end <= start) end = minOf(start + 1, text.length)
+            end = safeEnd(text, start, end)
             result += text.substring(start, end)
             start = end
         }
@@ -310,7 +320,7 @@ class TextChunker(
             if (current.isNotEmpty() && currentTokens + paraTokens > targetSize) {
                 chunks.add(current.toString().trim())
                 // overlap:取当前块尾部约 overlap tokens 的文本
-                val tail = current.toString().takeLast(estimateTokensToChars(overlap))
+                val tail = current.safeTail(estimateTokensToChars(overlap))
                 current.clear()
                 current.append(tail)
                 currentTokens = measureSize(tail)

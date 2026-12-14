@@ -1,7 +1,6 @@
 package io.zer0.muse.vision
 
 import io.zer0.ai.ChatService
-import io.zer0.ai.core.ChatStreamEvent
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
@@ -9,8 +8,8 @@ import io.zer0.ai.core.ProviderError
 import io.zer0.ai.core.ProviderException
 import io.zer0.ai.core.UIMessage
 import io.zer0.ai.core.VisionCapabilities
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.ai.core.inferFromMessage
-import io.zer0.ai.core.providerError
 import io.zer0.ai.registry.ModelRegistry
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
@@ -20,14 +19,14 @@ import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.util.retryOnNetworkError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -87,6 +86,7 @@ data class VisionPrepareResult(
     val images: List<String>,
     val success: Boolean,
     val descriptionCount: Int,
+    val describedIndices: List<Int> = emptyList(),
 )
 
 /**
@@ -262,22 +262,8 @@ class VisionBridge(
     }
 
     /**
-     * v1.0.4: 视觉辅助 prepare 阶段入口。
-     *
-     * 在发送消息给纯文本模型之前调用,把图片"翻译"成文字描述注入用户消息,
-     * 并清空图片列表(避免 HTTP 400)。
-     *
-     * v1.0.5 改进:
-     *  - 集成 [VisionImagePreprocessor.prepareBatch],图片先压缩到 2000×2000 + JPEG 80
-     *  - 预处理失败(总预算超限)走降级路径,清空图片 + 注入失败提示
-     *
-     * 失败时(视觉模型不可用/超时/限流)走降级路径:
-     *  - 清空图片(纯文本模型不能接收图片)
-     *  - 在用户消息文本前注入失败提示,让文本模型明确知道"本轮没有图片内容"
-     *  - 返回 [VisionPrepareResult](success=false),不抛异常
-     *
-     * 配置错误(视觉辅助未启用/未配置/模型不支持视觉)仍抛 [VisionAnalysisException],
-     * 因为这是用户配置问题,不应静默降级。
+     * 逐张预处理和描述图片，让视觉请求只持有当前图片的像素和编码。
+     * 结果包含成功描述的原始索引，用于记录实际参与本轮的图片。
      *
      * @param text 用户消息文本
      * @param images 图片 base64 列表(无 data: 前缀)
@@ -298,6 +284,8 @@ class VisionBridge(
         messageId: String? = null,
         /** v1.0.20: 进度回调,每完成一张图触发 (current=已完成数, total=总图片数) */
         onProgress: ((current: Int, total: Int) -> Unit)? = null,
+        descriptionBudget: Int = Int.MAX_VALUE,
+        propagateProviderFailures: Boolean = false,
     ): VisionPrepareResult {
         if (images.isEmpty()) {
             return VisionPrepareResult(text, images, success = true, descriptionCount = 0)
@@ -307,49 +295,26 @@ class VisionBridge(
         //   全程切到 IO Dispatcher 执行,避免在 launchStream 关键路径上阻塞主线程。
         //   多张图片时延迟显著,异步化后 UI 可立即显示"分析图片 0/N…"进度。
         return withContext(Dispatchers.IO) {
-            // v1.0.5: 图片预处理(压缩 + MIME 嗅探 + 预算控制)
-            val preparedImages: List<VisionImagePreprocessor.PreparedImage> = try {
-                VisionImagePreprocessor.prepareBatch(images)
-            } catch (e: VisionImagePreprocessException) {
-                Logger.w(TAG, "图片预处理失败,走降级路径: ${e.message}")
-                val notice = buildFailureNotice(e.message)
-                return@withContext VisionPrepareResult(
-                    text = "$notice\n\n$text",
-                    images = emptyList(),
-                    success = false,
-                    descriptionCount = 0,
-                )
-            }
-
-            if (preparedImages.isEmpty()) {
-                return@withContext VisionPrepareResult(text, images, success = true, descriptionCount = 0)
-            }
-
             try {
-                // v1.0.20: 进度初始化 — 立即回调 (0, total),让 UI 显示"分析图片 0/N…"
-                onProgress?.invoke(0, preparedImages.size)
-                val descriptions = analyzeImages(preparedImages, userRequest, sessionId, messageId, onProgress)
+                val descriptions = analyzeImages(
+                    images, userRequest, sessionId, messageId, onProgress, descriptionBudget, propagateProviderFailures,
+                )
                 if (descriptions.isEmpty()) {
                     val notice = buildFailureNotice("视觉分析返回空结果")
                     VisionPrepareResult("$notice\n\n$text", emptyList(), success = false, descriptionCount = 0)
                 } else {
-                    val visionPrefix = buildVisionContext(descriptions)
                     VisionPrepareResult(
-                        text = visionPrefix + text,
+                        text = buildVisionContext(descriptions.map { it.value }) + text,
                         images = emptyList(),
                         success = true,
                         descriptionCount = descriptions.size,
+                        describedIndices = descriptions.map { it.index },
                     )
                 }
-            } catch (e: VisionAnalysisException) {
-                Logger.w(TAG, "视觉辅助 prepare 失败,走降级路径: ${e.message}")
-                val notice = buildFailureNotice(e.message)
-                VisionPrepareResult(
-                    text = "$notice\n\n$text",
-                    images = emptyList(),
-                    success = false,
-                    descriptionCount = 0,
-                )
+            } catch (error: VisionAnalysisException) {
+                Logger.w(TAG, "视觉辅助不可用", error)
+                val notice = buildFailureNotice(error.message)
+                VisionPrepareResult("$notice\n\n$text", emptyList(), success = false, descriptionCount = 0)
             }
         }
     }
@@ -366,10 +331,13 @@ class VisionBridge(
      * @return 视觉描述文本(含 `<vision-context>` 标签)
      * @throws VisionAnalysisException 禁用、未配置、模型不支持视觉或分析失败时抛出
      */
-    private suspend fun analyzeImage(preparedImage: VisionImagePreprocessor.PreparedImage, userRequest: String = ""): String {
-        // 1-3. 解析视觉模型与供应商(视觉辅助开关 / 模型配置 / 视觉能力三道检查)
-        val (visionModel, visionProvider) = resolveVisionModelStrict()
-
+    private suspend fun analyzeImage(
+        preparedImage: VisionImagePreprocessor.PreparedImage,
+        userRequest: String,
+        visionModel: Model,
+        visionProvider: ProviderConfig,
+        propagateProviderFailures: Boolean,
+    ): String {
         // 4. 根据是否支持 grounding 选择提示词路径，拆分为 SYSTEM(规则) + USER(<user_request> + 图片)
         val useGrounding = visionModel.supportsVisionGrounding()
         val systemPrompt = if (useGrounding) {
@@ -391,11 +359,9 @@ class VisionBridge(
 
         return try {
             Logger.i(TAG, "开始视觉分析: model=${visionModel.id}, grounding=$useGrounding, userRequest=${userRequest.take(50)}")
-            val rawResponse = withTimeout(ANALYSIS_TIMEOUT_MS) {
-                retryOnNetworkError(maxRetries = MAX_RETRIES, initialDelayMs = INITIAL_RETRY_DELAY_MS) {
-                    callVisionModel(messages, visionModel, visionProvider)
-                }
-            }.trim()
+            val rawResponse = withTimeoutOrNull(ANALYSIS_TIMEOUT_MS) {
+                callVisionModel(messages, visionModel, visionProvider)
+            }?.trim() ?: throw java.net.SocketTimeoutException("Vision request timed out")
 
             if (rawResponse.isBlank()) {
                 throw VisionAnalysisException("视觉模型返回空描述")
@@ -413,12 +379,9 @@ class VisionBridge(
         } catch (e: VisionAnalysisException) {
             throw e
         } catch (e: CancellationException) {
-            if (e is kotlinx.coroutines.TimeoutCancellationException) {
-                Logger.w(TAG, "视觉分析超时(${ANALYSIS_TIMEOUT_MS}ms)")
-                throw VisionAnalysisException("视觉模型响应超时(${ANALYSIS_TIMEOUT_MS / 1000}s),请稍后重试或更换视觉模型", e)
-            }
             throw e
         } catch (e: Exception) {
+            if (propagateProviderFailures) throw e
             val friendlyMsg = friendlyVisionError(e)
             Logger.w(TAG, "视觉分析失败: ${e.message} -> $friendlyMsg", e)
             throw VisionAnalysisException(friendlyMsg, e)
@@ -438,12 +401,17 @@ class VisionBridge(
         timeoutMs: Long = ANALYSIS_TIMEOUT_MS,
         systemPrompt: String? = null,
         deviceControl: Boolean = false,
+        beforeDispatch: (suspend () -> Unit)? = null,
     ): String {
         val (visionModel, visionProvider) = resolveVisionModelStrict(deviceControl)
         val messages = buildVisionMessages(prompt, imageBase64, systemPrompt)
         return withTimeout(timeoutMs) {
-            retryOnNetworkError(maxRetries = MAX_RETRIES, initialDelayMs = INITIAL_RETRY_DELAY_MS) {
-                callVisionModel(messages, visionModel, visionProvider)
+            if (beforeDispatch != null) {
+                callVisionModel(messages, visionModel, visionProvider, beforeDispatch)
+            } else {
+                retryOnNetworkError(maxRetries = MAX_RETRIES, initialDelayMs = INITIAL_RETRY_DELAY_MS) {
+                    callVisionModel(messages, visionModel, visionProvider)
+                }
             }
         }.trim()
     }
@@ -469,8 +437,11 @@ class VisionBridge(
                 settings.selectedModelIdFlow.first(),
             )
         } else {
+            val (providerId, modelId) = settings.visionSelectionFlow.first()
             AgentModelRouter.visionBinding(
-                AgentModelRouter.Binding(), settings.visionProviderIdFlow.first(), settings.visionModelIdFlow.first(),
+                AgentModelRouter.Binding(),
+                providerId,
+                modelId,
             )
         }
         val route = AgentModelRouter.inspect(AgentModelRouter.Role.VISION, binding, providers)
@@ -740,7 +711,12 @@ class VisionBridge(
     private suspend fun callVisionModel(userMessage: UIMessage, visionModel: Model, visionProvider: ProviderConfig): String =
         callVisionModel(listOf(userMessage), visionModel, visionProvider)
 
-    private suspend fun callVisionModel(messages: List<UIMessage>, visionModel: Model, visionProvider: ProviderConfig): String {
+    private suspend fun callVisionModel(
+        messages: List<UIMessage>,
+        visionModel: Model,
+        visionProvider: ProviderConfig,
+        beforeDispatch: (suspend () -> Unit)? = null,
+    ): String {
         return try {
             val text = try {
                 val completion = chatService.completeText(
@@ -749,12 +725,16 @@ class VisionBridge(
                     model = visionModel,
                     providerConfig = visionProvider,
                     tools = null,
+                    beforeDispatch = beforeDispatch,
+                    singleAttempt = beforeDispatch != null,
                 )
                 // v1.0.74 fix: 剥离 <think> 推理标签,防止思考内容混入 OCR/看图结果
                 io.zer0.muse.transformer.stripThinkTags(
                     effectiveVisionResponseText(completion.text, completion.reasoningContent),
                 )
             } catch (e: UnsupportedOperationException) {
+                // Streaming lacks an equivalent gate after the provider's queue wait.
+                if (beforeDispatch != null) throw e
                 Logger.w(TAG, "completeText 不支持,降级 streamChat: ${e.message}")
                 collectStreamText(messages, visionModel, visionProvider)
             }
@@ -772,7 +752,7 @@ class VisionBridge(
                 modelId = visionModel.id,
                 role = io.zer0.muse.data.routing.ModelCallRole.VISION,
                 errorKind = error::class.simpleName,
-                errorText = error.message,
+                errorText = if (beforeDispatch == null) error.message else null,
             )
             throw error
         }
@@ -785,27 +765,14 @@ class VisionBridge(
         collectStreamText(listOf(userMessage), visionModel, visionProvider)
 
     private suspend fun collectStreamText(messages: List<UIMessage>, visionModel: Model, visionProvider: ProviderConfig): String {
-        val builder = StringBuilder()
-        val reasoningBuilder = StringBuilder()
-        chatService.streamChat(
+        val result = chatService.streamChat(
             messages = messages,
             model = visionModel,
             providerConfig = visionProvider,
             tools = null,
-        ).collect { event ->
-            when (event) {
-                is ChatStreamEvent.ContentDelta -> builder.append(event.delta)
-                is ChatStreamEvent.ReasoningDelta -> reasoningBuilder.append(event.delta)
-                is ChatStreamEvent.Error -> throw ProviderException(
-                    providerError = event.providerError ?: ProviderError.Unknown(displayMessage = event.message),
-                    cause = event.throwable,
-                )
-                is ChatStreamEvent.Done -> return@collect
-                else -> Unit
-            }
-        }
+        ).collectCompletedText()
         return io.zer0.muse.transformer.stripThinkTags(
-            effectiveVisionResponseText(builder.toString(), reasoningBuilder.toString()),
+            effectiveVisionResponseText(result.text, result.reasoning.orEmpty()),
         )
     }
 
@@ -842,110 +809,66 @@ class VisionBridge(
         }
     }
 
-    /**
-     * v1.0.5: 批量分析多张预处理后的图片,返回所有成功描述的列表。
-     *
-     * 改进:
-     *  - 接收 [VisionImagePreprocessor.PreparedImage] 而非裸 base64
-     *  - 缓存 key 改用 [VisionCache.CacheKey] 数据类,字段语义明确
-     *  - 缓存 key 加入 userRequest hash(同一张图不同问题不共享)
-     *
-     * 保留:
-     *  - 并发执行(coroutineScope { async }.awaitAll)
-     *  - 进度 StateFlow
-     *  - 缓存 key 含 prompt 版本号
-     *
-     * @param preparedImages 预处理后的图片列表
-     * @param userRequest 用户的具体请求,传给视觉模型做针对性分析
-     * @param sessionId 当前会话 id;为 null 时不使用缓存
-     * @param messageId v1.0.16: 正在分析的消息 id,驱动 UI 只在该消息上显示进度
-     * @param onProgress v1.0.20: 进度回调 (current, total),与 [progressFlow] 并行触发
-     * @return 视觉描述列表(含 `<vision-context>` 标签)
-     * @throws VisionAnalysisException 全部图片分析失败时抛出
-     */
     private suspend fun analyzeImages(
-        preparedImages: List<VisionImagePreprocessor.PreparedImage>,
-        userRequest: String = "",
-        sessionId: String? = null,
-        /** v1.0.16: 正在分析的消息 id,驱动 UI 只在该消息上显示进度 */
-        messageId: String? = null,
-        /** v1.0.20: 进度回调,每完成一张图触发 (current=已完成数, total=总图片数) */
-        onProgress: ((current: Int, total: Int) -> Unit)? = null,
-    ): List<String> {
-        if (preparedImages.isEmpty()) return emptyList()
-
-        val visionModelId = resultOf { settings.visionModelIdFlow.first() }.getOrNull() ?: ""
+        images: List<String>,
+        userRequest: String,
+        sessionId: String?,
+        messageId: String?,
+        onProgress: ((current: Int, total: Int) -> Unit)?,
+        descriptionBudget: Int,
+        propagateProviderFailures: Boolean,
+    ): List<IndexedValue<String>> {
         val userRequestHash = VisionImagePreprocessor.hashShort(userRequest)
-
-        val lastError = java.util.concurrent.atomic.AtomicReference<VisionAnalysisException?>(null)
-        val successCount = java.util.concurrent.atomic.AtomicInteger(0)
-
-        _progressFlow.value = VisionProgress(idle = false, index = 0, total = preparedImages.size, messageId = messageId)
-
-        /** v1.0.20: 统一更新进度 — 同时更新 progressFlow 和 onProgress 回调 */
+        val descriptions = mutableListOf<IndexedValue<String>>()
+        var remaining = descriptionBudget
+        val prefix = "<vision-context>\n"
+        val suffix = "\n</vision-context>"
+        val overhead = prefix.length + suffix.length + 2
         fun reportProgress(done: Int) {
-            _progressFlow.value = VisionProgress(idle = false, index = done, total = preparedImages.size, messageId = messageId)
-            onProgress?.invoke(done, preparedImages.size)
+            _progressFlow.value = VisionProgress(idle = false, index = done, total = images.size, messageId = messageId)
+            onProgress?.invoke(done, images.size)
         }
 
         try {
-            val results = coroutineScope {
-                preparedImages.mapIndexed { index, prepared ->
-                    async {
-                        try {
-                            // v1.0.5: 缓存 key 用 CacheKey 数据类,字段语义明确
-                            val cacheKey = VisionCache.CacheKey(
-                                // get() 内部会算
-                                imageHash = "",
-                                modelId = visionModelId,
-                                userRequestHash = userRequestHash,
-                                promptVersion = VISION_PROMPT_VERSION,
-                            )
-
-                            val cached = if (sessionId != null && visionModelId.isNotBlank()) {
-                                visionCache.get(sessionId, prepared.base64, cacheKey)
-                            } else {
-                                null
-                            }
-
-                            if (cached != null) {
-                                Logger.d(TAG, "第 ${index + 1}/${preparedImages.size} 张图片命中视觉缓存")
-                                val done = successCount.incrementAndGet()
-                                reportProgress(done)
-                                "<vision-context>\n$cached\n</vision-context>"
-                            } else {
-                                val description = analyzeImage(prepared, userRequest = userRequest)
-
-                                if (sessionId != null && visionModelId.isNotBlank()) {
-                                    val rawDescription = description
-                                        .removePrefix("<vision-context>\n")
-                                        .removeSuffix("\n</vision-context>")
-                                    visionCache.put(sessionId, prepared.base64, cacheKey, rawDescription)
+            reportProgress(0)
+            for ((index, encoded) in images.withIndex()) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (remaining <= overhead) break
+                val (model, provider) = resolveVisionModelStrict()
+                val image = VisionImagePreprocessor.prepareSingle(encoded)
+                if (image != null) {
+                    try {
+                        val key = VisionCache.CacheKey(
+                            imageHash = "",
+                            modelId = model.id,
+                            userRequestHash = userRequestHash,
+                            promptVersion = VISION_PROMPT_VERSION,
+                        )
+                        val cached = sessionId?.let { visionCache.get(it, image.base64, key) }
+                        val description = if (cached != null) {
+                            "<vision-context>\n$cached\n</vision-context>"
+                        } else {
+                            analyzeImage(image, userRequest, model, provider, propagateProviderFailures).also { result ->
+                                if (sessionId != null) {
+                                    val raw = result.removePrefix("<vision-context>\n").removeSuffix("\n</vision-context>")
+                                    visionCache.put(sessionId, image.base64, key, raw)
                                 }
-
-                                val done = successCount.incrementAndGet()
-                                reportProgress(done)
-                                description
                             }
-                        } catch (e: VisionAnalysisException) {
-                            lastError.set(e)
-                            Logger.w(TAG, "第 ${index + 1}/${preparedImages.size} 张图片分析失败: ${e.message}")
-                            null
                         }
+                        val body = description.removePrefix(prefix).removeSuffix(suffix)
+                        val clipped = prefix + body.take(remaining - overhead) + suffix
+                        descriptions.add(IndexedValue(index, clipped))
+                        remaining -= clipped.length + 2
+                    } catch (error: VisionAnalysisException) {
+                        Logger.w(TAG, "第 ${index + 1} 张图片分析失败", error)
                     }
-                }.map { it.await() }
+                }
+                reportProgress(index + 1)
             }
-
-            val descriptions = results.filterNotNull()
-            val error = lastError.get()
-            if (descriptions.isEmpty() && error != null) {
-                throw error
-            }
-            return descriptions
         } finally {
-            // 确保协程被取消时 progressFlow 也重置,避免 UI 卡在"分析中"
-            _progressFlow.value = VisionProgress(idle = true, index = preparedImages.size, total = preparedImages.size, messageId = null)
+            _progressFlow.value = VisionProgress(idle = true, index = 0, total = images.size, messageId = null)
         }
+        return descriptions
     }
 
     /**

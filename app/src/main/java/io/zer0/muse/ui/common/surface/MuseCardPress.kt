@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.ui.theme.MuseAnimation
@@ -69,6 +71,7 @@ fun MuseCardPress(
     enableHaptic: Boolean = true,
     /** v1.0.16: 可选长按回调,用于长按菜单等场景;为空时使用普通 clickable。 */
     onLongClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -111,7 +114,9 @@ fun MuseCardPress(
     )
 
     // v1.0.16: 根据是否有 onLongClick 选择 clickable/combinedClickable,两者均无 Material ripple 遮罩
-    val pressModifier = if (onLongClick != null) {
+    val pressModifier = if (!enabled) {
+        Modifier.semantics { disabled() }
+    } else if (onLongClick != null) {
         Modifier.combinedClickable(
             interactionSource = interactionSource,
             indication = null, // 无涟漪

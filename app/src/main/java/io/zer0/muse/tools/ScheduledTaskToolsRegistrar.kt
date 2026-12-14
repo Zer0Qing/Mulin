@@ -19,13 +19,13 @@ class ScheduledTaskToolsRegistrar(
     }
 
     fun registerAll() {
-        toolRegistry.registerOutcome(
+        toolRegistry.registerOutcomeWithContext(
             ToolRegistry.ToolDef(
                 name = "scheduled_task_create",
                 // v1.0.75 fix (工具审查 01): 补 cron 条件必填说明与示例
                 // v2.6.7: 删掉「仅 always 可靠」——条件参数已补齐,这句会让模型主动避开所有条件
                 description = "创建一个定时任务,到点后由 AI 执行 prompt。" +
-                    "如每天 9 点提醒: interval='daily' 或 interval='cron' + cron_expr='0 9 * * *'。" +
+                    "如每天 9 点提醒: interval='cron' + cron_expr='0 9 * * *'。" +
                     "可按条件跳过执行(condition_type),条件参数必须一起给全,否则创建会被拒绝。",
                 parameters = mapOf(
                     "name" to "任务名称",
@@ -45,7 +45,7 @@ class ScheduledTaskToolsRegistrar(
                 category = "built-in",
                 riskLevel = ToolRiskLevel.NORMAL,
             ),
-        ) { args -> impl.execScheduledTaskCreate(args) }
+        ) { args, context -> impl.execScheduledTaskCreate(args, context) }
 
         toolRegistry.register(
             ToolRegistry.ToolDef(
@@ -72,7 +72,7 @@ class ScheduledTaskToolsRegistrar(
                     "prompt" to "新提示词",
                     "assistant_id" to "新的助手 ID，空值使用默认助手",
                     "interval" to "新间隔",
-                    "cron_expr" to "新 cron 表达式",
+                    "cron_expr" to "自定义周期的新 Cron 表达式，切换到 cron 时必填，其他周期忽略",
                     "enabled" to "true/false",
                     "condition_type" to CONDITION_TYPE_DESC,
                     "condition_start_hour" to "time_range 时必填,0-23",

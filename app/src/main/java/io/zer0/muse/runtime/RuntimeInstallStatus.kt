@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 object RuntimeInstallStatus {
 
     private val _serviceActive = MutableStateFlow(false)
+
     /** Includes a foreground-service request that has been accepted but has not reported progress yet. */
     val serviceActive: StateFlow<Boolean> = _serviceActive.asStateFlow()
 
@@ -28,6 +29,13 @@ object RuntimeInstallStatus {
 
     /** 最近一次刷新得到的安装状态。 */
     val state: StateFlow<RuntimeState> = _state.asStateFlow()
+
+    private val completed = MutableStateFlow<String?>(null)
+    internal val completedRequest = completed.asStateFlow()
+
+    internal fun markCompleted(requestId: String?) {
+        completed.value = requestId
+    }
 
     private val _lastError = MutableStateFlow<String?>(null)
 
@@ -43,7 +51,9 @@ object RuntimeInstallStatus {
         val current = RuntimeStore(context).state(RuntimeId.UBUNTU_NODE)
         _state.value = current
         // 已就绪时以磁盘指针为准：指针才是"这台机器现在装的是哪一版"的真源。
-        (current as? RuntimeState.Ready)?.revision?.let { _revision.value = it }
+        if (!_serviceActive.value || current is RuntimeState.Ready) {
+            _revision.value = (current as? RuntimeState.Ready)?.revision.orEmpty()
+        }
     }
 
     fun setRevision(revision: String) {
@@ -62,6 +72,7 @@ object RuntimeInstallStatus {
 
     internal fun tryBeginService(): Boolean {
         if (!_serviceActive.compareAndSet(false, true)) return false
+        completed.value = null
         begin()
         return true
     }

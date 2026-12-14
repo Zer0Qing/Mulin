@@ -9,9 +9,8 @@ internal fun replyPresentationId(messageId: String): String = "presentation:$mes
 
 @Serializable
 internal data class PresentationSlide(val title: String, val body: String = "") {
-    fun isValid(): Boolean =
-        title.isNotBlank() && title.length <= PresentationDeck.TITLE_LIMIT &&
-            body.length <= PresentationDeck.BODY_LIMIT
+    fun isValid(): Boolean = title.isNotBlank() && title.length <= PresentationDeck.TITLE_LIMIT &&
+        body.length <= PresentationDeck.BODY_LIMIT
 }
 
 @Serializable
@@ -27,9 +26,8 @@ internal data class PresentationDeck(val title: String, val slides: List<Present
         content = encode(),
     )
 
-    fun isValid(): Boolean =
-        title.isNotBlank() && title.length <= TITLE_LIMIT &&
-            slides.size in 1..SLIDE_LIMIT && slides.all(PresentationSlide::isValid)
+    fun isValid(): Boolean = title.isNotBlank() && title.length <= TITLE_LIMIT &&
+        slides.size in 1..SLIDE_LIMIT && slides.all(PresentationSlide::isValid)
 
     companion object {
         const val TITLE_LIMIT = 120

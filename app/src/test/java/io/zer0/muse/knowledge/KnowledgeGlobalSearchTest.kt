@@ -41,7 +41,10 @@ class KnowledgeGlobalSearchTest {
                 chunkCount = 1,
             )
             val other = KnowledgeDocEntity(
-                id = "legacy", kbId = "home", title = "Budget", content = "Signed copy",
+                id = "legacy",
+                kbId = "home",
+                title = "Budget",
+                content = "Signed copy",
                 chunkCount = 1,
             )
             db.knowledgeBaseDao().upsert(KnowledgeBaseEntity("work", "Work"))

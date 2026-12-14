@@ -4,11 +4,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,10 +23,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,27 +39,49 @@ import io.zer0.common.Result
 import io.zer0.common.resultOf
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
+import io.zer0.muse.data.assistant.AssistantExtensionKind
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.tools.ToolApprovalPolicy
+import io.zer0.muse.tools.ToolConfigStore
 import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.tools.ToolSchemaRules
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseTwoPageTabs
+import io.zer0.muse.ui.common.form.MuseCheckbox
 import io.zer0.muse.ui.common.form.MuseSearchField
+import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.form.MuseTwoPageTabs
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
+import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.state.MuseEmptyState
+import io.zer0.muse.ui.common.state.MuseErrorStateBox
 import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
 import io.zer0.muse.ui.screen.filterTools
 import io.zer0.muse.ui.screen.rememberToolCatalog
+import io.zer0.muse.ui.settings.ToolsSettingsPage
 import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseHaptics
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.edgeGlowIndication
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+
+private sealed interface AssistantToolsState {
+    data object Loading : AssistantToolsState
+    data object Missing : AssistantToolsState
+    data object Failed : AssistantToolsState
+    data class Content(val assistant: AssistantEntity) : AssistantToolsState
+}
 
 @Composable
 internal fun AssistantToolsPage(
@@ -61,26 +90,32 @@ internal fun AssistantToolsPage(
     repository: AssistantRepository = koinInject(),
     registry: ToolRegistry = koinInject(),
 ) {
-    val updates = remember(repository, assistantId) {
-        repository.observeById(assistantId)
-            .map { kotlin.Result.success(it) }
-            .catch { error ->
-                Logger.w("AssistantTools", "Could not observe assistant", error)
-                emit(kotlin.Result.failure(error))
-            }
+    var attempt by remember(repository, assistantId) { mutableStateOf(0) }
+    val state = key(repository, assistantId, attempt) {
+        val updates = remember {
+            flow { emitAll(repository.observeById(assistantId)) }
+                .map<AssistantEntity?, AssistantToolsState> {
+                    if (it == null) AssistantToolsState.Missing else AssistantToolsState.Content(it)
+                }
+                .catch { error ->
+                    Logger.w("AssistantTools", "Could not observe assistant", error)
+                    emit(AssistantToolsState.Failed)
+                }
+        }
+        updates.collectAsStateWithLifecycle(initialValue = AssistantToolsState.Loading).value
     }
-    val result by updates.collectAsStateWithLifecycle(initialValue = null)
-    val assistant = result?.getOrNull()
-    if (assistant != null) {
-        AssistantToolDraft(assistant, repository, registry, onBack)
-    } else {
-        MusePageScaffold(topBar = { MuseTopBar(stringResource(R.string.assistant_detail_ext_tool), onBack) }) { padding ->
-            val body = Modifier.fillMaxSize().padding(padding)
-            if (result == null) MuseLoadingState(modifier = body)
-            else MuseEmptyState(
-                title = stringResource(
-                    if (result?.isFailure == true) R.string.common_load_failed else R.string.assistant_tool_missing,
-                ),
+    when (state) {
+        is AssistantToolsState.Content -> AssistantToolDraft(state.assistant, repository, registry, onBack)
+        AssistantToolsState.Loading -> AssistantToolsStatus(onBack) { body ->
+            MuseLoadingState(stringResource(R.string.assistant_detail_loading), modifier = body)
+        }
+        AssistantToolsState.Missing -> AssistantToolsStatus(onBack) { body ->
+            MuseEmptyState(title = stringResource(R.string.assistant_tool_missing), modifier = body)
+        }
+        AssistantToolsState.Failed -> AssistantToolsStatus(onBack) { body ->
+            MuseErrorStateBox(
+                message = stringResource(R.string.common_load_failed),
+                onRetry = { attempt++ },
                 modifier = body,
             )
         }
@@ -88,29 +123,59 @@ internal fun AssistantToolsPage(
 }
 
 @Composable
-private fun AssistantToolDraft(
-    assistant: AssistantEntity,
-    repository: AssistantRepository,
-    registry: ToolRegistry,
-    onBack: () -> Unit,
-) {
+private fun AssistantToolsStatus(onBack: () -> Unit, content: @Composable (Modifier) -> Unit) {
+    MusePageScaffold(topBar = { MuseTopBar(stringResource(R.string.ui106_assistant_tools_permissions), onBack) }) { padding ->
+        content(Modifier.fillMaxSize().padding(padding))
+    }
+}
+
+@Composable
+private fun AssistantToolDraft(assistant: AssistantEntity, repository: AssistantRepository, registry: ToolRegistry, onBack: () -> Unit) {
+    var showAssistantPolicies by rememberSaveable(assistant.id) { mutableStateOf(false) }
     val initialIds = repository.parseToolIds(assistant).distinct()
     var baseline by rememberSaveable(assistant.id) { mutableStateOf(assistant.toolIdsJson) }
     var selected by rememberSaveable(assistant.id) { mutableStateOf(ArrayList(initialIds)) }
     var useDefault by rememberSaveable(assistant.id) { mutableStateOf(initialIds.isEmpty()) }
     var query by rememberSaveable(assistant.id) { mutableStateOf("") }
+    var showPermissions by rememberSaveable(assistant.id) { mutableStateOf(false) }
+    var permissionTool by rememberSaveable(assistant.id) { mutableStateOf<String?>(null) }
+    var showKnowledge by rememberSaveable(assistant.id) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var saveFailed by remember { mutableStateOf(false) }
     var rejected by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val catalog = rememberToolCatalog(registry)
-    val visible = remember(catalog, query) { catalog.filterTools(query) }
+    val toolConfig: ToolConfigStore = koinInject()
+    val policies by toolConfig.policiesFlow.collectAsStateWithLifecycle(initialValue = null)
+    val visible = remember(catalog, query, useDefault, assistant.mcpServerIdsJson) {
+        val criteria = ToolSchemaRules.criteriaFor(assistant).copy(configuredToolIds = emptySet())
+        catalog.filterTools(query).filter { !useDefault || ToolSchemaRules.localSelected(it.tool.name, criteria) }
+    }
     val availableIds = remember(catalog) { catalog.mapTo(mutableSetOf()) { it.tool.name } }
     val unavailableIds = selected.filterNot(availableIds::contains).filter { it.contains(query.trim(), ignoreCase = true) }
     val stale = rejected || assistant.toolIdsJson != baseline
     val draftIds = if (useDefault) emptyList() else selected.toList()
     val canSave = !saving && !stale && (useDefault || draftIds.isNotEmpty()) && draftIds != initialIds
+    if (showPermissions) {
+        ToolsSettingsPage(
+            onBack = {
+                showPermissions = false
+                permissionTool = null
+            },
+            toolRegistry = registry,
+            initialToolName = permissionTool,
+        )
+        return
+    }
+    if (showKnowledge) {
+        AssistantExtensionPicker(assistant, AssistantExtensionKind.KNOWLEDGE_BASE, repository) { showKnowledge = false }
+        return
+    }
+    if (showAssistantPolicies && assistant.enabled) {
+        AssistantToolPoliciesPage(assistant, registry) { showAssistantPolicies = false }
+        return
+    }
     BackHandler(enabled = saving) { }
 
     fun toggle(id: String) {
@@ -121,7 +186,7 @@ private fun AssistantToolDraft(
         modifier = Modifier.imePadding().museBottomBarInsets(),
         topBar = {
             MuseTopBar(
-                title = stringResource(R.string.assistant_detail_ext_tool),
+                title = stringResource(R.string.ui106_assistant_tools_permissions),
                 onBack = onBack.takeUnless { saving },
                 actions = {
                     MuseCapsuleButton(
@@ -136,9 +201,11 @@ private fun AssistantToolDraft(
                             saving = true
                             saveFailed = false
                             scope.launch {
-                                when (val result = resultOf {
-                                    repository.updateToolIdsIfCurrent(assistant.id, baseline, draftIds)
-                                }) {
+                                when (
+                                    val result = resultOf {
+                                        repository.updateToolIdsIfCurrent(assistant.id, baseline, draftIds)
+                                    }
+                                ) {
                                     is Result.Success -> if (result.data) onBack() else rejected = true
                                     is Result.Error -> {
                                         Logger.w("AssistantTools", "Could not save tool selection", result.throwable)
@@ -163,6 +230,29 @@ private fun AssistantToolDraft(
                 selectedIndex = if (useDefault) 0 else 1,
                 onSelect = { if (!saving && !stale) useDefault = it == 0 },
             )
+            CardGroup {
+                if (assistant.enabled) {
+                    item(
+                        onClick = if (saving) null else { { showAssistantPolicies = true } },
+                        leadingContent = { Icon(MuseIcons.shield, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                        headlineContent = { Text(stringResource(R.string.ui107_toolpolicy_title)) },
+                        trailingContent = { ChevronRight() },
+                    )
+                }
+                item(
+                    onClick = if (saving) null else { { showPermissions = true } },
+                    leadingContent = { Icon(MuseIcons.shield, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                    headlineContent = { Text(stringResource(R.string.ui106_assistant_global_permissions)) },
+                    trailingContent = { ChevronRight() },
+                )
+                item(
+                    onClick = if (saving) null else { { showKnowledge = true } },
+                    leadingContent = { Icon(MuseIcons.bookOpen, null, Modifier.size(MuseIconSizes.iconMedium)) },
+                    headlineContent = { Text(stringResource(R.string.assistant_detail_ext_knowledge_base)) },
+                    supportingContent = { Ui106AssistantKnowledgeScope(assistant, repository) },
+                    trailingContent = { ChevronRight() },
+                )
+            }
             if (stale) {
                 Text(stringResource(R.string.assistant_tool_changed), style = MaterialTheme.typography.bodyMedium)
                 MuseCapsuleButton(
@@ -179,38 +269,56 @@ private fun AssistantToolDraft(
                 )
             }
             if (saveFailed) Text(stringResource(R.string.common_save_failed), color = MaterialTheme.colorScheme.error)
-            if (!useDefault) {
-                if (selected.isEmpty()) {
-                    Text(
-                        stringResource(R.string.assistant_tool_choose),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                MuseSearchField(
-                    query = query,
-                    onQueryChange = { query = it },
-                    placeholder = stringResource(R.string.tools_settings_search_hint),
-                    onSearch = { focus.clearFocus() },
+            if (!useDefault && selected.isEmpty()) {
+                Text(
+                    stringResource(R.string.assistant_tool_choose),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (visible.isEmpty() && unavailableIds.isEmpty()) {
-                    MuseEmptyState(title = stringResource(R.string.tools_settings_empty))
-                } else {
-                    key(query) {
-                        LazyColumn(contentPadding = PaddingValues(bottom = MuseSpacing.lg)) {
+            }
+            MuseSearchField(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = stringResource(R.string.tools_settings_search_hint),
+                onSearch = { focus.clearFocus() },
+            )
+            if (visible.isEmpty() && (useDefault || unavailableIds.isEmpty())) {
+                MuseEmptyState(title = stringResource(R.string.tools_settings_empty))
+            } else {
+                key(query) {
+                    LazyColumn(contentPadding = PaddingValues(bottom = MuseSpacing.lg)) {
+                        if (!useDefault) {
                             items(unavailableIds, key = { "unavailable:$it" }) { id ->
-                                AssistantToolRow(id, stringResource(R.string.tools_catalog_unavailable), true, !saving && !stale) {
-                                    toggle(id)
+                                AssistantToolRow(
+                                    title = id,
+                                    description = stringResource(R.string.tools_catalog_unavailable),
+                                    enabled = !saving && !stale,
+                                    scopeChoice = AssistantToolScopeChoice(checked = true) { toggle(id) },
+                                )
+                            }
+                        }
+                        items(visible, key = { "tool:${it.tool.name}" }) { entry ->
+                            val name = entry.tool.name
+                            val approval = policies?.let { configured ->
+                                if (ToolConfigStore.UNREADABLE in configured) {
+                                    stringResource(R.string.tools_policy_unreadable)
+                                } else {
+                                    stringResource(R.string.ui107_assistant_global_approval, stringResource(configured[name].labelRes))
                                 }
                             }
-                            items(visible, key = { "tool:${it.tool.name}" }) { entry ->
-                                AssistantToolRow(
-                                    title = entry.title,
-                                    description = entry.source ?: entry.description,
-                                    checked = entry.tool.name in selected,
-                                    enabled = !saving && !stale,
-                                ) { toggle(entry.tool.name) }
+                            val openPolicy = {
+                                permissionTool = name
+                                showPermissions = true
                             }
+                            AssistantToolRow(
+                                title = entry.title,
+                                description = entry.source ?: entry.description,
+                                enabled = !saving && !stale,
+                                approval = approval,
+                                scopeChoice = if (useDefault) null else AssistantToolScopeChoice(name in selected) { toggle(name) },
+                                onOpenPolicy = openPolicy,
+                                policyEnabled = !saving,
+                            )
                         }
                     }
                 }
@@ -219,22 +327,73 @@ private fun AssistantToolDraft(
     }
 }
 
+private data class AssistantToolScopeChoice(val checked: Boolean, val onToggle: () -> Unit)
+
 @Composable
-private fun AssistantToolRow(title: String, description: String, checked: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+private fun AssistantToolRow(
+    title: String,
+    description: String,
+    enabled: Boolean,
+    approval: String? = null,
+    scopeChoice: AssistantToolScopeChoice? = null,
+    onOpenPolicy: (() -> Unit)? = null,
+    policyEnabled: Boolean = enabled,
+) {
+    val haptic = LocalHapticFeedback.current
+    val rowAction = when {
+        scopeChoice != null -> Modifier.toggleable(
+            value = scopeChoice.checked,
+            enabled = enabled,
+            role = Role.Checkbox,
+            interactionSource = null,
+            indication = edgeGlowIndication(),
+            onValueChange = {
+                MuseHaptics.light(haptic)
+                scopeChoice.onToggle()
+            },
+        )
+        !enabled -> Modifier.semantics {
+            role = Role.Button
+            disabled()
+        }
+        else -> Modifier
+    }
     MuseListItem(
-        onClick = onToggle.takeIf { enabled },
-        modifier = Modifier.semantics { selected = checked },
+        onClick = onOpenPolicy.takeIf { scopeChoice == null && enabled },
+        modifier = rowAction,
         headlineContent = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         supportingContent = {
-            if (description.isNotBlank()) Text(description, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs)) {
+                if (description.isNotBlank()) Text(description, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (approval != null) Text(approval, style = MaterialTheme.typography.labelMedium)
+            }
         },
         trailingContent = {
-            Icon(
-                if (checked) MuseIcons.check else MuseIcons.circle,
-                contentDescription = null,
-                tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                modifier = Modifier.padding(start = MuseSpacing.sm),
-            )
+            if (scopeChoice == null) {
+                ChevronRight()
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MuseCheckbox(checked = scopeChoice.checked, onCheckedChange = null, enabled = enabled)
+                    if (onOpenPolicy != null) {
+                        MuseTactileButton(
+                            icon = MuseIcons.shield,
+                            contentDescription = stringResource(R.string.ui107_assistant_open_tool_approval, title),
+                            onClick = onOpenPolicy,
+                            enabled = policyEnabled,
+                            iconSize = MuseIconSizes.iconMedium,
+                        )
+                    }
+                }
+            }
         },
     )
 }
+
+private val ToolApprovalPolicy?.labelRes: Int
+    get() = when (this) {
+        null -> R.string.tools_policy_inherit
+        ToolApprovalPolicy.ALWAYS_ALLOW -> R.string.tools_settings_policy_always_allow
+        ToolApprovalPolicy.AUTO_REVIEW -> R.string.tools_settings_policy_auto_review
+        ToolApprovalPolicy.ASK_EVERY_TIME -> R.string.tools_settings_policy_ask
+        ToolApprovalPolicy.ALWAYS_DENY -> R.string.tools_settings_policy_always_deny
+    }

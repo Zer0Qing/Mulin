@@ -31,7 +31,12 @@ internal fun applyRegexRuleEdit(json: String, edit: AssistantRegexEdit): RegexRu
     when (edit) {
         is AssistantRegexEdit.Add -> {
             val prior = rules.find { it.id == edit.rule.id }
-            if (prior != null) return RegexRuleChange(json, if (prior == edit.rule) AssistantRegexWrite.SAVED else AssistantRegexWrite.STALE)
+            if (prior != null) {
+                return RegexRuleChange(
+                    json,
+                    if (prior == edit.rule) AssistantRegexWrite.SAVED else AssistantRegexWrite.STALE,
+                )
+            }
             updated.add(ruleObject(edit.rule))
         }
         is AssistantRegexEdit.Change -> {

@@ -14,14 +14,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseMotion
@@ -36,39 +37,51 @@ import io.zer0.muse.ui.theme.tiny
  * 提供与聊天流一致的低成本 shimmer 视觉。
  */
 @Composable
-fun MuseShimmerBrush(): Brush {
-    if (MuseMotion.isReducedMotion()) {
-        return Brush.linearGradient(
-            colors = listOf(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            ),
-        )
-    }
+private fun skeletonFill(): Modifier {
+    val base = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+    if (MuseMotion.isReducedMotion()) return Modifier.background(base)
+    val highlight = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
     val transition = rememberInfiniteTransition(label = "muse_shimmer")
-    val translate by transition.animateFloat(
+    val position = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = MuseMotion.tween(durationMillis = MuseAnimation.LOOP_EXTRA_SLOW_MS, easing = LinearEasing),
+            animation = MuseMotion.tween(MuseAnimation.LOOP_EXTRA_SLOW_MS, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "muse_shimmer_translate",
     )
-    return Brush.linearGradient(
-        colors = listOf(
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        ),
-        start = Offset(translate * -300f, 0f),
-        end = Offset(translate * 300f, 0f),
-    )
+    // The enclosing shape clips the sweep. Cache the shader for each size.
+    return Modifier.drawWithCache {
+        val width = size.width.coerceAtLeast(1f)
+        val gradient = Brush.horizontalGradient(listOf(base, highlight, base), startX = width, endX = width * 2f)
+        val band = androidx.compose.ui.geometry.Size(width * 3f, size.height)
+        onDrawBehind {
+            translate(left = (position.value - 1f) * width * 2f) {
+                drawRect(gradient, size = band)
+            }
+        }
+    }
 }
 
 @Composable
 fun SessionCardSkeleton(modifier: Modifier = Modifier) {
-    val brush = MuseShimmerBrush()
+    SkeletonCard(modifier, skeletonFill())
+}
+
+@Composable
+internal fun SessionCardSkeletons(count: Int, modifier: Modifier = Modifier) {
+    val fill = skeletonFill()
+    Column(
+        modifier = modifier.progressSemantics(),
+        verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
+    ) {
+        repeat(count) { SkeletonCard(Modifier, fill) }
+    }
+}
+
+@Composable
+private fun SkeletonCard(modifier: Modifier, fill: Modifier) {
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -82,7 +95,7 @@ fun SessionCardSkeleton(modifier: Modifier = Modifier) {
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(brush),
+                        .then(fill),
                 )
                 Column(
                     modifier = Modifier.padding(start = MusePaddings.contentGap),
@@ -93,14 +106,14 @@ fun SessionCardSkeleton(modifier: Modifier = Modifier) {
                             .fillMaxWidth(0.55f)
                             .height(14.dp)
                             .clip(MuseShapes.tiny)
-                            .background(brush),
+                            .then(fill),
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(0.35f)
                             .height(10.dp)
                             .clip(MuseShapes.tiny)
-                            .background(brush),
+                            .then(fill),
                     )
                 }
             }
@@ -109,7 +122,7 @@ fun SessionCardSkeleton(modifier: Modifier = Modifier) {
                     .fillMaxWidth()
                     .height(12.dp)
                     .clip(MuseShapes.tiny)
-                    .background(brush),
+                    .then(fill),
             )
         }
     }
@@ -117,7 +130,7 @@ fun SessionCardSkeleton(modifier: Modifier = Modifier) {
 
 @Composable
 fun AvatarRowSkeleton(modifier: Modifier = Modifier) {
-    val brush = MuseShimmerBrush()
+    val fill = skeletonFill()
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -130,7 +143,7 @@ fun AvatarRowSkeleton(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .size(MuseIconSizes.iconLarge)
                 .clip(CircleShape)
-                .background(brush),
+                .then(fill),
         )
         Column(
             modifier = Modifier.padding(start = MusePaddings.contentGap),
@@ -141,14 +154,14 @@ fun AvatarRowSkeleton(modifier: Modifier = Modifier) {
                     .fillMaxWidth(0.45f)
                     .height(14.dp)
                     .clip(MuseShapes.tiny)
-                    .background(brush),
+                    .then(fill),
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.3f)
                     .height(10.dp)
                     .clip(MuseShapes.tiny)
-                    .background(brush),
+                    .then(fill),
             )
         }
     }

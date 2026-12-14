@@ -29,9 +29,6 @@ import io.zer0.muse.schedule.ChatGenerationManager
 import io.zer0.muse.schedule.GroupChatScheduler
 import io.zer0.muse.ui.groupchat.GroupChatDetailScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
@@ -41,6 +38,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 @RunWith(AndroidJUnit4::class)
 class AssistantReactionDeviceTest {
@@ -186,8 +186,7 @@ class AssistantReactionDeviceTest {
 
     private fun model() = Model("reaction-model-${id()}", providerId = id(), abilities = setOf(ModelAbility.TOOL))
 
-    private fun assistant(name: String, model: Model) =
-        AssistantEntity(id(), name, providerId = model.providerId, modelId = model.id)
+    private fun assistant(name: String, model: Model) = AssistantEntity(id(), name, providerId = model.providerId, modelId = model.id)
 
     private fun provider(model: Model, server: ChatReplyTestServer) =
         ProviderConfig(model.providerId, "Reaction provider", ProviderType.OPENAI, server.baseUrl, "fixture", listOf(model))

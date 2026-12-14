@@ -23,29 +23,32 @@ internal fun copyLocalWorkspaceDirectory(
     val stage = registered?.directory ?: Files.createTempDirectory(parent, ".muse-copy-")
     try {
         val stagedRoot = Files.createDirectory(stage.resolve(LocalWorkspaceStages.CONTENT))
-        Files.walkFileTree(sourceRoot, object : SimpleFileVisitor<Path>() {
-            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                checkActive()
-                if (stages?.isActive(dir) == true) {
-                    if (dir == sourceRoot) throw WorkspaceIoException("暂存目录仍在使用，请稍后重试")
-                    return FileVisitResult.SKIP_SUBTREE
+        Files.walkFileTree(
+            sourceRoot,
+            object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    checkActive()
+                    if (stages?.isActive(dir) == true) {
+                        if (dir == sourceRoot) throw WorkspaceIoException("暂存目录仍在使用，请稍后重试")
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    if (dir.toRealPath() != dir) throw WorkspaceIoException("源目录已变化，请重新复制")
+                    if (dir != sourceRoot) Files.createDirectory(stagedRoot.resolve(sourceRoot.relativize(dir)))
+                    return FileVisitResult.CONTINUE
                 }
-                if (dir.toRealPath() != dir) throw WorkspaceIoException("源目录已变化，请重新复制")
-                if (dir != sourceRoot) Files.createDirectory(stagedRoot.resolve(sourceRoot.relativize(dir)))
-                return FileVisitResult.CONTINUE
-            }
 
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                checkActive()
-                val stagedFile = stagedRoot.resolve(sourceRoot.relativize(file))
-                when {
-                    attrs.isSymbolicLink -> copyDirectoryLink(sourceRoot, stagedRoot, file, stagedFile)
-                    attrs.isRegularFile -> copyDirectoryFile(sourceRoot, file, stagedFile, checkActive)
-                    else -> throw WorkspaceIoException("目录包含无法复制的文件类型：${file.fileName}")
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    checkActive()
+                    val stagedFile = stagedRoot.resolve(sourceRoot.relativize(file))
+                    when {
+                        attrs.isSymbolicLink -> copyDirectoryLink(sourceRoot, stagedRoot, file, stagedFile)
+                        attrs.isRegularFile -> copyDirectoryFile(sourceRoot, file, stagedFile, checkActive)
+                        else -> throw WorkspaceIoException("目录包含无法复制的文件类型：${file.fileName}")
+                    }
+                    return FileVisitResult.CONTINUE
                 }
-                return FileVisitResult.CONTINUE
-            }
-        })
+            },
+        )
         checkActive()
         // 同一存储卷内通过重命名发布，目标已存在时沿用默认的拒绝行为。
         Files.move(stagedRoot, parent.resolve(target.fileName))

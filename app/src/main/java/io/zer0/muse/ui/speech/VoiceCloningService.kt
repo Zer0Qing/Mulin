@@ -77,14 +77,15 @@ class VoiceCloningService(
      * @param name 语音名称
      * @param sample 样本音频
      */
-    suspend fun cloneVoice(providerId: String, apiKey: String, name: String, sample: VoiceCloneSample): Result<ClonedVoice> = withContext(AppDispatchers.io) {
-        val provider = providers[providerId]
-        if (provider == null) {
-            Logger.w(TAG, "未知 voice cloning provider: $providerId")
-            return@withContext Result.Error("Unknown provider: $providerId")
+    suspend fun cloneVoice(providerId: String, apiKey: String, name: String, sample: VoiceCloneSample): Result<ClonedVoice> =
+        withContext(AppDispatchers.io) {
+            val provider = providers[providerId]
+            if (provider == null) {
+                Logger.w(TAG, "未知 voice cloning provider: $providerId")
+                return@withContext Result.Error("Unknown provider: $providerId")
+            }
+            provider.cloneVoice(apiKey.trim(), name, sample)
         }
-        provider.cloneVoice(apiKey.trim(), name, sample)
-    }
 
     /** 列出指定 Provider 的已克隆语音。 */
     suspend fun listClonedVoices(providerId: String, apiKey: String): Result<List<ClonedVoice>> = withContext(AppDispatchers.io) {

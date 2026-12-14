@@ -60,9 +60,8 @@ internal const val GROUP_ROUND_HAS_REPLY = "running_with_reply"
 internal const val GROUP_TEAM_WORKFLOW_MODE = "team_workflow"
 internal const val GROUP_TEAM_WORKFLOW_QUEUED = "queued"
 
-internal fun groupRoundInputId(checkpointId: String): String? =
-    checkpointId.takeIf { it.startsWith(GROUP_ROUND_CHECKPOINT_PREFIX) }
-        ?.substringAfter('_', "")?.takeIf { it.isNotBlank() }
+internal fun groupRoundInputId(checkpointId: String): String? = checkpointId.takeIf { it.startsWith(GROUP_ROUND_CHECKPOINT_PREFIX) }
+    ?.substringAfter('_', "")?.takeIf { it.isNotBlank() }
 
 @Dao
 interface GroupChatGenerationLedgerDao {

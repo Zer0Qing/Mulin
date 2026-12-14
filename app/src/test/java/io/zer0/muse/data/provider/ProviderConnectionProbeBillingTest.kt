@@ -35,6 +35,19 @@ class ProviderConnectionProbeBillingTest {
         }
     }
 
+    @Test
+    fun disabledAndHiddenTargetsNeverReachDiagnostics() = runBlocking {
+        val fake = FakeProvider()
+        val probe = ProviderConnectionProbe { fake }
+        val target = config.models.single()
+        val disabled = config.copy(enabled = false)
+        assertTrue(probe.checkLight(disabled) is ProviderProbeResult.Failed)
+        assertTrue(probe.checkModel(disabled, target) is ProviderProbeResult.Failed)
+        assertTrue(probe.checkModel(config.copy(hiddenModelIds = setOf(target.id)), target) is ProviderProbeResult.Failed)
+        assertEquals(0, fake.completeTextCalls)
+        assertEquals(0, fake.listModelsCalls)
+    }
+
     private val config = ProviderConfig(
         id = "p1",
         displayName = "Fake",

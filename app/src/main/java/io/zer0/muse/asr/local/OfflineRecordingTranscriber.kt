@@ -6,7 +6,6 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.data.AtomicFileStore
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,8 +16,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import java.io.File
 
 @Serializable
 internal data class RecordingTranscriptLine(
@@ -35,9 +35,11 @@ internal data class RecordingTranscript(val lines: List<RecordingTranscriptLine>
         require(index in lines.indices)
         val label = name.trim().takeIf(String::isNotBlank)
         require(label == null || label.length <= SPEAKER_LABEL_LIMIT)
-        return copy(lines = lines.mapIndexed { position, line ->
-            if (position == index) line.copy(speaker = label, speakerGroup = null) else line
-        })
+        return copy(
+            lines = lines.mapIndexed { position, line ->
+                if (position == index) line.copy(speaker = label, speakerGroup = null) else line
+            },
+        )
     }
 
     companion object {
@@ -61,9 +63,13 @@ internal object OfflineRecordingTranscriber {
             val vocabulary = LocalModelStore.loadTokens(context)
             val lines = mutableListOf<RecordingTranscriptLine>()
             var speakerAnalysisFailed = false
-            val speakerModel = if (distinguishSpeakers) attemptSpeakerAnalysis({ speakerAnalysisFailed = true }) {
-                RecordingSpeakerResource.open(context)
-            } else null
+            val speakerModel = if (distinguishSpeakers) {
+                attemptSpeakerAnalysis({ speakerAnalysisFailed = true }) {
+                    RecordingSpeakerResource.open(context)
+                }
+            } else {
+                null
+            }
             speakerModel.use { speaker ->
                 RecordingAudioDecoder().read(
                     context = context,
@@ -72,12 +78,18 @@ internal object OfflineRecordingTranscriber {
                         currentCoroutineContext().ensureActive()
                         val audio = segment.resample(MODEL_RATE)
                         val ids = SenseVoiceEngine.recognize(
-                            audio, MODEL_RATE, withItn = true, modelDir = model, useAutomaticLanguage = true,
+                            audio,
+                            MODEL_RATE,
+                            withItn = true,
+                            modelDir = model,
+                            useAutomaticLanguage = true,
                         )
                         currentCoroutineContext().ensureActive()
                         val text = SenseVoiceTokens.decode(ids.toList(), vocabulary).trim()
                         if (text.isNotBlank()) {
-                            val group = if (speaker == null || speakerAnalysisFailed) null else {
+                            val group = if (speaker == null || speakerAnalysisFailed) {
+                                null
+                            } else {
                                 attemptSpeakerAnalysis({ speakerAnalysisFailed = true }) { speaker.group(audio) }
                             }
                             lines += RecordingTranscriptLine(
@@ -116,27 +128,23 @@ internal class RecordingTranscriptStore(context: Context) {
         modifications.withLock { readTarget(target(identity)) }
     }
 
-    suspend fun replace(
-        identity: String,
-        expected: Entry,
-        replacement: RecordingTranscript?,
-        generation: Long,
-    ): Boolean = withContext(Dispatchers.IO) {
-        modifications.withLock {
-            val file = target(identity)
-            if (readTarget(file) != expected) return@withLock false
-            val content = replacement?.let { AppJson.encodeToString(RecordingTranscript.serializer(), it).encodeToByteArray() }
-            check(content == null || content.size <= MAX_BYTES) { "Audio transcript exceeds local storage limit" }
-            check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
-            currentCoroutineContext().ensureActive()
-            if (content != null) {
-                AtomicFileStore.writeBytes(file, content)
-            } else if (file.exists()) {
-                check(file.delete()) { "Could not remove saved audio transcript" }
+    suspend fun replace(identity: String, expected: Entry, replacement: RecordingTranscript?, generation: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            modifications.withLock {
+                val file = target(identity)
+                if (readTarget(file) != expected) return@withLock false
+                val content = replacement?.let { AppJson.encodeToString(RecordingTranscript.serializer(), it).encodeToByteArray() }
+                check(content == null || content.size <= MAX_BYTES) { "Audio transcript exceeds local storage limit" }
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                currentCoroutineContext().ensureActive()
+                if (content != null) {
+                    AtomicFileStore.writeBytes(file, content)
+                } else if (file.exists()) {
+                    check(file.delete()) { "Could not remove saved audio transcript" }
+                }
+                true
             }
-            true
         }
-    }
 
     private fun readTarget(file: File): Entry {
         if (!file.exists()) return Entry.Missing

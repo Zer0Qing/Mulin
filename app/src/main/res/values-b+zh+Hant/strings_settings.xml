@@ -27,4 +27,33 @@
     <string name="settings_bubble_color_reset">恢復預設</string>
     <string name="settings_group_tools">工具與外掛程式</string>
     <string name="workspace_mount_remove_failed">無法移除「%1$s」。請再試一次。</string>
+    <string name="settings_pet_restore_art_consequence">將移除桌寵的自訂外觀和動作圖片。</string>
+    <string name="groupchat_reply_missing">%1$s 未能回覆</string>
+    <string name="groupchat_reply_retry">重試回覆</string>
+    <string name="groupchat_reply_retry_running">正在重試回覆</string>
+    <string name="groupchat_reply_retry_failed">仍未產生回覆，可以稍後重試。</string>
+    <string name="groupchat_reply_retry_unavailable">原始訊息或成員已無法使用。</string>
+    <string name="settings_import_rikkahub_history_not_imported">此備份的對話記錄未匯入。請保留原備份。</string>
+    <string name="provider_edit_stream_probe">檢查串流回覆</string>
+    <string name="provider_edit_stream_probe_verified">已收到完整的串流回覆</string>
+    <string name="provider_edit_stream_probe_unconfirmed">已收到正文，但無法確認回覆已結束。</string>
+    <string name="provider_edit_stream_probe_failed">串流檢查失敗。%1$s</string>
+
+    <string name="tools_settings_default_approval_trusted_rule">預設直接放行。個別工具的封鎖與每次確認設定仍會生效。</string>
+    <string name="tools_settings_default_approval_ask_rule">安全工具會自動放行。一般風險和高風險工具需要確認。</string>
+    <string name="tools_settings_default_approval_strict_rule">只有部分安全的唯讀工具會自動放行。其他工具需要確認。</string>
+    <string name="settings_experiments_parallel_tools_choice">並行執行唯讀工具（可能不按請求順序完成）</string>
+    <string name="settings_experiments_self_reflection_choice">自行檢查複雜回覆（可能延長等待）</string>
+    <string name="settings_experiments_force_mood_choice">關閉心情顯示時仍要求心情資訊（可能增加模型用量）</string>
+    <string name="settings_experiments_debug_mode_choice">記錄更多回覆和工具呼叫的診斷資訊</string>
+
+    <string name="settings_media_tts_voice_list_fetch">取得音色</string>
+    <string name="settings_media_tts_voice_list_loading">正在取得音色…</string>
+    <string name="settings_media_tts_voice_list_no_results">未取得音色</string>
+    <string name="settings_media_tts_voice_list_retry">重試取得音色</string>
+    <string name="settings_media_tts_voice_list_provider_key_missing">在模型供應商設定中填寫 API 金鑰</string>
+    <string name="settings_session_vision_show_models">查看可讀圖的模型</string>
+    <string name="settings_session_vision_draft_preserved">草稿圖片已保留</string>
+    <string name="settings_media_gen_configure_providers">設定模型供應商</string>
+    <string name="settings_provider_fill_api_key_first">請先填寫 API 金鑰</string>
 </resources>

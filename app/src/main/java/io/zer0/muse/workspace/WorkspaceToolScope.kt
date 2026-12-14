@@ -22,11 +22,7 @@ internal object WorkspaceToolScope {
         "list_public_files",
     )
 
-    suspend fun refusal(
-        toolName: String,
-        sessionId: String?,
-        bindings: WorkspaceSessionBindingStore,
-    ): String? {
+    suspend fun refusal(toolName: String, sessionId: String?, bindings: WorkspaceSessionBindingStore): String? {
         if (toolName !in unrestrictedTools || sessionId.isNullOrBlank()) return null
         return if (bindings.allowedMountIds(sessionId) != null) {
             "此会话按目录授权，请使用工作区工具处理已授权的文件。"

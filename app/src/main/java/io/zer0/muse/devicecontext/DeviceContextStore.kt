@@ -1,15 +1,15 @@
 package io.zer0.muse.devicecontext
 
-import java.time.Clock
-import java.time.Duration
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 internal enum class HealthField { STEPS, ACTIVE_ENERGY, SLEEP, RESTING_HEART_RATE }
 internal enum class CitySource { MANUAL, APPROXIMATE_LOCATION }

@@ -1,15 +1,15 @@
 package io.zer0.muse.tools
 
-import io.zer0.ai.core.DelegationCallState
-import io.zer0.muse.data.SecureKeyCipher
 import io.mockk.coEvery
 import io.mockk.mockk
+import io.zer0.ai.core.DelegationCallState
+import io.zer0.muse.data.SecureKeyCipher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -46,7 +46,11 @@ class TeamMemberRetryTest {
             },
             concurrencyLimiter = AgentConcurrencyLimiter(),
         ).execute(
-            DelegationContract.TeamWorkflow(nodes), "Goal", "attempt", emptyList(), reusedMembers = reused,
+            DelegationContract.TeamWorkflow(nodes),
+            "Goal",
+            "attempt",
+            emptyList(),
+            reusedMembers = reused,
         )
         assertEquals(listOf("review", "draft"), calls.map { it.first })
         assertTrue("Original research" in calls.first().second)
@@ -84,7 +88,10 @@ class TeamMemberRetryTest {
     @Test
     fun comparisonRejectsAQuoteThatExistsOnlyInTheRedactedWirePreview() {
         val mine = TeamReplyExcerpt(
-            "research", "Research", "Account [redacted] reports 42", originalText = "Account fixture-value reports 42",
+            "research",
+            "Research",
+            "Account [redacted] reports 42",
+            originalText = "Account fixture-value reports 42",
         )
         val other = TeamReplyExcerpt("verify", "Review", "Verified 42")
         val raw = """{"findings":[{"kind":"AGREEMENT","summary":"They agree","sources":[
@@ -97,7 +104,11 @@ class TeamMemberRetryTest {
     fun scopedMemberStopCancelsTheActualCallAndPreservesTheOtherResult() = runBlocking {
         val manager = DelegationPauseManager()
         val original = DelegationOrigin(
-            DelegationOrigin.Surface.GROUP, "room", turnId = "turn", anchorMessageId = "input", runId = "attempt",
+            DelegationOrigin.Surface.GROUP,
+            "room",
+            turnId = "turn",
+            anchorMessageId = "input",
+            runId = "attempt",
         )
         val started = CompletableDeferred<Unit>()
         val aborted = CompletableDeferred<Unit>()
@@ -153,7 +164,8 @@ class TeamMemberRetryTest {
             concurrencyLimiter = AgentConcurrencyLimiter(),
         )
         val parallel = DelegationContract.TeamWorkflowNode.Mode.PARALLEL
-        val nodes = listOf(node("a").copy(mode = parallel), node("b").copy(mode = parallel), node("serial"), node("last").copy(mode = parallel))
+        val nodes =
+            listOf(node("a").copy(mode = parallel), node("b").copy(mode = parallel), node("serial"), node("last").copy(mode = parallel))
         withTimeout(3_000) {
             val scheduled = async {
                 executor.execute(DelegationContract.TeamWorkflow(nodes), "Goal", "attempt", emptyList())
@@ -177,20 +189,30 @@ class TeamMemberRetryTest {
         code: Int? = null,
         terminal: DelegationCallState = if (success) DelegationCallState.COMPLETED else DelegationCallState.FAILED,
     ) = DelegationContract.DelegationResult(
-        "source/${node.id}", success, resultText = text, error = "fixture failure".takeUnless { success },
+        "source/${node.id}",
+        success,
+        resultText = text,
+        error = "fixture failure".takeUnless { success },
         metadata = DelegationContract.DelegationResult.ResultMetadata(
-            assistantId = node.assistantId, terminalState = terminal,
-            replayEvidence = evidence, executionHttpCode = code,
+            assistantId = node.assistantId,
+            terminalState = terminal,
+            replayEvidence = evidence,
+            executionHttpCode = code,
         ),
     )
 
-    private fun outcome(vararg results: DelegationContract.DelegationResult) =
-        DelegationContract.DelegationResult(
-            "source", false, subResults = results.toList(), subResultTree = results.map { result ->
-                DelegationContract.SubResultNode(
-                    result.requestId, checkNotNull(result.metadata.assistantId), "", "",
-                    if (result.success) "success" else "failed",
-                )
-            },
-        )
+    private fun outcome(vararg results: DelegationContract.DelegationResult) = DelegationContract.DelegationResult(
+        "source",
+        false,
+        subResults = results.toList(),
+        subResultTree = results.map { result ->
+            DelegationContract.SubResultNode(
+                result.requestId,
+                checkNotNull(result.metadata.assistantId),
+                "",
+                "",
+                if (result.success) "success" else "failed",
+            )
+        },
+    )
 }

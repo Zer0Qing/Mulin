@@ -5,12 +5,12 @@ import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
-import java.text.Normalizer
-import java.util.Locale
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * v1.200: Agent 能力标签常量与辅助函数。

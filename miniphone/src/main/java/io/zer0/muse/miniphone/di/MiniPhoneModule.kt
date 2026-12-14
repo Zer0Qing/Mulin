@@ -90,7 +90,7 @@ val miniPhoneModule: Module = module {
     single { MpMomentAutoRunner(host = get(), repository = get(), store = get(), material = get()) }
 
     // ── 角色主动私信:一轮的完整流程(判定 → 生成 → 落库 → 未读 +1) ──
-    single { MpProactiveChatRunner(host = get(), threadDao = get(), messageDao = get(), store = get(), material = get()) }
+    single { MpProactiveChatRunner(db = get(), host = get(), threadDao = get(), messageDao = get(), store = get(), material = get()) }
 
     // ── 会话列表的写操作:置顶 / 清未读 / 删会话 / 清空 ──
     single<MpConversationActions> {

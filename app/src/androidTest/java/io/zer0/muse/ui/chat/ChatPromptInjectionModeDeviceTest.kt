@@ -1,11 +1,8 @@
 package io.zer0.muse.ui.chat
 
 import android.content.Context
-import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,7 +20,6 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
@@ -33,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class ChatPromptInjectionModeDeviceTest {
@@ -55,9 +52,12 @@ class ChatPromptInjectionModeDeviceTest {
         val assistantId = "$prefix-assistant"
         val providerId = "$prefix-provider"
         val model = Model(id = "mode-fixture", providerId = providerId)
-        val defaultRule = PromptInjectionEntity("$prefix-default", "Mode default fixture", "default", content = "Default fixture instructions")
+        val defaultRule =
+            PromptInjectionEntity("$prefix-default", "Mode default fixture", "default", content = "Default fixture instructions")
         val creative = PromptInjectionEntity(
-            "$prefix-creative", "Mode creative fixture", "creative",
+            "$prefix-creative",
+            "Mode creative fixture",
+            "creative",
             displayName = "Custom creative label",
             content = "Creative fixture instructions",
         )
@@ -65,30 +65,40 @@ class ChatPromptInjectionModeDeviceTest {
 
         fun open(id: String) {
             compose.runOnIdle { viewModel.switchSession(id) }
-            compose.waitUntil(15_000) { effectiveChatSessionId(viewModel.snapshot) == id && !viewModel.snapshot.isSwitchingSession }
+            compose.waitUntil(15_000) {
+                val state = viewModel.snapshot
+                effectiveChatSessionId(state) == id && !state.isSwitchingSession &&
+                    state.currentAssistant?.id == assistantId && state.activeProviderId == providerId &&
+                    state.selectedModelId == model.id
+            }
         }
 
         fun chooseMode(label: String) {
             compose.onNodeWithContentDescription(context.getString(R.string.chat_tools_cd)).performClick()
-            compose.onNode(hasClickAction() and hasText(context.getString(R.string.chat_prompt_mode_title))).performClick()
-            compose.onNodeWithText(label).performClick()
+            compose.tapChatSheetAction(context.getString(R.string.chat_prompt_mode_title))
+            compose.tapChatSheetAction(label)
         }
 
         try {
             ChatReplyTestServer(List(6) { "Fixture answer" }).use { server ->
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        id = providerId,
-                        displayName = "Mode fixture",
-                        type = ProviderType.OPENAI,
-                        baseUrl = server.baseUrl,
-                        apiKey = "fixture",
-                        models = listOf(model),
-                    ))
-                    assistants.upsert(AssistantEntity(
-                        assistantId, "Mode fixture assistant",
-                        modeInjectionIdsJson = AppJson.encodeToString(listOf(defaultRule.id, creative.id)),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            id = providerId,
+                            displayName = "Mode fixture",
+                            type = ProviderType.OPENAI,
+                            baseUrl = server.baseUrl,
+                            apiKey = "fixture",
+                            models = listOf(model),
+                        ),
+                    )
+                    assistants.upsert(
+                        AssistantEntity(
+                            assistantId,
+                            "Mode fixture assistant",
+                            modeInjectionIdsJson = AppJson.encodeToString(listOf(defaultRule.id, creative.id)),
+                        ),
+                    )
                     listOf(defaultRule, creative, unrelated).forEach { rules.upsert(it) }
                     listOf(first, second).forEach { id ->
                         settings.saveSessionProviderOverride(id, providerId)

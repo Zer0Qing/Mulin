@@ -3,14 +3,14 @@ package io.zer0.muse.web
 import io.zer0.muse.channel.ChannelConfig
 import io.zer0.muse.channel.ChannelPlatform
 import io.zer0.muse.channel.hasActiveBinding
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.security.MessageDigest
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 internal data class FeishuWebhookSignature(
     val timestamp: String?,
@@ -20,7 +20,9 @@ internal data class FeishuWebhookSignature(
     fun matches(body: String, key: String): Boolean {
         if (value?.length != 64 || timestamp.isNullOrBlank() || nonce.isNullOrBlank() ||
             !WebhookAuthPolicy.isFreshFeishuEvent(timestamp)
-        ) return false
+        ) {
+            return false
+        }
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update("$timestamp$nonce$key".encodeToByteArray())
         val expected = digest.digest(body.encodeToByteArray()).toHexString()
@@ -59,10 +61,9 @@ internal fun authenticateEncryptedFeishuWebhook(
         .singleOrNull()
 }
 
-private fun JsonObject.isFeishuUrlVerification(): Boolean =
-    (get("type") as? JsonPrimitive)?.contentOrNull == "url_verification" &&
-        (get("challenge") as? JsonPrimitive)?.let { it.isString && !it.content.isBlank() } == true &&
-        "event" !in this
+private fun JsonObject.isFeishuUrlVerification(): Boolean = (get("type") as? JsonPrimitive)?.contentOrNull == "url_verification" &&
+    (get("challenge") as? JsonPrimitive)?.let { it.isString && !it.content.isBlank() } == true &&
+    "event" !in this
 
 private fun decryptFeishuWebhook(encrypted: String, key: String): JsonObject? = runCatching {
     val bytes = Base64.getDecoder().decode(encrypted)

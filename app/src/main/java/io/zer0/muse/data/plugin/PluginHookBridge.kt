@@ -5,8 +5,11 @@ import io.zer0.common.resultOf
 import io.zer0.muse.hook.HookRegistry
 import io.zer0.muse.hook.PromptFinalizeHook
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * v2.x（插件 Hook 体系 MVP）：把**已启用插件**声明的 Hook 挂进 [HookRegistry]。
@@ -31,6 +34,7 @@ class PluginHookBridge(
     private val settings: io.zer0.muse.data.SettingsRepository,
 ) {
     private val registered = HashSet<PromptFinalizeHook>()
+    private val started = AtomicBoolean()
 
     private var globallyEnabled = false
     private var syncGeneration = 0L
@@ -38,6 +42,7 @@ class PluginHookBridge(
 
     /** 启动订阅（由装配处调用一次）。 */
     fun start() {
+        if (!started.compareAndSet(false, true)) return
         appScope.launch {
             settings.pluginsGloballyEnabledFlow.collect { enabled ->
                 requestSync(enabled)
@@ -65,10 +70,15 @@ class PluginHookBridge(
     }
 
     private suspend fun loadAndRegister(generation: Long, revision: Int) {
-        val hooks = pluginManager.list().filter { it.enabled && it.kind == "tool" }.mapNotNull { plugin ->
+        val ordered = withContext(Dispatchers.IO) {
+            pluginManager.toolPkgDependencyOrder(pluginManager.list().filter { it.enabled && it.kind == "tool" && !it.toolPkgMain })
+        }
+        val hooks = ordered.mapNotNull { plugin ->
             // 入口函数必须真实定义（loadVerifiedFunction 会重新读盘并过安全门）
             val verified =
-                resultOf { pluginManager.loadVerifiedFunction(plugin.id, HOOK_FUNCTION_NAME) }.getOrNull() ?: run {
+                resultOf {
+                    pluginManager.loadVerifiedFunction(plugin.id, HOOK_FUNCTION_NAME)
+                }.getOrNull() ?: run {
                     Logger.d(TAG, "插件 hook 跳过(未定义 ${HOOK_FUNCTION_NAME} 或入口校验失败): ${plugin.id}")
                     return@mapNotNull null
                 }

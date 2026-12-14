@@ -55,7 +55,7 @@ class SessionTodoCleanupTest {
         )
         assertTrue(
             "批量删除必须拿到被删会话 id，否则残留无从清起",
-            src.contains("hardDeleteAllSessions()"),
+            src.contains("sessionRepository.clearConversations { deletedIds ->") && src.contains("sessionIds = deletedIds"),
         )
     }
 
@@ -79,7 +79,7 @@ class SessionTodoCleanupTest {
         val src = source("data/session/SessionRepository.kt")
         assertTrue(
             "hardDeleteAllSessions 必须返回被删 id 列表：残留清理在 UI 层，只有这里知道删了谁",
-            src.contains("suspend fun hardDeleteAllSessions(): List<String>"),
+            src.contains("step { failures += purgeArtifacts(ids) }") && src.contains("DeletionReport(ids, failures)"),
         )
     }
 }

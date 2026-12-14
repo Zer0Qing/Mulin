@@ -67,13 +67,18 @@ class RuntimeInstallOperationStoreTest {
     fun `repair retains the requested archive and generation across recovery`() {
         val file = temporaryFolder.newFile("repair.json")
         val manifest = RuntimeManifest(
-            runtimeId = "ubuntu-node", revision = "r1", abi = "arm64-v8a",
+            runtimeId = "ubuntu-node",
+            revision = "r1",
+            abi = "arm64-v8a",
             archive = RuntimeManifest.Archive("rootfs.tar.gz", 10, "a".repeat(64), listOf("https://example.org/rootfs.tar.gz")),
             installedBytes = 20,
         )
         val operation = operation().copy(
-            kind = RuntimeInstallKind.REPAIR, manifest = manifest, phase = RuntimeInstallPhase.SWITCHING,
-            directoryRevision = "generation-1", serviceRequestId = "requested-repair",
+            kind = RuntimeInstallKind.REPAIR,
+            manifest = manifest,
+            phase = RuntimeInstallPhase.SWITCHING,
+            directoryRevision = "generation-1",
+            serviceRequestId = "requested-repair",
         )
         RuntimeInstallOperationStore(file).saveAtomic(operation)
         val reopened = RuntimeInstallOperationStore(file)

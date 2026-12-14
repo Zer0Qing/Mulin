@@ -1,23 +1,15 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.theme.bodyLargeStrong
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,26 +20,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.zer0.ai.core.ProviderCategory
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.preset.PresetProviders
-import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.settings.ChevronRight
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.bodyLargeStrong
 import org.koin.compose.koinInject
 
 /**
@@ -99,8 +87,11 @@ internal fun SettingsNewProviderPage(presetId: String?, onBack: () -> Unit, onCo
     val config = selection.config
     if (config == null) {
         LaunchedEffect(presetId) {
-            val draft = if (presetId == null) createCustomProviderDraft()
-            else presets.all.firstOrNull { it.id == presetId }?.let(::instantiateProviderPreset)
+            val draft = if (presetId == null) {
+                createCustomProviderDraft()
+            } else {
+                presets.all.firstOrNull { it.id == presetId }?.let(::instantiateProviderPreset)
+            }
             if (draft == null) onBack() else selection.config = draft
         }
     } else {
@@ -119,6 +110,16 @@ internal fun SettingsNewProviderPage(presetId: String?, onBack: () -> Unit, onCo
 private fun PresetProviderPickerPage(onDismiss: () -> Unit, onPickPreset: (ProviderConfig) -> Unit, onPickCustom: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val presetProviders = koinInject<PresetProviders>()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val dismissSearch = {
+        keyboard?.hide()
+        focus.clearFocus()
+    }
+    val custom = {
+        dismissSearch()
+        onPickCustom()
+    }
 
     val allPresets = presetProviders.all
     val filtered = remember(query, allPresets) {
@@ -168,22 +169,8 @@ private fun PresetProviderPickerPage(onDismiss: () -> Unit, onPickPreset: (Provi
             )
         }
 
-        item(key = "preset_custom_entry") {
-            CardGroup {
-                item(
-                    key = "custom_row",
-                    onClick = onPickCustom,
-                    leadingContent = { ProviderLogo(provider = null) },
-                    headlineContent = {
-                        Text(
-                            text = stringResource(R.string.settings_preset_custom),
-                            style = MaterialTheme.typography.bodyLargeStrong,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    },
-                    trailingContent = { ChevronRight() },
-                )
-            }
+        if (query.isBlank()) {
+            item(key = "preset_custom_entry") { Ui106CustomProviderEntry(custom) }
         }
 
         groups.forEach { group ->
@@ -200,7 +187,10 @@ private fun PresetProviderPickerPage(onDismiss: () -> Unit, onPickPreset: (Provi
                             item(key = preset.id) {
                                 PresetRow(
                                     preset = preset,
-                                    onClick = { onPickPreset(preset) },
+                                    onClick = {
+                                        dismissSearch()
+                                        onPickPreset(preset)
+                                    },
                                 )
                             }
                         }
@@ -209,22 +199,31 @@ private fun PresetProviderPickerPage(onDismiss: () -> Unit, onPickPreset: (Provi
             }
         }
 
-        if (filtered.isEmpty()) {
+        if (groups.isEmpty()) {
             item(key = "preset_empty") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = MuseSpacing.xxxl),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_preset_no_match),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Ui106ProviderReadout(
+                    message = stringResource(R.string.settings_preset_no_match),
+                    icon = MuseIcons.search,
+                    modifier = Modifier.padding(vertical = MuseSpacing.md),
+                )
             }
         }
+        if (query.isNotBlank()) {
+            item(key = "preset_custom_entry") { Ui106CustomProviderEntry(custom) }
+        }
+    }
+}
+
+@Composable
+private fun Ui106CustomProviderEntry(onClick: () -> Unit) {
+    CardGroup {
+        item(
+            key = "custom_row",
+            onClick = onClick,
+            leadingContent = { Icon(MuseIcons.plus, contentDescription = null) },
+            headlineContent = { Text(stringResource(R.string.settings_preset_custom)) },
+            trailingContent = { ChevronRight() },
+        )
     }
 }
 
@@ -236,65 +235,7 @@ private data class PresetGroupSpec(
 
 @Composable
 private fun PresetSearchField(query: String, onQueryChange: (String) -> Unit) {
-    Surface(
-        shape = MuseShapes.pill,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(MusePaddings.searchBarHeight),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = MuseSpacing.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-        ) {
-            Icon(
-                imageVector = MuseIcons.search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
-            )
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    decorationBox = { innerTextField ->
-                        if (query.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.settings_preset_search_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        innerTextField()
-                    },
-                )
-            }
-            if (query.isNotEmpty()) {
-                MuseTactileButton(
-                    icon = MuseIcons.x,
-                    onClick = { onQueryChange("") },
-                    contentDescription = stringResource(R.string.settings_preset_clear),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    compact = true,
-                )
-            }
-        }
-    }
+    Ui106ProviderSearchField(query, onQueryChange, stringResource(R.string.settings_preset_search_hint))
 }
 
 @Composable
@@ -330,8 +271,6 @@ private fun PresetRow(preset: ProviderConfig, onClick: () -> Unit) {
                 text = preset.displayName,
                 style = MaterialTheme.typography.bodyLargeStrong,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = subtitle,
@@ -341,8 +280,6 @@ private fun PresetRow(preset: ProviderConfig, onClick: () -> Unit) {
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         ChevronRight()
@@ -353,6 +290,6 @@ private fun extractDomain(baseUrl: String): String {
     if (baseUrl.isBlank()) return ""
     return runCatching {
         val uri = java.net.URI(baseUrl)
-        uri.host ?: baseUrl
-    }.getOrElse { baseUrl }
+        uri.host.orEmpty()
+    }.getOrDefault("")
 }

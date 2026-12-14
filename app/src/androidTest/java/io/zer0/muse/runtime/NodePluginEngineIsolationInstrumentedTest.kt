@@ -6,8 +6,12 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.tools.script.NodePluginEngine
 import io.zer0.muse.tools.script.SkillEngineResult
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +64,51 @@ class NodePluginEngineIsolationInstrumentedTest {
         assertEquals("同伴插件必须算对", "42", (peer as? SkillEngineResult.Success)?.valueJson)
         assertTrue("同伴插件被跑飞插件拖慢：peer=${peerMs}ms", peerMs < RUNAWAY_TIMEOUT_MS)
         assertTrue("跑飞插件必须失败而不是返回假成功", slow is SkillEngineResult.Error)
+    }
+
+    @Test
+    fun toolPkgCancellationReleasesNodeAndPendingBridge() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        MuseRuntime.ensureData(context).getOrThrow()
+        val engine = NodePluginEngine(context)
+        val entered = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<Unit>()
+        val blocked = async {
+            engine.callToolPkgFunction(
+                "function go(){return muse.bridge('fixture',{});}",
+                "go",
+                "[]",
+                30_000,
+                "fixture",
+                null,
+                background = false,
+            ) {
+                try {
+                    entered.complete(Unit)
+                    awaitCancellation()
+                } finally {
+                    closed.complete(Unit)
+                }
+            }
+        }
+        withTimeout(12_000) { entered.await() }
+        withTimeout(4_000) {
+            blocked.cancelAndJoin()
+            closed.await()
+        }
+        val clean = engine.callToolPkgFunction(
+            "async function go(){await new Promise(r=>setTimeout(r,10));" +
+                "return [typeof process,typeof require,typeof setTimeout(()=>{},10),new URL('https://example.invalid/a').pathname];}",
+            "go",
+            "[]",
+            5_000,
+            "fixture",
+            null,
+            background = false,
+        ) {
+            error("The fixture uses no bridge capability")
+        }
+        assertEquals("""["undefined","undefined","number","/a"]""", (clean as? SkillEngineResult.Success)?.valueJson)
     }
 
     private companion object {

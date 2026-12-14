@@ -15,12 +15,16 @@ import io.zer0.muse.intent.hasExternalShareGrant
 import io.zer0.muse.rag.SessionAttachmentService
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.workspace.WorkspaceManager
+import io.zer0.muse.workspace.copyWorkspaceStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.core.context.GlobalContext
+import java.io.File
 
 /**
  * v1.105 阶段 1: 从 ChatViewModel 抽离的文档解析 Coordinator。
@@ -103,12 +107,11 @@ class ChatDocumentCoordinator(
         }
     }
 
-    internal suspend fun importSharedDraft(text: String, uris: List<Uri>, context: Context): SharedChatDraft =
+    internal suspend fun importSharedDraft(text: String, uris: List<Uri>, context: Context, mayPublish: () -> Boolean): SharedChatDraft =
         withContext(AppDispatchers.io) {
-            val generation = ProcessWriteGate.generation
             val workspace = workspaceProvider()
             val documents = uris.mapNotNull { uri ->
-                if (workspace == null || ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) {
+                if (workspace == null || !mayPublish()) {
                     return@mapNotNull null
                 }
                 resultOf {
@@ -117,8 +120,14 @@ class ChatDocumentCoordinator(
                     val mimeType = resultOf { context.contentResolver.getType(uri) }
                         .onError { _, error -> Logger.w(tag, "Could not read shared file type", error) }
                         .getOrNull().orEmpty()
-                    val stored = storeOriginal(workspace, uri, displayName, context) {
-                        Logger.w(tag, "Could not copy a shared attachment")
+                    val stored = withSharedAttachmentStage(
+                        context.noBackupFilesDir,
+                        openSource = { context.contentResolver.openInputStream(uri) },
+                    ) { stage ->
+                        if (!mayPublish()) return@withSharedAttachmentStage null
+                        storeOriginal(workspace, Uri.fromFile(stage), displayName, context) {
+                            Logger.w(tag, "Could not publish a shared attachment")
+                        }
                     } ?: return@resultOf null
                     PendingDocument(
                         name = stored.relativePath.substringAfterLast('/'),
@@ -155,9 +164,8 @@ class ChatDocumentCoordinator(
         onComposerChanged: () -> Unit = {},
     ) {
         val generation = ProcessWriteGate.generation
-        fun canAttach(): Boolean =
-            !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation &&
-                isRecipientCurrent() && !accessor.snapshot.isStreaming && !accessor.snapshot.isSwitchingSession
+        fun canAttach(): Boolean = !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation &&
+            isRecipientCurrent() && !accessor.snapshot.isStreaming && !accessor.snapshot.isSwitchingSession
         if (!canAttach()) return
         val workspace = workspaceProvider()
         if (workspace == null) {
@@ -205,8 +213,7 @@ class ChatDocumentCoordinator(
                 if (!attached) {
                     state
                 } else {
-                    val remaining = (ImageGenCoordinator.MAX_PENDING_IMAGES - state.pendingImages.size).coerceAtLeast(0)
-                    val frames = prepared.frames.take(remaining)
+                    val frames = prepared.frames
                     state.copy(
                         pendingImages = state.pendingImages + frames.map { it.first },
                         pendingDocuments = state.pendingDocuments + prepared.document.copy(
@@ -272,7 +279,9 @@ class ChatDocumentCoordinator(
         return resultOf {
             if (!settings.ragConfigFlow.first().sessionAttachmentEnabled ||
                 ProcessWriteGate.restoring || ProcessWriteGate.generation != generation
-            ) return@resultOf null
+            ) {
+                return@resultOf null
+            }
             GlobalContext.get().get<SessionAttachmentService>()
                 .indexSessionAttachment(sessionId = sessionId, name = fileName, content = text)
         }.onError { _, error -> Logger.w(tag, "Could not index a chat attachment", error) }.getOrNull()
@@ -355,6 +364,30 @@ class ChatDocumentCoordinator(
     }
 }
 
+internal suspend fun <T> withSharedAttachmentStage(
+    directory: File,
+    openSource: () -> java.io.InputStream?,
+    publish: suspend (File) -> T?,
+): T? {
+    val source = openSource() ?: return null
+    var stage: File? = null
+    try {
+        source.use { input ->
+            val target = File.createTempFile("shared-draft-", ".part", directory)
+            stage = target
+            val operation = currentCoroutineContext()
+            target.outputStream().use { output ->
+                copyWorkspaceStream(input, output, WorkspaceManager.MAX_IMPORT_BYTES) { operation.ensureActive() }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        return publish(requireNotNull(stage))
+    } finally {
+        // Workspace copies can already be referenced. Only the private staging file belongs to this call.
+        stage?.let { if (!it.delete() && it.exists()) Logger.w("SharedDraft", "Could not remove private attachment staging") }
+    }
+}
+
 internal data class SharedChatDraft(val input: ChatInputDraft, val failedFiles: Int)
 
 /**
@@ -398,11 +431,15 @@ internal fun ChatUiState.withoutPendingImages(indices: Set<Int>): ChatUiState {
     return copy(
         pendingImages = pendingImages.filterIndexed { index, _ -> index !in indices },
         pendingDocuments = pendingDocuments.map { document ->
-            if (document.videoFrames.isEmpty()) document else document.copy(
-                videoFrames = document.videoFrames.filterNot { it.index in indices }.map { frame ->
-                    frame.copy(index = frame.index - indices.count { it < frame.index })
-                },
-            )
+            if (document.videoFrames.isEmpty()) {
+                document
+            } else {
+                document.copy(
+                    videoFrames = document.videoFrames.filterNot { it.index in indices }.map { frame ->
+                        frame.copy(index = frame.index - indices.count { it < frame.index })
+                    },
+                )
+            }
         },
     )
 }

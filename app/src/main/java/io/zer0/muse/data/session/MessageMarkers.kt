@@ -47,11 +47,16 @@ object MessageMarkers {
 
     val truncatedSuffix: String = "\n\n$TRUNCATED"
 
+    const val NO_VISIBLE_REPLY: String = "[msg:no_visible_reply]"
+
+    fun isMissingVisibleReply(content: String): Boolean = content.trim() == NO_VISIBLE_REPLY
+
     // 旧库把截断发生时的界面文案写进正文。语言切换后仍需识别旧值。
     private val continuationMarkers = listOf(
         INTERRUPTED,
         LEGACY_INTERRUPTED,
         TRUNCATED,
+        NO_VISIBLE_REPLY,
         "（回复因长度限制被截断）",
         "(Reply truncated due to length limit)",
         "（長さ制限により返信が切り詰められました）",
@@ -116,6 +121,9 @@ object MessageMarkers {
         .replace(INTERRUPTED, interruptedText)
         .replace(LEGACY_INTERRUPTED, interruptedText)
         .replace(TRUNCATED, truncatedText)
+
+    fun localize(content: String, interruptedText: String, truncatedText: String, missingReplyText: String): String =
+        localize(content, interruptedText, truncatedText).replace(NO_VISIBLE_REPLY, missingReplyText)
 
     /**
      * 把正文里的记号统一成与语言无关的写法，供**落库**用。

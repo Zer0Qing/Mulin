@@ -5,9 +5,6 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.test.core.app.ApplicationProvider
 import io.zer0.muse.ui.common.SsrfGuard
-import java.io.ByteArrayOutputStream
-import java.io.File
-import java.net.InetAddress
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -29,6 +26,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetAddress
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -109,10 +109,7 @@ class CreationPreviewStorageTest {
         assertTrue(File(cache, "creation-previews").listFiles().orEmpty().isEmpty())
     }
 
-    private fun storage(
-        onRequest: (String) -> Unit,
-        response: (Response.Builder) -> Response.Builder,
-    ): Pair<MediaAssetStorage, File> {
+    private fun storage(onRequest: (String) -> Unit, response: (Response.Builder) -> Response.Builder): Pair<MediaAssetStorage, File> {
         val cache = temporary.newFolder()
         val context = object : ContextWrapper(ApplicationProvider.getApplicationContext<Context>()) {
             override fun getCacheDir(): File = cache
@@ -138,5 +135,4 @@ class CreationPreviewStorageTest {
         remoteUrl = "https://creation-preview.example/file.png", mimeType = "image/jpeg",
         prompt = "Fixture", modelId = "model", providerId = "provider", createdAt = 0,
     )
-
 }

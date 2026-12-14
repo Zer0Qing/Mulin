@@ -4,11 +4,11 @@ package io.zer0.muse.ui.chat
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.ui.common.form.MuseTactileButton
-import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.theme.MuseIconSizes
 
@@ -19,7 +19,6 @@ import io.zer0.muse.ui.theme.MuseIconSizes
  * 与 [QuickAction] 全量池一一对应。样式与原快捷排完全一致（outline 色、
  * touchTarget 尺寸、iconSmall 图标），行为与原实现逐一对齐：
  * - COPY: 复制正文
- * - REASONING: 仅复制思考过程（清洗后）
  * - DELETE: 触发二次确认（破坏性，红色）
  * - 其余动作与长按「更多」面板同名项行为一致
  */
@@ -30,7 +29,6 @@ internal fun QuickActionButton(
     isSpeaking: Boolean,
     favorite: Boolean,
     onCopyBody: () -> Unit,
-    onCopyReasoning: () -> Unit,
     onRegenerate: () -> Unit,
     onDelete: () -> Unit,
     onQuote: () -> Unit,
@@ -69,9 +67,10 @@ internal fun QuickActionButton(
         QuickAction.CHECKLIST -> checklistLabel
         else -> stringResource(action.labelRes)
     }
-    val tint = when (action) {
-        QuickAction.DELETE -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val tint = if (action == QuickAction.DELETE && !hasDisplayedChatWallpaper()) {
+        MaterialTheme.colorScheme.error
+    } else {
+        chatWallpaperActionColor()
     }
     val icon = when (action) {
         QuickAction.FAVORITE -> MuseIcons.star
@@ -81,7 +80,6 @@ internal fun QuickActionButton(
     val onClick: () -> Unit = {
         when (action) {
             QuickAction.COPY -> onCopyBody()
-            QuickAction.REASONING -> onCopyReasoning()
             QuickAction.TRANSLATE -> onTranslate()
             QuickAction.SHARE -> onShare()
             QuickAction.REGENERATE -> onRegenerate()
@@ -100,12 +98,13 @@ internal fun QuickActionButton(
         }
     }
     if (action == QuickAction.CHECKLIST) {
-        MuseTextAction(text = description, onClick = onClick)
+        ChatWallpaperTextAction(text = description, onClick = onClick)
     } else {
         MuseTactileButton(
             icon = icon,
             onClick = onClick,
             contentDescription = description,
+            modifier = Modifier.chatWallpaperActionBackdrop(),
             tint = tint,
             size = MuseIconSizes.touchTarget,
             iconSize = MuseIconSizes.iconSmall,

@@ -17,17 +17,18 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.data.quickmsg.QuickMessageDao
 import io.zer0.muse.data.quickmsg.QuickMessageEntity
+import io.zer0.muse.data.quickmsg.QuickMessagePins
 import io.zer0.muse.data.quickmsg.QuickMessageRepository
+import io.zer0.muse.data.quickmsg.pinKey
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -39,6 +40,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class QuickMessageManagementDeviceTest {
@@ -118,6 +123,32 @@ class QuickMessageManagementDeviceTest {
         val copy = runBlocking { dao.getAll().single() }
         assertNotEquals(saved.id, copy.id)
         assertEquals(saved.content, copy.content)
+    }
+
+    @Test
+    fun pinIsSavedSeparatelyFromLegacyOrdering() {
+        val entry = QuickMessageEntity(
+            id = UUID.randomUUID().toString(),
+            name = "Pin this fixture",
+            content = "Draft",
+            sortIndex = 37,
+        )
+        val pins = QuickMessagePins(context)
+        try {
+            runBlocking { dao.upsert(entry) }
+            val repository = QuickMessageRepository(dao)
+            compose.setContent { MuseTheme { QuickMessageLibrary({}, emptyList(), repository) } }
+            awaitText(entry.name)
+            compose.onNode(hasClickAction() and hasText(entry.name)).performClick()
+            compose.onNode(hasClickAction() and hasText(label(R.string.ui107_chat_quick_pin))).performClick()
+            click(label(R.string.common_save))
+            awaitText(label(R.string.ui107_chat_quick_pinned))
+
+            assertEquals(37, runBlocking { dao.getById(entry.id)?.sortIndex })
+            assertTrue(runBlocking { entry.pinKey in pins.pins.first() })
+        } finally {
+            runBlocking { pins.setPinned(entry, false, ProcessWriteGate.generation) }
+        }
     }
 
     @Test

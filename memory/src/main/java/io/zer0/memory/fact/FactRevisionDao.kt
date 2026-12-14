@@ -15,6 +15,17 @@ interface FactRevisionDao {
     @Query("SELECT * FROM fact_revisions WHERE fact_id = :factId ORDER BY id DESC LIMIT :limit")
     suspend fun getByFactId(factId: Long, limit: Int = 20): List<FactRevisionEntity>
 
+    @Query(
+        """
+        SELECT r.* FROM fact_revisions r
+        JOIN facts f ON r.fact_id = f.id
+        WHERE f.scope = :scope AND f.space_id = :spaceId
+          AND r.reason IN ('correction', 'revert', 'pinned', 'unpinned')
+        ORDER BY r.changed_at DESC, r.id DESC LIMIT :limit
+        """,
+    )
+    suspend fun recentScopedRevisions(scope: String, spaceId: String, limit: Int): List<FactRevisionEntity>
+
     @Query("SELECT * FROM fact_revisions WHERE fact_id = :factId AND id = :revisionId")
     suspend fun getRevision(factId: Long, revisionId: Long): FactRevisionEntity?
 

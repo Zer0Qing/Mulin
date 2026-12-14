@@ -7,30 +7,42 @@ import android.provider.Settings
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.unit.Density
+import io.mockk.coEvery
 import io.mockk.mockk
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.ai.core.ProviderSpecificConfig
+import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
+import io.zer0.muse.data.SecureKeyCipher
+import io.zer0.muse.data.SecureKeyStore
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MuseTheme
@@ -46,6 +58,9 @@ import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.compose.KoinIsolatedContext
+import org.koin.dsl.koinApplication
+import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -66,7 +81,8 @@ class ProviderSetupComposeTest {
         val repository = SettingsRepository(compose.activity.applicationContext, mockk(relaxed = true))
         try {
             MockWebServer().use { server ->
-                val config = ProviderConfig("fixture", "Fixture provider", baseUrl = server.url("/v1").toString(), allowMissingApiKey = true)
+                val config =
+                    ProviderConfig("fixture", "Fixture provider", baseUrl = server.url("/v1").toString(), allowMissingApiKey = true)
                 val exits = AtomicInteger()
                 compose.setContent {
                     MuseTheme {
@@ -80,23 +96,34 @@ class ProviderSetupComposeTest {
                 server.enqueue(json("""{"data":[{"id":"fixture-text"}]}"""))
                 click(R.string.provider_edit_discover_models)
                 await(R.string.settings_provider_test_connection_billed)
-                assertEquals("GET", server.takeRequest(5, TimeUnit.SECONDS)?.method)
-                compose.onNodeWithText(label(R.string.settings_provider_test_connection_billed)).assertIsNotEnabled()
-                radio("fixture-text").performClick()
+                server.assertRequest("GET", "/v1/models")
+                val confirmTest = compose.onNode(
+                    hasText(label(R.string.settings_provider_test_connection_billed)) and hasAnyAncestor(isDialog()),
+                )
+                confirmTest.assertIsNotEnabled()
+                radio("fixture-text").performClick().assertIsSelected()
+                val search = compose.onNode(hasSetTextAction() and hasAnyAncestor(isDialog()))
+                search.performTextInput("no-such-model")
+                confirmTest.assertIsNotEnabled()
+                assertEquals(1, server.requestCount)
+                search.performTextClearance()
                 assertEquals(1, server.requestCount)
                 server.enqueue(json("""{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"""))
                 server.enqueue(json("""{"error":{"message":"unavailable"}}""").setResponseCode(503))
-                click(R.string.settings_provider_test_connection_billed)
-                await(R.string.provider_edit_retry_model_list)
-                assertEquals("POST", server.takeRequest(5, TimeUnit.SECONDS)?.method)
-                assertEquals("GET", server.takeRequest(5, TimeUnit.SECONDS)?.method)
-                compose.onNodeWithText(compose.activity.getString(R.string.provider_edit_generation_succeeded, "fixture-text")).assertIsDisplayed()
+                confirmTest.performClick()
+                val retryModelList = hasText(label(R.string.provider_edit_retry_model_list)) and isEnabled()
+                compose.waitUntil(10_000) { compose.onAllNodes(retryModelList).fetchSemanticsNodes().isNotEmpty() }
+                server.assertRequest("POST", "/v1/chat/completions")
+                server.assertRequest("GET", "/v1/models")
+                compose.onNodeWithText(
+                    compose.activity.getString(R.string.provider_edit_generation_succeeded, "fixture-text"),
+                ).assertIsDisplayed()
                 capture("after-generation-success-catalog-failed", dialog = false)
                 server.enqueue(json("""{"data":[{"id":"fixture-text"},{"id":"fixture-second"}]}"""))
-                click(R.string.provider_edit_retry_model_list)
+                compose.onNode(retryModelList).performClick()
                 await(R.string.provider_edit_choose_later)
                 capture("after-default-picker-light")
-                assertEquals("GET", server.takeRequest(5, TimeUnit.SECONDS)?.method)
+                server.assertRequest("GET", "/v1/models")
                 assertEquals(4, server.requestCount)
                 click(R.string.provider_edit_choose_later)
                 compose.waitUntil(10_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
@@ -114,7 +141,10 @@ class ProviderSetupComposeTest {
                     val visibleModels = compose.onAllNodes(isDialog()).fetchSemanticsNodes().size
                     val written = runBlocking { repository.defaultChatBindingFlow.first() }
                     val saveError = compose.onAllNodes(hasText(label(R.string.provider_edit_save_failed))).fetchSemanticsNodes().size
-                    throw AssertionError("Default choice exit count was ${exits.get()}, binding was $written, dialog count was $visibleModels, errors were $saveError", error)
+                    throw AssertionError(
+                        "Default choice exit count was ${exits.get()}, binding was $written, dialog count was $visibleModels, errors were $saveError",
+                        error,
+                    )
                 }
                 val default = runBlocking { repository.defaultChatBindingFlow.first() }
                 assertEquals(config.id, default?.providerId)
@@ -207,10 +237,13 @@ class ProviderSetupComposeTest {
         val search = compose.onNode(hasSetTextAction())
         search.performTextInput("does not match")
         compose.onNodeWithText(label(R.string.provider_edit_no_model_matches)).assertIsDisplayed()
-        search.performTextClearance()
+        compose.onNodeWithContentDescription(label(R.string.audit_log_clear_search)).performClick()
         search.performTextInput("relay-36/")
-        compose.onNodeWithText(choices.last().id).assertIsDisplayed().performClick()
+        radio(choices.last().id).assertIsDisplayed().performClick().assertIsSelected()
         assertNull(picked)
+        search.performTextReplacement("no-such-model")
+        compose.onNodeWithText(label(R.string.provider_edit_confirm_default)).assertIsNotEnabled()
+        search.performTextReplacement("relay-36/")
         capture("after-default-picker-dark-320dp")
         click(R.string.provider_edit_confirm_default)
         assertEquals(choices.last(), picked)
@@ -234,6 +267,178 @@ class ProviderSetupComposeTest {
 
     @Test
     fun reducedMotionTabsKeepTheSelectedPageAndUnsavedName() = exerciseTabs(reduced = true)
+
+    @Test
+    fun togglingKeylessTwicePreservesTheDraftPool() {
+        val repo = SettingsRepository(compose.activity.applicationContext, mockk(relaxed = true))
+        try {
+            val config = ProviderConfig("pool", "Pool", baseUrl = "https://example.invalid", apiKey = "one,two")
+            compose.setContent {
+                MuseTheme { ProviderEditPage(config, isNew = false, onDismiss = {}, settings = repo) }
+            }
+            val keyless = compose.onNodeWithText(label(R.string.provider_edit_keyless))
+            keyless.performScrollTo().performClick()
+            compose.onNodeWithText(compose.activity.getString(R.string.settings_provider_keys_count, 2)).assertDoesNotExist()
+            keyless.performScrollTo().performClick()
+            compose.onNodeWithText(compose.activity.getString(R.string.settings_provider_keys_count, 2))
+                .performScrollTo().assertIsDisplayed()
+        } finally {
+            repo.shutdown()
+        }
+    }
+
+    @Test
+    fun existingProviderCanReplaceUnreadableKeysOnlyAfterConfirmation() {
+        val repository = SettingsRepository(compose.activity.applicationContext, mockk(relaxed = true))
+        val previous = SecureKeyStore.delegate
+        try {
+            val exits = AtomicInteger()
+            SecureKeyStore.delegate = object : SecureKeyCipher {
+                override suspend fun encrypt(plain: String): String {
+                    return if (plain.isEmpty()) plain else "sealed:" + plain.reversed()
+                }
+                override suspend fun decrypt(stored: String) = decryptOrNull(stored).orEmpty()
+                override suspend fun decryptOrNull(stored: String): String? = when (stored) {
+                    "unreadable" -> null
+                    "" -> ""
+                    else -> stored.removePrefix("sealed:").reversed()
+                }
+            }
+            val before = """[{"id":"restore-ui","displayName":"Fixture","baseUrl":"https://model.invalid","apiKey":"unreadable"}]"""
+            runBlocking { repository.restoreLocalProviders(before) }
+            val loaded = runBlocking { repository.providersFlow.first().single() }
+            compose.setContent {
+                MuseTheme {
+                    ProviderEditPage(loaded, isNew = false, settings = repository, onDismiss = { exits.incrementAndGet() })
+                }
+            }
+            compose.onNode(
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.Password) and hasSetTextAction(),
+            ).performScrollTo().performTextReplacement("local-test")
+            click(R.string.common_save)
+            await(R.string.provider_replace_unreadable_title)
+            click(R.string.common_cancel)
+            compose.waitUntil(5_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+            assertEquals(before, runBlocking { repository.rawProvidersForLocalRecovery() })
+            assertEquals(0, exits.get())
+            click(R.string.common_save)
+            await(R.string.provider_replace_unreadable_title)
+            compose.onNodeWithText(label(R.string.provider_replace_unreadable_action))
+                .assertIsDisplayed().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() && exits.get() == 1
+            }
+            assertEquals("local-test", runBlocking { repository.providersFlow.first().single().apiKey })
+        } finally {
+            repository.shutdown()
+            SecureKeyStore.delegate = previous
+        }
+    }
+
+    @Test
+    fun failedSaveCannotRetryAsAModelFetch() {
+        val repo = mockk<SettingsRepository>(relaxed = true)
+        coEvery { repo.saveProviderAndDefault(any(), null, null) } throws java.io.IOException("fixture")
+        val config = ProviderConfig("save", "Save", baseUrl = "https://example.invalid", allowMissingApiKey = true)
+        compose.setContent {
+            MuseTheme { ProviderEditPage(config, isNew = true, onDismiss = {}, settings = repo) }
+        }
+        click(R.string.common_save)
+        await(R.string.provider_edit_save_failed)
+        compose.onNodeWithText(label(R.string.common_retry)).assertDoesNotExist()
+    }
+
+    @Test
+    fun leavingServiceAccountModeRestoresKeyEntry() {
+        val config = ProviderConfig(
+            "service",
+            "Service",
+            type = ProviderType.GEMINI,
+            specific = ProviderSpecificConfig.Gemini(useVertexAI = true, useServiceAccount = true),
+        )
+        val repo = mockk<SettingsRepository>(relaxed = true)
+        compose.setContent {
+            MuseTheme { ProviderEditPage(config, isNew = false, onDismiss = {}, settings = repo) }
+        }
+        compose.onNodeWithText(label(R.string.settings_screen_entry_api_key)).assertDoesNotExist()
+        click(R.string.settings_provider_type_openai)
+        compose.onNodeWithText(label(R.string.settings_screen_entry_api_key)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun manualDuplicateKeepsTheIdEditable() {
+        compose.setContent {
+            MuseTheme { AddModelDialog(onDismiss = {}, onConfirm = { R.string.provider_duplicate_model }) }
+        }
+        compose.onNodeWithText(label(R.string.settings_common_add)).assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextInput("duplicate")
+        click(R.string.settings_common_add)
+        compose.onNodeWithText(label(R.string.provider_duplicate_model)).assertIsDisplayed()
+        compose.onNodeWithText("duplicate").assertIsDisplayed()
+    }
+
+    @Test
+    fun removingTheEighthModelLeavesAnActiveQueryClearable() {
+        val models = (1..8).map { Model(id = "model-$it", providerId = "list") }.toMutableStateList()
+        val query = mutableStateOf("model-8")
+        compose.setContent {
+            MuseTheme {
+                ModelsTab(
+                    listState = androidx.compose.foundation.lazy.rememberLazyListState(),
+                    searchQuery = query.value, onSearchQueryChange = { query.value = it },
+                    canTestModels = false, config = ProviderConfig("list", "List"),
+                    modelsState = models, isFetching = false, onFetch = {}, onAddModel = {},
+                )
+            }
+        }
+        compose.runOnIdle { models.removeAt(7) }
+        compose.onNodeWithText(label(R.string.settings_preset_no_match)).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        compose.runOnIdle { assertEquals("", query.value) }
+    }
+
+    @Test
+    fun promotedAndSearchedRowsAlwaysSendTheDisplayedPair() {
+        val model = Model(id = "same-id", providerId = "shown", name = "Shown model")
+        val provider = ProviderConfig("shown", "Shown provider", models = listOf(model))
+        val picks = mutableListOf<Pair<String, String>>()
+        val context = compose.activity.applicationContext
+        val koin = koinApplication {
+            modules(module { single { io.zer0.muse.data.preset.PresetProviders(context) } })
+        }
+        compose.setContent {
+            DisposableEffect(koin) { onDispose { koin.close() } }
+            KoinIsolatedContext(koin) {
+                MuseTheme {
+                    io.zer0.muse.ui.assistant.ModelSwitchSheet(
+                        providers = listOf(provider.copy(id = "off", displayName = "Disabled", enabled = false), provider),
+                        activeProviderId = "deleted",
+                        selectedModelId = null,
+                        onPickProvider = {},
+                        onPickModel = { error("Expected an exact provider and model") },
+                        onPickExactModel = { id, name -> picks.add(id to name) },
+                        onRefreshModels = null,
+                        isFetchingModels = false,
+                        fetchModelsError = null,
+                        onDismiss = {},
+                        dismissOnSelection = false,
+                        markDefaultWhenUnspecified = false,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Disabled").assertDoesNotExist()
+        compose.onNodeWithText(model.name).performScrollTo().performClick()
+        compose.onNode(hasSetTextAction()).performTextInput(model.id)
+        compose.onNodeWithText(model.name).performScrollTo().performClick()
+        assertEquals(listOf(provider.id to model.id, provider.id to model.id), picks)
+        val group = io.zer0.muse.ui.assistant.groupModels(listOf(model.id)).single().first
+        val header = compose.onNodeWithText(compose.activity.getString(R.string.model_switch_group_count, group, 1))
+        header.performScrollTo().performClick()
+        compose.onNodeWithText(model.name).assertDoesNotExist()
+        header.performClick()
+        compose.onNodeWithText(model.name).assertExists()
+    }
 
     private fun exerciseTabs(reduced: Boolean) {
         val repository = SettingsRepository(compose.activity.applicationContext, mockk(relaxed = true))
@@ -264,7 +469,6 @@ class ProviderSetupComposeTest {
             configuration.assertIsSelected()
             compose.mainClock.autoAdvance = true
             compose.onNode(hasSetTextAction() and hasText("Unsaved name"), useUnmergedTree = true).assertIsDisplayed()
-
         } finally {
             compose.mainClock.autoAdvance = true
             Settings.Global.putFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, normalScale)
@@ -285,6 +489,12 @@ class ProviderSetupComposeTest {
     }
 
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
+
+    private fun MockWebServer.assertRequest(method: String, path: String) {
+        val request = requireNotNull(takeRequest(5, TimeUnit.SECONDS)) { "Expected $method $path" }
+        assertEquals(method, request.method)
+        assertEquals(path, request.path)
+    }
 
     private fun capture(name: String, dialog: Boolean = true) {
         val destination = System.getenv("MULIN_PROVIDER_CAPTURE_DIR") ?: return

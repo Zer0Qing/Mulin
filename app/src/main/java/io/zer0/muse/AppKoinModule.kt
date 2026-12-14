@@ -5,12 +5,12 @@ import io.zer0.ai.aiModule
 import io.zer0.memory.llm.MemoryLlmClient
 import io.zer0.memory.memoryModule
 import io.zer0.muse.data.MemoryLlmClientImpl
-import io.zer0.muse.data.media.MediaGenerationRoute
-import io.zer0.muse.data.media.resolveImageToolDefaults
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.data.audit.AuditLogger
 import io.zer0.muse.data.lorebook.LorebookRepository
+import io.zer0.muse.data.media.MediaGenerationRoute
+import io.zer0.muse.data.media.resolveImageToolDefaults
 import io.zer0.muse.data.preset.PresetProviders
 import io.zer0.muse.data.promptinjection.PromptInjectionRepository
 import io.zer0.muse.data.quickmsg.QuickMessageRepository
@@ -46,7 +46,93 @@ import java.util.concurrent.TimeUnit
  */
 val appModule = module {
 // 插件读会话的唯一通道：会话身份由宿主随调用注入，这里只提供读写入口。
-    single { io.zer0.muse.data.plugin.PluginChatBridge(get()) }
+    single { io.zer0.muse.data.plugin.PluginChatBridge(get(), get()) }
+    single {
+        io.zer0.muse.data.plugin.PluginToolInvokeBridge(
+            gateCall = io.zer0.muse.data.plugin.PluginToolInvokeBridge.of(
+                io.zer0.muse.tools.ToolCallGate(
+                    approvalRouter = get<io.zer0.muse.tools.ToolApprovalRouter>(),
+                    toolRegistry = get<io.zer0.muse.tools.ToolRegistry>(),
+                    toolConfigStore = get<io.zer0.muse.tools.ToolConfigStore>(),
+                    settings = getOrNull<io.zer0.muse.data.SettingsRepository>(),
+                ),
+            ),
+            executeTool = { name, args ->
+                val session = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.PluginSessionContext]
+                val ctx = session?.execution?.copy(
+                    expectedRegistration = null,
+                    approvedPluginInstall = null,
+                    autonomousAccessibility = null,
+                )
+                val packageCall = kotlin.coroutines.coroutineContext[io.zer0.muse.data.plugin.ToolPkgSubpackageCall]
+                if (packageCall != null) {
+                    packageCall.revalidate()
+                    val skill = checkNotNull(get<io.zer0.muse.data.skill.SkillRepository>().getById(name))
+                    check(skill.enabled) { "Tool is disabled" }
+                    get<io.zer0.muse.tools.SkillExecutor>().execute(
+                        skill,
+                        args,
+                        sessionId = session?.sessionId ?: io.zer0.muse.data.plugin.PluginChatBridge.SESSION_PLACEHOLDER,
+                        executionContext = ctx,
+                    )
+                } else {
+                    val registry = get<io.zer0.muse.tools.ToolRegistry>()
+                    if (ctx != null) registry.executeFromJson(name, args, ctx) else registry.executeFromJson(name, args)
+                }
+            },
+        )
+    }
+    single {
+        io.zer0.muse.data.plugin.ToolPkgHost(
+            androidContext(), get(), get(), get(), get(), get(),
+            toolRegistry = get(), delegationLimiter = get(), chat = get(),
+            memoryBridge = get(), softwareSettings = get(),
+        )
+    }
+    single {
+        val settings = get<SettingsRepository>()
+        io.zer0.muse.data.plugin.ToolPkgChatBridge(
+            get(),
+            get(),
+            get(),
+            get(),
+            { settings.currentSpaceIdFlow.first() },
+            get(),
+            io.zer0.muse.data.plugin.ToolPkgChatModel(settings, get<io.zer0.ai.ChatService>()),
+            get(),
+        )
+    }
+    single { io.zer0.muse.data.plugin.ToolPkgProviderService(androidContext(), get(), get()) }
+    single(named("toolpkgProviderFactory"), createdAtStart = true) {
+        val scope = this
+        io.zer0.ai.ProviderRegistry.installToolPkgFactory { config ->
+            scope.get<io.zer0.muse.data.plugin.ToolPkgProviderService>().provider(config)
+        }
+    }
+    single {
+        val manager = get<io.zer0.muse.data.plugin.PluginManager>()
+        io.zer0.muse.data.plugin.ToolPkgMemoryBridge(
+            androidContext(),
+            manager,
+            get(),
+            get(),
+            get(),
+            get(),
+            manager.toolPkgMemoryStore,
+            get(),
+        )
+    }
+    single {
+        io.zer0.muse.data.plugin.ToolPkgSoftwareSettings(
+            io.zer0.muse.data.plugin.ToolPkgSoftwareSettingsCards(
+                io.zer0.muse.data.plugin.ToolPkgSoftwareSettingsStore(androidContext(), get(), get()),
+            ),
+            io.zer0.muse.data.plugin.ToolPkgSoftwareSettingsSpeech(get()) { get() },
+            io.zer0.muse.data.plugin.ToolPkgSoftwareSettingsModels(io.zer0.muse.data.plugin.ToolPkgSoftwareSettingsModelStore(get())),
+            get(),
+            io.zer0.muse.data.plugin.toolPkgMcpSettings { get() },
+        )
+    }
     // 插件写消息通道（app.messages）。与只读的 chat 通道分开：写错了是「用户看到假消息」。
     single { io.zer0.muse.data.plugin.PluginMessageBridge(get()) }
     // 插件改外观通道（app.theme）。只开放明暗模式，具体皮肤留给用户自己挑。
@@ -77,11 +163,14 @@ val appModule = module {
         )
     }
     // 插件调模型：走既有辅助模型路由与 UTILITY 通道；拿不到 SettingsRepository 时回落主对话模型。
-    single { io.zer0.muse.data.plugin.PluginModelBridge(get(), getOrNull()) }
+    single { io.zer0.muse.data.plugin.PluginModelBridge(get(), getOrNull(), getOrNull()) }
     // 启动期一次性写盘在这里触发（而不是在 SettingsRepository.init 里自动跑）：
     // 生产时序不变，但直接构造仓库的单元测试不会再多一个并发后台写手 ——
     // 那正是「跑全量偶发挂一条、单跑必过、每轮换受害者」那族 flaky 的真实成因。
-    single { SettingsRepository(androidContext(), get(), get()).also { it.startStartupWork() } }
+    single(createdAtStart = true) {
+        io.zer0.ai.core.ProxyProvider.beginInitialLoad()
+        SettingsRepository(androidContext(), get(), get()).also { it.startStartupWork() }
+    }
     single<ProviderConfigStore> { get<SettingsRepository>() }
     single<MemoryLlmClient> { MemoryLlmClientImpl(get(), get(), androidContext()) }
     // v12: LLM 事实去重判定器 — 算法层无法确定的同实体模糊候选交给大模型判断
@@ -317,7 +406,7 @@ val appModule = module {
     single<io.zer0.muse.data.memory.ContextCheckpointInvalidator> {
         io.zer0.muse.data.memory.MemoryContextCheckpointInvalidator(get())
     }
-    single { SessionRepository(get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), get(), get()) }
+    single { SessionRepository(get(), get(), get(), androidContext(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { io.zer0.muse.data.artifact.ArtifactRepository(get()) } // v1.43: 会话产物仓库
     single {
         AssistantRepository(get(), androidContext(), get(), get(), get(), get())
@@ -326,7 +415,17 @@ val appModule = module {
     single { io.zer0.muse.worldbook.WorldBookRepository(get()) } // P1-2: Worldbook 动态世界书
     single { QuickMessageRepository(get()) } // Phase 8.5
     single { PromptInjectionRepository(get()) } // Phase 8.5
-    single { io.zer0.muse.data.skill.SkillRepository(get(), get<MuseDb>().scopedSkillDao()) }
+    single {
+        io.zer0.muse.data.skill.SkillRepository(get(), get<MuseDb>().scopedSkillDao()) { skills ->
+            if (skills.none { it.implementationKotlin.startsWith("plugin:toolpkg-") }) {
+                skills
+            } else if (get<SettingsRepository>().arePluginsGloballyEnabled()) {
+                get<io.zer0.muse.data.plugin.PluginManager>().availableToolPkgSkills(skills)
+            } else {
+                skills.filterNot { it.implementationKotlin.startsWith("plugin:toolpkg-") }
+            }
+        }
+    }
     single {
         io.zer0.muse.data.session.FolderRepository(get(), get(), get(), androidContext())
     } // Phase 9.1 (M13) +MuseDb: deleteFolder 事务(M-SESS8)
@@ -334,7 +433,11 @@ val appModule = module {
         io.zer0.muse.data.groupchat.GroupChatRepository(get(), get(), get(), get(), get(), androidContext(), get())
     } // v1.30: 群聊仓库(含 MuseDb 用于跨表事务)+ v2.x 遗留收尾 MessageImageStore
     // v2.x: 群聊记忆隔离仓库(独立 fact store,不污染主记忆)
-    single { io.zer0.muse.data.groupchat.GroupChatMemoryRepository(get()) }
+    single {
+        val dao = get<io.zer0.muse.data.groupchat.GroupChatMemoryDao>()
+        io.zer0.memory.space.GroupSummarySpaceMerger { source, target -> dao.moveToSpace(source, target) }
+    }
+    single { io.zer0.muse.data.groupchat.GroupChatMemoryRepository(get(), get()) }
     // v2.6.7（P1-1）: 角色关系状态（亲密度 / 意愿档位 / 最近互动）
     single { get<MuseDb>().assistantRelationshipDao() }
     single { io.zer0.muse.data.relationship.AssistantRelationshipRepository(get()) }
@@ -589,6 +692,7 @@ val appModule = module {
             get(),
             get(),
             get(),
+            toolRegistry = get(),
             workflowJournal = get(),
         )
     }
@@ -654,6 +758,7 @@ val appModule = module {
     // 既有工具系统实现:会话文件管理器
     single { io.zer0.muse.data.session.SessionFileManager(androidContext()) }
     // v2.0: 卡片数据存储(show_card / update_card_data 的数据绑定)
+    single { io.zer0.muse.ui.markdown.CardLibrary(androidContext(), get(), get()) }
     single { io.zer0.muse.data.card.CardDataStore(androidContext()) }
     single { io.zer0.muse.data.card.ChecklistStateStore(androidContext().filesDir) }
     single {
@@ -834,6 +939,7 @@ val appModule = module {
                 assistantRepository = get(),
                 agentBotRepository = get(),
                 checkpointRepository = get(),
+                appContext = androidContext(),
             ),
         )
     }
@@ -967,6 +1073,8 @@ val appModule = module {
             appContext = androidContext(),
             memoryBridge = get(),
             mcpRegistry = getOrNull(),
+            cardLibrary = get(),
+            liveChatService = get(),
         )
     }
     // 候选产物暂存区。任务产出先落这里，审核通过且版本最新才应用到目标 ——
@@ -1033,28 +1141,13 @@ val appModule = module {
     single {
         io.zer0.muse.data.agentbot.ApprovalService(
             repository = get(),
-            onSettled = { taskId, approvalId, status ->
+            onSettled = { taskId, approvalId, status, generation ->
                 val repo = get<io.zer0.muse.data.agentbot.AgentBotRepository>()
                 val scheduler = runCatching { get<io.zer0.muse.data.agentbot.BotTaskScheduler>() }.getOrNull()
-                // 若该任务协程仍在内存中原地挂起等待此张审批卡，则由挂起协程自行恢复为 RUNNING 继续执行同一轮；
-                // 仅在进程曾重启、内存中已无该任务协程时才走离线恢复转移。
-                if (scheduler?.isTaskActiveInMemory(taskId) != true) {
-                    val event = if (status == io.zer0.muse.data.agentbot.ApprovalStatus.APPROVED) {
-                        io.zer0.muse.data.agentbot.BotTaskStatusMachine.Event.RESUME_FROM_APPROVAL
-                    } else {
-                        io.zer0.muse.data.agentbot.BotTaskStatusMachine.Event.REVIEW_NEEDS_USER
-                    }
-                    repo.transition(taskId, event)
+                if (repo.getTask(taskId)?.nativeLive == true) {
+                    repo.recordLiveApprovalResolution(taskId, approvalId, status, generation)
                 }
-                repo.appendEvent(
-                    botId = repo.getTask(taskId)?.botId.orEmpty(),
-                    originSessionId = repo.getTask(taskId)?.originSessionId.orEmpty(),
-                    taskId = taskId,
-                    runId = "",
-                    kind = io.zer0.muse.data.agentbot.BotEventKind.APPROVAL_RESOLVED,
-                    dedupeKey = "approval-settled:" + approvalId,
-                    payloadRef = status.lowercase(),
-                )
+                scheduler?.requestImmediateTick()
             },
         )
     }
@@ -1091,12 +1184,26 @@ val appModule = module {
         )
     }
     single { io.zer0.muse.data.agentbot.BotInboxProcessor(repository = get()) }
+    single {
+        val repository = get<io.zer0.muse.data.agentbot.AgentBotRepository>()
+        io.zer0.muse.data.agentbot.BotLiveProgressDelivery(
+            context = androidContext(),
+            db = get(),
+            ledger = checkNotNull(repository.liveLedger),
+            settings = get(),
+            progressEnabled = { botId ->
+                val flags = io.zer0.muse.data.agentbot.BotLiveFeatures.observe(botId).value
+                flags.enabled && flags.progress
+            },
+        )
+    }
     // 结果事件 → 对话正文。页面与后台共用同一个发布器，保证两边说的话一致。
     single {
         io.zer0.muse.data.agentbot.AgentBotResultPublisher(
             context = androidContext(),
             publication = get(),
             settings = get(),
+            liveProgress = get(),
         )
     }
     // 后台收件箱消费者：页面不可见时也把结果发出去，并在后台时补一条通知。
@@ -1112,6 +1219,7 @@ val appModule = module {
             settings = get(),
             workflowDelivery = get(),
             channelWorkflowNotices = get(),
+            liveProgress = get(),
         )
     }
     // 云端电脑事件桥接器：消费重连、上线消卡与离机 outbox 结果。
@@ -1173,6 +1281,7 @@ val appModule = module {
                     assistantRepository = get(),
                     toolConfigStore = get(),
                     skillRepository = get(),
+                    receiptChat = get(),
                 ),
             ),
         )
@@ -1387,6 +1496,7 @@ val appModule = module {
             // v2.0.1: 插件市场工具(检索 / 审批安装)
             pluginMarketToolsRegistrar = get(),
             // v2.x 扩展运行时(P0):内置 Node 沙盒自检
+            platformSelfCheckToolRegistrar = get(),
             runtimeSelfCheckToolRegistrar = get(),
             // v2.7 扩展运行时(Python):Python 脚本执行
             pythonScriptToolRegistrar = get(),
@@ -1449,6 +1559,7 @@ val appModule = module {
         io.zer0.muse.tools.SkillManageToolsRegistrar(
             toolRegistry = get(),
             tools = io.zer0.muse.tools.SkillManageTools(
+                context = androidContext(),
                 skillRepository = get(),
             ),
         )
@@ -1494,17 +1605,7 @@ val appModule = module {
             // 插件调工具（tool_invoke）的通道。审批判定与主会话、子代理共用同一个 ToolCallGate：
             // 三处各留一份判定的话，最先松动的就是绕过审批的入口。缺这条通道时动作直接拒绝，
             // 不静默降级成"这个动作不存在"。
-            io.zer0.muse.data.plugin.PluginToolInvokeBridge(
-                gateCall = io.zer0.muse.data.plugin.PluginToolInvokeBridge.of(
-                    io.zer0.muse.tools.ToolCallGate(
-                        approvalRouter = get<io.zer0.muse.tools.ToolApprovalRouter>(),
-                        toolRegistry = get<io.zer0.muse.tools.ToolRegistry>(),
-                        toolConfigStore = get<io.zer0.muse.tools.ToolConfigStore>(),
-                        settings = getOrNull<io.zer0.muse.data.SettingsRepository>(),
-                    ),
-                ),
-                executeTool = { name, args -> get<io.zer0.muse.tools.ToolRegistry>().executeFromJson(name, args) },
-            ),
+            get<io.zer0.muse.data.plugin.PluginToolInvokeBridge>(),
             // model_call 的模型通道：复用既有路由与 UTILITY 请求通道，不建第二条出口。
             modelBridge = getOrNull(),
             // chat_read 的会话通道；缺它时该动作一律拒绝。
@@ -1530,6 +1631,7 @@ val appModule = module {
             {
                 get<io.zer0.muse.data.SettingsRepository>().webSearchConfigFlow.first().let { cfg ->
                     io.zer0.muse.web.WebSearchPolicy(
+                        enabled = cfg.enabled && cfg.mode != io.zer0.muse.web.WebSearchMode.OFF,
                         maxSearchesPerTurn = cfg.maxSearchesPerTurn.coerceIn(1, 100),
                         maxResults = cfg.maxResults.coerceIn(1, 10),
                     )
@@ -1552,6 +1654,10 @@ val appModule = module {
     // P1-3e 拆域: 翻译工具实现(被 SkillExecutor 委托调用)
     single { io.zer0.muse.tools.TranslateToolsImpl() }
 
+    single {
+        io.zer0.muse.tools.BotGoalEvidenceAccess(get(), get(), get(), get(), get(), get(), get())
+    }
+
     // P1-3e 拆域: delegateAgent 实现(被 SkillExecutor 委托调用)
     single {
         io.zer0.muse.tools.SkillDelegateAgentImpl(
@@ -1569,6 +1675,7 @@ val appModule = module {
             get(),
             get(),
             settings = get(),
+            goalEvidence = get(),
         )
     }
 
@@ -1737,7 +1844,11 @@ val miniPhoneHostModule = module {
                     tts.synthesizeToWithClonedVoice(text, file, emotion, voiceId)
 
                 override suspend fun synthesizeToWithVoice(
-                    text: String, outputFile: java.io.File, emotionOverride: String?, voiceId: String, providerId: String,
+                    text: String,
+                    outputFile: java.io.File,
+                    emotionOverride: String?,
+                    voiceId: String,
+                    providerId: String,
                 ) = tts.synthesizeToWithClonedVoice(text, outputFile, emotionOverride, voiceId, providerId)
             },
             voiceStore = get<io.zer0.muse.ui.speech.VoiceMessageStore>(),

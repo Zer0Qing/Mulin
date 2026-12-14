@@ -1,79 +1,92 @@
 package io.zer0.muse.ui.common
 
-import androidx.compose.foundation.BorderStroke
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.BriefingConversations
+import io.zer0.muse.data.BriefingLocalEvidenceContent
+import io.zer0.muse.data.BriefingPlacement
+import io.zer0.muse.data.BriefingSource
 import io.zer0.muse.data.DailyBriefingRecord
 import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.Ui107DailyInterestScope
+import io.zer0.muse.data.Ui107DailyInterests
 import io.zer0.muse.data.assistant.AssistantRepository
+import io.zer0.muse.data.ui107DailyActionId
+import io.zer0.muse.schedule.DailySummaryService
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
+import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
 import io.zer0.muse.ui.common.state.MuseSpinner
-import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.common.surface.MusePageScaffold
-import io.zer0.muse.ui.common.surface.MuseSurface
-import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.theme.MuseElevation
+import io.zer0.muse.ui.theme.LocalIsDarkTheme
 import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MusePageWidths
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.accentColors
-import io.zer0.muse.ui.theme.briefingSummary
 import io.zer0.muse.ui.theme.drawerNavLabel
-import io.zer0.muse.ui.theme.labelLargeStrong
-import io.zer0.muse.ui.theme.labelMediumStrong
-import io.zer0.muse.ui.theme.largeCard
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
-import org.koin.compose.koinInject
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 
 @Composable
 internal fun DailyBriefingEntry(
@@ -105,21 +118,30 @@ internal fun DailyBriefingEntry(
             tint = if (inCard && !unread) colors.onSurfaceVariant else colors.onSurface,
             modifier = Modifier.size(if (inCard) MuseIconSizes.iconSmall else MuseIconSizes.iconMedium),
         )
-        Text(
-            text = stringResource(R.string.daily_briefing_title),
-            modifier = Modifier.weight(1f),
-            style = if (inCard) MaterialTheme.typography.titleSmall else MaterialTheme.typography.drawerNavLabel,
-            color = colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (latestDate != null) {
-            Text(
-                text = briefingDateLabel(latestDate, FormatStyle.SHORT),
-                style = if (inCard) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-            )
+        val title = stringResource(R.string.daily_briefing_title)
+        val date = latestDate?.let { briefingDateLabel(it, FormatStyle.SHORT) }
+        val titleStyle = if (inCard) MaterialTheme.typography.titleSmall else MaterialTheme.typography.drawerNavLabel
+        val dateStyle = if (inCard) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
+            val required = measurer.measure(title, titleStyle, maxLines = 1).size.width +
+                (date?.let { measurer.measure(it, dateStyle, maxLines = 1).size.width } ?: 0) +
+                with(androidx.compose.ui.platform.LocalDensity.current) { MuseSpacing.sm.roundToPx() }
+            if (date != null && required <= constraints.maxWidth) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, style = titleStyle, color = colors.onSurface, maxLines = 1)
+                    Text(date, style = dateStyle, color = colors.onSurfaceVariant, maxLines = 1)
+                }
+            } else {
+                Column {
+                    Text(title, style = titleStyle, color = colors.onSurface)
+                    if (date != null) Text(date, style = dateStyle, color = colors.onSurfaceVariant)
+                }
+            }
         }
         if (unread) {
             Box(
@@ -142,162 +164,331 @@ internal fun DailyBriefingEntry(
 @Composable
 internal fun DailyBriefingScreen(
     onBack: () -> Unit,
-    onOpenSession: suspend (String) -> Boolean,
+    onOpenMemorySettings: () -> Unit,
+    onOpenScheduleSettings: () -> Unit,
+    onOpenConversation: suspend (String, String?, DailyBriefingRecord?, suspend () -> Boolean) -> Boolean,
     settings: SettingsRepository = koinInject(),
     assistantRepository: AssistantRepository = koinInject(),
     conversations: BriefingConversations = koinInject(),
+    summaryService: DailySummaryService = koinInject(),
+    onOpenDiscussion: (suspend (String, String, suspend () -> Boolean) -> Boolean)? = null,
 ) {
-    val colors = MaterialTheme.colorScheme
     val records by settings.dailyBriefingsFlow.collectAsStateWithLifecycle(initialValue = null)
+    val space by settings.currentSpaceIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val assistants by assistantRepository.observeAll.collectAsStateWithLifecycle(initialValue = null)
-    val scope = rememberCoroutineScope()
+    val refresh = rememberBriefingFeedRefresh(space, settings, summaryService)
+    val context = LocalContext.current
     val resources = LocalResources.current
+    val scope = rememberCoroutineScope()
+    val uiPrefs = remember(context) { context.getSharedPreferences("daily_briefing_ui", Context.MODE_PRIVATE) }
+    var showFeed by rememberSaveable { mutableStateOf(uiPrefs.getBoolean("show_feed", false)) }
+    val viewStates = rememberSaveableStateHolder()
+    val colors = MaterialTheme.colorScheme
+    val paper = briefingPaperColors(LocalIsDarkTheme.current)
     val title = stringResource(R.string.daily_briefing_title)
-    val listState = rememberLazyListState()
+    val switchLabel = stringResource(if (showFeed) R.string.ui106_daily_digest_tab else R.string.ui106_daily_feed_tab)
+
+    val currentSpace = space
+    val snackbar = remember(currentSpace) { SnackbarHostState() }
+    val interests = remember(context) { Ui107DailyInterests.get(context) }
+    val interestState by interests.state.collectAsStateWithLifecycle()
+    val enabledAssistants = remember(assistants) { assistants.orEmpty().filter { it.enabled } }
+    val enabledIds = remember(enabledAssistants) { enabledAssistants.mapTo(mutableSetOf()) { it.id } }
+    val eligible = remember(records, currentSpace, interestState) {
+        if (currentSpace == null) emptyList()
+        else records.orEmpty().filter { entry ->
+            entry.isInSpace(currentSpace) && (entry.topicId == null ||
+                entry.assistantId?.let { interestState.profile(currentSpace, it).allows(entry.topicId) } == true)
+        }
+    }
+    val modeEntries = remember(eligible, currentSpace, interestState) {
+        val now = System.currentTimeMillis()
+        val isReduced: (DailyBriefingRecord) -> Boolean = { entry ->
+            val assistant = entry.assistantId
+            currentSpace != null && assistant != null &&
+                (interestState.profile(currentSpace, assistant).topic(entry.topicId.orEmpty())?.reducedUntil ?: 0L) > now
+        }
+        BriefingModeEntries(
+            feed = ui106DailyVisibleEntries(eligible, Ui106DailyFilter(), showFeed = true, isReduced = isReduced),
+            paper = ui106DailyVisibleEntries(eligible, Ui106DailyFilter(), showFeed = false, isReduced = isReduced),
+        )
+    }
+    val entries = if (showFeed) modeEntries.feed else modeEntries.paper
+    val feedListState = key(currentSpace) { rememberLazyListState() }
+    val paperSelection = key(currentSpace) { rememberSaveable { mutableStateOf<String?>(null) } }
+    var feedPaperId by rememberSaveable(currentSpace) { mutableStateOf<String?>(null) }
+
+    fun switchMode() {
+        if (showFeed) {
+            val visibleKey = feedListState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == feedListState.firstVisibleItemIndex }?.key as? String
+            val anchoredPaper = modeEntries.paperForFeedKey(visibleKey)
+            if (anchoredPaper != null) paperSelection.value = anchoredPaper
+            feedPaperId = anchoredPaper
+        } else {
+            val selectedId = paperSelection.value
+            if (selectedId != null && selectedId != feedPaperId) {
+                modeEntries.feedIndexForPaper(selectedId)?.let { feedListState.requestScrollToItem(it) }
+            }
+        }
+        showFeed = !showFeed
+        uiPrefs.edit().putBoolean("show_feed", showFeed).apply()
+    }
+
     var busy by remember { mutableStateOf(false) }
-    var choice by remember { mutableStateOf<DailyBriefingRecord?>(null) }
-    val continueWith: (DailyBriefingRecord, String) -> Unit = { entry, assistantId ->
+    var panel by remember(currentSpace) { mutableStateOf<BriefingPanel?>(null) }
+    var openedId by rememberSaveable(currentSpace) { mutableStateOf<String?>(null) }
+    val opened = if (showFeed) entries.firstOrNull { it.id == openedId } else null
+    val returnFromStory = { openedId = null }
+    BackHandler(enabled = opened != null && panel == null, onBack = returnFromStory)
+
+    val runAction: (() -> Unit, suspend () -> Unit) -> Unit = { onError, action ->
         if (!busy) {
             busy = true
             scope.launch {
                 try {
-                    val sessionId = conversations.continueWith(entry, assistantId, title)
-                    if (sessionId == null && assistantRepository.getById(assistantId)?.enabled != true) {
-                        choice = entry
-                    } else if (sessionId == null || !onOpenSession(sessionId)) {
-                        MuseToast.show(resources.getString(R.string.chat_open_session_failed))
-                    }
+                    action()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    Logger.w("DailyBriefing", "Could not open a briefing conversation", error)
-                    MuseToast.show(resources.getString(R.string.chat_open_session_failed))
+                    Logger.w("DailyBriefing", "Could not complete the briefing action", error)
+                    onError()
                 } finally {
                     busy = false
                 }
             }
         }
     }
-    LaunchedEffect(listState, settings) {
-        snapshotFlow {
-            listState.layoutInfo.visibleItemsInfo.mapNotNull { item ->
-                (item.key as? String)?.takeUnless { it.startsWith("date:") }
-            }.toSet()
-        }.collect { visible ->
-            io.zer0.common.resultOf { settings.markDailyBriefingsRead(visible) }
-                .onError { _, error -> Logger.w("DailyBriefing", "Could not mark the viewed briefing as read", error) }
+    val actionError = { MuseToast.show(resources.getString(R.string.ux91_daily_action_failed)) }
+    val sourceUnavailable = { MuseToast.show(resources.getString(R.string.ux91_daily_source_unavailable)) }
+
+    suspend fun requireReadable(entry: DailyBriefingRecord, spaceId: String) {
+        check(entry.isInSpace(spaceId) && settings.currentSpaceIdFlow.first() == spaceId)
+        if (entry.source != null) check(conversations.canOpenSource(entry))
+    }
+
+    fun continueWith(entry: DailyBriefingRecord, assistantId: String) {
+        val spaceId = currentSpace ?: return
+        runAction(actionError) {
+            requireReadable(entry, spaceId)
+            val sessionId = conversations.continueWith(entry, assistantId, title)
+            when {
+                sessionId != null -> {
+                    val openedChat = onOpenConversation(sessionId, null, entry) {
+                        settings.currentSpaceIdFlow.first() == spaceId &&
+                            (entry.source == null || conversations.canOpenSource(entry))
+                    }
+                    if (!openedChat) MuseToast.show(resources.getString(R.string.chat_open_session_failed))
+                }
+                entry.source == null && assistantRepository.getById(assistantId)?.enabled != true ->
+                    panel = BriefingPanel(entry.id, BriefingPanelKind.ASSISTANT)
+                conversations.isDeletedContinuation(entry, assistantId) ->
+                    MuseToast.show(resources.getString(R.string.home_briefing_restore_conversation))
+                entry.source != null -> sourceUnavailable()
+                else -> MuseToast.show(resources.getString(R.string.chat_open_session_failed))
+            }
         }
     }
 
-    MusePageScaffold(
-        containerColor = colors.background,
-        topBar = { MuseTopBar(title = title, onBack = onBack) },
-    ) { insets ->
-        val entries = records
-        when {
-            entries == null -> Box(Modifier.fillMaxSize().padding(insets), contentAlignment = Alignment.Center) {
-                MuseSpinner()
+    fun openSource(entry: DailyBriefingRecord, supportingSource: BriefingSource? = null) {
+        val source = supportingSource ?: entry.source ?: return
+        runAction(sourceUnavailable) {
+            val openedSource = onOpenConversation(source.sessionId, source.messageId, null) {
+                settings.currentSpaceIdFlow.first() == source.spaceId && conversations.canOpenSource(entry)
             }
-            entries.isEmpty() -> Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(insets)
-                    .padding(MuseSpacing.xl),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                ) {
-                    Icon(
-                        imageVector = MuseIcons.fileText,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant.copy(alpha = MuseAlpha.disabled),
-                        modifier = Modifier.size(MuseIconSizes.iconLarge),
-                    )
-                    Text(
-                        text = stringResource(R.string.daily_briefing_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
+            if (!openedSource) sourceUnavailable()
+        }
+    }
+
+    fun actions(entry: DailyBriefingRecord) = BriefingRecordActions(
+        onMenu = { if (!busy) panel = BriefingPanel(entry.id, BriefingPanelKind.MENU) },
+        onPreview = { show ->
+            val unavailable = { MuseToast.show(resources.getString(R.string.ux91_daily_image_unavailable)) }
+            runAction(unavailable) { if (conversations.canPreviewImage(entry)) show() else unavailable() }
+        },
+        onOpenSource = { openSource(entry) },
+    )
+
+    fun offerUndo(message: Int, undo: suspend () -> Unit) {
+        val spaceId = currentSpace ?: return
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(resources.getString(message), resources.getString(R.string.action_undo))
+            if (result == SnackbarResult.ActionPerformed) {
+                runAction(actionError) {
+                    if (settings.currentSpaceIdFlow.first() == spaceId) undo()
                 }
             }
-            else -> LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().padding(insets),
-                contentPadding = PaddingValues(horizontal = MusePaddings.screen, vertical = MuseSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                for ((date, datedEntries) in entries.groupBy { it.date }) {
-                    item(key = "date:$date") {
-                        Text(
-                            text = briefingDateLabel(date, FormatStyle.MEDIUM),
-                            modifier = Modifier
-                                .padding(top = MuseSpacing.sm, start = MuseSpacing.xs)
-                                .semantics { heading() },
-                            style = MaterialTheme.typography.labelMediumStrong,
-                            color = colors.onSurfaceVariant,
+        }
+    }
+
+    fun hide(entry: DailyBriefingRecord) {
+        val spaceId = currentSpace ?: return
+        runAction(actionError) {
+            check(entry.isInSpace(spaceId) && settings.currentSpaceIdFlow.first() == spaceId)
+            settings.setDailyBriefingPlacement(entry.id, BriefingPlacement.HIDDEN)
+            if (openedId == entry.id) openedId = null
+            offerUndo(R.string.ux91_daily_hidden) {
+                val current = settings.dailyBriefingsFlow.first().firstOrNull {
+                    it.id == entry.id && it.isInSpace(spaceId)
+                }
+                if (current?.placement == BriefingPlacement.HIDDEN) {
+                    settings.setDailyBriefingPlacement(entry.id, entry.placement)
+                }
+            }
+        }
+    }
+
+    val panelEntry = records.orEmpty().firstOrNull { record ->
+        currentSpace != null && record.isInSpace(currentSpace) && record.id == panel?.recordId
+    }
+    val modalOpen = panelEntry != null
+    MusePageScaffold(
+        containerColor = if (showFeed) colors.background else paper.desk,
+        enableAutoBackdrop = false,
+        topBar = {
+            MuseTopBar(
+                title = title,
+                onBack = if (opened == null) onBack else returnFromStory,
+                actions = {
+                    if (opened == null) {
+                        MuseTopBarIconButton(
+                            icon = if (showFeed) MuseIcons.fileText else MuseIcons.menu,
+                            contentDescription = switchLabel,
+                            solid = false,
+                            onClick = ::switchMode,
                         )
                     }
-                    items(datedEntries, key = { it.id }) { entry ->
-                        BriefingMessage(entry, canContinue = !busy && assistants != null) {
-                            val original = assistants.orEmpty().firstOrNull { it.id == entry.assistantId && it.enabled }
-                            if (original == null) choice = entry else continueWith(entry, original.id)
-                        }
-                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+    ) { insets ->
+        Box(Modifier.fillMaxSize().padding(insets).navigationBarsPadding()) {
+            when {
+                records == null || currentSpace == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    MuseSpinner()
+                }
+                opened != null -> viewStates.SaveableStateProvider("$currentSpace:story:" + opened.id) {
+                    Ui106DailyStoryReader(opened, conversations, settings, currentSpace, modalOpen, actions(opened))
+                }
+                showFeed -> viewStates.SaveableStateProvider("$currentSpace:feed") {
+                    Ui106DailyFeed(
+                        entries = entries,
+                        conversations = conversations,
+                        onRead = { openedId = it.id },
+                        onMenu = { actions(it).onMenu() },
+                        empty = { BriefingEmpty(true, refresh, onOpenMemorySettings, onOpenScheduleSettings) },
+                        publicUpdates = { Ui107WebUpdates(currentSpace, enabledIds.toList()) },
+                        listState = feedListState,
+                    )
+                }
+                entries.isEmpty() -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    BriefingEmpty(false, refresh, onOpenMemorySettings, onOpenScheduleSettings)
+                }
+                else -> viewStates.SaveableStateProvider("$currentSpace:paper") {
+                    DailyBriefingPaperReader(
+                        entries = entries,
+                        conversations = conversations,
+                        settings = settings,
+                        space = currentSpace,
+                        modalOpen = modalOpen,
+                        actions = ::actions,
+                        selection = paperSelection,
+                    )
                 }
             }
         }
     }
 
-    choice?.let { entry ->
-        val available = assistants.orEmpty().filter { it.enabled }
-        val message = when {
-            available.isEmpty() -> R.string.daily_briefing_no_assistants
-            entry.assistantId == null -> R.string.daily_briefing_unknown_assistant
-            else -> R.string.daily_briefing_assistant_unavailable
+    val selectedPanel = panel ?: return
+    val entry = panelEntry ?: return
+    val spaceId = currentSpace ?: return
+    val close = { panel = null }
+    when (selectedPanel.kind) {
+        BriefingPanelKind.MENU -> {
+            val assistant = entry.assistantId
+            val topicId = entry.topicId
+            val interestScope = assistant?.let { Ui107DailyInterestScope(spaceId, it) }
+            val topic = if (assistant != null && topicId != null) interestState.profile(spaceId, assistant).topic(topicId) else null
+            val menuState = BriefingMenuState(
+                canContinue = if (entry.source == null) enabledIds.isNotEmpty() else assistant != null && assistant in enabledIds,
+                interestsReady = interestState.ready && !interestState.failed,
+                reduced = (topic?.reducedUntil ?: 0L) > System.currentTimeMillis(),
+            )
+            BriefingRecordMenu(entry, conversations, menuState, close) { action ->
+                close()
+                when (action) {
+                    BriefingMenuAction.SOURCE -> openSource(entry)
+                    BriefingMenuAction.CONTINUE -> {
+                        val original = assistant?.takeIf { it in enabledIds }
+                        if (original != null) continueWith(entry, original)
+                        else if (entry.source == null) panel = BriefingPanel(entry.id, BriefingPanelKind.ASSISTANT)
+                    }
+                    BriefingMenuAction.TODOS -> panel = BriefingPanel(entry.id, BriefingPanelKind.TODOS)
+                    BriefingMenuAction.OBSERVATION -> panel = BriefingPanel(entry.id, BriefingPanelKind.OBSERVATION)
+                    BriefingMenuAction.REASON -> panel = BriefingPanel(entry.id, BriefingPanelKind.REASON)
+                    BriefingMenuAction.HIDE -> hide(entry)
+                    BriefingMenuAction.REDUCE -> runAction(actionError) {
+                        requireReadable(entry, spaceId)
+                        if (interestScope != null && topicId != null) {
+                            interests.setReduced(interestScope, topicId, !menuState.reduced, System.currentTimeMillis())
+                            if (!menuState.reduced) offerUndo(R.string.ui107_interests_reduced) {
+                                interests.setReduced(interestScope, topicId, false, System.currentTimeMillis())
+                            }
+                        } else {
+                            settings.reduceDailyBriefings(entry.id, System.currentTimeMillis())
+                            MuseToast.show(resources.getString(R.string.ux91_daily_reduced))
+                        }
+                    }
+                }
+            }
         }
-        MuseDialog(
-            onDismissRequest = { choice = null },
+        BriefingPanelKind.REASON -> BriefingReason(
+            entry = entry,
+            conversations = conversations,
+            onDismiss = close,
+            onOpenSource = { openSource(entry, it) },
+            onOpenRelatedAction = if (onOpenDiscussion != null && entry.ui107DailyActionId() != null) {
+                { kind -> panel = BriefingPanel(entry.id, kind) }
+            } else {
+                null
+            },
+        )
+        BriefingPanelKind.TODOS -> Ui107DailyActionTodos(entry, conversations, close) { openSource(entry) }
+        BriefingPanelKind.OBSERVATION -> key(entry.source, entry.topicId) {
+            Ui107ObservationDialog(entry, conversations, close)
+        }
+        BriefingPanelKind.DISCUSS, BriefingPanelKind.PLAN -> {
+            val sessionId = entry.source?.sessionId
+            if (sessionId != null && onOpenDiscussion != null) {
+                Ui107DailyActionSheet(
+                    entry = entry,
+                    conversations = conversations,
+                    panel = if (selectedPanel.kind == BriefingPanelKind.DISCUSS) DailyActionPanel.DISCUSS else DailyActionPanel.PLAN,
+                    onDiscuss = { draft, canOpen -> onOpenDiscussion(sessionId, draft, canOpen) },
+                    onOpenSource = { openSource(entry) },
+                    onDismiss = close,
+                )
+            }
+        }
+        BriefingPanelKind.ASSISTANT -> MuseDialog(
+            onDismissRequest = close,
             title = stringResource(R.string.daily_briefing_pick_assistant),
-            onConfirm = null,
             dismissText = stringResource(R.string.common_cancel),
             content = {
-                Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                    Text(
-                        text = stringResource(message),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                    available.forEach { assistant ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = MuseIconSizes.touchTarget)
-                                .clip(MuseShapes.medium)
-                                .clickable(role = Role.Button) {
-                                    choice = null
-                                    continueWith(entry, assistant.id)
-                                }
-                                .padding(horizontal = MuseSpacing.sm, vertical = MuseSpacing.sm),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                        ) {
-                            Text(
-                                text = assistant.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Icon(
-                                imageVector = MuseIcons.chevronRight,
-                                contentDescription = null,
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
-                            )
-                        }
+                val message = when {
+                    enabledAssistants.isEmpty() -> R.string.daily_briefing_no_assistants
+                    entry.assistantId == null -> R.string.daily_briefing_unknown_assistant
+                    else -> R.string.daily_briefing_assistant_unavailable
+                }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    Text(stringResource(message), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    enabledAssistants.forEach { assistant ->
+                        MuseTextAction(assistant.name, onClick = {
+                            close()
+                            continueWith(entry, assistant.id)
+                        })
                     }
                 }
             },
@@ -305,85 +496,161 @@ internal fun DailyBriefingScreen(
     }
 }
 
-@Composable
-private fun BriefingMessage(entry: DailyBriefingRecord, canContinue: Boolean, onContinue: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val locale = LocalConfiguration.current.locales[0]
-    val time = entry.time()?.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
-    val actionColor = if (canContinue) MaterialTheme.accentColors.accent else colors.onSurfaceVariant
+private enum class BriefingPanelKind { MENU, REASON, TODOS, OBSERVATION, DISCUSS, PLAN, ASSISTANT }
 
-    MuseSurface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MuseShapes.largeCard,
-        color = colors.surface,
-        border = BorderStroke(MuseBorderWidth.hairline, colors.outlineVariant),
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = MuseSpacing.lg, vertical = MuseSpacing.md),
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-                ) {
-                    Text(
-                        text = entry.assistantName ?: stringResource(R.string.daily_briefing_unknown_name),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (time != null) {
-                        Text(
-                            text = time,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
+private data class BriefingPanel(val recordId: String, val kind: BriefingPanelKind)
+
+@Composable
+private fun BriefingEmpty(
+    showFeed: Boolean,
+    refresh: BriefingFeedRefresh,
+    onOpenMemorySettings: () -> Unit,
+    onOpenScheduleSettings: () -> Unit,
+) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            modifier = Modifier.widthIn(max = MusePageWidths.list).fillMaxWidth()
+                .padding(MusePaddings.screen),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            when {
+                refresh.loading -> MuseSpinner()
+                refresh.failed -> {
+                    BriefingEmptyMessage(R.string.ui106_daily_load_failed)
+                    MuseTextAction(stringResource(R.string.common_retry), onClick = refresh.retry)
                 }
-                SelectionContainer {
-                    Text(
-                        text = entry.text,
-                        style = MaterialTheme.typography.briefingSummary,
-                        color = colors.onSurface,
-                    )
+                refresh.memoryEnabled == false -> {
+                    BriefingEmptyMessage(R.string.daily_briefing_memory_disabled)
+                    BriefingSettingsAction(R.string.ux91_daily_memory_settings, onOpenMemorySettings)
                 }
-            }
-            MuseDivider(startIndent = MuseElevation.none)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = MuseIconSizes.touchTarget)
-                    .clickable(enabled = canContinue, role = Role.Button, onClick = onContinue)
-                    .padding(horizontal = MuseSpacing.lg, vertical = MuseSpacing.sm),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
-            ) {
-                Text(
-                    text = stringResource(R.string.daily_briefing_continue),
-                    style = MaterialTheme.typography.labelLargeStrong,
-                    color = actionColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = MuseIcons.arrowRight,
-                    contentDescription = null,
-                    tint = actionColor,
-                    modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
-                )
+                refresh.scheduleEnabled == false -> {
+                    BriefingEmptyMessage(R.string.daily_briefing_schedule_paused)
+                    BriefingSettingsAction(R.string.ux91_daily_schedule_settings, onOpenScheduleSettings)
+                }
+                showFeed -> BriefingEmptyMessage(R.string.ui107_interests_local_empty)
+                else -> BriefingEmptyMessage(R.string.ui110_daily_digest_empty)
             }
         }
     }
 }
 
 @Composable
-private fun briefingDateLabel(date: String, style: FormatStyle): String =
-    LocalDate.parse(date).format(DateTimeFormatter.ofLocalizedDate(style).withLocale(LocalConfiguration.current.locales[0]))
+private fun BriefingEmptyMessage(@StringRes message: Int) {
+    Text(
+        text = stringResource(message),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium,
+        textAlign = TextAlign.Center,
+    )
+}
+
+@Composable
+private fun BriefingSettingsAction(@StringRes label: Int, onClick: () -> Unit) {
+    MuseCapsuleButton(
+        text = stringResource(label),
+        onClick = onClick,
+        modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+        variant = IosCapsuleButtonVariant.Text,
+        fillWidth = false,
+        labelMaxLines = 3,
+    )
+}
+
+@Composable
+private fun BriefingReason(
+    entry: DailyBriefingRecord,
+    conversations: BriefingConversations,
+    onDismiss: () -> Unit,
+    onOpenSource: (BriefingSource?) -> Unit,
+    onOpenRelatedAction: ((BriefingPanelKind) -> Unit)?,
+) {
+    val why = when {
+        entry.source == null -> R.string.ux91_daily_why_legacy
+        entry.isFollowUp -> R.string.ux91_daily_why_todo
+        entry.slotKey == null -> R.string.ux91_daily_why_recent
+        else -> R.string.ux91_daily_why_content
+    }
+    MuseDialog(
+        onDismissRequest = onDismiss,
+        title = stringResource(R.string.ux91_daily_why),
+        dismissText = stringResource(R.string.common_close),
+        content = {
+            val live = rememberBriefingContent(entry, conversations, includeImage = false)
+            val available = live as? BriefingConversations.Content.Available
+            when {
+                entry.source != null && live == null -> MuseSpinner()
+                entry.source != null && available == null -> Text(
+                    stringResource(R.string.ux91_daily_source_unavailable),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                else -> Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                    Text(available?.article?.reason ?: stringResource(why), style = MaterialTheme.typography.bodyMedium)
+                    if (available != null) {
+                        MuseTextAction(stringResource(R.string.user_inbox_open_original), onClick = { onOpenSource(null) })
+                        available.article?.supportingSources.orEmpty().forEachIndexed { index, source ->
+                            MuseTextAction(
+                                stringResource(R.string.ui107_interests_source_number, index + 1),
+                                onClick = { onOpenSource(source) },
+                            )
+                        }
+                        if (available.article?.localEvidence != null) BriefingLocalPassage(entry, conversations)
+                        if (onOpenRelatedAction != null) {
+                            MuseTextAction(stringResource(R.string.ui107_dailyact_discuss), onClick = {
+                                onOpenRelatedAction(BriefingPanelKind.DISCUSS)
+                            })
+                            MuseTextAction(stringResource(R.string.ui107_dailyact_plan), onClick = {
+                                onOpenRelatedAction(BriefingPanelKind.PLAN)
+                            })
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+private sealed interface LocalPassage {
+    data object Loading : LocalPassage
+    data object Unavailable : LocalPassage
+    data class Available(val passage: BriefingLocalEvidenceContent) : LocalPassage
+}
+
+@Composable
+private fun BriefingLocalPassage(entry: DailyBriefingRecord, conversations: BriefingConversations) {
+    var requested by remember(entry) { mutableStateOf(false) }
+    if (!requested) {
+        MuseTextAction(stringResource(R.string.ui107_interests_evidence), onClick = { requested = true })
+        return
+    }
+    val passage by produceState<LocalPassage>(LocalPassage.Loading, entry, conversations) {
+        value = try {
+            conversations.resolveLocalEvidence(entry)?.let { LocalPassage.Available(it) } ?: LocalPassage.Unavailable
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Logger.w("DailyBriefing", "Could not resolve the local evidence", error)
+            LocalPassage.Unavailable
+        }
+    }
+    when (val result = passage) {
+        LocalPassage.Loading -> Text(stringResource(R.string.ui107_interests_evidence_check))
+        LocalPassage.Unavailable -> Text(stringResource(R.string.ux91_daily_source_unavailable))
+        is LocalPassage.Available -> {
+            Text(result.passage.title, style = MaterialTheme.typography.titleSmall)
+            result.passage.page?.takeIf { it > 0 }?.let {
+                Text(stringResource(R.string.ui107_interests_evidence_page, it), style = MaterialTheme.typography.labelMedium)
+            }
+            SelectionContainer {
+                Text(result.passage.excerpt, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun briefingDateLabel(date: String, style: FormatStyle): String {
+    val locale = LocalConfiguration.current.locales[0]
+    return runCatching { LocalDate.parse(date) }.getOrNull()
+        ?.format(DateTimeFormatter.ofLocalizedDate(style).withLocale(locale)) ?: date
+}

@@ -107,7 +107,7 @@ internal class ChatMediaController(
         val newConfig = currentConfig.copy(ttsVoiceName = voiceName)
         ttsManager.applyConfig(newConfig)
         accessor.coroutineScope.launch {
-            resultOf { settings.saveMediaConfig(newConfig) }
+            resultOf { settings.updateMediaConfig { it.copy(ttsVoiceName = voiceName) } }
         }
     }
 

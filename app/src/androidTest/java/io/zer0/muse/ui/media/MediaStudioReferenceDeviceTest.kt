@@ -18,9 +18,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -38,10 +38,6 @@ import io.zer0.muse.data.media.MediaAssetStorage
 import io.zer0.muse.data.media.StudioImageRequest
 import io.zer0.muse.data.media.StudioVideoRequest
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -51,6 +47,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class MediaStudioReferenceDeviceTest {
@@ -86,8 +86,12 @@ class MediaStudioReferenceDeviceTest {
                         MediaStudioImageTab(
                             providers = listOf(provider),
                             defaults = ImageGenConfig(
-                                providerId = providerId, modelId = "gpt-image-1.5", quality = "medium",
-                                n = 3, size = "1536x1024", responseFormat = "b64_json",
+                                providerId = providerId,
+                                modelId = "gpt-image-1.5",
+                                quality = "medium",
+                                n = 3,
+                                size = "1536x1024",
+                                responseFormat = "b64_json",
                             ),
                             activeProviderId = providerId,
                             activeTasks = emptyList(),
@@ -123,6 +127,12 @@ class MediaStudioReferenceDeviceTest {
 
             tap("gpt-image-1.5")
             tap(submit)
+            compose.waitForIdle()
+            assertTrue(submitted.isEmpty())
+            compose.onNodeWithText(context.getString(R.string.common_cancel)).performClick()
+            assertTrue(submitted.isEmpty())
+            tap(submit)
+            compose.onNodeWithText(context.getString(R.string.ui107_media_submit_generation)).performClick()
             compose.waitUntil(10_000) { submitted.size == 1 }
             compose.onNodeWithText(submit).assertIsNotEnabled()
             val first = submitted.first()
@@ -141,6 +151,7 @@ class MediaStudioReferenceDeviceTest {
                 tap("dall-e-3")
                 compose.onNode(remove).performScrollTo().performClick()
                 tap(submit)
+                compose.onNodeWithText(context.getString(R.string.ui107_media_submit_generation)).performClick()
                 compose.waitUntil(10_000) { submitted.size == 2 }
                 val second = submitted.last()
                 assertEquals("dall-e-3", second.modelId)
@@ -165,11 +176,16 @@ class MediaStudioReferenceDeviceTest {
         val genericId = "generic-video-fixture"
         val agnesId = "agnes-fixture"
         val generic = ProviderConfig(
-            id = genericId, displayName = "Generic fixture", type = ProviderType.OPENAI, apiKey = "fixture",
+            id = genericId,
+            displayName = "Generic fixture",
+            type = ProviderType.OPENAI,
+            apiKey = "fixture",
             models = listOf(Model("video-fixture", providerId = genericId, supportsVideo = true)),
         )
         val agnes = generic.copy(
-            id = agnesId, displayName = "Agnes fixture", specId = "agnes",
+            id = agnesId,
+            displayName = "Agnes fixture",
+            specId = "agnes",
             models = generic.models.map { it.copy(providerId = agnesId) },
         )
         compose.setContent {
@@ -178,7 +194,10 @@ class MediaStudioReferenceDeviceTest {
                     providers = listOf(generic, agnes),
                     defaults = VideoGenConfig(providerId = "removed-provider", duration = 7, resolution = "1440p"),
                     activeTasks = emptyList(), prefillRefUri = null, onConsumePrefillRef = {}, onOpenMediaSettings = {},
-                    onSubmit = { submitted.add(it); "fixture-video-task" }, onCancelTask = { false },
+                    onSubmit = {
+                        submitted.add(it)
+                        "fixture-video-task"
+                    }, onCancelTask = { false },
                     scope = rememberCoroutineScope(),
                 )
             }
@@ -194,6 +213,7 @@ class MediaStudioReferenceDeviceTest {
         compose.onNode(hasText(savedDuration) and isSelected()).performScrollTo().assertIsDisplayed()
         compose.onNode(hasText("1440p") and isSelected()).performScrollTo().assertIsDisplayed()
         tap(submit)
+        compose.onNodeWithText(context.getString(R.string.ui107_media_submit_generation)).performClick()
         compose.waitUntil(10_000) { submitted.size == 1 }
         assertEquals(generic.id, submitted[0].providerId)
         assertEquals(7, submitted[0].duration)
@@ -204,6 +224,7 @@ class MediaStudioReferenceDeviceTest {
         tap(context.getString(R.string.media_studio_video_seconds, 10))
         tap("9:16")
         tap(submit)
+        compose.onNodeWithText(context.getString(R.string.ui107_media_submit_generation)).performClick()
         compose.waitUntil(10_000) { submitted.size == 2 }
         assertEquals(agnes.id, submitted[1].providerId)
         assertEquals(10, submitted[1].duration)
@@ -257,6 +278,7 @@ class MediaStudioReferenceDeviceTest {
             compose.waitUntil(10_000) { compose.onAllNodes(remove).fetchSemanticsNodes().isNotEmpty() }
             check(source.delete())
             tap(context.getString(R.string.media_studio_submit_video))
+            compose.onNodeWithText(context.getString(R.string.ui107_media_submit_generation)).performClick()
             compose.waitUntil(10_000) { submitted.get() != null }
             val path = Uri.parse(requireNotNull(submitted.get().referenceImageUri)).path
             val staged = File(requireNotNull(path))

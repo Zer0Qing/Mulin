@@ -3,6 +3,7 @@ package io.zer0.muse.data.lorebook
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import java.util.concurrent.ConcurrentHashMap
@@ -17,10 +18,13 @@ class LorebookRepository(
     private val dao: LorebookDao,
 ) {
     /** 观察全部 Lorebook(管理页用)。 */
-    fun observeAll(): Flow<List<LorebookEntity>> = dao.observeAll()
+    fun observeAll(): Flow<List<LorebookEntity>> = dao.observeAll().map { rows -> rows.filterNot { isVolume(it.id) } }
+
+    internal fun observeCatalog(): Flow<List<LorebookEntity>> = dao.observeAll()
 
     /** 观察启用的 Lorebook(注入器用)。 */
-    fun observeEnabled(): Flow<List<LorebookEntity>> = dao.observeEnabled()
+    fun observeEnabled(): Flow<List<LorebookEntity>> =
+        dao.observeEnabled().map { rows -> rows.filterNot { isVolume(it.id) } }
 
     /**
      * 按 id 取启用条目(Assistant 绑定的)。
@@ -28,13 +32,7 @@ class LorebookRepository(
      */
     suspend fun getByIdsEnabled(ids: List<String>): List<LorebookEntity> {
         if (ids.isEmpty()) return emptyList()
-        val uniqueIds = ids.distinct()
-        val result = mutableListOf<LorebookEntity>()
-        for (batch in uniqueIds.chunked(DAO_BATCH_SIZE)) {
-            result.addAll(dao.getByIdsEnabled(batch))
-        }
-        // 分批查询后重新排序,保持与 DAO 一致的 priority DESC, name ASC
-        return result.sortedWith(compareByDescending<LorebookEntity> { it.priority }.thenBy { it.name })
+        return dao.resolveEnabled(ids).sortedWith(compareByDescending<LorebookEntity> { it.priority }.thenBy { it.name })
     }
 
     suspend fun getById(id: String): LorebookEntity? = dao.getById(id)
@@ -42,8 +40,7 @@ class LorebookRepository(
     internal suspend fun saveIfCurrent(original: LorebookEntity?, entry: LorebookEntity, generation: Long): Boolean =
         dao.saveIfCurrent(original, entry.copy(updatedAt = System.currentTimeMillis()), generation)
 
-    internal suspend fun deleteIfCurrent(original: LorebookEntity, generation: Long): Boolean =
-        dao.deleteIfCurrent(original, generation)
+    internal suspend fun deleteIfCurrent(original: LorebookEntity, generation: Long): Boolean = dao.deleteIfCurrent(original, generation)
 
     /**
      * 在给定文本中匹配 Lorebook 条目。
@@ -63,7 +60,7 @@ class LorebookRepository(
     fun matchAgainst(entries: List<LorebookEntity>, text: String): List<LorebookEntity> {
         if (entries.isEmpty() || text.isBlank()) return emptyList()
         return entries
-            .filter { it.enabled && it.content.isNotBlank() }
+            .filter { it.enabled && !isVolume(it.id) && it.content.isNotBlank() }
             .filter { entry ->
                 val keywords = parseKeywords(entry.keywordsJson)
                 if (keywords.isEmpty()) return@filter false
@@ -94,11 +91,14 @@ class LorebookRepository(
         return false
     }
 
-    private fun isWordCharacter(codePoint: Int): Boolean =
-        Character.isLetterOrDigit(codePoint) || codePoint == '_'.code ||
-            Character.getType(codePoint) in combiningMarkTypes
+    private fun isWordCharacter(codePoint: Int): Boolean = Character.isLetterOrDigit(codePoint) || codePoint == '_'.code ||
+        Character.getType(codePoint) in combiningMarkTypes
 
     companion object {
+        // Volumes share the entry backup and restore lifecycle while never supplying prompt text.
+        internal const val VOLUME_PREFIX = "lore-volume:"
+        internal fun isVolume(id: String): Boolean = id.startsWith(VOLUME_PREFIX)
+
         // L-DAO1: DAO 分批查询每批最大 id 数
         const val DAO_BATCH_SIZE = 500
 

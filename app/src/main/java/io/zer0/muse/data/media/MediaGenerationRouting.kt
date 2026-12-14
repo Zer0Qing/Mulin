@@ -4,8 +4,8 @@ import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderType
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
-import java.net.URI
 import kotlinx.coroutines.flow.first
+import java.net.URI
 
 internal enum class MediaRouteIssue(val messageRes: Int) {
     IMAGE_PROVIDER(R.string.err_image_gen_no_provider),

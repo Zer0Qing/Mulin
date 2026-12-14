@@ -52,7 +52,8 @@ object SessionTerms {
      */
     private val QUOTED_DEFINITION = Regex("「(.{2,16}?)」\\s*(?:就是指|指的是|是指|就是|意思是|叫作|定义为)[:：,，]?\\s*(.{2,120}?)(?:[。！!？?\\n]|$)")
     private val SUOWEI_DEFINITION = Regex("所谓\\s*(.{2,16}?)[,，]\\s*(?:就是指|指的是|就是|意思是)[:：]?\\s*(.{2,120}?)(?:[。！!？?\\n]|$)")
-    private val ENGLISH_DEFINITION = Regex("""["'“]([^"'”\n]{2,16})["'”]\s*(?:means|is short for|refers to)\s*(.{2,120}?)(?:[.!?\n]|$)""", RegexOption.IGNORE_CASE)
+    private val ENGLISH_DEFINITION =
+        Regex("""["'“]([^"'”\n]{2,16})["'”]\s*(?:means|is short for|refers to)\s*(.{2,120}?)(?:[.!?\n]|$)""", RegexOption.IGNORE_CASE)
     private val GUAN_DEFINITION = Regex(
         "(?:我们|这里|本项目|团队)[^。\\n]{0,12}?管[^。，,\\n]{0,8}?叫(?:作|为)?[:：]?\\s*" +
             "(.{2,16}?)(?:[，,;；]\\s*(?:就是指|指的是|就是|意思是|指)?[:：]?\\s*(.{2,120}?))?(?=[。！!？?\\n]|$)",

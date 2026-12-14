@@ -68,11 +68,7 @@ class DefaultMemoryDreamService(
         )
     }
 
-    override suspend fun start(
-        scope: MemoryScopeKey,
-        trigger: DreamTrigger,
-        currentSections: Map<String, String>,
-    ): DreamStartResult =
+    override suspend fun start(scope: MemoryScopeKey, trigger: DreamTrigger, currentSections: Map<String, String>): DreamStartResult =
         mutex.withLock {
             MemoryMaintenanceLock.mutex.withLock {
                 withContext(Dispatchers.IO) {
@@ -463,5 +459,5 @@ private fun diffSections(before: Map<String, String>, after: Map<String, String>
 }
 
 private fun changedKeys(before: Map<String, String>, after: Map<String, String>): List<String> = (before.keys + after.keys).filter { key ->
-        before[key]?.trim().orEmpty() != after[key]?.trim().orEmpty()
-    }
+    before[key]?.trim().orEmpty() != after[key]?.trim().orEmpty()
+}

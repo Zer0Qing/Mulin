@@ -11,7 +11,7 @@ package io.zer0.muse.ui.chat
  * - [FULL]：完整页面。任务列表 push 进来的普通对话详情页，自带返回岛与顶栏。
  * - [AGENT]：Agent Tab 嵌入模式。由 `HomeScreen` 提供顶栏与三点菜单，
  *   会话 id 走 `agentSessionId` 分支，与任务会话完全隔离。
- * - [MINI_PHONE]：小手机内嵌模式。微信风格顶栏（头像 + 名称 + 返回），
+ * - [MINI_PHONE] 为小手机内嵌模式，顶栏显示头像、名称和返回入口。
  *   会话 id 仍走 `currentSessionId`（小手机会话是普通 session，不是 agent session），
  *   返回回到小手机而不是主 App 会话列表。
  *

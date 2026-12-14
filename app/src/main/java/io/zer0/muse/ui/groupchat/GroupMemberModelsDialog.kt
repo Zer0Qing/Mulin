@@ -1,10 +1,13 @@
 package io.zer0.muse.ui.groupchat
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ListItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -13,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import io.zer0.ai.core.ModelReference
 import io.zer0.ai.core.ProviderConfig
@@ -25,7 +29,11 @@ import io.zer0.muse.ui.assistant.ModelSwitchSheet
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseShapes
 
 @Composable
 internal fun GroupMemberModelsDialog(
@@ -34,6 +42,7 @@ internal fun GroupMemberModelsDialog(
     providers: List<ProviderConfig>,
     activeProviderId: String?,
     selectedModelId: String?,
+    strictDefault: Boolean,
     onSave: suspend (String, ModelReference?) -> Boolean,
     onDismiss: () -> Unit,
 ) {
@@ -43,7 +52,7 @@ internal fun GroupMemberModelsDialog(
     var pendingModelId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
     var confirming by rememberSaveable(chatId) { mutableStateOf(false) }
     val target = members.firstOrNull { it.id == memberId }
-    val globalModel = resolveGroupChatModel(null, providers, activeProviderId, selectedModelId)
+    val globalModel = resolveGroupChatModel(null, providers, activeProviderId, selectedModelId, strictDefault)
 
     fun confirm(route: ModelReference?) {
         pendingProviderId = route?.providerId
@@ -58,24 +67,49 @@ internal fun GroupMemberModelsDialog(
             dismissText = stringResource(R.string.common_close),
             onDismiss = onDismiss,
             content = {
-                Column {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+                ) {
                     if (memberId != null || members.isEmpty()) {
                         Text(
-                            stringResource(if (members.isEmpty()) R.string.groupchat_model_no_members else R.string.groupchat_model_member_changed),
+                            stringResource(
+                                if (members.isEmpty()) R.string.groupchat_model_no_members else R.string.groupchat_model_member_changed,
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
-                    members.forEach { member ->
-                        val model = resolveGroupChatModel(member, providers, activeProviderId, selectedModelId)
-                        ListItem(
-                            headlineContent = { Text(member.name) },
-                            supportingContent = { Text(groupModelLabel(model, followsGlobal = member.followsGlobalModel())) },
-                            modifier = Modifier.clickable {
-                                memberId = member.id
-                                browsingProviderId = model?.provider?.id ?: member.providerId
-                                confirming = false
-                            },
-                        )
+                    if (members.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = MuseShapes.medium,
+                        ) {
+                            Column {
+                                members.forEachIndexed { index, member ->
+                                    if (index > 0) HorizontalDivider(thickness = MuseBorderWidth.hairline)
+                                    val model = resolveGroupChatModel(member, providers, activeProviderId, selectedModelId, strictDefault)
+                                    MuseListItem(
+                                        modifier = Modifier.testTag("ui106-group-model-member-${member.id}"),
+                                        leadingContent = { GroupMentionAvatar(member) },
+                                        headlineContent = { Text(member.name) },
+                                        supportingContent = { Text(groupModelLabel(model, followsGlobal = member.followsGlobalModel())) },
+                                        trailingContent = {
+                                            Icon(
+                                                imageVector = MuseIcons.chevronRight,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(MuseIconSizes.iconSmall),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        },
+                                        onClick = {
+                                            memberId = member.id
+                                            browsingProviderId = model?.provider?.id ?: member.providerId
+                                            confirming = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             },
@@ -118,7 +152,7 @@ internal fun GroupMemberModelsDialog(
 
     val options = providers.filter { it.enabled }.map { it.copy(models = it.groupChatModels()) }
     val browsingProvider = options.firstOrNull { it.id == browsingProviderId } ?: options.firstOrNull()
-    val current = resolveGroupChatModel(target, providers, activeProviderId, selectedModelId)
+    val current = resolveGroupChatModel(target, providers, activeProviderId, selectedModelId, strictDefault)
     ModelSwitchSheet(
         providers = options,
         activeProviderId = browsingProvider?.id,

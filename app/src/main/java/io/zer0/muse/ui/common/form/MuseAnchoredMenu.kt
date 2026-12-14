@@ -14,10 +14,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -26,19 +27,19 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import io.zer0.muse.ui.common.feedback.MuseAnimatedAnchoredPopup
 import io.zer0.muse.ui.common.surface.LocalMuseCompactList
-import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.LocalIsDarkTheme
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseFloatShadow
 import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
-import io.zer0.muse.ui.theme.anchoredMenu
-import io.zer0.muse.ui.theme.menuOutline
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.anchoredMenu
+import io.zer0.muse.ui.theme.menuOutline
 
 /**
  * 锚定菜单 — 替代 Material3 `DropdownMenu`。
@@ -86,7 +87,6 @@ fun MuseAnchoredMenu(
     focusable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    if (!expanded) return
     val density = LocalDensity.current
     val gapPx = with(density) { gap.roundToPx() }
     val shadowPx = with(density) { MuseFloatShadow.popupInset.roundToPx() }
@@ -115,8 +115,15 @@ fun MuseAnchoredMenu(
         }
     }
 
-    Popup(
-        popupPositionProvider = positionProvider,
+    MuseAnimatedAnchoredPopup(
+        positionProvider = positionProvider,
+        anchorPoint = { anchor, direction ->
+            Offset(
+                x = (if (alignEnd == (direction == LayoutDirection.Ltr)) anchor.right else anchor.left).toFloat(),
+                y = anchor.center.y.toFloat(),
+            )
+        },
+        expanded = expanded,
         onDismissRequest = onDismissRequest,
         properties = properties,
     ) {

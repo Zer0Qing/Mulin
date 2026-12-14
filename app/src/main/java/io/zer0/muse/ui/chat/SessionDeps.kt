@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.chat
 
-import kotlinx.coroutines.Deferred
-
 import android.content.Context
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantRepository
@@ -9,6 +7,7 @@ import io.zer0.muse.data.chat.ConversationTreeSnapshotStore
 import io.zer0.muse.schedule.ChatGenerationManager
 import io.zer0.muse.session.ConversationSessionManager
 import io.zer0.muse.tools.SessionPermissionStore
+import kotlinx.coroutines.Deferred
 import kotlin.uuid.Uuid
 
 /**

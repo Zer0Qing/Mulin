@@ -3,9 +3,6 @@
 
 package io.zer0.muse.ui.memory
 
-import io.zer0.muse.ui.theme.labelLargeStrong
-import io.zer0.muse.ui.theme.labelMediumStrong
-import io.zer0.muse.ui.theme.bodyLargeStrong
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -50,6 +48,7 @@ import io.zer0.muse.ui.common.form.MuseActionSheetRow
 import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseChip
+import io.zer0.muse.ui.common.form.MuseChipRole
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MuseListItem
@@ -59,6 +58,9 @@ import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.bodyLargeStrong
+import io.zer0.muse.ui.theme.labelLargeStrong
+import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.pill
 import io.zer0.muse.ui.theme.semiLarge
 import java.time.DayOfWeek
@@ -195,7 +197,7 @@ internal fun ScopeFilterChipRow(options: List<ScopeOption>, selectedScope: Strin
             .padding(horizontal = MusePaddings.screen, vertical = 2.dp),
     )
     Row(
-        modifier = Modifier
+        modifier = Modifier.selectableGroup()
             .fillMaxWidth()
             .horizontalScroll(scrollState)
             .padding(horizontal = MusePaddings.screen, vertical = 4.dp),
@@ -205,6 +207,7 @@ internal fun ScopeFilterChipRow(options: List<ScopeOption>, selectedScope: Strin
         options.forEach { option ->
             val isSelected = selectedScope == option.id
             MuseChip(
+                chipRole = MuseChipRole.RadioButton,
                 selected = isSelected,
                 onClick = { onSelect(option.id) },
                 label = option.displayName,
@@ -234,7 +237,7 @@ internal fun ScopeBadge(scope: String?) {
 }
 
 /**
- * v9: 按分类分组展示记忆条目(参考图风格)。
+ * 记忆条目按分类组织。
  *
  * 当未选择具体分类时,按 category 分组,每个分组一个小标题 + 独立卡片组。
  * 当选中某个分类时,该分类下条目直接展示,不再重复分组标题。
@@ -254,7 +257,7 @@ internal fun LazyListScope.categoryGroupedMemoryListItems(
         return
     }
 
-    // 分类顺序(按参考图):identity / preference / event / relationship / goal / medical / other
+    // 固定分类的展示顺序，保证筛选切换前后位置可预期。
     val categoryOrder = listOf("identity", "preference", "event", "relationship", "goal", "medical", "other")
 
     // 命中 selectedCategory 时,直接平铺列表

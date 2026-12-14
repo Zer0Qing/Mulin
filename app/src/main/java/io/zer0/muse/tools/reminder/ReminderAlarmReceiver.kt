@@ -4,6 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import io.zer0.common.Logger
+import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * v1.136: 定时提醒闹钟接收器。
@@ -15,8 +19,16 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(EXTRA_ID) ?: return
         val expected = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L)
-        runCatching { ReminderStore(context).deliverScheduled(id, expected) }
-            .onFailure { Logger.w(TAG, "读取或投递提醒失败", it) }
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO + GlobalCoroutineExceptionHandler).launch {
+            try {
+                ReminderStore(context.applicationContext).deliverScheduled(id, expected)
+            } catch (error: Exception) {
+                Logger.w(TAG, "读取或投递提醒失败，保留账本供重试", error)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 
     companion object {

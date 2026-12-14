@@ -2,6 +2,8 @@ package io.zer0.muse.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,11 +14,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,12 +28,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.rag.RagConfig
+import io.zer0.muse.rag.installLocalEmbedding
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
@@ -45,6 +54,7 @@ import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.accentColors
 import io.zer0.muse.ui.theme.statusColors
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +76,7 @@ import kotlin.math.roundToInt
  *  5. 分块参数（分块大小、重叠、Markdown 感知、按 Token 分块）
  *  6. 说明
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 @Suppress("LongMethod", "CyclomaticComplexMethod")
 fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
@@ -73,47 +84,53 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
     val localizedResources = LocalResources.current
     val settings: SettingsRepository = koinInject()
     val embeddingService: io.zer0.muse.rag.EmbeddingService = koinInject()
-    val config by settings.ragConfigFlow.collectAsStateWithLifecycle(initialValue = RagConfig())
+    val savedConfig by settings.ragSettingsFlow.collectAsStateWithLifecycle(initialValue = RagConfig())
+    val config = savedConfig ?: RagConfig(enabled = false, sessionAttachmentEnabled = false)
+    val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
     val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList<ProviderConfig>())
     val activeBackend by embeddingService.activeBackend.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    var embeddingTestRunning by remember { mutableStateOf(false) }
-    var embeddingTestResult by remember { mutableStateOf<TestResult?>(null) }
+    fun submit(edit: (RagConfig) -> RagConfig) {
+        settings.submitRagEdit({ MuseToast.show(localizedResources.getString(R.string.rag_save_failed)) }, edit)
+    }
 
-    // ONNX 模型文件选择（SAF），复制到应用私有目录避免 URI 授权过期
+    val modelDraft = rememberRagDraft(config.cloudModel) { value -> submit { it.copy(cloudModel = value) } }
+    val cloudModelTemp = modelDraft.value ?: config.cloudModel
+    val testConfig = config.copy(cloudModel = cloudModelTemp)
+    val testState = rememberEmbeddingTestState(testConfig, providers, activeProviderId)
+
     val onnxPicker = androidx.activity.compose.rememberLauncherForActivityResult(
-        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
             scope.launch {
-                val saved = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val dir = java.io.File(context.filesDir, "muse_onnx").apply { mkdirs() }
-                        val target = java.io.File(dir, "embedding.onnx")
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            target.outputStream().use { output -> input.copyTo(output) }
-                        } ?: error("selected file stream is null: unable to read the picked document")
-                        target.absolutePath
+                try {
+                    val saved = withContext(Dispatchers.IO) {
+                        val resolver = context.contentResolver
+                        installLocalEmbedding(
+                            java.io.File(context.filesDir, "muse_onnx"),
+                            uris.map { uri ->
+                                val column = android.provider.OpenableColumns.DISPLAY_NAME
+                                val name = resolver.query(uri, arrayOf(column), null, null, null)?.use { cursor ->
+                                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                                } ?: uri.lastPathSegment.orEmpty()
+                                name to { checkNotNull(resolver.openInputStream(uri)) }
+                            },
+                        )
                     }
-                }
-                saved.onSuccess { path ->
-                    // 模型指纹:同一路径可能被覆盖成另一个模型,只看路径无法发现「模型换了」。
-                    // 本入口是当前唯一写本地模型文件的路径,因此指纹也只能在这里算。
-                    val digest = withContext(Dispatchers.IO) {
-                        runCatching { io.zer0.common.Hashing.sha256Hex(java.io.File(path)) }
-                            .getOrNull()
-                            .orEmpty()
+                    io.zer0.common.resultOf {
+                        settings.updateRagConfig { it.copy(localModelPath = saved.path, localModelDigest = saved.digest) }
+                    }.onSuccess {
+                        MuseToast.show(localizedResources.getString(R.string.settings_rag_onnx_picked))
+                    }.onError { _, _ ->
+                        MuseToast.show(localizedResources.getString(R.string.rag_save_failed))
                     }
-                    if (digest.isBlank()) {
-                        Logger.w("RagSettingsPage", "本地模型文件指纹计算失败，按无指纹处理: $path")
-                    }
-                    settings.updateRagConfig {
-                        it.copy(localModelPath = path, localModelDigest = digest)
-                    }
-                    MuseToast.show(context.getString(R.string.settings_rag_onnx_picked))
-                }.onFailure { e ->
-                    MuseToast.show(context.getString(R.string.settings_rag_onnx_pick_failed, e.message ?: ""))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Logger.w("RagSettingsPage", "Model import failed (${error.javaClass.simpleName})")
+                    MuseToast.show(localizedResources.getString(R.string.knowledge_model_pair_failed))
                 }
             }
         }
@@ -125,35 +142,43 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
         config.cloudModel,
         config.localModelPath,
         config.localModelDigest,
+        activeProviderId,
         providers,
     ) {
         resolveActiveBackendQuietly(embeddingService, config)
     }
 
     // 临时状态：避免拖动滑杆或打字时频繁写 DataStore
-    var cloudModelTemp by remember(config.cloudModel) { mutableStateOf(config.cloudModel) }
     var topKTemp by remember(config.topK) { mutableStateOf(config.topK) }
     var thresholdTemp by remember(config.threshold) { mutableStateOf(config.threshold) }
     var chunkSizeTemp by remember(config.chunkSize) { mutableStateOf(config.chunkSize) }
-    var chunkOverlapTemp by remember(config.chunkOverlap) { mutableStateOf(config.chunkOverlap) }
+    var chunkOverlapTemp by remember(config.chunkOverlap, config.chunkSize) { mutableStateOf(config.chunkOverlap) }
+    val overlapLimit = ragOverlapLimit(chunkSizeTemp)
+    val displayedOverlap = chunkOverlapTemp.coerceIn(0, overlapLimit)
     var mmrLambdaTemp by remember(config.mmrLambda) { mutableStateOf(config.mmrLambda) }
     var tokenBudgetTemp by remember(config.tokenBudget) { mutableStateOf(config.tokenBudget) }
     var hybridBm25WeightTemp by remember(config.hybridBm25Weight) { mutableStateOf(config.hybridBm25Weight) }
     var hybridVectorWeightTemp by remember(config.hybridVectorWeight) { mutableStateOf(config.hybridVectorWeight) }
 
-    // 静默防抖保存，仅在失败时弹 Toast，避免每停顿 300ms 刷屏提示
-    LaunchedEffect(cloudModelTemp) {
-        delay(300)
-        if (cloudModelTemp != config.cloudModel) {
-            runCatching {
-                settings.updateRagConfig { it.copy(cloudModel = cloudModelTemp) }
-            }.onFailure {
-                MuseToast.show(localizedResources.getString(R.string.rag_save_failed))
+    var modelOpen by rememberSaveable { mutableStateOf(false) }
+    val focusChunking = LocalSettingsSearchFocus.current == SettingsSearchFocus.Chunking
+    var advancedOpen by rememberSaveable { mutableStateOf(focusChunking) }
+    val chunkingIndex = SettingsSearchFocus.Chunking.card + if (savedConfig == null) 1 else 0
+    SettingsSubPageScaffold(
+        title = stringResource(R.string.settings_rag_page_title),
+        onBack = onBack,
+        focusItemIndex = chunkingIndex.takeIf { focusChunking && advancedOpen },
+    ) {
+        if (savedConfig == null) {
+            item(key = "rag_config_error") {
+                Text(
+                    stringResource(R.string.knowledge_config_damaged),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(MusePaddings.cardInner),
+                )
             }
         }
-    }
-
-    SettingsSubPageScaffold(title = stringResource(R.string.settings_rag_page_title), onBack = onBack) {
         // ── 1. 总开关与知识库管理 ──
         item(key = "rag_general_group") {
             CardGroup(title = { Text(stringResource(R.string.settings_rag_injection_section)) }) {
@@ -162,7 +187,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_rag_auto_inject),
                     checked = config.enabled,
                     onCheckedChange = { v ->
-                        scope.launch { settings.updateRagConfig { it.copy(enabled = v) } }
+                        submit { it.copy(enabled = v) }
                     },
                     leadingContent = {
                         Icon(
@@ -178,7 +203,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     title = stringResource(R.string.settings_experiments_session_attachment_rag),
                     checked = config.sessionAttachmentEnabled,
                     onCheckedChange = { v ->
-                        scope.launch { settings.updateRagConfig { it.copy(sessionAttachmentEnabled = v) } }
+                        submit { it.copy(sessionAttachmentEnabled = v) }
                     },
                     leadingContent = {
                         Icon(
@@ -215,18 +240,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                 degradedFallback = stringResource(R.string.settings_rag_backend_fallback),
             )
             val baseUrlNotSetText = stringResource(R.string.settings_rag_baseurl_not_set)
-            CardGroup(title = { Text(stringResource(R.string.settings_rag_embedding_source_section)) }) {
-                selectionOptionItem(
-                    key = "rag_source_cloud",
-                    icon = MuseIcons.cloud,
-                    title = stringResource(R.string.settings_rag_cloud_api),
-                    selected = config.embeddingSource == RagConfig.EmbeddingSource.CLOUD,
-                    onClick = {
-                        scope.launch {
-                            settings.updateRagConfig { it.copy(embeddingSource = RagConfig.EmbeddingSource.CLOUD) }
-                        }
-                    },
-                )
+            CardGroup(title = { Text(stringResource(R.string.ui106_study_retrieval_method)) }) {
                 selectionOptionItem(
                     key = "rag_source_local",
                     icon = MuseIcons.cloudOff,
@@ -243,13 +257,25 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     selectionOptionItem(
                         key = "rag_source_onnx",
                         icon = MuseIcons.brain,
-                        title = stringResource(R.string.settings_rag_backend_onnx),
+                        title = stringResource(R.string.ui106_study_retrieval_local),
                         selected = config.embeddingSource == RagConfig.EmbeddingSource.LOCAL,
                         onClick = {
                             scope.launch { settings.updateRagConfig { it.copy(embeddingSource = RagConfig.EmbeddingSource.LOCAL) } }
                         },
                     )
                 }
+
+                selectionOptionItem(
+                    key = "rag_source_cloud",
+                    icon = MuseIcons.cloud,
+                    title = stringResource(R.string.ui106_study_retrieval_cloud),
+                    selected = config.embeddingSource == RagConfig.EmbeddingSource.CLOUD,
+                    onClick = {
+                        scope.launch {
+                            settings.updateRagConfig { it.copy(embeddingSource = RagConfig.EmbeddingSource.CLOUD) }
+                        }
+                    },
+                )
 
                 if (activeSummary != null) {
                     content(key = "rag_active_backend") {
@@ -281,230 +307,220 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                     }
                 }
 
-                if (config.embeddingSource != RagConfig.EmbeddingSource.CLOUD) {
-                    content(key = "rag_onnx_picker") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(MusePaddings.cardInner),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_rag_onnx_model_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = if (config.localModelPath.isBlank()) {
-                                    stringResource(R.string.settings_rag_onnx_model_empty)
-                                } else {
-                                    config.localModelPath
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                modifier = Modifier.padding(top = MuseSpacing.xs),
-                            )
-                            Spacer(Modifier.height(MuseSpacing.sm))
-                            Row(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.settings_rag_onnx_pick),
-                                    onClick = { onnxPicker.launchSafely(arrayOf("*/*"), context) },
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    fillWidth = false,
-                                )
-                                if (config.localModelPath.isNotBlank()) {
-                                    MuseCapsuleButton(
-                                        text = stringResource(R.string.settings_rag_onnx_clear),
-                                        onClick = {
-                                            scope.launch {
-                                                // 清路径必须同时清指纹：残留指纹会让「模型已换」判定漏报。
-                                                settings.updateRagConfig {
-                                                    val source = if (it.embeddingSource == RagConfig.EmbeddingSource.LOCAL) {
-                                                        RagConfig.EmbeddingSource.LOCAL_KEYWORD
-                                                    } else it.embeddingSource
-                                                    it.copy(embeddingSource = source, localModelPath = "", localModelDigest = "")
-                                                }
-                                            }
-                                        },
-                                        variant = IosCapsuleButtonVariant.Secondary,
-                                        fillWidth = false,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = stringResource(R.string.settings_rag_onnx_hint),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.padding(top = MuseSpacing.xs),
-                            )
-                        }
-                    }
-                } else {
-                    if (providers.isEmpty()) {
-                        content(key = "rag_no_provider") {
-                            Row(
+                ui106StudyDisclosure(
+                    key = "rag_models_disclosure",
+                    title = stringResource(R.string.ui106_study_model_configuration),
+                    expanded = modelOpen,
+                    onChange = { modelOpen = it },
+                )
+                if (modelOpen) {
+                    if (config.embeddingSource != RagConfig.EmbeddingSource.CLOUD) {
+                        content(key = "rag_onnx_picker") {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(MusePaddings.cardInner),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
                             ) {
-                                Icon(
-                                    imageVector = MuseIcons.flask,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                Text(
+                                    text = stringResource(R.string.settings_rag_onnx_model_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = stringResource(R.string.settings_rag_no_provider_hint),
+                                    text = if (config.localModelPath.isBlank()) {
+                                        stringResource(R.string.settings_rag_onnx_model_empty)
+                                    } else {
+                                        config.localModelPath
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    modifier = Modifier.padding(top = MuseSpacing.xs),
+                                )
+                                Spacer(Modifier.height(MuseSpacing.sm))
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                                    MuseCapsuleButton(
+                                        text = stringResource(R.string.settings_rag_onnx_pick),
+                                        onClick = { onnxPicker.launchSafely(arrayOf("*/*"), context) },
+                                        variant = IosCapsuleButtonVariant.Secondary,
+                                        fillWidth = false,
+                                    )
+                                    if (config.localModelPath.isNotBlank()) {
+                                        MuseCapsuleButton(
+                                            text = stringResource(R.string.settings_rag_onnx_clear),
+                                            onClick = {
+                                                scope.launch {
+                                                    // 清路径必须同时清指纹：残留指纹会让「模型已换」判定漏报。
+                                                    settings.updateRagConfig {
+                                                        val source = if (it.embeddingSource == RagConfig.EmbeddingSource.LOCAL) {
+                                                            RagConfig.EmbeddingSource.LOCAL_KEYWORD
+                                                        } else {
+                                                            it.embeddingSource
+                                                        }
+                                                        it.copy(embeddingSource = source, localModelPath = "", localModelDigest = "")
+                                                    }
+                                                }
+                                            },
+                                            variant = IosCapsuleButtonVariant.Secondary,
+                                            fillWidth = false,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = stringResource(R.string.settings_rag_onnx_hint),
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(top = MuseSpacing.xs),
                                 )
                             }
                         }
                     } else {
-                        providers.forEach { provider ->
-                            selectionOptionItem(
-                                key = "rag_provider_${provider.id}",
-                                icon = MuseIcons.cloud,
-                                title = provider.displayName.ifBlank { provider.id },
-                                subtitle = provider.baseUrl.ifBlank { baseUrlNotSetText },
-                                selected = config.cloudProviderId == provider.id,
-                                onClick = {
-                                    scope.launch {
-                                        settings.updateRagConfig { current ->
-                                            current.copy(cloudProviderId = if (current.cloudProviderId == provider.id) "" else provider.id)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        if (config.cloudProviderId.isNotBlank()) {
-                            content(key = "rag_deselect_hint") {
-                                Text(
-                                    text = stringResource(R.string.settings_rag_deselect_hint),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (providers.isEmpty()) {
+                            content(key = "rag_no_provider") {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(MusePaddings.cardInnerSpaced),
+                                        .padding(MusePaddings.cardInner),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.md),
+                                ) {
+                                    Icon(
+                                        imageVector = MuseIcons.flask,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(MuseIconSizes.iconMedium),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.settings_rag_no_provider_hint),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                    )
+                                }
+                            }
+                        } else {
+                            providers.forEach { provider ->
+                                selectionOptionItem(
+                                    key = "rag_provider_${provider.id}",
+                                    icon = MuseIcons.cloud,
+                                    title = provider.displayName.ifBlank { provider.id },
+                                    subtitle = provider.baseUrl.ifBlank { baseUrlNotSetText },
+                                    selected = config.cloudProviderId == provider.id,
+                                    onClick = {
+                                        scope.launch {
+                                            settings.updateRagConfig { current ->
+                                                current.copy(cloudProviderId = if (current.cloudProviderId == provider.id) "" else provider.id)
+                                            }
+                                        }
+                                    },
                                 )
                             }
-                        }
-                    }
-
-                    content(key = "rag_cloud_model") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(MusePaddings.cardInner),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_rag_model_name_hint),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            MuseTextField(
-                                value = cloudModelTemp,
-                                onValueChange = { cloudModelTemp = it },
-                                placeholder = {
+                            if (config.cloudProviderId.isNotBlank()) {
+                                content(key = "rag_deselect_hint") {
                                     Text(
-                                        when {
-                                            providers.isEmpty() -> "text-embedding-3-small"
-                                            config.cloudProviderId.isNotBlank() -> {
-                                                val p = providers.find { it.id == config.cloudProviderId }
-                                                if (p?.displayName?.contains("openai", true) == true) {
-                                                    "text-embedding-3-small"
-                                                } else {
-                                                    "embedding-2"
-                                                }
-                                            }
-                                            else -> "text-embedding-3-small"
-                                        },
+                                        text = stringResource(R.string.settings_rag_deselect_hint),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(MusePaddings.cardInnerSpaced),
                                     )
-                                },
-                                singleLine = true,
+                                }
+                            }
+                        }
+
+                        content(key = "rag_cloud_model") {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = MuseSpacing.sm),
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_rag_common_models),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = MuseSpacing.sm),
-                            )
-                            Text(
-                                text = stringResource(R.string.settings_rag_embedding_provider_hint),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.padding(top = MuseSpacing.xs),
-                            )
-                            embeddingTestResult?.let { r ->
-                                Spacer(Modifier.height(MuseSpacing.sm))
+                                    .padding(MusePaddings.cardInner),
+                            ) {
                                 Text(
-                                    text = r.message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (r.ok) MaterialTheme.statusColors.success else MaterialTheme.colorScheme.error,
+                                    text = stringResource(R.string.settings_rag_model_name_hint),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                MuseTextField(
+                                    value = cloudModelTemp,
+                                    onValueChange = { modelDraft.value = it },
+                                    placeholder = {
+                                        Text(
+                                            when {
+                                                providers.isEmpty() -> "text-embedding-3-small"
+                                                config.cloudProviderId.isNotBlank() -> {
+                                                    val p = providers.find { it.id == config.cloudProviderId }
+                                                    if (p?.displayName?.contains("openai", true) == true) {
+                                                        "text-embedding-3-small"
+                                                    } else {
+                                                        "embedding-2"
+                                                    }
+                                                }
+                                                else -> "text-embedding-3-small"
+                                            },
+                                        )
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = MuseSpacing.sm),
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_rag_common_models),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = MuseSpacing.sm),
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_rag_embedding_provider_hint),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(top = MuseSpacing.xs),
                                 )
                             }
                         }
                     }
-
-                    actionItem(
-                        key = "rag_embedding_test",
-                        title = if (embeddingTestRunning) {
-                            stringResource(R.string.settings_rag_embedding_testing)
-                        } else {
-                            stringResource(R.string.settings_rag_embedding_test)
-                        },
-                        loading = embeddingTestRunning,
-                        enabled = !embeddingTestRunning,
-                        onClick = {
-                            embeddingTestRunning = true
-                            embeddingTestResult = null
-                            scope.launch {
-                                val cfg = runCatching { settings.getRagConfig() }.getOrNull()
-                                if (cfg == null) {
-                                    embeddingTestResult = TestResult(
-                                        false,
-                                        localizedResources.getString(
-                                            R.string.settings_rag_embedding_test_failed,
-                                            localizedResources.getString(R.string.settings_rag_config_read_failed),
-                                        ),
-                                    )
-                                    embeddingTestRunning = false
-                                    return@launch
-                                }
-                                val outcome = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val provider = embeddingService.getProvider(cfg)
-                                        val started = System.currentTimeMillis()
-                                        val vec = provider.embed("ping")
-                                        vec.size to (System.currentTimeMillis() - started)
+                    if (config.embeddingSource != RagConfig.EmbeddingSource.LOCAL_KEYWORD) {
+                        testState.result?.let { result ->
+                            content(key = "rag_test_result") {
+                                Text(
+                                    text = result.message,
+                                    modifier = Modifier.padding(MusePaddings.cardInner),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (result.ok) MaterialTheme.statusColors.success else MaterialTheme.colorScheme.error,
+                                )
+                            }
+                        }
+                        actionItem(
+                            key = "rag_embedding_test",
+                            title = stringResource(R.string.settings_rag_embedding_test),
+                            loading = testState.running,
+                            enabled = !testState.running,
+                            onClick = {
+                                testState.running = true
+                                testState.result = null
+                                scope.launch {
+                                    try {
+                                        val start = android.os.SystemClock.elapsedRealtime()
+                                        val dimension = withContext(Dispatchers.IO) {
+                                            embeddingService.testConfiguredBackend(testConfig)
+                                        }
+                                        val elapsed = android.os.SystemClock.elapsedRealtime() - start
+                                        testState.result = if (dimension == null) {
+                                            TestResult(false, localizedResources.getString(R.string.settings_rag_backend_fallback))
+                                        } else {
+                                            TestResult(true, localizedResources.getString(R.string.settings_rag_embedding_test_ok, dimension, elapsed))
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (error: Exception) {
+                                        Logger.w("RagSettingsPage", "Embedding test failed (${error.javaClass.simpleName})")
+                                        testState.result = TestResult(false, localizedResources.getString(R.string.knowledge_embedding_unavailable))
+                                    } finally {
+                                        testState.running = false
                                     }
                                 }
-                                embeddingTestResult = outcome.fold(
-                                    onSuccess = { (dim, ms) ->
-                                        TestResult(
-                                            true,
-                                            localizedResources.getString(R.string.settings_rag_embedding_test_ok, dim, ms),
-                                        )
-                                    },
-                                    onFailure = { e ->
-                                        TestResult(
-                                            false,
-                                            localizedResources.getString(
-                                                R.string.settings_rag_embedding_test_failed,
-                                                e.message?.take(160) ?: e::class.simpleName ?: "",
-                                            ),
-                                        )
-                                    },
-                                )
-                                embeddingTestRunning = false
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -551,7 +567,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                             title = stringResource(R.string.settings_rag_cloud_parser_endpoint),
                             value = config.cloudParserEndpoint,
                             onValueChange = { v ->
-                                scope.launch { settings.updateRagConfig { it.copy(cloudParserEndpoint = v) } }
+                                submit { it.copy(cloudParserEndpoint = v) }
                             },
                         )
                     }
@@ -562,7 +578,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                             title = stringResource(R.string.settings_rag_mineru_endpoint),
                             value = config.mineruEndpoint,
                             onValueChange = { v ->
-                                scope.launch { settings.updateRagConfig { it.copy(mineruEndpoint = v) } }
+                                submit { it.copy(mineruEndpoint = v) }
                             },
                         )
                     }
@@ -573,7 +589,7 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                             placeholder = "sk-...",
                             secret = true,
                             onValueChange = { v ->
-                                scope.launch { settings.updateRagConfig { it.copy(mineruToken = v) } }
+                                submit { it.copy(mineruToken = v) }
                             },
                         )
                     }
@@ -581,9 +597,8 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
             }
         }
 
-        // ── 4. 检索与重排参数 ──
-        item(key = "rag_retrieval_group") {
-            CardGroup(title = { Text(stringResource(R.string.settings_rag_search_params_section)) }) {
+        item(key = "rag_answers_group") {
+            CardGroup(title = { Text(stringResource(R.string.knowledge_citation_answer)) }) {
                 content(key = "rag_top_k") {
                     SettingsSliderRow(
                         icon = MuseIcons.stack,
@@ -596,38 +611,6 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         onValueChangeFinished = {
                             if (topKTemp != config.topK) {
                                 scope.launch { settings.updateRagConfig { it.copy(topK = topKTemp) } }
-                            }
-                        },
-                    )
-                }
-                content(key = "rag_threshold") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.gauge,
-                        title = stringResource(R.string.settings_rag_similarity_threshold),
-                        value = thresholdTemp,
-                        valueRange = 0f..1f,
-                        steps = 19,
-                        valueText = "%.2f".format(thresholdTemp),
-                        onValueChange = { v -> thresholdTemp = v },
-                        onValueChangeFinished = {
-                            if (thresholdTemp != config.threshold) {
-                                scope.launch { settings.updateRagConfig { it.copy(threshold = thresholdTemp) } }
-                            }
-                        },
-                    )
-                }
-                content(key = "rag_mmr") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.affiliate,
-                        title = stringResource(R.string.settings_rag_mmr_lambda),
-                        value = mmrLambdaTemp,
-                        valueRange = 0f..1f,
-                        steps = 19,
-                        valueText = "%.2f".format(mmrLambdaTemp),
-                        onValueChange = { v -> mmrLambdaTemp = v },
-                        onValueChangeFinished = {
-                            if (mmrLambdaTemp != config.mmrLambda) {
-                                scope.launch { settings.updateRagConfig { it.copy(mmrLambda = mmrLambdaTemp) } }
                             }
                         },
                     )
@@ -648,179 +631,271 @@ fun RagSettingsPage(onBack: () -> Unit, onManageKbs: () -> Unit = {}) {
                         )
                     },
                 )
-                content(key = "rag_hybrid_bm25") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.typography,
-                        title = stringResource(R.string.settings_rag_hybrid_bm25_weight),
-                        value = hybridBm25WeightTemp,
-                        valueRange = 0f..2f,
-                        steps = 19,
-                        valueText = "%.2f".format(hybridBm25WeightTemp),
-                        onValueChange = { v -> hybridBm25WeightTemp = v },
-                        onValueChangeFinished = {
-                            if (hybridBm25WeightTemp != config.hybridBm25Weight) {
-                                scope.launch {
-                                    settings.updateRagConfig { it.copy(hybridBm25Weight = hybridBm25WeightTemp) }
-                                }
-                            }
-                        },
-                    )
-                }
-                content(key = "rag_hybrid_vector") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.atom,
-                        title = stringResource(R.string.settings_rag_hybrid_vector_weight),
-                        value = hybridVectorWeightTemp,
-                        valueRange = 0f..2f,
-                        steps = 19,
-                        valueText = "%.2f".format(hybridVectorWeightTemp),
-                        onValueChange = { v -> hybridVectorWeightTemp = v },
-                        onValueChangeFinished = {
-                            if (hybridVectorWeightTemp != config.hybridVectorWeight) {
-                                scope.launch {
-                                    settings.updateRagConfig { it.copy(hybridVectorWeight = hybridVectorWeightTemp) }
-                                }
-                            }
-                        },
-                    )
-                }
-                switchItem(
-                    key = "rag_rerank",
-                    title = stringResource(R.string.settings_rag_rerank),
-                    checked = config.rerankEnabled,
-                    onCheckedChange = { v ->
-                        scope.launch { settings.updateRagConfig { it.copy(rerankEnabled = v) } }
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.sort,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
+            }
+        }
+
+        item(key = "rag_advanced_disclosure") {
+            CardGroup {
+                ui106StudyDisclosure(
+                    key = "rag_advanced",
+                    title = stringResource(R.string.settings_common_advanced),
+                    expanded = advancedOpen,
+                    onChange = { advancedOpen = it },
                 )
-                content(key = "rag_token_budget") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.wallet,
-                        title = stringResource(R.string.settings_rag_token_budget),
-                        value = tokenBudgetTemp.toFloat(),
-                        valueRange = 0f..8000f,
-                        steps = 79,
-                        valueText = if (tokenBudgetTemp == 0) "∞" else "$tokenBudgetTemp",
-                        onValueChange = { v -> tokenBudgetTemp = v.roundToInt() },
-                        onValueChangeFinished = {
-                            if (tokenBudgetTemp != config.tokenBudget) {
-                                scope.launch { settings.updateRagConfig { it.copy(tokenBudget = tokenBudgetTemp) } }
-                            }
+            }
+        }
+        if (advancedOpen) {
+            // ── 4. 检索与重排参数 ──
+            item(key = "rag_retrieval_group") {
+                CardGroup(title = { Text(stringResource(R.string.settings_rag_search_params_section)) }) {
+                    content(key = "rag_threshold") {
+                        SettingsSliderRow(
+                            icon = MuseIcons.gauge,
+                            title = stringResource(R.string.settings_rag_similarity_threshold),
+                            value = thresholdTemp,
+                            valueRange = 0f..1f,
+                            steps = 19,
+                            valueText = "%.2f".format(thresholdTemp),
+                            onValueChange = { v -> thresholdTemp = v },
+                            onValueChangeFinished = {
+                                if (thresholdTemp != config.threshold) {
+                                    scope.launch { settings.updateRagConfig { it.copy(threshold = thresholdTemp) } }
+                                }
+                            },
+                        )
+                    }
+                    content(key = "rag_mmr") {
+                        SettingsSliderRow(
+                            icon = MuseIcons.affiliate,
+                            title = stringResource(R.string.settings_rag_mmr_lambda),
+                            value = mmrLambdaTemp,
+                            valueRange = 0f..1f,
+                            steps = 19,
+                            valueText = "%.2f".format(mmrLambdaTemp),
+                            onValueChange = { v -> mmrLambdaTemp = v },
+                            onValueChangeFinished = {
+                                if (mmrLambdaTemp != config.mmrLambda) {
+                                    scope.launch { settings.updateRagConfig { it.copy(mmrLambda = mmrLambdaTemp) } }
+                                }
+                            },
+                        )
+                    }
+                    content(key = "rag_hybrid_bm25") {
+                        SettingsSliderRow(
+                            icon = MuseIcons.typography,
+                            title = stringResource(R.string.settings_rag_hybrid_bm25_weight),
+                            value = hybridBm25WeightTemp,
+                            valueRange = 0f..2f,
+                            steps = 19,
+                            valueText = "%.2f".format(hybridBm25WeightTemp),
+                            onValueChange = { v -> hybridBm25WeightTemp = v },
+                            onValueChangeFinished = {
+                                if (hybridBm25WeightTemp != config.hybridBm25Weight) {
+                                    scope.launch {
+                                        settings.updateRagConfig { it.copy(hybridBm25Weight = hybridBm25WeightTemp) }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    content(key = "rag_hybrid_vector") {
+                        SettingsSliderRow(
+                            icon = MuseIcons.atom,
+                            title = stringResource(R.string.settings_rag_hybrid_vector_weight),
+                            value = hybridVectorWeightTemp,
+                            valueRange = 0f..2f,
+                            steps = 19,
+                            valueText = "%.2f".format(hybridVectorWeightTemp),
+                            onValueChange = { v -> hybridVectorWeightTemp = v },
+                            onValueChangeFinished = {
+                                if (hybridVectorWeightTemp != config.hybridVectorWeight) {
+                                    scope.launch {
+                                        settings.updateRagConfig { it.copy(hybridVectorWeight = hybridVectorWeightTemp) }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    switchItem(
+                        key = "rag_rerank",
+                        title = stringResource(R.string.settings_rag_rerank),
+                        checked = config.rerankEnabled,
+                        onCheckedChange = { v ->
+                            scope.launch { settings.updateRagConfig { it.copy(rerankEnabled = v) } }
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = MuseIcons.sort,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                    )
+                    content(key = "rag_token_budget") {
+                        SettingsSliderRow(
+                            icon = MuseIcons.wallet,
+                            title = stringResource(R.string.settings_rag_token_budget),
+                            value = tokenBudgetTemp.toFloat(),
+                            valueRange = 0f..8000f,
+                            steps = 79,
+                            valueText = if (tokenBudgetTemp == 0) "∞" else "$tokenBudgetTemp",
+                            onValueChange = { v -> tokenBudgetTemp = v.roundToInt() },
+                            onValueChangeFinished = {
+                                if (tokenBudgetTemp != config.tokenBudget) {
+                                    scope.launch { settings.updateRagConfig { it.copy(tokenBudget = tokenBudgetTemp) } }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            // ── 5. 分块参数 ──
+            item(key = "rag_chunk_group") {
+                CardGroup(title = { Text(stringResource(R.string.settings_rag_chunk_params_section)) }) {
+                    content(key = "rag_chunk_size") {
+                        SettingsSliderRow(
+                            icon = MuseIcons.layoutColumns,
+                            title = stringResource(R.string.settings_rag_chunk_size),
+                            modifier = Modifier.settingsSearchTarget(SettingsSearchFocus.Chunking),
+                            value = chunkSizeTemp.toFloat(),
+                            valueRange = 100f..2000f,
+                            steps = 18,
+                            valueText = "$chunkSizeTemp",
+                            onValueChange = { v -> chunkSizeTemp = v.roundToInt() },
+                            onValueChangeFinished = {
+                                val size = chunkSizeTemp
+                                if (size != config.chunkSize) {
+                                    scope.launch {
+                                        settings.updateRagConfig { current ->
+                                            current.copy(chunkSize = size, chunkOverlap = current.chunkOverlap.coerceAtMost(size - 1))
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    content(key = "rag_chunk_overlap") {
+                        SettingsSliderRow(
+                            icon = MuseIcons.layoutColumns,
+                            title = stringResource(R.string.settings_rag_chunk_overlap),
+                            value = displayedOverlap.toFloat(),
+                            valueRange = 0f..overlapLimit.toFloat(),
+                            steps = 19,
+                            valueText = "$displayedOverlap",
+                            onValueChange = { v -> chunkOverlapTemp = v.roundToInt().coerceIn(0, overlapLimit) },
+                            onValueChangeFinished = {
+                                val requested = chunkOverlapTemp.coerceIn(0, overlapLimit)
+                                if (requested != config.chunkOverlap) {
+                                    scope.launch {
+                                        settings.updateRagConfig {
+                                            it.copy(chunkOverlap = requested.coerceAtMost(ragOverlapLimit(it.chunkSize)))
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    switchItem(
+                        key = "rag_markdown_aware",
+                        title = stringResource(R.string.settings_rag_markdown_aware),
+                        checked = config.markdownAware,
+                        onCheckedChange = { v ->
+                            scope.launch { settings.updateRagConfig { it.copy(markdownAware = v) } }
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = MuseIcons.layoutColumns,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
+                        },
+                    )
+                    switchItem(
+                        key = "rag_chunk_by_token",
+                        title = stringResource(R.string.settings_rag_chunk_by_token),
+                        checked = config.chunkByToken,
+                        onCheckedChange = { v ->
+                            scope.launch { settings.updateRagConfig { it.copy(chunkByToken = v) } }
+                        },
+                        leadingContent = {
+                            Icon(
+                                imageVector = MuseIcons.layoutColumns,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(MuseIconSizes.iconMedium),
+                            )
                         },
                     )
                 }
             }
-        }
 
-        // ── 5. 分块参数 ──
-        item(key = "rag_chunk_group") {
-            CardGroup(title = { Text(stringResource(R.string.settings_rag_chunk_params_section)) }) {
-                content(key = "rag_chunk_size") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.layoutColumns,
-                        title = stringResource(R.string.settings_rag_chunk_size),
-                        value = chunkSizeTemp.toFloat(),
-                        valueRange = 100f..2000f,
-                        steps = 18,
-                        valueText = "$chunkSizeTemp",
-                        onValueChange = { v -> chunkSizeTemp = v.roundToInt() },
-                        onValueChangeFinished = {
-                            if (chunkSizeTemp != config.chunkSize) {
-                                scope.launch { settings.updateRagConfig { current ->
-                                        current.copy(chunkSize = chunkSizeTemp, chunkOverlap = current.chunkOverlap.coerceAtMost(chunkSizeTemp - 1))
-                                    } }
-                            }
-                        },
-                    )
-                }
-                content(key = "rag_chunk_overlap") {
-                    SettingsSliderRow(
-                        icon = MuseIcons.layoutColumns,
-                        title = stringResource(R.string.settings_rag_chunk_overlap),
-                        value = chunkOverlapTemp.toFloat(),
-                        valueRange = 0f..200f,
-                        steps = 19,
-                        valueText = "$chunkOverlapTemp",
-                        onValueChange = { v -> chunkOverlapTemp = v.roundToInt() },
-                        onValueChangeFinished = {
-                            if (chunkOverlapTemp != config.chunkOverlap) {
-                                scope.launch { settings.updateRagConfig { it.copy(chunkOverlap = chunkOverlapTemp.coerceAtMost(it.chunkSize - 1)) } }
-                            }
-                        },
-                    )
-                }
-                switchItem(
-                    key = "rag_markdown_aware",
-                    title = stringResource(R.string.settings_rag_markdown_aware),
-                    checked = config.markdownAware,
-                    onCheckedChange = { v ->
-                        scope.launch { settings.updateRagConfig { it.copy(markdownAware = v) } }
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.layoutColumns,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
-                switchItem(
-                    key = "rag_chunk_by_token",
-                    title = stringResource(R.string.settings_rag_chunk_by_token),
-                    checked = config.chunkByToken,
-                    onCheckedChange = { v ->
-                        scope.launch { settings.updateRagConfig { it.copy(chunkByToken = v) } }
-                    },
-                    leadingContent = {
-                        Icon(
-                            imageVector = MuseIcons.layoutColumns,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(MuseIconSizes.iconMedium),
-                        )
-                    },
-                )
-            }
-        }
-
-        // ── 6. 说明 ──
-        item(key = "rag_notes_group") {
-            CardGroup(title = { Text(stringResource(R.string.settings_rag_notes_section)) }) {
-                content(key = "rag_notes") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(MusePaddings.cardInner),
-                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_rag_note1),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_rag_note2),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = stringResource(R.string.settings_rag_note3),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            // ── 6. 说明 ──
+            item(key = "rag_notes_group") {
+                CardGroup(title = { Text(stringResource(R.string.settings_rag_notes_section)) }) {
+                    content(key = "rag_notes") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(MusePaddings.cardInner),
+                            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_rag_note1),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_rag_note2),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_rag_note3),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
         }
     }
+}
+
+private fun CardGroupScope.ui106StudyDisclosure(
+    key: String,
+    title: String,
+    expanded: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    item(
+        key = key,
+        headlineContent = { Text(title) },
+        onClick = { onChange(!expanded) },
+        modifier = Modifier.semantics {
+            if (expanded) {
+                collapse {
+                    onChange(false)
+                    true
+                }
+            } else {
+                expand {
+                    onChange(true)
+                    true
+                }
+            }
+        },
+        trailingContent = {
+            Icon(
+                if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                contentDescription = null,
+                modifier = Modifier.size(MuseIconSizes.iconMedium),
+            )
+        },
+    )
 }
 
 private fun CardGroupScope.selectionOptionItem(
@@ -835,6 +910,7 @@ private fun CardGroupScope.selectionOptionItem(
     item(
         key = key,
         onClick = onClick,
+        modifier = Modifier.semantics { this.selected = selected },
         leadingContent = {
             Icon(
                 imageVector = icon,
@@ -850,7 +926,7 @@ private fun CardGroupScope.selectionOptionItem(
                 Icon(
                     imageVector = MuseIcons.check,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.accentColors.accent,
                     modifier = Modifier.size(MuseIconSizes.iconSmall),
                 )
             }
@@ -877,9 +953,47 @@ private suspend fun resolveActiveBackendQuietly(embeddingService: io.zer0.muse.r
     }
 }
 
-/**
- * 解析器端点/密钥输入行：300ms 防抖保存，避免逐字写 DataStore。
- */
+@Composable
+internal fun rememberEmbeddingTestState(config: RagConfig, providers: List<ProviderConfig>, activeProviderId: String?) = remember(
+    config.embeddingSource,
+    config.cloudProviderId,
+    config.cloudModel,
+    config.localModelPath,
+    config.localModelDigest,
+    providers,
+    activeProviderId,
+) { EmbeddingTestState() }
+
+internal class EmbeddingTestState {
+    var running by mutableStateOf(false)
+    var result by mutableStateOf<TestResult?>(null)
+}
+
+@Composable
+internal fun rememberRagDraft(saved: String, save: (String) -> Unit): androidx.compose.runtime.MutableState<String?> {
+    val draft = remember { mutableStateOf<String?>(null) }
+    val latestSave by androidx.compose.runtime.rememberUpdatedState(save)
+    val submitted = remember { mutableStateOf<String?>(null) }
+    fun flush() {
+        val value = draft.value ?: return
+        if (value != submitted.value) {
+            latestSave(value)
+            submitted.value = value
+        }
+    }
+    LaunchedEffect(draft.value, saved) {
+        if (draft.value == saved && (submitted.value == null || submitted.value == saved)) {
+            draft.value = null
+            submitted.value = null
+        } else {
+            delay(300)
+            flush()
+        }
+    }
+    DisposableEffect(Unit) { onDispose { flush() } }
+    return draft
+}
+
 @Composable
 private fun EndpointInputRow(
     title: String,
@@ -888,11 +1002,8 @@ private fun EndpointInputRow(
     secret: Boolean = false,
     onValueChange: (String) -> Unit,
 ) {
-    var temp by remember(value) { mutableStateOf(value) }
-    LaunchedEffect(temp) {
-        delay(300)
-        if (temp != value) onValueChange(temp)
-    }
+    val draft = rememberRagDraft(value, onValueChange)
+    val temp = draft.value ?: value
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -901,7 +1012,7 @@ private fun EndpointInputRow(
         if (secret) {
             MuseSecretTextField(
                 value = temp,
-                onValueChange = { temp = it },
+                onValueChange = { draft.value = it },
                 label = title,
                 placeholder = placeholder,
                 modifier = Modifier.fillMaxWidth(),
@@ -909,7 +1020,7 @@ private fun EndpointInputRow(
         } else {
             MuseTextField(
                 value = temp,
-                onValueChange = { temp = it },
+                onValueChange = { draft.value = it },
                 label = { Text(title) },
                 placeholder = { Text(placeholder) },
                 singleLine = true,
@@ -920,4 +1031,6 @@ private fun EndpointInputRow(
 }
 
 /** Embedding 测试结果（成功/失败 + 可读消息）。 */
-private data class TestResult(val ok: Boolean, val message: String)
+internal data class TestResult(val ok: Boolean, val message: String)
+
+internal fun ragOverlapLimit(chunkSize: Int): Int = (chunkSize.coerceAtLeast(1) - 1).coerceAtMost(200)

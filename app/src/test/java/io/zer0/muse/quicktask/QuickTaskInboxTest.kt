@@ -3,9 +3,6 @@ package io.zer0.muse.quicktask
 import io.zer0.muse.backup.BackupBinaryFiles
 import io.zer0.muse.doc.DocumentSourceExcerpt
 import io.zer0.muse.doc.DocumentSourceLocation
-import java.time.Clock
-import java.time.Instant
-import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -13,6 +10,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
 
 class QuickTaskInboxTest {
     private val clock = Clock.fixed(Instant.parse("2026-12-06T02:00:00Z"), ZoneId.of("Asia/Singapore"))
@@ -118,13 +118,14 @@ class QuickTaskInboxTest {
         val identity = quickTaskDigest("recording revision".encodeToByteArray())
         val bookmark = QuickTaskAudioReference("audio/trip.ogg", identity, 32_000L, fromChat = true)
 
-        fun mark(reference: QuickTaskAudioReference, title: String = "Trip recording") =
-            requireNotNull(QuickTaskInboxMaterial.capture(
+        fun mark(reference: QuickTaskAudioReference, title: String = "Trip recording") = requireNotNull(
+            QuickTaskInboxMaterial.capture(
                 QuickTaskInput.Content(title, fromFile = true),
                 1,
                 "chat-original",
                 audio = reference,
-            ))
+            ),
+        )
 
         val first = mark(bookmark)
         val repeated = mark(bookmark, "Renamed chapter")
@@ -177,7 +178,10 @@ class QuickTaskInboxTest {
         val materials = List(38) { row ->
             val files = List(5) { column ->
                 original("document-$row-$column.pdf").copy(
-                    mime = "application/pdf", excerpts = listOf(excerpt), pdfPageCount = 1, excerptsIndexed = true,
+                    mime = "application/pdf",
+                    excerpts = listOf(excerpt),
+                    pdfPageCount = 1,
+                    excerptsIndexed = true,
                 )
             }
             checkNotNull(QuickTaskInboxMaterial.capture(QuickTaskInput.Content("Material $row", fromFile = true), 1, files = files))
@@ -189,15 +193,19 @@ class QuickTaskInboxTest {
 
         assertEquals(library.receipts, restored.receipts)
         assertEquals(materials.map { it.id to it.text }, restored.materials.map { it.id to it.text })
-        assertEquals(materials.flatMap { it.files.map(QuickTaskInboxFile::hash) }, restored.materials.flatMap { it.files.map(QuickTaskInboxFile::hash) })
+        assertEquals(
+            materials.flatMap {
+                it.files.map(QuickTaskInboxFile::hash)
+            },
+            restored.materials.flatMap { it.files.map(QuickTaskInboxFile::hash) },
+        )
         assertTrue(restored.materials.flatMap { it.files }.all { it.canIndexExcerpts && !it.excerptsIndexed && it.excerpts.isEmpty() })
     }
 
     private fun text(value: String, timestamp: Long = 1L) =
         checkNotNull(QuickTaskInboxMaterial.capture(QuickTaskInput.Content(value), timestamp))
 
-    private fun draft(action: QuickTaskAction, material: QuickTaskInboxMaterial) =
-        QuickTaskDrafts.build(action, material.text, clock, null)
+    private fun draft(action: QuickTaskAction, material: QuickTaskInboxMaterial) = QuickTaskDrafts.build(action, material.text, clock, null)
 
     private fun original(title: String): QuickTaskInboxFile {
         val bytes = title.encodeToByteArray()

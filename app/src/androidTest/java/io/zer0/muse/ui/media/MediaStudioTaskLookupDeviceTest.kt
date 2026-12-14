@@ -27,15 +27,15 @@ import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
 import io.zer0.muse.data.media.StudioVideoRequest
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class MediaStudioTaskLookupDeviceTest {
@@ -57,7 +57,9 @@ class MediaStudioTaskLookupDeviceTest {
         val copied = AtomicReference<AnnotatedString>()
         val clipboard = object : ClipboardManager {
             override fun getText(): AnnotatedString? = copied.get()
-            override fun setText(annotatedString: AnnotatedString) { copied.set(annotatedString) }
+            override fun setText(annotatedString: AnnotatedString) {
+                copied.set(annotatedString)
+            }
         }
         try {
             InstrumentationRegistry.getInstrumentation().context.assets.open("media/video-preview.mp4").use { input ->
@@ -117,7 +119,9 @@ class MediaStudioTaskLookupDeviceTest {
 
     private fun videoTask(id: String, number: String, provider: String, prompt: String): MediaGenTaskEntity {
         val request = StudioVideoRequest(
-            prompt, provider, "fixture-model",
+            prompt,
+            provider,
+            "fixture-model",
             remoteTask = VideoTaskReference(number, provider, "fixture", "https://example.invalid", null),
         )
         return MediaGenTaskEntity(

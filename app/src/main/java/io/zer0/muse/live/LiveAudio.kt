@@ -17,8 +17,6 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import io.zer0.common.Logger
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -31,6 +29,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class LiveAudio(
     context: Context,
@@ -176,7 +176,7 @@ internal class LiveAudio(
                     length > 0 -> {
                         val pcm = data.copyOf(length)
                         if (handsFree) {
-                            val separated = echoActive.get() || routing?.current == LiveRoute.HEADSET
+                            val separated = echoActive.get() || routing?.current?.kind == LiveRoute.Kind.HEADSET
                             gate.read(pcm, audiblePlayback(), separated, SystemClock.elapsedRealtime())?.let(send)
                         } else {
                             send(LiveCapturedAudio(listOf(pcm)))

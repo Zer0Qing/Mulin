@@ -54,7 +54,7 @@ class PersistentAutonomousAccessibilityRuntime(
             currentPackage = runCatching { foregroundPackage() }.getOrNull(),
             minuteOfDay = AutonomousAccessibilityState.minuteOfDay(now, zoneId),
             dateKey = dateKey,
-            runCountToday = ledger.runCount.takeIf { ledger.dateKey == dateKey } ?: 0,
+            runCountToday = ledger.countFor(dateKey),
             latestUserMessage = runCatching { latestUserMessage(sessionId) }.getOrNull(),
         )
     }
@@ -114,8 +114,7 @@ class PersistentAutonomousAccessibilityRuntime(
         ) {
             return false
         }
-        store.clearAutonomousAccessibilityGrant(expected = grant)
-        return true
+        return store.clearAutonomousAccessibilityGrant(expected = grant)
     }
 }
 

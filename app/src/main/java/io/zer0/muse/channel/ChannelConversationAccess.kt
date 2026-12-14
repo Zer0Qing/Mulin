@@ -1,5 +1,6 @@
 package io.zer0.muse.channel
 
+import io.zer0.muse.knowledge.retrieval.resolveReadAccess
 import io.zer0.common.Logger
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
@@ -20,11 +21,7 @@ internal fun canAuthorizeChannelContext(config: ChannelConfig, target: String, i
     config.hasActiveBinding && !isGroup && target.isNotBlank() &&
         config.policyMode == ChannelPolicy.MODE_ALLOWLIST && target in config.policyTargets
 
-internal fun ChannelConfig.contextAccess(
-    target: String,
-    isGroup: Boolean,
-    assistantId: String,
-): ChannelConversationAccess {
+internal fun ChannelConfig.contextAccess(target: String, isGroup: Boolean, assistantId: String): ChannelConversationAccess {
     if (!canAuthorizeChannelContext(this, target, isGroup)) return ChannelConversationAccess()
     val access = ChannelContactMetaStore.get(replyScope, target)?.contextAccess
     return access?.takeIf { it.assistantId == assistantId } ?: ChannelConversationAccess()
@@ -35,7 +32,12 @@ internal class ChannelKnowledgeContext(
     private val assistantRepository: AssistantRepository,
     private val settings: SettingsRepository,
 ) {
-    suspend fun excerpts(assistant: AssistantEntity, query: String): String {
+    suspend fun sourcesCurrent(assistant: AssistantEntity, ids: Set<String>): Boolean {
+        val access = rag.resolveReadAccess(assistant, assistantRepository)
+        return assistant.enabled && rag.resolveSelectedKnowledge(access, ids.toList()).docIds.orEmpty().containsAll(ids)
+    }
+
+    suspend fun excerpts(assistant: AssistantEntity, query: String, ids: MutableSet<String> = mutableSetOf()): String {
         if (query.isBlank()) return ""
         return try {
             val knowledgeIds = assistantRepository.parseKnowledgeBaseIds(assistant)
@@ -49,6 +51,7 @@ internal class ChannelKnowledgeContext(
             rag.retrieve(query, topK = 3, threshold = 0.35f, ragConfig = ragConfig, scopeDocIds = docs)
                 .filter { !it.isInternal && it.docId in docs }
                 .joinToString("\n\n") { result ->
+                    ids += result.docId
                     val title = result.docTitle.substringAfterLast('/').substringAfterLast('\\').take(80)
                     val excerpt = result.chunkContent.replace(CHANNEL_DOCUMENT_LINK, "[链接]").take(840)
                     listOf(title, excerpt).joinToString("\n")

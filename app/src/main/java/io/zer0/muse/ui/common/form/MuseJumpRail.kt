@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import io.zer0.muse.R
 import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseIconSizes
@@ -64,8 +65,7 @@ internal class JumpRailAnchors(val rows: List<JumpRailAnchor>) {
     private val byReplacement = rows.asReversed().associateBy(JumpRailAnchor::replacementKey)
 
     fun find(key: String): JumpRailAnchor? = byKey[key]
-    fun resolve(anchor: JumpRailAnchor): JumpRailAnchor? =
-        find(anchor.key) ?: byReplacement[anchor.replacementKey]
+    fun resolve(anchor: JumpRailAnchor): JumpRailAnchor? = find(anchor.key) ?: byReplacement[anchor.replacementKey]
 }
 
 private data class RailPlacement(val origin: Offset = Offset.Zero, val rootSize: IntSize = IntSize.Zero)
@@ -110,11 +110,13 @@ internal fun Modifier.museJumpRail(
         fun Density.railBounds(width: Float, height: Float): RailBounds {
             val origin = placement.origin
             val root = placement.rootSize
+            val rtl = layoutDirection == LayoutDirection.Rtl
+            val safeLeft = systemBars.getLeft(this, layoutDirection) - origin.x
             val safeRight = root.width - systemBars.getRight(this, layoutDirection) - origin.x
             val safeBottom = root.height - systemBars.getBottom(this) - origin.y
             return RailBounds(
-                left = width - gutter.toPx(),
-                right = minOf(width, safeRight),
+                left = if (rtl) maxOf(0f, safeLeft) else width - gutter.toPx(),
+                right = if (rtl) gutter.toPx() else minOf(width, safeRight),
                 top = maxOf(viewport.calculateTopPadding().toPx(), systemBars.getTop(this) - origin.y),
                 bottom = minOf(height - viewport.calculateBottomPadding().toPx(), safeBottom),
             )
@@ -179,9 +181,10 @@ internal fun Modifier.museJumpRail(
                 if (alpha <= 0f) return@drawWithContent
                 val bounds = railBounds(size.width, size.height)
                 val width = MuseSpacing.xs.toPx()
-                val x = bounds.right - MuseSpacing.xxs.toPx() - width
+                val inset = MuseSpacing.xxs.toPx()
+                val x = if (layoutDirection == LayoutDirection.Rtl) bounds.left + inset else bounds.right - inset - width
                 val height = minOf(MuseIconSizes.touchTarget.toPx(), bounds.bottom - bounds.top)
-                if (x < bounds.left || height <= 0f) return@drawWithContent
+                if (x < bounds.left || x + width > bounds.right || height <= 0f) return@drawWithContent
                 val y = (interaction.thumbY - height / 2f).coerceIn(bounds.top, bounds.bottom - height)
                 drawRoundRect(
                     color = thumbColor,

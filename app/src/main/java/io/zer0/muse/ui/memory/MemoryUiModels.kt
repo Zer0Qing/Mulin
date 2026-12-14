@@ -89,6 +89,7 @@ data class MemoryUiState(
      */
     val groupChatMemories: List<GroupChatMemoryUiItem> = emptyList(),
     val groupChatMemoriesLoading: Boolean = false,
+    val groupChatMemoriesFailed: Boolean = false,
 )
 
 /**
@@ -135,7 +136,7 @@ data class MemoryItem(
     val spaceId: String? = null,
     /** 已合并进另一条记忆(不参与召回,列表仍可见)。 */
     val mergedIntoId: Long? = null,
-    /** 已退出自动召回(衰减到阈值以下,行仍在)。 */
+    /** 存储中的低分标记，置顶与关键记忆在下一次衰减结算前可能仍带此标记。 */
     val suppressed: Boolean = false,
     /** 被别的记忆取代(内容被新记忆推翻)。 */
     val superseded: Boolean = false,
@@ -148,16 +149,24 @@ data class MemoryItem(
     val evidenceMessageId: String? = null,
     /** v2.6.23(M2): 与另一条事实存在未裁决矛盾(UI 显示「两种说法」徽标与裁决入口)。 */
     val pendingConflictWith: Long? = null,
+    val impressionConfirmedAt: String? = null,
 ) {
     /** 列表徽章与详情说明共用的状态投影(三种状态互相独立,可同时命中)。 */
     val status: MemoryFactStatus
-        get() = MemoryFactStatus(merged = mergedIntoId != null, suppressed = suppressed, superseded = superseded)
+        get() = MemoryFactStatus(
+            merged = mergedIntoId != null,
+            suppressed = isMemoryRecallSuppressed(suppressed, pinnedAt, importance),
+            superseded = superseded,
+        )
 }
+
+internal fun isMemoryRecallSuppressed(hasMarker: Boolean, pinnedAt: String?, importance: Int): Boolean =
+    hasMarker && pinnedAt == null && importance < 2
 
 /**
  * 记忆「不在正常使用中」的状态投影。
  *
- * 三种状态各自独立判定 —— 一条记忆可能既已出场又被合并,做成互斥枚举会让列表
+ * 三种状态各自独立判定 —— 一条记忆可能暂不自动引用且已被合并,做成互斥枚举会让列表
  * 漏掉其中一个真实原因,用户看到的徽章就不足以解释它为什么不生效。
  *
  * @param merged 已合并进另一条记忆(指向聚合后的新行)
@@ -184,7 +193,7 @@ internal fun memoryFactKey(scope: String?, id: Long): String = "${scope.orEmpty(
  * 单条事实行的状态判定(纯函数,便于单测)。
  *
  * @param mergedIntoId 本行 merged_into_id
- * @param suppressedAt 本行 suppressed_at(非空即已出场)
+ * @param suppressedAt 本行的低分标记
  * @param supersededKeys 由 [memoryFactKey] 组成的「已被其他行取代」集合
  */
 internal fun memoryFactStatusOf(

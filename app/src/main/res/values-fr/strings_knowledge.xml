@@ -146,7 +146,7 @@
     <string name="mermaid_move_right">Déplacer à droite</string>
     <string name="mermaid_save_copy">Enregistrer une copie</string>
     <string name="mermaid_source_too_long">La source est trop longue. Raccourcissez-la avant de l’enregistrer.</string>
-    <string name="search_knowledge_match_missing">Le document a été modifié ou supprimé. Ce résultat n’est plus disponible.</string>
+    <string name="search_knowledge_match_missing">Ce résultat est introuvable.</string>
     <string name="search_knowledge_match_title">Résultat dans le document</string>
     <string name="search_knowledge_open_document">Voir le document</string>
     <string name="search_library_partial">La lecture de certains éléments a échoué. Réessayez ou ouvrez un résultat disponible.</string>
@@ -215,4 +215,5 @@
     <string name="study_topics_need_import">Importez des sources dans cette bibliothèque pour créer un thème.</string>
     <string name="study_topics_title">Thèmes d’étude</string>
     <string name="user_persona_selected">Sélectionné</string>
+    <string name="knowledge_status_needs_recognition">OCR requis</string>
 </resources>

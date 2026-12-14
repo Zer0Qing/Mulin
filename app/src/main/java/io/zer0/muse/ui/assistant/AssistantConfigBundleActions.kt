@@ -78,6 +78,7 @@ internal fun rememberAssistantConfigBundleActions(): AssistantConfigBundleAction
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val bundle = staged
         staged = null
+        if (uri != null && bundle == null) MuseToast.show(failedLabel)
         if (uri != null && bundle != null) {
             scope.launch {
                 ConfigBundleExporter.export(context, bundle, uri)
@@ -87,19 +88,21 @@ internal fun rememberAssistantConfigBundleActions(): AssistantConfigBundleAction
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            resultOf {
-                val parsed = ConfigBundleExporter.read(context, uri)
-                val bundle = when (parsed) {
-                    is ConfigBundleParse.Ok -> parsed.bundle
-                    is ConfigBundleParse.Invalid -> {
-                        MuseToast.show(if (parsed.field == "schemaVersion") incompatibleBundleLabel else invalidBundleLabel)
-                        return@resultOf
+        if (uri != null) {
+            scope.launch {
+                resultOf {
+                    val parsed = ConfigBundleExporter.read(context, uri)
+                    val bundle = when (parsed) {
+                        is ConfigBundleParse.Ok -> parsed.bundle
+                        is ConfigBundleParse.Invalid -> {
+                            MuseToast.show(if (parsed.field == "schemaVersion") incompatibleBundleLabel else invalidBundleLabel)
+                            return@resultOf
+                        }
                     }
-                }
-                val existing = ConfigBundleImporter.existingState(db, bundle, installedPlugins())
-                inspection = bundle to ConfigBundlePreflight.inspect(bundle, existing)
-            }.onError { _, error -> failure(error) }
+                    val existing = ConfigBundleImporter.existingState(db, bundle, installedPlugins())
+                    inspection = bundle to ConfigBundlePreflight.inspect(bundle, existing)
+                }.onError { _, error -> failure(error) }
+            }
         }
     }
 
@@ -116,6 +119,9 @@ internal fun rememberAssistantConfigBundleActions(): AssistantConfigBundleAction
                     selection.books.forEach { entry ->
                         val key = "book:${entry.id}"
                         BundleChoice(entry.name, key in selection.selected) { select(key, it) }
+                    }
+                    if (selection.selected.none { it.startsWith("skill:") }) {
+                        Text(stringResource(R.string.persona_bundle_unrestricted_skills))
                     }
                     selection.skills.forEach { skill ->
                         val key = "skill:${skill.id}"
@@ -149,6 +155,7 @@ internal fun rememberAssistantConfigBundleActions(): AssistantConfigBundleAction
             content = {
                 Column {
                     Text(stringResource(R.string.assistant_bundle_copy_scope))
+                    if (bundle.skillRefs.isEmpty()) Text(stringResource(R.string.persona_bundle_unrestricted_skills))
                     (listOf(preview.assistant) + preview.worldBookEntries).forEach { item ->
                         val label = when (item.state) {
                             ConfigItemState.NEW -> R.string.assistant_bundle_new

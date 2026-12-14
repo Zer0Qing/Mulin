@@ -38,8 +38,43 @@ internal fun buildSendText(
 internal fun canContinueGeneration(isStreaming: Boolean, lastMessage: UIMessage?): Boolean =
     !isStreaming && assistantContinuationPrefix(lastMessage) != null
 
-internal fun continuationReply(message: UIMessage): UIMessage? =
-    assistantContinuationPrefix(message)?.let { message.copy(content = it) }
+internal fun continuationReply(message: UIMessage): UIMessage? = assistantContinuationPrefix(message)?.let { message.copy(content = it) }
+
+internal enum class ReplyContinuationAction {
+    COMPLETE_BODY,
+    KEEP_WRITING,
+    REWRITE_BODY,
+}
+
+internal fun replyContinuationAction(isStreaming: Boolean, message: UIMessage): ReplyContinuationAction? {
+    if (isStreaming) return null
+    val prefix = assistantContinuationPrefix(message) ?: return null
+    return when {
+        prefix.isBlank() -> ReplyContinuationAction.COMPLETE_BODY
+        MessageMarkers.isInterrupted(message.content) -> ReplyContinuationAction.REWRITE_BODY
+        else -> ReplyContinuationAction.KEEP_WRITING
+    }
+}
+
+internal enum class ReplyToolRecoveryAction {
+    REVIEW_UNKNOWN,
+    REVIEW_OTHER_REPLY,
+    CONFIRM_INSTALL,
+    USE_SAVED_RESULTS,
+    COMPLETE_BODY,
+}
+
+internal fun ChatToolRecoverySummary.replyRecoveryAction(messages: List<UIMessage>): ReplyToolRecoveryAction = when {
+    unknownResults > 0 -> ReplyToolRecoveryAction.REVIEW_UNKNOWN
+    !canResume(messages) -> ReplyToolRecoveryAction.REVIEW_OTHER_REPLY
+    pendingInstall -> ReplyToolRecoveryAction.CONFIRM_INSTALL
+    savedResults > 0 -> ReplyToolRecoveryAction.USE_SAVED_RESULTS
+    else -> ReplyToolRecoveryAction.COMPLETE_BODY
+}
+
+internal fun ChatToolRecoverySummary.blocksReplyAction(assistantId: String?, questionId: String?): Boolean =
+    (this.assistantId != null && this.assistantId == assistantId) ||
+        (unknownResults > 0 && (this.questionId == null || this.questionId == questionId))
 
 private fun assistantContinuationPrefix(message: UIMessage?): String? =
     message?.takeIf { it.role == MessageRole.ASSISTANT && it.callReceipt == null }?.content?.let(MessageMarkers::continuationPrefix)
@@ -138,3 +173,13 @@ internal fun buildTranslationSourceText(message: UIMessage): String {
 }
 
 internal fun effectiveChatSessionId(state: ChatUiState): String? = if (state.isAgentMode) state.agentSessionId else state.currentSessionId
+
+internal fun chatTailOverflow(offset: Int, height: Int, viewportEnd: Int, afterContentPadding: Int): Int =
+    (offset + height - (viewportEnd - afterContentPadding)).coerceAtLeast(0)
+
+internal fun ChatUiState.afterPendingDiscard(chatId: String, saved: Boolean, failure: String): ChatUiState {
+    if (effectiveChatSessionId(this) != chatId || isSwitchingSession || isStreaming) return this
+    return if (saved) copy(pendingToolCallCount = 0) else copy(toast = failure)
+}
+
+internal fun canSubmitDrawing(prompt: String, images: Int, documents: Int): Boolean = prompt.isNotBlank() && images == 0 && documents == 0

@@ -186,4 +186,49 @@ class CardDataStoreShardTest {
             "card_data.json" in io.zer0.muse.backup.BackupService.backupFileStorePaths,
         )
     }
+
+    @Test
+    fun stateAtLimitSurvivesInvalidWritesAndReopen() = runTest {
+        val store = newStore()
+        val coordinator = CardSilentAiCoordinator(cardDataStore = store)
+        val exact = """{"a":"${"x".repeat(15_992)}"}"""
+        assertEquals(16_000, exact.length)
+        assertTrue(coordinator.saveCardState("edge", exact))
+        assertFalse(coordinator.saveCardState("edge", exact.replace("x\"", "xx\"")))
+        assertFalse(coordinator.saveCardState("edge", exact.dropLast(1)))
+        assertFalse(store.put("edge", "x".repeat(64_001)))
+        assertEquals(exact, store.get("edge"))
+        val reopened = newStore()
+        reopened.awaitRestore()
+        assertEquals(exact, reopened.get("edge"))
+    }
+
+    @Test
+    fun failedShardWriteNeverReportsSuccessOrReplacesTheOldState() = runTest {
+        val store = newStore()
+        store.awaitRestore()
+        val key = "blocked"
+        val coordinator = CardSilentAiCoordinator(cardDataStore = store)
+        assertTrue(coordinator.saveCardState(key, "{}"))
+        val path = File(shardDir, CardDataFiles.shardName(key))
+        assertTrue(path.renameTo(File(shardDir, "old.tmp")))
+        assertTrue(path.mkdir())
+        File(path, "block").writeText("test")
+        assertFalse(coordinator.saveCardState(key, """{"v":1}"""))
+        assertEquals("{}", store.get(key))
+    }
+
+    @Test
+    fun databaseConflictRestoresThePriorShard() = runTest {
+        val store = newStore()
+        store.awaitRestore()
+        val key = "conflict"
+        val dao = io.mockk.mockk<CardEntityDao>()
+        io.mockk.coEvery { dao.getById(key) } returns CardEntity(id = key, dataJson = "{}")
+        io.mockk.coEvery { dao.updateStateIfCurrent(key, any(), any(), any()) } returns 0
+        assertTrue(store.put(key, "{}"))
+        val coordinator = CardSilentAiCoordinator(cardDataStore = store, cardEntityDao = dao)
+        assertFalse(coordinator.saveCardState(key, """{"v":1}"""))
+        assertEquals("{}", store.get(key))
+    }
 }

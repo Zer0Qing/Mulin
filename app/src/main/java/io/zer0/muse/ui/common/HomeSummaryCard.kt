@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.common
 
-import android.icu.text.DateFormat as IcuDateFormat
 import android.icu.util.TimeZone
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -58,6 +57,7 @@ import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.briefingGreeting
 import io.zer0.muse.ui.theme.briefingSummary
+import io.zer0.muse.ui.theme.headlineMediumStrong
 import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.labelSmallStrong
 import io.zer0.muse.ui.theme.largeCard
@@ -71,6 +71,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Date
 import java.util.Locale
+import android.icu.text.DateFormat as IcuDateFormat
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -79,6 +80,7 @@ internal fun HomeSummaryCard(
     compact: Boolean = false,
     latestBriefingDate: String? = null,
     briefingUnread: Boolean = false,
+    museClassicGreeting: Boolean = false,
     onOpenBriefing: (() -> Unit)? = null,
     settings: SettingsRepository = koinInject(),
     deviceContext: DeviceContextStore = koinInject(),
@@ -132,56 +134,70 @@ internal fun HomeSummaryCard(
         return
     }
 
-    val lunar = remember(today, now.zone, locale) { lunarDate(now, locale) }
-    val weather = homeWeather(device.city.takeIf { device.cityEnabled }, locale, deviceContext)
-
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = MuseSpacing.xs, bottom = MuseSpacing.md),
         verticalArrangement = Arrangement.spacedBy(MuseSpacing.md),
     ) {
-        // 问候与日历直接落在画布底色上，保持轻盈留白，不再套一层外框卡片。
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = MuseSpacing.xs),
-            verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
-        ) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(MuseSpacing.smTight),
-                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
-            ) {
+        if (museClassicGreeting) {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs)) {
+                Text(
+                    text = GreetingHelper.getTimeGreeting(now.hour, resources),
+                    style = MaterialTheme.typography.headlineMediumStrong,
+                    color = colors.onSurface,
+                )
                 Text(
                     text = GreetingHelper.getDateLine(today, resources),
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant,
                 )
-                MetaDot()
-                Text(
-                    text = stringResource(R.string.home_summary_lunar, lunar),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant,
-                )
-                weather?.let { current ->
-                    MetaDot()
+            }
+        } else {
+            val lunar = remember(today, now.zone, locale) { lunarDate(now, locale) }
+            val weather = homeWeather(device.city.takeIf { device.cityEnabled }, locale, deviceContext)
+            // 问候与日历直接落在画布底色上，保持轻盈留白，不再套一层外框卡片。
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = MuseSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(MuseSpacing.smTight),
+                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
+                ) {
                     Text(
-                        text = stringResource(
-                            R.string.home_summary_weather,
-                            current.city,
-                            current.description,
-                            current.temperature,
-                        ),
+                        text = GreetingHelper.getDateLine(today, resources),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
                     )
+                    MetaDot()
+                    Text(
+                        text = stringResource(R.string.home_summary_lunar, lunar),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    weather?.let { current ->
+                        MetaDot()
+                        Text(
+                            text = stringResource(
+                                R.string.home_summary_weather,
+                                current.city,
+                                current.description,
+                                current.temperature,
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
                 }
+                Text(
+                    text = GreetingHelper.getTimeGreeting(now.hour, resources),
+                    style = MaterialTheme.typography.briefingGreeting,
+                    color = colors.onSurface,
+                )
             }
-            Text(
-                text = GreetingHelper.getTimeGreeting(now.hour, resources),
-                style = MaterialTheme.typography.briefingGreeting,
-                color = colors.onSurface,
-            )
         }
 
         if (visible.isNotEmpty() || onOpenBriefing != null) {

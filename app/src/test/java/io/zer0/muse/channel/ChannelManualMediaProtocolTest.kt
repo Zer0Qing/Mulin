@@ -18,16 +18,21 @@ class ChannelManualMediaProtocolTest {
     fun `Telegram attachments preserve destination thread and require the original message`() {
         val reply = ManualMediaDestination("-100123#topic:7", "201", "action")
         val form = telegramMediaAddress(reply.target, reply).build()
-        assertEquals(listOf("-100123", "7", """{"message_id":201}"""), form.parts.map { part ->
-            Buffer().use { buffer ->
-                part.body.writeTo(buffer)
-                buffer.readUtf8()
-            }
-        })
+        assertEquals(
+            listOf("-100123", "7", """{"message_id":201}"""),
+            form.parts.map { part ->
+                Buffer().use { buffer ->
+                    part.body.writeTo(buffer)
+                    buffer.readUtf8()
+                }
+            },
+        )
         assertTrue(runCatching { telegramMediaAddress("-100123#topic:8", reply) }.isFailure)
-        assertTrue(runCatching {
-            telegramMediaAddress(reply.target, ManualMediaDestination(reply.target, "not-a-message", "action"))
-        }.isFailure)
+        assertTrue(
+            runCatching {
+                telegramMediaAddress(reply.target, ManualMediaDestination(reply.target, "not-a-message", "action"))
+            }.isFailure,
+        )
     }
 
     @Test

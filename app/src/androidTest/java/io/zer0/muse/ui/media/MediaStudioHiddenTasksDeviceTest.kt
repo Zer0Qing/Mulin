@@ -22,7 +22,6 @@ import io.zer0.muse.data.media.MediaGenTaskEntity
 import io.zer0.muse.data.media.MediaGenerationManager
 import io.zer0.muse.data.media.StudioVideoRequest
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -30,6 +29,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class MediaStudioHiddenTasksDeviceTest {
@@ -103,13 +103,21 @@ class MediaStudioHiddenTasksDeviceTest {
         val storage = koin.get<MediaAssetStorage>()
         val now = System.currentTimeMillis()
         val image = MediaGenTaskEntity(
-            id = UUID.randomUUID().toString(), kind = MediaGenTaskEntity.KIND_IMAGE,
-            status = MediaGenTaskEntity.STATUS_CANCELLED, prompt = "Stopped image fixture",
-            providerId = "fixture", modelId = "image-fixture", createdAt = now, updatedAt = now,
+            id = UUID.randomUUID().toString(),
+            kind = MediaGenTaskEntity.KIND_IMAGE,
+            status = MediaGenTaskEntity.STATUS_CANCELLED,
+            prompt = "Stopped image fixture",
+            providerId = "fixture",
+            modelId = "image-fixture",
+            createdAt = now,
+            updatedAt = now,
         )
         val video = image.copy(
-            id = UUID.randomUUID().toString(), kind = MediaGenTaskEntity.KIND_VIDEO,
-            status = MediaGenTaskEntity.STATUS_RUNNING, prompt = "Active video fixture", modelId = "video-fixture",
+            id = UUID.randomUUID().toString(),
+            kind = MediaGenTaskEntity.KIND_VIDEO,
+            status = MediaGenTaskEntity.STATUS_RUNNING,
+            prompt = "Active video fixture",
+            modelId = "video-fixture",
         )
         try {
             runBlocking { dao.upsertTask(image) }

@@ -39,10 +39,11 @@ internal data class DocumentSourceExcerpt(
             is DocumentSourceLocation.PdfPage -> source.number > 0
             is DocumentSourceLocation.WordParagraph -> source.number > 0
             is DocumentSourceLocation.Slide -> source.number > 0
-            is DocumentSourceLocation.SheetRow -> source.sheet > 0 &&
-                (source.name == null || (source.name.length in 1..128 && source.name.none(Char::isISOControl))) &&
-                CELL.matches(source.firstCell) && CELL.matches(source.lastCell) &&
-                source.firstCell.dropWhile(Char::isLetter) == source.lastCell.dropWhile(Char::isLetter)
+            is DocumentSourceLocation.SheetRow ->
+                source.sheet > 0 &&
+                    (source.name == null || (source.name.length in 1..128 && source.name.none(Char::isISOControl))) &&
+                    CELL.matches(source.firstCell) && CELL.matches(source.lastCell) &&
+                    source.firstCell.dropWhile(Char::isLetter) == source.lastCell.dropWhile(Char::isLetter)
         }
     }
 

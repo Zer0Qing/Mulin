@@ -55,6 +55,7 @@ class MpConversationStore(
     /** 删一个会话,连它名下的全部消息与群成员一起删;别的会话与消息不受影响。 */
     override suspend fun deleteThread(threadId: String) {
         db.withTransaction {
+            db.offlineMessageDao().deleteByThread(threadId)
             messageDao.deleteInThread(threadId)
             memberDao.deleteInThread(threadId)
             threadDao.delete(threadId)
@@ -62,10 +63,11 @@ class MpConversationStore(
     }
 
     /**
-     * 清空聊天记录:会话、消息、群成员三张表一起清空。朋友圈、资料、日记、相册都不在这里,不会被碰到。
+     * 清空聊天记录:会话、消息、待答队列、群成员一起清空。朋友圈、资料、日记、相册都不在这里,不会被碰到。
      */
     override suspend fun clearAll() {
         db.withTransaction {
+            db.offlineMessageDao().deleteAll()
             messageDao.deleteAll()
             memberDao.deleteAll()
             threadDao.deleteAll()

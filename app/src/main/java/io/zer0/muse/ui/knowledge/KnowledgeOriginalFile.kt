@@ -15,10 +15,9 @@ import java.util.Locale
 
 internal enum class OriginalFileResult { Opened, Unavailable, NoViewer, Dismissed }
 
-internal fun KnowledgeDocEntity.originalFileUri(context: Context): Uri? =
-    filePath.toUri().takeIf {
-        it.scheme == "content" && !it.authority.isNullOrBlank() && it.authority != "${context.packageName}.fileprovider"
-    }
+internal fun KnowledgeDocEntity.originalFileUri(context: Context): Uri? = filePath.toUri().takeIf {
+    it.scheme == "content" && !it.authority.isNullOrBlank() && it.authority != "${context.packageName}.fileprovider"
+}
 
 internal suspend fun openKnowledgeOriginal(
     context: Context,

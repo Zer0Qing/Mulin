@@ -53,6 +53,8 @@ class PermissionCoordinator(
         val rootManager: String? = null,
         val termuxAvailability: TermuxChannel.Availability = TermuxChannel.Availability.NotInstalled,
         val accessibilityServiceDead: Boolean = false,
+        val providerNeedsAbortUpdate: Boolean = false,
+        val providerServiceLabel: String? = null,
     ) {
         val shellEnabled: Boolean get() = shizukuState == ShizukuAuthorizer.ShizukuState.READY
 
@@ -111,7 +113,10 @@ class PermissionCoordinator(
         val a11y = probeBool("a11y") { a11yInstaller.isEnabled() }
         val a11yLive = probeBool("a11yLive") { MuseAccessibilityService.instance?.isAccessibilityServiceEnabled() == true }
         val providerInstalled = probeBool("a11yProvider") { a11yInstaller.isProviderInstalled() }
+        val providerServiceLabel = if (providerInstalled) a11yInstaller.installedProviderServiceLabel() else null
         val providerBundled = probeBool("a11yProviderBundled") { a11yInstaller.isProviderApkBundled() }
+        val providerNeedsAbortUpdate = providerInstalled &&
+            probeBool("a11yProviderAbort") { a11yInstaller.providerNeedsAbortUpdate() }
         val providerNeedsBrandUpdate = providerInstalled && providerBundled &&
             probeBool("a11yProviderBrand") { a11yInstaller.hasLegacyProviderLabel() }
         val shizukuInstalled = probeBool("shizukuInstalled") { shizukuInstaller.isInstalled() }
@@ -146,6 +151,8 @@ class PermissionCoordinator(
             providerInstalled = providerInstalled,
             providerBundled = providerBundled,
             providerNeedsBrandUpdate = providerNeedsBrandUpdate,
+            providerNeedsAbortUpdate = providerNeedsAbortUpdate,
+            providerServiceLabel = providerServiceLabel,
             shizukuInstalled = shizukuInstalled,
             shizukuState = shizukuStatus.state,
             shizukuMessage = shizukuStatus.message,

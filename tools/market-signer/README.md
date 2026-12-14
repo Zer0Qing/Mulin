@@ -21,7 +21,7 @@ market-signer/
 
 ## 三件私钥相关的事（务必先读）
 
-1. 私钥只存在本机，**绝不入库、绝不外发**。默认放在 `%USERPROFILE%\.muse-market\keys\`。
+- 私钥只保存在本机。请选择版本库之外的本地目录，生成密钥前先创建该目录。
 2. **目录根私钥**决定 App 是否接受整个目录；**发行者私钥**决定用户在设备上看到的发行者身份。
    建议长期保持两把分开（当前已按此配置）。
 3. 私钥丢失 = 无法再更新已发布目录（用户端信任根绑定的公钥不会变），请立即备份到离线介质。
@@ -31,22 +31,22 @@ market-signer/
 
 ```bash
 # 1) 首次：生成两把 P-256 私钥（只需一次）
-python sign.py keygen --key "/path/to/home/.muse-market/keys/catalog-key.pem"
-python sign.py keygen --key "/path/to/home/.muse-market/keys/publisher-museai.pem"
+python sign.py keygen --key "<MARKET_ROOT_PRIVATE_KEY>"
+python sign.py keygen --key "<MARKET_PACKAGE_PRIVATE_KEY>"
 
 # 2) 打签名插件包（每个插件一次）
 python sign.py pack \
   --src plugins/text-toolkit \
-  --key "/path/to/home/.muse-market/keys/publisher-museai.pem" \
+  --key "<MARKET_PACKAGE_PRIVATE_KEY>" \
   --publisher-id museai \
   --out-dir app/build/market-signing/out/packages
 
 # 3) 生成签名目录（扫描上一步产出的全部包）
 python sign.py catalog \
   --packages-dir app/build/market-signing/out/packages \
-  --key "/path/to/home/.muse-market/keys/catalog-key.pem" \
+  --key "<MARKET_ROOT_PRIVATE_KEY>" \
   --key-id museai-catalog-1 \
-  --base-url "https://museai.ltd/muse-market/packages" \
+  --base-url "https://<MARKET_HOST>/<MARKET_URL_PREFIX>" \
   --catalog-id museai-official \
   --out app/build/market-signing/out/signed-catalog.json
 ```
@@ -62,7 +62,7 @@ python sign.py catalog \
 打包与签名全部插件（在 `1Mulin/` 下执行）：
 
 ```bash
-KEYS="/path/to/home/.muse-market/keys"
+KEYS="<MARKET_OUTPUT_DIRECTORY>"
 OUT="app/build/market-signing/out"
 
 for plugin in tools/market-signer/plugins/*/; do
@@ -77,7 +77,7 @@ python tools/market-signer/sign.py catalog \
   --packages-dir "$OUT/packages" \
   --key "$KEYS/catalog-key.pem" \
   --key-id museai-catalog-1 \
-  --base-url "https://museai.ltd/muse-market/packages" \
+  --base-url "https://<MARKET_HOST>/<MARKET_URL_PREFIX>" \
   --catalog-id museai-official \
   --out "$OUT/signed-catalog.json"
 ```
@@ -85,16 +85,16 @@ python tools/market-signer/sign.py catalog \
 上传并做公网一致性校验：
 
 ```bash
-ssh -i <你的SSH私钥> root@117.72.212.102 'mkdir -p /var/www/muse-market/packages'
-scp -i <你的SSH私钥> "$OUT/signed-catalog.json" root@117.72.212.102:/var/www/muse-market/
-scp -i <你的SSH私钥> "$OUT/packages"/*.muse-plugin root@117.72.212.102:/var/www/muse-market/packages/
+ssh -i "<SSH_PRIVATE_KEY>" "<DEPLOY_USER>@<DEPLOY_HOST>" 'mkdir -p "<MARKET_REMOTE_DIR>"'
+scp -i "<SSH_PRIVATE_KEY>" "<MARKET_OUTPUT_DIRECTORY>/index.json" "<DEPLOY_USER>@<DEPLOY_HOST>:<MARKET_REMOTE_DIR>/"
+scp -i "<SSH_PRIVATE_KEY>" "<MARKET_OUTPUT_DIRECTORY>/"*.muse "<DEPLOY_USER>@<DEPLOY_HOST>:<MARKET_REMOTE_DIR>/"
 
-curl -sS --compressed https://museai.ltd/muse-market/signed-catalog.json | sha256sum
+curl -sS --compressed https://<MARKET_HOST>/<MARKET_URL_PREFIX>/index.json | sha256sum
 sha256sum "$OUT/signed-catalog.json"
 ```
 
-服务器 nginx 已把 `/muse-market/` 别名到 `/var/www/muse-market/`（见 `museai.ltd` 站点配置）。
-App 侧内置了同一个地址与信任根（`PluginMarketDefaults`），用户开箱即用、无需配置。
+如使用 Nginx，请将市场的 URL 路径映射到部署目录，并核对目录与插件包均可通过发布地址读取。
+应用以安装包内置的官方目录地址与信任根为准。
 
 ## 每次发布前的验收（务必先跑）
 

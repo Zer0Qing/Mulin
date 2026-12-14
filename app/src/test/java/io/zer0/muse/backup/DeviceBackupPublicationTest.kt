@@ -1,10 +1,6 @@
 package io.zer0.muse.backup
 
 import io.zer0.common.Hashing
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -20,6 +16,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class DeviceBackupPublicationTest {
     @get:Rule val files = TemporaryFolder()
@@ -208,9 +208,13 @@ class DeviceBackupPublicationTest {
     private class BackupServer(private val ignoreConditions: Boolean = false) : Dispatcher() {
         private val storage = mutableMapOf<String, ByteArray>()
         val recorded = java.util.concurrent.CopyOnWriteArrayList<RecordedRequest>()
+
         @Volatile var headRace: CountDownLatch? = null
+
         @Volatile var corruptReads = false
+
         @Volatile var weakEtag = false
+
         @Volatile var ambiguousHeadResponse = false
 
         fun seed(name: String, bytes: ByteArray) = synchronized(storage) { storage[name] = bytes }

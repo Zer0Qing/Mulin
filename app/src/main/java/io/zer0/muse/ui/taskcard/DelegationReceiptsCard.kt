@@ -55,6 +55,7 @@ internal fun DelegationReceiptsCard(
     onApprove: (() -> Unit)? = null,
     onReject: (() -> Unit)? = null,
     onRetryMember: ((String) -> Unit)? = null,
+    memberContent: @Composable (DelegationCallReceipt) -> Unit = {},
 ) {
     if (receipts.isEmpty()) return
     val repository: AssistantRepository = koinInject()
@@ -99,8 +100,12 @@ internal fun DelegationReceiptsCard(
                 val providerId = receipt.actualRequest?.providerId ?: receipt.expectedProviderId
                 val provider = providers.firstOrNull { it.id == providerId }?.displayName
                 DelegationReceiptRow(
-                    receipt, assistant, provider, onOpen = { selected = receipt },
+                    receipt,
+                    assistant,
+                    provider,
+                    onOpen = { selected = receipt },
                     onRetry = receipt.retryNodeId?.let { node -> onRetryMember?.let { retry -> { retry(node) } } },
+                    memberContent = { memberContent(receipt) },
                 )
             }
             if (receipts.any { it.state == DelegationCallState.AWAITING_APPROVAL } && onApprove != null && onReject != null) {
@@ -140,6 +145,7 @@ private fun DelegationReceiptRow(
     provider: String?,
     onOpen: () -> Unit,
     onRetry: (() -> Unit)?,
+    memberContent: @Composable () -> Unit,
 ) {
     val label = stringResource(
         if (receipt.executionUncertain) R.string.delegation_outcome_unconfirmed else receipt.state.label(),
@@ -242,6 +248,7 @@ private fun DelegationReceiptRow(
                     }
                 }
             }
+            memberContent()
         }
     }
 }
@@ -267,7 +274,8 @@ private fun delegationReceiptReason(receipt: DelegationCallReceipt): String? = w
         stringResource(R.string.delegation_reply_http_reason, it)
     } ?: stringResource(R.string.delegation_reply_failed_reason)
     DelegationCallState.AWAITING_APPROVAL, DelegationCallState.RUNNING,
-    DelegationCallState.COMPLETED, DelegationCallState.POLICY_BLOCKED -> null
+    DelegationCallState.COMPLETED, DelegationCallState.POLICY_BLOCKED,
+    -> null
 }
 
 private fun DelegationCallState.label() = when (this) {

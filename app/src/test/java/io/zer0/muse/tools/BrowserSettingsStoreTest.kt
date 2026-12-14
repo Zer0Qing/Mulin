@@ -1,7 +1,11 @@
 package io.zer0.muse.tools
 
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -80,5 +84,71 @@ class BrowserSettingsStoreTest {
             )
             assertTrue("必须是 https", engine.searchTemplate.startsWith("https://"))
         }
+    }
+
+    @Test
+    fun sessionPagesAreIndependentAndGlobalCookiePolicyUpdatesImmediately() = runTest {
+        val registry = BrowserManagerRegistry(context)
+        val first = registry.getForSession("one")
+        val second = registry.getForSession("two")
+        assertTrue(first !== second)
+        assertSame(first, registry.getIfActive("one"))
+        val store = BrowserSettingsStore.of(context)
+        val original = store.acceptCookies.value
+        try {
+            store.setAcceptCookies(false)
+            assertEquals(false, android.webkit.CookieManager.getInstance().acceptCookie())
+            store.setAcceptCookies(true)
+            assertTrue(android.webkit.CookieManager.getInstance().acceptCookie())
+            registry.closeSession("two")
+            assertEquals(setOf("one"), registry.activeSessionIds.value)
+            assertSame(first, registry.getForSession("one"))
+            assertTrue(second !== registry.getForSession("two"))
+            registry.closeAll()
+            assertTrue(registry.activeSessionIds.value.isEmpty())
+        } finally {
+            store.setAcceptCookies(original)
+        }
+    }
+
+    @Test
+    fun browserRevocationCancelsPendingAccessAndPersistsAcrossStoreRecreation() = runTest {
+        val store = BrowserSettingsStore.of(context)
+        val started = CompletableDeferred<Unit>()
+        val pending = async {
+            store.withAutomationAccess(onDenied = { "denied" }) {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        started.await()
+        store.setAutomationAllowed(false)
+        assertEquals("denied", pending.await())
+        BrowserSettingsStore.resetForTests()
+        val reopened = BrowserSettingsStore.of(context)
+        assertEquals(false, reopened.automationAllowed.value)
+        assertEquals("denied", reopened.withAutomationAccess({ "denied" }) { error("revoked request executed") })
+        reopened.setAutomationAllowed(true)
+        assertEquals("allowed", reopened.withAutomationAccess({ "denied" }) { "allowed" })
+    }
+
+    @Test
+    fun clearWaitsForBothCallbacksAndChecksRemainingData() = runTest {
+        lateinit var cookies: () -> Unit
+        lateinit var sites: (Boolean) -> Unit
+        val pending = async {
+            clearBrowserSiteData({ cookies = it }, { sites = it }, { true })
+        }
+        yield()
+        assertTrue(!pending.isCompleted)
+        cookies()
+        yield()
+        assertTrue(!pending.isCompleted)
+        sites(true)
+        assertTrue(pending.await())
+        assertTrue(!clearBrowserSiteData({ it() }, { it(false) }, { true }))
+        assertTrue(!clearBrowserSiteData({ it() }, { it(true) }, { false }))
+        assertTrue(!clearBrowserSiteData({ error("fixture") }, { it(true) }, { true }))
+        assertTrue(!clearBrowserSiteData({ _ -> Unit }, { it(true) }, { true }))
     }
 }

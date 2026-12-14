@@ -7,9 +7,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.animation.AnimatedVisibility
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,8 +19,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,13 +54,13 @@ import io.zer0.muse.ui.theme.ThemeReconcileReason
 import io.zer0.muse.ui.theme.ThemeScheduler
 import io.zer0.muse.ui.theme.rememberEffectiveThemeDecision
 import io.zer0.muse.util.launchSafely
+import org.koin.compose.koinInject
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DecimalStyle
 import java.time.format.FormatStyle
-import org.koin.compose.koinInject
 
 private enum class ThemeTimeBoundary { LIGHT, DARK }
 
@@ -127,7 +128,13 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
     val lightTime = validThemeTime(schedule.wakeUpHour, schedule.wakeUpMinute)
     val darkTime = validThemeTime(schedule.sleepHour, schedule.sleepMinute)
     LaunchedEffect(schedule.autoPolicy) {
-        if (schedule.autoPolicy != ThemeAutoPolicy.CUSTOM_TIME) editing = null
+        if (schedule.autoPolicy != ThemeAutoPolicy.CUSTOM_TIME) {
+            editing = null
+            lightDraftHour = null
+            lightDraftMinute = null
+            darkDraftHour = null
+            darkDraftMinute = null
+        }
     }
     fun closeEditor() {
         when (editing) {
@@ -143,6 +150,7 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
         }
         editing = null
     }
+    BackHandler(enabled = editing != null, onBack = ::closeEditor)
     CardGroup(title = { Text(stringResource(R.string.settings_theme_schedule)) }) {
         content(key = "schedule_policy_choices") {
             Column(
@@ -173,7 +181,12 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
             item(
                 headlineContent = { Text(stringResource(R.string.settings_theme_current_appearance, current)) },
                 supportingContent = detail?.let { message ->
-                    { Text(message, color = if (diagnostic != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant) }
+                    {
+                        Text(
+                            message,
+                            color = if (diagnostic != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 },
             )
         }
@@ -183,7 +196,11 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
                 title = stringResource(R.string.settings_theme_wake_time_title),
                 value = lightTime?.format(timeFormatter) ?: "—",
                 expanded = editing == ThemeTimeBoundary.LIGHT,
-                onClick = { editing = ThemeTimeBoundary.LIGHT.takeUnless { editing == it } },
+                onClick = {
+                    val open = editing != ThemeTimeBoundary.LIGHT
+                    closeEditor()
+                    if (open) editing = ThemeTimeBoundary.LIGHT
+                },
             )
             continuation(key = "schedule_light_picker") {
                 val hour = lightDraftHour ?: schedule.wakeUpHour.coerceIn(0, 23)
@@ -208,7 +225,11 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
                 title = stringResource(R.string.settings_theme_sleep_time_title),
                 value = darkTime?.format(timeFormatter) ?: "—",
                 expanded = editing == ThemeTimeBoundary.DARK,
-                onClick = { editing = ThemeTimeBoundary.DARK.takeUnless { editing == it } },
+                onClick = {
+                    val open = editing != ThemeTimeBoundary.DARK
+                    closeEditor()
+                    if (open) editing = ThemeTimeBoundary.DARK
+                },
             )
             continuation(key = "schedule_dark_picker") {
                 val hour = darkDraftHour ?: schedule.sleepHour.coerceIn(0, 23)
@@ -267,7 +288,10 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
                     schedule.locationCache?.let { location ->
                         val updated = Instant.ofEpochMilli(location.updatedAt).atZone(zone)
                         Text(
-                            stringResource(R.string.settings_theme_solar_location_updated, "${dateFormatter.format(updated)} ${timeFormatter.format(updated)}"),
+                            stringResource(
+                                R.string.settings_theme_solar_location_updated,
+                                "${dateFormatter.format(updated)} ${timeFormatter.format(updated)}",
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -287,7 +311,11 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
                             when {
                                 locationAllowed -> refreshLocation()
                                 requestedLocation -> {
-                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                                    val intent =
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", context.packageName, null),
+                                        )
                                     try {
                                         context.startActivity(intent)
                                     } catch (error: ActivityNotFoundException) {
@@ -303,7 +331,6 @@ internal fun ThemeScheduleSection(settings: SettingsRepository) {
             }
         }
     }
-
 }
 
 @Composable
@@ -333,5 +360,4 @@ private fun ThemeTimeEditor(
     }
 }
 
-private fun validThemeTime(hour: Int, minute: Int): LocalTime? =
-    if (hour in 0..23 && minute in 0..59) LocalTime.of(hour, minute) else null
+private fun validThemeTime(hour: Int, minute: Int): LocalTime? = if (hour in 0..23 && minute in 0..59) LocalTime.of(hour, minute) else null

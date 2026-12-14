@@ -23,7 +23,8 @@ enum class RuntimeInstallPhase {
     val canResume: Boolean
         get() = when (this) {
             SELECTING, DOWNLOADING, PAUSED, VERIFYING, EXTRACTING, SELF_CHECKING,
-            READY_TO_SWITCH, SWITCHING, FAILED_RETRYABLE, CANCELLED -> true
+            READY_TO_SWITCH, SWITCHING, FAILED_RETRYABLE, CANCELLED,
+            -> true
             IDLE, COMPLETED, FAILED_PERMANENT -> false
         }
 
@@ -62,4 +63,6 @@ data class RuntimeInstallOperation(
     val serviceRequestId: String? = null,
     internal val updateFrom: RuntimeGeneration? = null,
     internal val origin: RuntimeInstallOrigin? = null,
-)
+) {
+    internal val isLocalArchive: Boolean get() = kind == RuntimeInstallKind.LOCAL_ARCHIVE || sourceUrl == "local-file"
+}

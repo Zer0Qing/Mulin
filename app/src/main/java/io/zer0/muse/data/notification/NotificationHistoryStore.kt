@@ -1,6 +1,7 @@
 package io.zer0.muse.data.notification
 
 import io.zer0.common.Logger
+import io.zer0.muse.data.AtomicFileStore
 import kotlinx.serialization.Serializable
 import java.io.BufferedWriter
 import java.io.File
@@ -23,10 +24,14 @@ import java.io.FileWriter
 class NotificationHistoryStore(
     private val file: File,
     private val maxEntries: Int = MAX_ENTRIES,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : AutoCloseable {
 
     /** 常驻追加句柄；@Synchronized 方法保证单写者，prune 重写前会关闭它。 */
     private var writer: BufferedWriter? = null
+    private var cached: List<Entry>? = null
+    private var cachedLength = -1L
+    private var cachedModified = -1L
 
     @Serializable
     data class Entry(
@@ -34,6 +39,7 @@ class NotificationHistoryStore(
         val packageName: String,
         val title: String = "",
         val text: String = "",
+        val sourceKey: String = "",
     )
 
     /** 追加一条。写失败只记日志：通知历史是附加能力，不能影响通知本身。 */
@@ -43,32 +49,51 @@ class NotificationHistoryStore(
             title = entry.title.trim().take(MAX_TITLE_CHARS),
             text = entry.text.trim().take(MAX_TEXT_CHARS),
         )
+        val now = clock()
+        if (normalized.atMillis < cutoff(now)) return
+        val previous = readAll() ?: return
+        val all = previous + normalized
+        val kept = retained(all, now)
+        if (all.size != kept.size) {
+            rewrite(kept)
+            return
+        }
         runCatching {
             file.parentFile?.mkdirs()
             val stream = writer ?: FileWriter(file, true).buffered().also { writer = it }
             stream.write(io.zer0.common.AppJson.encodeToString(Entry.serializer(), normalized))
             stream.newLine()
             stream.flush()
-        }.onFailure { Logger.w(TAG, "写入通知历史失败: ${it.message}") }
+            cache(kept)
+        }.onFailure {
+            closeWriter()
+            cached = null
+            Logger.w(TAG, "写入通知历史失败: ${it.message}")
+        }
     }
 
     /** 最近的条目（最新在前），并按条数上限裁剪。 */
     @Synchronized
     fun recent(limit: Int = DEFAULT_QUERY_LIMIT): List<Entry> {
-        // 按时间排序而不是依赖追加顺序：时钟被调整过之后，文件里的顺序可能与时间不一致
-        return readAll()
-            .sortedBy { it.atMillis }
-            .takeLast(limit.coerceAtLeast(1))
-            .reversed()
+        val all = readAll() ?: return emptyList()
+        val kept = retained(all, clock())
+        if (all.size != kept.size) rewrite(kept)
+        // Even when disk cleanup fails, never expose expired or excess entries.
+        return kept.takeLast(limit.coerceAtLeast(1)).asReversed()
     }
 
     @Synchronized
-    fun clear() {
+    fun clear(): Boolean {
         closeWriter()
-        if (file.exists() && !file.delete()) {
-            runCatching { file.writeText("") }
-                .onFailure { Logger.w(TAG, "清除通知历史失败", it) }
-        }
+        cached = null
+        return !file.exists() || file.delete() || rewrite(emptyList())
+    }
+
+    private fun cutoff(nowMillis: Long, days: Int = DEFAULT_RETENTION_DAYS): Long = nowMillis - days.coerceAtLeast(1) * 86_400_000L
+
+    private fun retained(all: List<Entry>, nowMillis: Long, days: Int = DEFAULT_RETENTION_DAYS): List<Entry> {
+        val earliest = cutoff(nowMillis, days)
+        return all.filter { it.atMillis >= earliest }.sortedBy { it.atMillis }.takeLast(maxEntries.coerceAtLeast(1))
     }
 
     /**
@@ -78,35 +103,65 @@ class NotificationHistoryStore(
      */
     @Synchronized
     fun prune(nowMillis: Long, retentionDays: Int = DEFAULT_RETENTION_DAYS): Int {
-        val all = readAll()
-        val cutoff = nowMillis - retentionDays.coerceAtLeast(1) * 24L * 60 * 60 * 1000
-        val kept = all.filter { it.atMillis >= cutoff }.takeLast(maxEntries.coerceAtLeast(1))
-        if (kept.size == all.size && file.length() > 0) return kept.size
-        runCatching {
-            closeWriter()
-            file.parentFile?.mkdirs()
-            file.writeText(
-                kept.joinToString("") { io.zer0.common.AppJson.encodeToString(Entry.serializer(), it) + "\n" },
-            )
-        }.onFailure { Logger.w(TAG, "清理通知历史失败: ${it.message}") }
+        val all = readAll() ?: return 0
+        val kept = retained(all, nowMillis, retentionDays)
+        if (kept.size == all.size) return kept.size
+        rewrite(kept)
         return kept.size
     }
 
+    @Synchronized
+    fun removeRecord(packageName: String, sourceKey: String, timestamp: Long): Boolean {
+        val all = readAll() ?: return false
+        val kept = all.filterNot {
+            it.packageName == packageName &&
+                (if (it.sourceKey.isEmpty()) it.atMillis == timestamp else it.sourceKey == sourceKey)
+        }
+        return kept.size == all.size || rewrite(kept)
+    }
+
+    @Synchronized
+    fun redactPackage(packageName: String): Boolean {
+        val all = readAll() ?: return false
+        if (all.none { it.packageName == packageName }) return true
+        return rewrite(all.map { if (it.packageName == packageName) it.copy(title = "", text = "") else it })
+    }
+
+    private fun rewrite(entries: List<Entry>): Boolean = runCatching {
+        closeWriter()
+        AtomicFileStore.writeText(
+            file,
+            entries.joinToString("") { io.zer0.common.AppJson.encodeToString(Entry.serializer(), it) + "\n" },
+        )
+        cache(entries)
+    }.onFailure {
+        cached = null
+        Logger.w(TAG, "清理通知历史失败", it)
+    }.isSuccess
+
+    private fun cache(entries: List<Entry>) {
+        cached = entries
+        cachedLength = file.length()
+        cachedModified = file.lastModified()
+    }
+
     /** 读全部条目；坏行跳过（一行坏了不该让整份历史不可用）。 */
-    private fun readAll(): List<Entry> {
-        writer?.flush()
-        if (!file.isFile) return emptyList()
-        return runCatching { file.readLines() }.getOrDefault(emptyList())
-            .mapNotNull { line ->
-                val trimmed = line.trim()
-                if (trimmed.isEmpty()) {
-                    null
-                } else {
-                    runCatching {
-                        io.zer0.common.AppJson.decodeFromString(Entry.serializer(), trimmed)
-                    }.getOrNull()
-                }
-            }
+    private fun readAll(): List<Entry>? {
+        if (!file.exists()) {
+            closeWriter()
+            cached = null
+            return emptyList()
+        }
+        if (!file.isFile) return null
+        cached?.let { if (file.length() == cachedLength && file.lastModified() == cachedModified) return it }
+        closeWriter()
+        return runCatching {
+            file.useLines { lines ->
+                lines.mapNotNull { line ->
+                    runCatching { io.zer0.common.AppJson.decodeFromString(Entry.serializer(), line) }.getOrNull()
+                }.toList()
+            }.also(::cache)
+        }.onFailure { Logger.w(TAG, "读取通知历史失败", it) }.getOrNull()
     }
 
     private fun closeWriter() {
@@ -116,7 +171,10 @@ class NotificationHistoryStore(
     }
 
     @Synchronized
-    override fun close() = closeWriter()
+    override fun close() {
+        cached = null
+        closeWriter()
+    }
 
     companion object {
         private const val TAG = "NotificationHistory"

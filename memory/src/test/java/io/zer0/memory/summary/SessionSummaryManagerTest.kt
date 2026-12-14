@@ -3,13 +3,21 @@ package io.zer0.memory.summary
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.UIMessage
+import io.zer0.common.ProcessWriteGate
 import io.zer0.memory.llm.MemoryLlmClient
+import io.zer0.memory.runtime.ConversationMemoryAuthorization
+import io.zer0.memory.runtime.DefaultMemoryWriteGate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 class SessionSummaryManagerTest {
 
@@ -69,6 +77,258 @@ class SessionSummaryManagerTest {
 
         assertTrue("同一 session 的临界区不得交叠", llm.maxConcurrent <= 1)
     }
+
+    @Test
+    fun repeatedCompletedSourceUsesOneRequestWithoutChangingTheDirtyRevision() = runTest {
+        val fixture = RollingFixture()
+        assertTrue(fixture.roll().changed)
+        val first = fixture.manager.getSummary(fixture.sessionId)
+
+        val duplicate = fixture.roll()
+        assertFalse(duplicate.changed)
+        assertTrue(duplicate.reusedDirty)
+        assertEquals(1, fixture.llm.requests.get())
+        assertEquals(first, fixture.manager.getSummary(fixture.sessionId))
+
+        val committed = requireNotNull(first)
+        assertTrue(fixture.manager.markProcessedIfCurrent(fixture.sessionId, committed.summaryRevision))
+        assertFalse(fixture.roll().reusedDirty)
+        assertEquals(1, fixture.llm.requests.get())
+
+        val processed = requireNotNull(fixture.dao.get(fixture.sessionId))
+        fixture.dao.upsert(processed.copy(factReplacementRequired = true))
+        assertTrue(fixture.roll().reusedDirty)
+        assertEquals(1, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun editedMessagesVibeTimesAndBranchCannotReuseThePreviousCommit() = runTest {
+        val fixture = RollingFixture()
+        fixture.roll()
+        fixture.history = listOf(fixture.history.first().copy(content = "修改用户正文"), fixture.history.last())
+        assertTrue(fixture.roll().changed)
+        fixture.history = listOf(fixture.history.first(), fixture.history.last().copy(mood = "Vibe: 好奇"))
+        assertTrue(fixture.roll().changed)
+        fixture.history = listOf(fixture.history.first().copy(createdAt = 3L), fixture.history.last())
+        assertTrue(fixture.roll().changed)
+        fixture.history = listOf(fixture.history.first(), fixture.history.last().copy(parentMessageId = "另一个分支"))
+        assertTrue(fixture.roll().changed)
+        assertEquals(5, fixture.llm.requests.get())
+
+        fixture.dao.markBranchChanged(fixture.sessionId, fixture.history.size)
+        assertTrue(fixture.roll().changed)
+        assertEquals(6, fixture.llm.requests.get())
+        assertTrue(fixture.roll().reusedDirty)
+        assertEquals(6, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun appendRequiresAProvenPrefixAndDoesNotCertifyAnEditedPrefix() = runTest {
+        val fixture = RollingFixture()
+        fixture.roll()
+        fixture.history += UIMessage(role = MessageRole.USER, content = "新尾巴", createdAt = 10L)
+        assertTrue(fixture.roll().changed)
+        assertTrue(fixture.roll().reusedDirty)
+        assertEquals(2, fixture.llm.requests.get())
+
+        fixture.history = fixture.history.mapIndexed { index, message ->
+            if (index == 0) message.copy(content = "改写旧前缀") else message
+        } + UIMessage(role = MessageRole.ASSISTANT, content = "新回复", createdAt = 11L)
+        assertTrue(fixture.roll().changed)
+        assertEquals(3, fixture.llm.requests.get())
+        assertTrue(fixture.roll().changed)
+        assertTrue(fixture.roll().reusedDirty)
+        assertEquals(4, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun partialManualDeletedAndPreexistingRowsFollowGenerationPath() = runTest {
+        val fixture = RollingFixture()
+        fixture.roll()
+        assertTrue(fixture.roll(fixture.history.takeLast(1)).changed)
+        assertTrue(fixture.roll(fixture.history.takeLast(1)).changed)
+        fixture.manager.rollingSummary(fixture.sessionId, fixture.history, null, ownership = fixture.owner)
+        assertEquals(4, fixture.llm.requests.get())
+        assertTrue(fixture.roll().changed)
+        assertTrue(fixture.roll().reusedDirty)
+        assertEquals(5, fixture.llm.requests.get())
+
+        val restarted = SessionSummaryManager(fixture.dao, fixture.llm, DefaultMemoryWriteGate())
+        assertTrue(fixture.roll(manager = restarted).changed)
+        assertEquals(6, fixture.llm.requests.get())
+
+        assertTrue(restarted.delete(fixture.sessionId))
+        assertTrue(fixture.roll(manager = restarted).changed)
+        assertEquals(7, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun invalidOutputUnmatchedRuntimeRouteAndRejectedCommitStayRetryable() = runTest {
+        val fixture = RollingFixture()
+        fixture.llm.response = ""
+        assertFalse(fixture.roll().changed)
+        assertEquals(1, fixture.llm.requests.get())
+
+        fixture.llm.response = VALID_ROLLING_RESPONSE
+        fixture.dao.rejectSave = true
+        assertFalse(fixture.roll().changed)
+        fixture.dao.rejectSave = false
+        fixture.llm.actualRoute = "request used different parameters"
+        assertTrue(fixture.roll().changed)
+        fixture.llm.actualRoute = null
+        assertTrue(fixture.roll().changed)
+        assertTrue(fixture.roll().reusedDirty)
+        assertEquals(4, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun changesToRoutingLocaleTimeZoneAndDeletionBoundaryInvalidateCoverage() = runTest {
+        val fixture = RollingFixture()
+        fixture.roll()
+        fixture.llm.route = "different model parameters"
+        assertTrue(fixture.roll().changed)
+        assertTrue(fixture.roll(locale = "en-US").changed)
+        assertTrue(fixture.roll(locale = "en-US", timeZone = "Asia/Tokyo").changed)
+        assertTrue(fixture.roll(locale = "en-US", timeZone = "Asia/Tokyo", mutationVersion = 1).changed)
+        val deletion = Instant.ofEpochMilli(1L)
+        assertTrue(fixture.roll(locale = "en-US", timeZone = "Asia/Tokyo", cutoff = deletion, mutationVersion = 1).changed)
+        assertTrue(fixture.roll(locale = "en-US", timeZone = "Asia/Tokyo", cutoff = deletion, mutationVersion = 1).reusedDirty)
+        assertEquals(6, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun oldAuthorizationAndRestoredStateCannotReuseCoverage() = runTest {
+        val fixture = RollingFixture()
+        fixture.roll()
+        ConversationMemoryAuthorization.changeSession(fixture.sessionId) {
+            assertFalse(fixture.roll().changed)
+        }
+        assertEquals(1, fixture.llm.requests.get())
+        fixture.refreshTicket()
+        assertTrue(fixture.roll().changed)
+        assertTrue(ProcessWriteGate.begin())
+        try {
+            assertFalse(fixture.roll().changed)
+        } finally {
+            ProcessWriteGate.end()
+        }
+        fixture.refreshTicket()
+        assertTrue(fixture.roll().changed)
+        assertEquals(3, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun concurrentDuplicateWaitsForTheResultAndOnlySuccessfulCommitCanBeReused() = runTest {
+        val fixture = RollingFixture()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fixture.llm.beforeResponse = {
+            entered.complete(Unit)
+            release.await()
+        }
+        val first = async { fixture.roll() }
+        entered.await()
+        val second = async { fixture.roll() }
+        release.complete(Unit)
+        assertTrue(first.await().changed)
+        assertTrue(second.await().reusedDirty)
+        assertEquals(1, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun cancellationReleasesTheSessionAndDoesNotEstablishCoverage() = runTest {
+        val fixture = RollingFixture()
+        fixture.llm.beforeResponse = { throw CancellationException("撤销本次摘要") }
+        val cancelled = async { fixture.roll() }
+        cancelled.join()
+        assertTrue(cancelled.isCancelled)
+        assertEquals(null, fixture.manager.getSummary(fixture.sessionId))
+
+        fixture.llm.beforeResponse = {}
+        assertTrue(fixture.roll().changed)
+        assertTrue(fixture.roll().reusedDirty)
+        assertEquals(2, fixture.llm.requests.get())
+    }
+
+    @Test
+    fun spaceAndAssistantCannotReuseAnotherOwnersCoverage() = runTest {
+        val fixture = RollingFixture()
+        fixture.roll()
+        assertFalse(fixture.roll(ownership = fixture.owner.copy(spaceId = "other")).changed)
+        assertFalse(fixture.roll(ownership = fixture.owner.copy(assistantId = "other")).changed)
+        assertEquals(1, fixture.llm.requests.get())
+        assertTrue(fixture.manager.delete(fixture.sessionId))
+        assertTrue(fixture.roll(ownership = fixture.owner.copy(spaceId = "other")).changed)
+        assertEquals(2, fixture.llm.requests.get())
+        assertEquals("other", fixture.manager.getSummary(fixture.sessionId)?.spaceId)
+    }
+}
+
+private const val VALID_ROLLING_RESPONSE = "### 重要事实\n- 确认了偏好\n### 事情经过\n- 用户讲述偏好"
+
+private class RollingFixture {
+    val sessionId = java.util.UUID.randomUUID().toString()
+    val owner = SessionSummaryManager.SummaryOwnership("assistant", "space")
+    val dao = InMemorySessionSummaryDao()
+    val llm = CountingRollingSummaryLlm()
+    val manager = SessionSummaryManager(dao, llm, DefaultMemoryWriteGate())
+    var history = listOf(
+        UIMessage(role = MessageRole.USER, content = "用户正文", createdAt = 1L),
+        UIMessage(role = MessageRole.ASSISTANT, content = "助手回复", createdAt = 2L),
+    )
+    private var ticket = requireNotNull(ConversationMemoryAuthorization.capture(owner.assistantId, sessionId))
+
+    fun refreshTicket() {
+        ticket = requireNotNull(ConversationMemoryAuthorization.capture(owner.assistantId, sessionId))
+    }
+
+    suspend fun roll(
+        messages: List<UIMessage> = history,
+        manager: SessionSummaryManager = this.manager,
+        ownership: SessionSummaryManager.SummaryOwnership = owner,
+        locale: String = "zh-CN",
+        timeZone: String = "UTC",
+        cutoff: Instant? = null,
+        mutationVersion: Long = 0,
+    ): SessionSummaryManager.RollingResult {
+        val authorization = ticket
+        val source = RollingSummarySource(authorization, ownership.spaceId) { history }
+        return manager.rollingSummary(
+            sessionId,
+            messages.filter { cutoff == null || it.createdAt > cutoff.toEpochMilli() },
+            model = null,
+            locale = locale,
+            timeZone = timeZone,
+            ownership = ownership,
+            isAuthorized = authorization::isCurrent,
+            resetBefore = cutoff,
+            sourceCheck = RollingSummarySourceCheck(source, rollingSourceFingerprint(messages), mutationVersion, authorization::isCurrent),
+        )
+    }
+}
+
+private class CountingRollingSummaryLlm : MemoryLlmClient, RollingSummaryModelRoute {
+    val requests = AtomicInteger()
+    var response = VALID_ROLLING_RESPONSE
+    var route = "model configuration"
+    var actualRoute: String? = null
+    var beforeResponse: suspend () -> Unit = {}
+
+    override suspend fun rollingSummaryModelIdentity(model: Model?): String = route
+
+    override suspend fun callText(
+        systemPrompt: String,
+        userContent: String,
+        model: Model?,
+        temperature: Float,
+        maxTokens: Int,
+        timeoutMs: Long,
+    ): String {
+        requests.incrementAndGet()
+        beforeResponse()
+        RollingSummaryRouteCapture.record(actualRoute ?: route)
+        return response
+    }
 }
 
 private class EmptySessionSummaryDao : SessionSummaryDao {
@@ -119,6 +379,10 @@ private class CapturingMemoryLlmClient(
 /** v2.6.2: 可读写的内存 DAO，用于验证并发写入后的最终状态。 */
 private class InMemorySessionSummaryDao : SessionSummaryDao {
     private val rows = mutableMapOf<String, SessionSummaryEntity>()
+    var rejectSave = false
+
+    override suspend fun saveDraftIfCurrent(draft: SessionSummaryEntity, expectedRevision: Long?, keepSnapshot: Boolean): Boolean =
+        !rejectSave && super<SessionSummaryDao>.saveDraftIfCurrent(draft, expectedRevision, keepSnapshot)
 
     override suspend fun upsert(entity: SessionSummaryEntity) {
         rows[entity.sessionId] = entity
@@ -173,7 +437,7 @@ private class InMemorySessionSummaryDao : SessionSummaryDao {
     override suspend fun markProcessedIfCurrent(sessionId: String, expectedRevision: Long, now: String): Int {
         val current = rows[sessionId]
         if (current == null || current.summaryRevision != expectedRevision) return 0
-        rows[sessionId] = current.copy(snapshot = current.summary, snapshotAt = now)
+        rows[sessionId] = current.copy(snapshot = current.summary, snapshotAt = now, factReplacementRequired = false)
         return 1
     }
     override suspend fun markBranchChanged(sessionId: String, retainedMessageCount: Int): Int {

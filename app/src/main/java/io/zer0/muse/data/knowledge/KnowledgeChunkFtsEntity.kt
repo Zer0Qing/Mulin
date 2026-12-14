@@ -137,14 +137,13 @@ interface KnowledgeChunkFtsDao {
     /** Search wrapper with the same missing-table self-healing as writes. */
     suspend fun searchBm25Safe(query: String, limit: Int): List<KnowledgeChunkFtsHit> = withFtsSelfHeal { searchBm25(query, limit) }
 
-    suspend fun searchBm25Scoped(query: String, docIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit> =
-        withFtsSelfHeal {
-            // Keep the query under SQLite's bind limit and preserve the same global row order.
-            docIds.distinct().chunked(900)
-                .flatMap { searchBm25ByDocIds(query, it, limit) }
-                .sortedWith(compareBy<KnowledgeChunkFtsHit> { it.score }.thenBy { it.rowId })
-                .take(limit)
-        }
+    suspend fun searchBm25Scoped(query: String, docIds: List<String>, limit: Int): List<KnowledgeChunkFtsHit> = withFtsSelfHeal {
+        // Keep the query under SQLite's bind limit and preserve the same global row order.
+        docIds.distinct().chunked(900)
+            .flatMap { searchBm25ByDocIds(query, it, limit) }
+            .sortedWith(compareBy<KnowledgeChunkFtsHit> { it.score }.thenBy { it.rowId })
+            .take(limit)
+    }
 
     private suspend fun <T> withFtsSelfHeal(block: suspend () -> T): T {
         try {

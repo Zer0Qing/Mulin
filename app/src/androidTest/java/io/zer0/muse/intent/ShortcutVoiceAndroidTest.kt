@@ -21,8 +21,6 @@ import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.ui.chat.ChatViewModel
 import io.zer0.muse.ui.speech.SpeechInput
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -31,6 +29,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class ShortcutVoiceAndroidTest {
@@ -47,10 +47,13 @@ class ShortcutVoiceAndroidTest {
         recognize(spoken, beforeResult = {
             observed.set(viewModel.state.value.currentSessionId)
         }) {
-            launch(fixture.marker, Intent().apply {
-                putExtra(ShareIntentHandler.EXTRA_WIDGET_ACTION, ShareIntentHandler.WIDGET_ACTION_VOICE_INPUT)
-                putExtra(ShareIntentHandler.EXTRA_WIDGET_ASSISTANT_ID, fixture.disabledAssistant)
-            })
+            launch(
+                fixture.marker,
+                Intent().apply {
+                    putExtra(ShareIntentHandler.EXTRA_WIDGET_ACTION, ShareIntentHandler.WIDGET_ACTION_VOICE_INPUT)
+                    putExtra(ShareIntentHandler.EXTRA_WIDGET_ASSISTANT_ID, fixture.disabledAssistant)
+                },
+            )
             await("Voice transcript did not reach the chat composer") {
                 viewModel.state.value.currentSessionId == fixture.emptySession && viewModel.state.value.input == spoken
             }
@@ -90,9 +93,12 @@ class ShortcutVoiceAndroidTest {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
                 if (intent.action != RecognizerIntent.ACTION_RECOGNIZE_SPEECH) return null
                 beforeResult()
-                return Instrumentation.ActivityResult(Activity.RESULT_OK, Intent().apply {
-                    putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(spoken))
-                })
+                return Instrumentation.ActivityResult(
+                    Activity.RESULT_OK,
+                    Intent().apply {
+                        putStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS, arrayListOf(spoken))
+                    },
+                )
             }
         }
         instrumentation.addMonitor(monitor)
@@ -104,14 +110,19 @@ class ShortcutVoiceAndroidTest {
     }
 
     private fun launch(marker: String, intent: Intent) {
-        context.startActivity(intent.setClass(context, MainActivity::class.java)
-            .putExtra(EXTRA_FIXTURE, marker).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(
+            intent.setClass(context, MainActivity::class.java)
+                .putExtra(EXTRA_FIXTURE, marker).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 
     private fun withFixture(test: (VoiceFixture) -> Unit) {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("shortcutVoiceFixture") == "true")
-        assumeTrue(SpeechInput.isAvailable(context))
-        assumeTrue(runBlocking { settings.onboardingShownFlow.first() })
+        assumeTrue(
+            "Run on an isolated device with shortcutVoiceFixture=true",
+            InstrumentationRegistry.getArguments().getString("shortcutVoiceFixture") == "true",
+        )
+        assumeTrue("A system speech recognition activity is required", SpeechInput.isAvailable(context))
+        assumeTrue("Complete onboarding before launching a voice shortcut", runBlocking { settings.onboardingShownFlow.first() })
         val oldAssistant = runBlocking { settings.defaultAssistantIdFlow.first() }
         val oldAsr = runBlocking { settings.asrConfigFlow.first() }
         val oldViewed = runBlocking { settings.getViewedSessionId() }
@@ -123,12 +134,23 @@ class ShortcutVoiceAndroidTest {
                 db.assistantDao().upsert(AssistantEntity(fixture.disabledAssistant, "Disabled fixture", enabled = false))
                 val dao = db.sessionDao()
                 dao.insert(SessionEntity(fixture.emptySession, "Shortcut chat", 1, 1, assistantId = fixture.enabledAssistant))
-                dao.insert(SessionEntity(fixture.previousSession, "Existing draft", 2, 2,
-                    inputDraft = fixture.existingDraft, assistantId = fixture.enabledAssistant))
+                dao.insert(
+                    SessionEntity(
+                        fixture.previousSession,
+                        "Existing draft",
+                        2,
+                        2,
+                        inputDraft = fixture.existingDraft,
+                        assistantId = fixture.enabledAssistant,
+                    ),
+                )
                 settings.saveDefaultAssistantId(fixture.enabledAssistant)
                 settings.saveAsrConfig(AsrConfig(provider = AsrProviderType.SYSTEM))
                 settings.saveViewedSessionId(fixture.previousSession)
             }
+            assertEquals(fixture.previousSession, runBlocking { settings.getViewedSessionId() })
+            assertEquals(fixture.enabledAssistant, runBlocking { settings.defaultAssistantIdFlow.first() })
+            assertEquals(AsrProviderType.SYSTEM, runBlocking { settings.asrConfigFlow.first().provider })
             test(fixture)
         } finally {
             instrumentation.runOnMainSync {
@@ -137,6 +159,7 @@ class ShortcutVoiceAndroidTest {
                 stages.flatMap { monitor.getActivitiesInStage(it) }.filterIsInstance<MainActivity>()
                     .filter { it.intent.getStringExtra(EXTRA_FIXTURE) == marker }.forEach(Activity::finish)
             }
+            instrumentation.waitForIdleSync()
             runBlocking {
                 settings.saveAsrConfig(oldAsr)
                 settings.saveDefaultAssistantId(oldAssistant)

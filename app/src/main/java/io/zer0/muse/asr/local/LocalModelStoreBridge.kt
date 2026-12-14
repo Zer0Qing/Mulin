@@ -1,9 +1,15 @@
 package io.zer0.muse.asr.local
 
 import android.content.Context
+import android.os.Looper
+import io.zer0.muse.util.GlobalCoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * 本地模型可用性的唯一查询入口 + Compose 可订阅信号。
@@ -22,6 +28,7 @@ internal object LocalModelStoreBridge {
     @Volatile
     private var appContext: Context? = null
 
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + GlobalCoroutineExceptionHandler)
     private val _readyFlow = MutableStateFlow(false)
 
     /** 本地模型是否可用（输入栏换键的信号源）。 */
@@ -43,6 +50,15 @@ internal object LocalModelStoreBridge {
 
     /** 文件系统发生可改变可用性的事件后调用，把事实推给 [readyFlow]。 */
     fun refresh() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            scope.launch { refreshFiles() }
+        } else {
+            refreshFiles()
+        }
+    }
+
+    @Synchronized
+    private fun refreshFiles() {
         val files = appContext?.let(LocalModelStore::snapshot)
         mutableFiles.value = files
         _readyFlow.value = files?.status == LocalModelStore.ModelStatus.READY

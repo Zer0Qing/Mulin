@@ -200,7 +200,16 @@ class ProactiveComposer(
         val intensity: ProactiveIntensity = ProactiveIntensity.DEFAULT,
         /** 提示词语言（默认 zh-CN，英文传 en/en-US）。 */
         val locale: String = "zh-CN",
+        val deliveryRule: io.zer0.muse.data.assistant.AgentDirective? = null,
     )
+
+    internal suspend fun <T> withDelivery(
+        assistantId: String,
+        block: suspend (
+            io.zer0.muse.data.assistant.ProactiveDeliverySettings,
+            List<io.zer0.muse.data.assistant.AgentDirective>,
+        ) -> T,
+    ): T = directiveStoreProvider().withDelivery(assistantId, block)
 
     suspend fun compose(
         input: Input,
@@ -280,6 +289,16 @@ class ProactiveComposer(
                 appendLine()
                 appendLine()
                 append(block)
+            }
+            input.deliveryRule?.let { rule ->
+                appendLine()
+                appendLine()
+                if (input.locale.startsWith("zh", ignoreCase = true)) {
+                    appendLine("本次只有在采用给定牵挂并返回其 thought_id 时才发送。遵守上方禁止项，然后按用户约定处理：")
+                } else {
+                    appendLine("Send only for the supplied ledger item and return its thought_id. Follow the prohibitions above, then apply this user rule:")
+                }
+                append(rule.text)
             }
         }
     }

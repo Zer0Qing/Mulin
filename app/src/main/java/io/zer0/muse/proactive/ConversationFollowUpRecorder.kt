@@ -8,6 +8,7 @@ import io.zer0.muse.data.BriefingSource
 import io.zer0.muse.data.DailyBriefingRecord
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.briefingDigest
+import io.zer0.muse.data.isBriefingEditorialNoise
 import io.zer0.muse.data.proactive.FollowUpEvidence
 import io.zer0.muse.data.proactive.FollowUpPlan
 import io.zer0.muse.data.proactive.PendingThoughtEntity
@@ -28,25 +29,45 @@ internal class ConversationFollowUpRecorder(
 ) {
     data class Due(val id: String, val material: BriefingConversations.Material, val afterEvent: Boolean)
 
-    suspend fun due(atSlot: Long, now: Long, alreadyBriefed: Set<String>): Due? {
+    suspend fun due(
+        atSlot: Long,
+        now: Long,
+        alreadyBriefed: Set<String>,
+        includeAssistant: suspend (assistantId: String, spaceId: String) -> Boolean = { _, _ -> true },
+    ): Due? = dueItems(atSlot, now, alreadyBriefed, limit = 1, includeAssistant = includeAssistant).firstOrNull()
+
+    suspend fun dueItems(
+        atSlot: Long,
+        now: Long,
+        alreadyBriefed: Set<String>,
+        limit: Int,
+        includeAssistant: suspend (assistantId: String, spaceId: String) -> Boolean,
+    ): List<Due> {
+        if (limit <= 0) return emptyList()
         val space = settings.currentSpaceIdFlow.first()
+        val items = mutableListOf<Due>()
         for (thought in db.pendingThoughtDao().getAllOpen()) {
             if (thought.id in alreadyBriefed || thought.lastSurfacedAt != null || thought.createdAt >= atSlot ||
                 thought.triggerAt?.let { it > atSlot } == true || thought.expiresAt?.let { it <= now } == true
-            ) continue
+            ) {
+                continue
+            }
             val evidence = FollowUpEvidence.fromSourceRef(thought.sourceRef) ?: continue
-            if (evidence.topic.isBlank()) continue
+            if (evidence.topic.isBlank() || !includeAssistant(thought.assistantId, space)) continue
             val excerpt = conversations.sourceExcerpt(evidence.source, thought.assistantId, space) ?: continue
+            if (excerpt.isBriefingEditorialNoise()) continue
             val assistant = db.assistantDao().getById(thought.assistantId) ?: continue
             val material = BriefingConversations.Material(evidence.source, assistant.id, assistant.name, excerpt)
-            return Due(thought.id, material, evidence.stage == "after")
+            items += Due(thought.id, material, evidence.stage == "after")
+            if (items.size == limit) break
         }
-        return null
+        return items
     }
 
     suspend fun record(sessionId: String, messageId: String, spaceId: String): Long? {
         val message = sessions.getMessageById(messageId) ?: return null
         if (message.sessionId != sessionId || message.role != MessageRole.USER.name || message.deletedAt != null) return null
+        if (message.content.isBriefingEditorialNoise()) return null
         val plans = ThoughtDeriver.fromUserMessage(message.content, message.createdAt, ZoneId.systemDefault())
         if (plans.isEmpty()) return null
         val session = sessions.getSessionById(sessionId) ?: return null
@@ -55,8 +76,14 @@ internal class ConversationFollowUpRecorder(
         if (conversations.sourceExcerpt(source, assistantId, spaceId) == null) return null
         val authorization = io.zer0.memory.runtime.ConversationMemoryAuthorization.capture(assistantId, sessionId) ?: return null
         val revisions = plans.map { plan ->
-            val evidence = FollowUpEvidence(source, plan.eventStart?.toString(), plan.eventEnd?.toString(),
-                message.parentMessageId ?: message.variantGroupId, plan.topic, plan.stage)
+            val evidence = FollowUpEvidence(
+                source,
+                plan.eventStart?.toString(),
+                plan.eventEnd?.toString(),
+                message.parentMessageId ?: message.variantGroupId,
+                plan.topic,
+                plan.stage,
+            )
             plan.toEntity(evidence, assistantId, message.createdAt)
         }
         return db.withTransaction {

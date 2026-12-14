@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -29,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,12 +61,13 @@ internal fun FullScreenMediaViewer(
     bottomContent: (@Composable (index: Int, actionsEnabled: Boolean) -> Unit)? = null,
     pageKey: ((index: Int) -> String)? = null,
     onPageSettled: ((index: Int) -> Unit)? = null,
+    pager: PagerState? = null,
     emptyPage: (@Composable (index: Int) -> Unit)? = null,
 ) {
     if (images.isEmpty()) return
-    val pagerState = rememberPagerState(initialPage = initialIndex.coerceIn(0, images.lastIndex)) { images.size }
+    val pagerState = pager ?: rememberPagerState(initialPage = initialIndex.coerceIn(0, images.lastIndex)) { images.size }
     val currentIndex = pagerState.settledPage.coerceIn(0, images.lastIndex)
-    val currentImage = images[currentIndex]
+    val currentImage = remember(images, currentIndex) { images[currentIndex] }
     val currentPageKey = pageKey?.invoke(currentIndex)
     if (onPageSettled != null) {
         LaunchedEffect(currentIndex, currentPageKey) { onPageSettled(currentIndex) }
@@ -84,7 +87,7 @@ internal fun FullScreenMediaViewer(
             contentAlignment = Alignment.Center,
         ) {
             HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize(), key = pageKey) { page ->
-                val model = images.getOrNull(page)
+                val model = remember(images, page) { images.getOrNull(page) }
                 if (model != null) {
                     ZoomableImage(
                         model = model,
@@ -151,13 +154,7 @@ internal fun FullScreenMediaViewer(
 }
 
 @Composable
-private fun ImagePreviewHeader(
-    page: Int,
-    pageCount: Int,
-    onDismiss: () -> Unit,
-    extra: (@Composable () -> Unit)?,
-    modifier: Modifier,
-) {
+private fun ImagePreviewHeader(page: Int, pageCount: Int, onDismiss: () -> Unit, extra: (@Composable () -> Unit)?, modifier: Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()

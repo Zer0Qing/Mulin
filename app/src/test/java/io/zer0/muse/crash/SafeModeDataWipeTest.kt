@@ -23,6 +23,9 @@ class SafeModeDataWipeTest {
 
         assertFalse(requestApplicationDataWipe(context))
         verify(exactly = 1) { manager.clearApplicationUserData() }
-        verify(exactly = 0) { context.filesDir; context.cacheDir }
+        verify(exactly = 0) {
+            context.filesDir
+            context.cacheDir
+        }
     }
 }

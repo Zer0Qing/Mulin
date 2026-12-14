@@ -54,8 +54,11 @@ internal class KnowledgeCitationEvidence(
             !SessionAttachment.isSessionAttachmentDocId(citation.docId) &&
             (document == null || !document.isInternal && document.fileType != SessionAttachment.FILE_TYPE)
         val bodyProof = citation.revisionId?.takeIf { it.startsWith(BODY_PROOF_PREFIX) }
-        val hasProof = if (v2) !citation.revisionId.isNullOrBlank() else
+        val hasProof = if (v2) {
+            !citation.revisionId.isNullOrBlank()
+        } else {
             bodyProof != null || citation.revisionId?.startsWith(LEGACY_PROOF_PREFIX) == true
+        }
         val context = if (visible && hasProof && !citation.locator.isNullOrBlank()) {
             when {
                 v2 -> readV2(citation)
@@ -65,12 +68,14 @@ internal class KnowledgeCitationEvidence(
         } else {
             null
         }
-        val sameDocumentVersion = visible && document != null && (bodyProof == null || context != null) && (!v2 || (
-            mirror != null && mirror.ownerId == document.kbId && document.contentHash.isNotBlank() &&
-                database?.knowledgeV2Dao()?.getRevision(mirror.currentRevisionId)?.let {
-                    it.docId == document.id && it.contentHash == document.contentHash
-                } == true
-        ))
+        val sameDocumentVersion = visible && document != null && (bodyProof == null || context != null) && (
+            !v2 || (
+                mirror != null && mirror.ownerId == document.kbId && document.contentHash.isNotBlank() &&
+                    database?.knowledgeV2Dao()?.getRevision(mirror.currentRevisionId)?.let {
+                        it.docId == document.id && it.contentHash == document.contentHash
+                    } == true
+                )
+            )
         return EvidenceSourceResolver.resolve(
             docId = citation.docId,
             docTitle = document?.title?.takeIf { visible && it.isNotBlank() } ?: citation.docTitle,
@@ -127,7 +132,9 @@ internal class KnowledgeCitationEvidence(
         val chunk = chunks.getCitationChunks(listOf(citation.chunkId)).singleOrNull() ?: return null
         if (chunk.docId != citation.docId || chunk.citationProof() != citation.revisionId ||
             chunk.citationLocator() != citation.locator
-        ) return null
+        ) {
+            return null
+        }
         return verifiedContext(chunk.text, citation.snippet)
     }
 }

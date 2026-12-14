@@ -10,8 +10,25 @@ internal data class SubagentActivity(
     val threads: List<io.zer0.muse.data.subagent.SubagentThreadStore.ThreadEntry> = emptyList(),
     val pending: List<io.zer0.muse.tools.DeferredResultStore.DeferredTask> = emptyList(),
 ) {
-    /** 两者通常一致，取较大值兜底解耦场景（同 SubagentTaskListCard 的口径）。 */
-    val count: Int get() = maxOf(threads.size, pending.size)
+    val unpairedThreads get() = threads.filterNot { thread -> pending.any { it.threadId == thread.threadId } }
+    val orphanThreads get() = unpairedThreads
+    val count: Int get() = pending.size + unpairedThreads.size
+
+    companion object {
+        fun scoped(
+            session: String?,
+            threads: List<io.zer0.muse.data.subagent.SubagentThreadStore.ThreadEntry>,
+            tasks: Collection<io.zer0.muse.tools.DeferredResultStore.DeferredTask>,
+            anchors: Set<String>? = null,
+        ): SubagentActivity {
+            if (session.isNullOrBlank()) return SubagentActivity()
+            val (visible, hidden) = tasks.filter {
+                it.parentSessionId == session && it.status == io.zer0.muse.tools.DeferredResultStore.TaskStatus.PENDING
+            }.partition { task -> anchors == null || task.origin?.anchorMessageId?.let(anchors::contains) != false }
+            val hiddenIds = hidden.mapNotNullTo(hashSetOf()) { it.threadId }
+            return SubagentActivity(threads.filter { it.parentSessionId == session && it.threadId !in hiddenIds }, visible)
+        }
+    }
 
     val isEmpty: Boolean get() = threads.isEmpty() && pending.isEmpty()
 }

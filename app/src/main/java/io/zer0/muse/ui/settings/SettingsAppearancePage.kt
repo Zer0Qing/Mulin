@@ -1,10 +1,9 @@
 package io.zer0.muse.ui.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -12,10 +11,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
@@ -23,15 +22,14 @@ import io.zer0.muse.data.ChatPreferences
 import io.zer0.muse.data.HomeLayoutMode
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.ThemeScheduleConfig
-import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.navigationItem
 import io.zer0.muse.ui.theme.BaseThemeMode
+import io.zer0.muse.ui.theme.BubbleSkinLibrary
+import io.zer0.muse.ui.theme.BubbleSkinStore
 import io.zer0.muse.ui.theme.LocalIsDarkTheme
 import io.zer0.muse.ui.theme.LocalMuseThemeId
 import io.zer0.muse.ui.theme.MuseMotion
-import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseSettingsSizes
+import io.zer0.muse.ui.theme.PluginSkinSource
 import io.zer0.muse.ui.theme.ThemeAutoPolicy
 import io.zer0.muse.ui.theme.ThemeSettingsSnapshot
 import org.koin.compose.koinInject
@@ -40,65 +38,36 @@ internal const val SETTINGS_APPEARANCE_TAG = "settings-appearance"
 
 @Composable
 internal fun SettingsAppearancePage(onBack: () -> Unit, onOpenSection: (AppearanceSection) -> Unit) {
-    val settings: SettingsRepository = koinInject()
-    val baseMode by settings.appearance.baseThemeModeFlow.collectAsStateWithLifecycle(initialValue = BaseThemeMode.SYSTEM)
-    val stackSummary = LocalDensity.current.fontScale >= SETTINGS_SUMMARY_STACK_FONT_SCALE
-    SettingsSubPageScaffold(
-        title = stringResource(R.string.settings_theme_appearance),
-        onBack = onBack,
-        modifier = Modifier.testTag(SETTINGS_APPEARANCE_TAG),
-    ) {
-        item(key = "display") {
-            CardGroup {
-                listOf(AppearanceSection.DISPLAY, AppearanceSection.TEXT).forEach { section ->
-                    val summary = if (section == AppearanceSection.DISPLAY) stringResource(baseMode.settingsLabel) else null
-                    navigationItem(
-                        title = stringResource(section.titleRes),
-                        icon = section.icon,
-                        value = summary.takeUnless { stackSummary },
-                        subtitle = summary.takeIf { stackSummary },
-                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
-                        onClick = { onOpenSection(section) },
-                    )
-                }
-            }
+    var showPet by rememberSaveable { mutableStateOf(false) }
+    val pageState = rememberSaveableStateHolder()
+    BackHandler(enabled = showPet) { showPet = false }
+    if (showPet) {
+        pageState.SaveableStateProvider("appearance-pet") {
+            DesktopPetPage(section = null, onBack = { showPet = false })
         }
-        item(key = "personalization") {
-            CardGroup(title = { Text(stringResource(R.string.settings_paper_personalization)) }) {
-                listOf(AppearanceSection.CHAT_STYLE, AppearanceSection.LAUNCHER).forEach { section ->
-                    navigationItem(
-                        title = stringResource(section.titleRes),
-                        icon = section.icon,
-                        titleMaxLines = SETTINGS_DIRECTORY_TITLE_LINES,
-                        leadingContent = if (section == AppearanceSection.LAUNCHER) {
-                            { SettingsBrandMark(Modifier) }
-                        } else null,
-                        onClick = { onOpenSection(section) },
-                    )
-                }
-            }
+    } else {
+        pageState.SaveableStateProvider("appearance-overview") {
+            Ui106AppearanceOverview(onBack, onOpenSection, onOpenPet = { showPet = true })
         }
     }
 }
 
 @Composable
-internal fun SettingsAppearanceSectionPage(
-    section: AppearanceSection,
-    onBack: () -> Unit,
-    onOpenMaterials: () -> Unit,
-) {
+internal fun SettingsAppearanceSectionPage(section: AppearanceSection, onBack: () -> Unit, onOpenMaterials: () -> Unit) {
     val settings: SettingsRepository = koinInject()
     val previewSelection = remember { ThemePreviewSelection() }
     CompositionLocalProvider(LocalThemePreviewSelection provides previewSelection) {
-        SettingsSubPageScaffold(title = stringResource(section.titleRes), onBack = onBack) {
+        val title = stringResource(
+            if (section == AppearanceSection.STARTUP) R.string.ui106_looks_home_navigation else section.titleRes,
+        )
+        SettingsSubPageScaffold(title = title, onBack = onBack) {
             when (section) {
                 AppearanceSection.STARTUP -> item(key = "startup") { StartupSettings(settings) }
                 AppearanceSection.DISPLAY -> item(key = "theme") { DisplaySettings(settings, onOpenMaterials) }
                 AppearanceSection.MATERIALS -> item(key = "glass") { LiquidGlassSection(settings) }
                 AppearanceSection.TEXT -> {
                     item(key = "font_size") {
-                        val scale by settings.fontSizeScaleFlow.collectAsStateWithLifecycle(initialValue = "medium")
-                        InterfaceFontSizeSection(scale, settings::saveFontSizeScale)
+                        Ui106InterfaceFontSection(settings)
                     }
                     item(key = "custom_font") { CustomFontSection(settings.appearance) }
                 }
@@ -122,30 +91,11 @@ internal fun SettingsLiquidGlassPage(onBack: () -> Unit) {
 @Composable
 private fun StartupSettings(settings: SettingsRepository) {
     val launch by settings.appearance.homeLaunchPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
-    val scope = rememberCoroutineScope()
-    val saveFailure = stringResource(R.string.settings_appearance_save_failed)
-    var showPreview by rememberSaveable { mutableStateOf(false) }
     AppearanceSettingsColumn {
-        CardGroup(title = { Text(stringResource(R.string.settings_home_layout_title)) }) {
-            launch?.layout?.let { layout ->
-                content(key = "layout_choices") {
-                    AppearanceHomeLayoutChoices(
-                        selectedMode = layout,
-                        modifier = Modifier.padding(MusePaddings.cardInner),
-                    ) { target ->
-                        persistAppearanceChoice(scope, saveFailure) { settings.saveHomeLayoutMode(target) }
-                    }
-                }
-            }
-            navigationItem(
-                title = stringResource(R.string.settings_home_layout_preview),
-                icon = MuseIcons.layoutColumns,
-                expanded = showPreview,
-                onClick = { showPreview = !showPreview },
-            )
+        HomeLayoutSection(settings, launch?.layout, defaultPage = launch?.defaultPage ?: 0)
+        SettingsExpansion(launch?.layout?.usesHomeTabs == true) {
+            DefaultHomePageSection(settings, museClassic = launch?.layout == HomeLayoutMode.MUSE_CLASSIC)
         }
-        SettingsExpansion(launch?.layout == HomeLayoutMode.CLASSIC) { DefaultHomePageSection(settings) }
-        SettingsExpansion(showPreview) { HomeLayoutSection(settings) }
     }
 }
 
@@ -156,32 +106,47 @@ private fun DisplaySettings(settings: SettingsRepository, onOpenMaterials: () ->
     )
     val highContrast by settings.highContrastFlow.collectAsStateWithLifecycle(initialValue = false)
     AppearanceSettingsColumn {
+        Ui106AppearancePreview(settings)
         ThemeDisplaySection(
             baseMode = theme.baseMode,
             autoSwitching = theme.schedule.autoPolicy != ThemeAutoPolicy.OFF,
             saveBaseMode = { settings.saveThemeMode(it.wireValue) },
         )
+        SettingsAccentAndMaterials(settings, onOpenMaterials, showSystemPalette = true)
         ThemeScheduleSection(settings)
-        SettingsAccentAndMaterials(settings, onOpenMaterials)
-        ThemePaletteSection(saveSystemPalette = settings::saveDynamicColor)
         CustomThemeSection(
             appearance = settings.appearance,
             selectedThemeId = LocalMuseThemeId.current.orEmpty(),
             isDark = LocalIsDarkTheme.current,
             highContrast = highContrast,
         )
+        PageDisplaySection(settings.appearance.pageDisplay)
     }
 }
 
 @Composable
 private fun ConversationAppearanceSettings(settings: SettingsRepository) {
-    val prefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = ChatPreferences())
+    val savedPrefs by settings.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+    val prefs = savedPrefs ?: ChatPreferences()
     val scope = rememberCoroutineScope()
-    AppearanceSettingsColumn {
-        BubbleStyleSection()
-        BubbleSkinSection(chatPrefs = prefs, defaultDark = LocalIsDarkTheme.current)
-        ChatTypographySection(prefs, scope, settings::updateChatPreferences)
-        ChatBackgroundSection(settings = settings, scope = scope)
+    val context = LocalContext.current
+    val dark = LocalIsDarkTheme.current
+    val pluginSkinSource: PluginSkinSource = koinInject()
+    val store = remember(context, pluginSkinSource) { BubbleSkinStore(context, pluginSkinSource) }
+    val library by store.libraryFlow.collectAsStateWithLifecycle(initialValue = BubbleSkinLibrary())
+    val wallpaper by settings.chatBackgroundFlow.collectAsStateWithLifecycle(initialValue = null)
+    val darkWallpaper by settings.chatBackgroundDarkFlow.collectAsStateWithLifecycle(initialValue = null)
+    val gradient by settings.chatGradientFlow.collectAsStateWithLifecycle(initialValue = null)
+    val effectiveWallpaper = darkWallpaper?.takeIf { dark && it.isNotBlank() } ?: wallpaper?.takeIf(String::isNotBlank)
+    CompositionLocalProvider(
+        LocalBubblePreviewEnvironment provides BubblePreviewEnvironment(library.selectedSkin, effectiveWallpaper, gradient),
+    ) {
+        AppearanceSettingsColumn {
+            BubbleStyleSection(settings, savedPrefs)
+            ChatTypographySection(prefs, scope, settings::updateChatPreferences)
+            ChatBackgroundSection(settings = settings, scope = scope)
+            BubbleSkinSection(chatPrefs = prefs, defaultDark = dark, store = store, library = library)
+        }
     }
 }
 

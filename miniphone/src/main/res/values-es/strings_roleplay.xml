@@ -25,4 +25,27 @@
     <string name="mp_rp_conclude">Finalizar</string>
     <string name="mp_rp_delete_save">Eliminar partida</string>
     <string name="mp_rp_state_unreadable">No se puede leer el estado</string>
+    <string name="mp_rp_library">Biblioteca de guiones</string>
+    <string name="mp_rp_scripts_tab">Guiones</string>
+    <string name="mp_rp_script_actions">Acciones del guion «%1$s»</string>
+    <string name="mp_rp_edit_script_action">Editar guion</string>
+    <string name="mp_rp_launch_script">Iniciar partida</string>
+    <string name="mp_rp_continue_save">Continuar</string>
+    <string name="mp_rp_no_saved_runs">No hay partidas guardadas</string>
+    <string name="mp_rp_delete_target">¿Eliminar «%1$s»?</string>
+    <string name="mp_rp_delete_script_scope">También se eliminarán todas las partidas guardadas y los finales de este guion. Esta acción es irreversible.</string>
+    <string name="mp_rp_delete_save_scope">Se eliminarán el progreso y el final de esta partida. Esta acción es irreversible.</string>
+    <string name="mp_rp_delete_failed">No se pudo eliminar. Inténtalo de nuevo.</string>
+    <string name="mp_rp_delete_stale">Este elemento se modificó o eliminó. Cierra la ventana y vuelve a seleccionarlo.</string>
+    <string name="mp_rp_close">Cerrar</string>
+    <string name="mp_rp_save_context">%1$s · %2$s</string>
+    <string name="mp_rp_count_summary">%1$s · %2$s</string>
+    <plurals name="mp_rp_save_count">
+        <item quantity="one">%1$d partida guardada</item>
+        <item quantity="other">%1$d partidas guardadas</item>
+    </plurals>
+    <plurals name="mp_rp_ending_count">
+        <item quantity="one">%1$d final</item>
+        <item quantity="other">%1$d finales</item>
+    </plurals>
 </resources>

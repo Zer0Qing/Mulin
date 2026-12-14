@@ -1,7 +1,5 @@
 package io.zer0.muse.ui.groupchat
 
-import io.zer0.muse.ui.common.surface.MuseDivider
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,11 +7,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,19 +31,22 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
-import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.groupchat.GroupChatEntity
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseSwitch
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.semiLarge
-import java.util.UUID
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 private enum class ContextEditor { DOCUMENT, MEMBER_NOTE, MEMORY }
 
@@ -55,6 +60,7 @@ internal fun GroupChatContextSheet(
     chat: GroupChatEntity,
     members: List<AssistantEntity>,
     viewModel: GroupChatViewModel,
+    knownMembers: Map<String, AssistantEntity> = members.associateBy { it.id },
     onDismiss: () -> Unit,
 ) {
     val documents = remember(chat.id, chat.sharedDocsJson) { viewModel.parseSharedDocs(chat) }
@@ -66,6 +72,7 @@ internal fun GroupChatContextSheet(
     var noteDraft by rememberSaveable(chat.id) { mutableStateOf("") }
     var previewDocument by rememberSaveable(chat.id) { mutableStateOf<String?>(null) }
     var deletingDocument by rememberSaveable(chat.id) { mutableStateOf<String?>(null) }
+    var clearingFormer by rememberSaveable(chat.id) { mutableStateOf<String?>(null) }
     var clearingMember by rememberSaveable(chat.id) { mutableStateOf<String?>(null) }
     var saving by remember(chat.id) { mutableStateOf<ContextEditor?>(null) }
     var failed by rememberSaveable(chat.id) { mutableStateOf<ContextEditor?>(null) }
@@ -87,28 +94,15 @@ internal fun GroupChatContextSheet(
     MuseBottomSheet(
         onDismissRequest = { if (saving == null) onDismiss() },
         canDismiss = { saving == null },
+        headerContent = {
+            Ui106GroupHeading(
+                text = stringResource(R.string.groupchat_tool_context),
+                modifier = Modifier.padding(bottom = MusePaddings.contentGap),
+            )
+        },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.groupchat_memory_switch),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                MuseSwitch(
-                    checked = !chat.ignoreMemory,
-                    onCheckedChange = if (saving == null) {
-                        { enabled -> save(ContextEditor.MEMORY, { viewModel.setChatMemoryEnabled(chat.id, enabled) }) {} }
-                    } else null,
-                    contentDescription = stringResource(R.string.groupchat_memory_switch),
-                )
-            }
-            if (failed == ContextEditor.MEMORY) ContextSaveError()
-            ContextHeading(R.string.groupchat_context_shared_docs, R.string.groupchat_context_shared_docs_desc)
+            ContextHeading(R.string.groupchat_context_shared_docs, R.string.ui106_group_docs_scope)
             if (documents.isEmpty()) {
                 Text(
                     stringResource(R.string.groupchat_context_no_docs),
@@ -116,33 +110,27 @@ internal fun GroupChatContextSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            documents.forEach { document ->
+            if (documents.isNotEmpty()) {
                 Surface(
-                    onClick = { previewDocument = document.id },
-                    enabled = saving == null,
-                    shape = MuseShapes.semiLarge,
-                    color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.fillMaxWidth(),
+                    shape = MuseShapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(MusePaddings.itemGap),
-                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            document.title,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            stringResource(R.string.groupchat_context_doc_chars, document.content.length),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    Column {
+                        documents.forEachIndexed { index, document ->
+                            if (index > 0) HorizontalDivider(thickness = MuseBorderWidth.hairline)
+                            MuseListItem(
+                                modifier = Modifier.testTag("ui106-group-document-${document.id}"),
+                                onClick = if (saving == null) ({ previewDocument = document.id }) else null,
+                                headlineContent = { Text(document.title) },
+                                supportingContent = {
+                                    Text(stringResource(R.string.groupchat_context_doc_chars, document.content.length))
+                                },
+                                leadingContent = {
+                                    Icon(MuseIcons.fileText, contentDescription = null, modifier = Modifier.size(MuseIconSizes.icon))
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -189,8 +177,8 @@ internal fun GroupChatContextSheet(
                 modifier = Modifier.align(Alignment.End),
             )
 
-            MuseDivider(startIndent = 0.dp)
-            ContextHeading(R.string.groupchat_context_private_context, R.string.groupchat_context_private_context_desc)
+            HorizontalDivider(thickness = MuseBorderWidth.hairline)
+            ContextHeading(R.string.groupchat_context_private_context, R.string.ui106_group_notes_scope)
             if (members.isEmpty()) {
                 Text(
                     stringResource(R.string.groupchat_no_members),
@@ -198,103 +186,153 @@ internal fun GroupChatContextSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            members.forEach { member ->
+            val former = if (notes.isEmpty()) emptySet() else notes.keys - viewModel.parseMemberIds(chat).toSet()
+            LaunchedEffect(former) {
+                if (clearingFormer?.let { it !in former } == true) clearingFormer = null
+            }
+            former.forEach { id ->
+                val name = knownMembers[id]?.let { "${it.name} ($id)" } ?: id
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.groupchat_former_member, name),
+                        modifier = Modifier.weight(1f),
+                        maxLines = 3,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                    MuseCapsuleButton(
+                        text = stringResource(R.string.groupchat_context_clear),
+                        onClick = { clearingFormer = id },
+                        enabled = saving == null,
+                        variant = IosCapsuleButtonVariant.Text,
+                        fillWidth = false,
+                    )
+                }
+                if (clearingFormer == id) {
+                    ContextRemoveDialog(
+                        title = stringResource(R.string.groupchat_context_clear_note_title),
+                        target = name,
+                        confirm = stringResource(R.string.groupchat_context_clear),
+                        onDismiss = { clearingFormer = null },
+                        onRemove = { viewModel.clearFormerMemberContext(chat.id, id) },
+                    )
+                }
+            }
+            members.forEachIndexed { index, member ->
+                if (index > 0) HorizontalDivider(thickness = MuseBorderWidth.hairline)
                 val savedNote = notes[member.id].orEmpty()
                 val editing = editingMember == member.id
-                Surface(
-                    shape = MuseShapes.semiLarge,
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
+                Column(
+                    modifier = Modifier.padding(MusePaddings.itemGap),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                 ) {
-                    Column(
-                        modifier = Modifier.padding(MusePaddings.itemGap),
-                        verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(member.name, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    stringResource(
-                                        if (savedNote.isNotBlank()) R.string.groupchat_context_private_context_set
-                                        else R.string.groupchat_context_private_context_empty,
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (!editing) {
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.common_edit),
-                                    enabled = saving == null && (editingMember == null || members.none { it.id == editingMember }),
-                                    onClick = {
-                                        editingMember = member.id
-                                        noteDraft = savedNote
-                                        failed = null
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(member.name, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                stringResource(
+                                    if (savedNote.isNotBlank()) {
+                                        R.string.groupchat_context_private_context_set
+                                    } else {
+                                        R.string.groupchat_context_private_context_empty
                                     },
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!editing) {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.common_edit),
+                                enabled = saving == null && (editingMember == null || members.none { it.id == editingMember }),
+                                onClick = {
+                                    editingMember = member.id
+                                    noteDraft = savedNote
+                                    failed = null
+                                },
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
+                            )
+                        }
+                    }
+                    if (editing) {
+                        MuseTextField(
+                            value = noteDraft,
+                            onValueChange = { noteDraft = it },
+                            enabled = saving == null,
+                            label = { Text(stringResource(R.string.groupchat_context_private_context)) },
+                            minLines = 2,
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth().testTag(GROUP_MEMBER_NOTE_FIELD),
+                        )
+                        if (failed == ContextEditor.MEMBER_NOTE) ContextSaveError()
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap, Alignment.End),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (savedNote.isNotBlank()) {
+                                MuseCapsuleButton(
+                                    text = stringResource(R.string.groupchat_context_clear),
+                                    enabled = saving == null,
+                                    onClick = { clearingMember = member.id },
                                     variant = IosCapsuleButtonVariant.Text,
                                     fillWidth = false,
                                 )
                             }
-                        }
-                        if (editing) {
-                            MuseTextField(
-                                value = noteDraft,
-                                onValueChange = { noteDraft = it },
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.common_cancel),
                                 enabled = saving == null,
-                                label = { Text(stringResource(R.string.groupchat_context_private_context)) },
-                                minLines = 2,
-                                maxLines = 6,
-                                modifier = Modifier.fillMaxWidth().testTag(GROUP_MEMBER_NOTE_FIELD),
+                                onClick = {
+                                    editingMember = null
+                                    noteDraft = ""
+                                    failed = null
+                                },
+                                variant = IosCapsuleButtonVariant.Text,
+                                fillWidth = false,
                             )
-                            if (failed == ContextEditor.MEMBER_NOTE) ContextSaveError()
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap, Alignment.End),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                if (savedNote.isNotBlank()) {
-                                    MuseCapsuleButton(
-                                        text = stringResource(R.string.groupchat_context_clear),
-                                        enabled = saving == null,
-                                        onClick = { clearingMember = member.id },
-                                        variant = IosCapsuleButtonVariant.Text,
-                                        fillWidth = false,
-                                    )
-                                }
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.common_cancel),
-                                    enabled = saving == null,
-                                    onClick = {
+                            MuseCapsuleButton(
+                                text = stringResource(R.string.common_save),
+                                enabled = saving == null && noteDraft.isNotBlank(),
+                                loading = saving == ContextEditor.MEMBER_NOTE,
+                                onClick = {
+                                    val submitted = noteDraft
+                                    save(ContextEditor.MEMBER_NOTE, {
+                                        viewModel.setMemberPrivateContext(chat.id, member.id, submitted)
+                                    }) {
                                         editingMember = null
                                         noteDraft = ""
-                                        failed = null
-                                    },
-                                    variant = IosCapsuleButtonVariant.Text,
-                                    fillWidth = false,
-                                )
-                                MuseCapsuleButton(
-                                    text = stringResource(R.string.common_save),
-                                    enabled = saving == null && noteDraft.isNotBlank(),
-                                    loading = saving == ContextEditor.MEMBER_NOTE,
-                                    onClick = {
-                                        val submitted = noteDraft
-                                        save(ContextEditor.MEMBER_NOTE, {
-                                            viewModel.setMemberPrivateContext(chat.id, member.id, submitted)
-                                        }) {
-                                            editingMember = null
-                                            noteDraft = ""
-                                        }
-                                    },
-                                    variant = IosCapsuleButtonVariant.Secondary,
-                                    fillWidth = false,
-                                )
-                            }
+                                    }
+                                },
+                                variant = IosCapsuleButtonVariant.Secondary,
+                                fillWidth = false,
+                            )
                         }
                     }
                 }
             }
+            HorizontalDivider(thickness = MuseBorderWidth.hairline)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.groupchat_memory_switch),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                MuseSwitch(
+                    checked = !chat.ignoreMemory,
+                    onCheckedChange = if (saving == null) {
+                        { enabled -> save(ContextEditor.MEMORY, { viewModel.setChatMemoryEnabled(chat.id, enabled) }) {} }
+                    } else {
+                        null
+                    },
+                    contentDescription = stringResource(R.string.groupchat_memory_switch),
+                )
+            }
+            if (failed == ContextEditor.MEMORY) ContextSaveError()
         }
     }
 
@@ -347,7 +385,7 @@ internal fun GroupChatContextSheet(
 @Composable
 private fun ContextHeading(@androidx.annotation.StringRes title: Int, @androidx.annotation.StringRes description: Int) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap)) {
-        Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
+        Ui106GroupHeading(stringResource(title))
         Text(
             stringResource(description),
             style = MaterialTheme.typography.bodySmall,
@@ -367,13 +405,7 @@ private fun ContextSaveError() {
 }
 
 @Composable
-private fun ContextRemoveDialog(
-    title: String,
-    target: String,
-    confirm: String,
-    onDismiss: () -> Unit,
-    onRemove: suspend () -> Boolean,
-) {
+private fun ContextRemoveDialog(title: String, target: String, confirm: String, onDismiss: () -> Unit, onRemove: suspend () -> Boolean) {
     GroupChatManagementDialog(
         title = title,
         confirmText = confirm,

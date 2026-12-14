@@ -1,14 +1,20 @@
 package io.zer0.muse.tools.script
 
 import io.zer0.muse.tools.captureTextStream
+import okhttp3.Authenticator
+import okhttp3.Call
+import okhttp3.Connection
 import okhttp3.ConnectionPool
 import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.io.File
 import java.io.IOException
 import java.net.Inet6Address
@@ -204,11 +210,44 @@ internal class SkillBridgeHttpClient(
      * The method is internal so JVM tests can use a deterministic DNS implementation and a local
      * MockWebServer. Production callers should use [get], which retains the redirect hop policy.
      */
-    internal fun executePinned(request: Request): Response {
-        val host = request.url.host
+    internal fun executePinned(request: Request): Response = pinnedCall(request).execute()
+
+    internal fun pinnedCall(request: Request): Call = pinnedClient(request, validatedAddresses(request), false).build().newCall(request)
+
+    internal fun validatedAddresses(request: Request): List<InetAddress> {
         val url = request.url.toString()
         rejectConfiguredProxy(url)
-        val addresses = resolveAndValidate(host, url)
+        return resolveAndValidate(request.url.host, url)
+    }
+
+    internal fun pinnedToolPkgCall(request: Request, address: InetAddress, listener: EventListener): Call {
+        var retryAfter = emptyList<String>()
+        return pinnedClient(request, listOf(address), false)
+            .authenticator(Authenticator.NONE)
+            .eventListener(listener)
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (response.code != 503) return@addNetworkInterceptor response
+                // A 503 with Retry-After: 0 triggers a follow-up even with transport retries off.
+                retryAfter = response.headers("Retry-After")
+                response.newBuilder().removeHeader("Retry-After").build()
+            }
+            .addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (retryAfter.isEmpty()) return@addInterceptor response
+                response.newBuilder().apply {
+                    for (value in retryAfter) addHeader("Retry-After", value)
+                }.build()
+            }
+            .build().newCall(request)
+    }
+
+    internal fun pinnedWebSocket(request: Request, listener: WebSocketListener): WebSocket =
+        pinnedClient(request, validatedAddresses(request), true).build().newWebSocket(request, listener)
+
+    private fun pinnedClient(request: Request, addresses: List<InetAddress>, webSocket: Boolean): OkHttpClient.Builder {
+        val host = request.url.host
+        val url = request.url.toString()
         val pinnedDns = Dns { requestedHost ->
             if (!requestedHost.equals(host, ignoreCase = true)) {
                 throw UnknownHostException("DNS 主机与已校验主机不一致: $requestedHost")
@@ -216,20 +255,29 @@ internal class SkillBridgeHttpClient(
             // Return the exact pre-validated result; never invoke system DNS again.
             addresses
         }
-        val client = baseClient.newBuilder()
+        val builder = baseClient.newBuilder()
             .dns(pinnedDns)
             // The origin address is what was validated. Explicit proxies are rejected above;
             // disabling proxy selection here also prevents an ambient system proxy from becoming
             // an unvalidated route.
             .proxy(Proxy.NO_PROXY)
             .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
-            // A failed connection must not trigger another route/DNS attempt with a new decision.
             .retryOnConnectionFailure(false)
             .followRedirects(false)
             .followSslRedirects(false)
-            .addNetworkInterceptor(connectionValidationInterceptor(host, addresses))
-            .build()
-        return client.newCall(request).execute()
+        if (webSocket) {
+            // Upgrade calls skip network interceptors. Validate the route before sending their headers.
+            builder.webSocketCloseTimeout(3, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS)
+            builder.eventListener(object : EventListener() {
+                override fun connectionAcquired(call: Call, connection: Connection) {
+                    val address = connectedAddressOrThrow(connection, url, host, addresses)
+                    onConnectionValidated(address)
+                }
+            })
+        } else {
+            builder.addNetworkInterceptor(connectionValidationInterceptor(host, addresses))
+        }
+        return builder
     }
 
     private fun rejectConfiguredProxy(url: String) {
@@ -269,17 +317,22 @@ internal class SkillBridgeHttpClient(
     }
 
     private fun connectedAddressOrThrow(chain: Interceptor.Chain, host: String, addresses: List<InetAddress>): InetAddress {
+        val url = chain.request().url.toString()
         val connection = chain.connection()
-            ?: throw PinnedAddressException(chain.request().url.toString(), "连接建立后无法取得连接信息")
+            ?: throw PinnedAddressException(url, "连接建立后无法取得连接信息")
+        return connectedAddressOrThrow(connection, url, host, addresses)
+    }
+
+    private fun connectedAddressOrThrow(connection: Connection, url: String, host: String, addresses: List<InetAddress>): InetAddress {
         val route = connection.route()
         if (route.proxy.type() != Proxy.Type.DIRECT) {
-            throw PinnedAddressException(chain.request().url.toString(), "拒绝未验证的代理连接: $host")
+            throw PinnedAddressException(url, "拒绝未验证的代理连接: $host")
         }
         val connected = route.socketAddress.address
-            ?: throw PinnedAddressException(chain.request().url.toString(), "连接地址未解析: $host")
+            ?: throw PinnedAddressException(url, "连接地址未解析: $host")
         if (!addresses.any { sameAddress(it, connected) } || !addressAllowed(connected)) {
             throw PinnedAddressException(
-                chain.request().url.toString(),
+                url,
                 "实际连接地址未通过 DNS 校验: $host -> ${connected.hostAddress}",
             )
         }

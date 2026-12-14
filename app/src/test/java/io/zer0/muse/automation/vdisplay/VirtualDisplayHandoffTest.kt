@@ -1,9 +1,9 @@
 package io.zer0.muse.automation.vdisplay
 
 import io.mockk.mockk
-import kotlinx.coroutines.runBlocking
 import io.zer0.muse.automation.agent.UiAgentRunner
 import io.zer0.muse.automation.core.AutomationManager
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +39,15 @@ class VirtualDisplayHandoffTest {
     @After
     fun tearDown() {
         VirtualDisplayHandoffRegistry.resetForTests()
+    }
+
+    @Test
+    fun closingSecondDisplayKeepsTheFirstRecord() {
+        val registry = VirtualDisplayHandoffRegistry
+        val first = registry.offer(1, "first", now = 10)
+        val second = registry.offer(2, "second", now = 11)
+        assertEquals(second, registry.takeMatching(second, now = 12))
+        assertEquals(listOf(first), registry.list(now = 13))
     }
 
     @Test

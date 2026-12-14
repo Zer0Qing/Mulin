@@ -67,9 +67,11 @@ object ModelCapabilityQuery {
         val known = registryKnown || catalogEntry != null
         val abilities = definitions.flatMap { it.abilities }.toSet()
         val inputModalities = definitions.flatMap { it.inputModalities }.toSet()
-        fun support(declared: Boolean?, inferred: Boolean): CapabilitySupport =
-            if (catalogEntry == null) triState(registryKnown, inferred)
-            else triState(declared != null, declared == true)
+        fun support(declared: Boolean?, inferred: Boolean): CapabilitySupport = if (catalogEntry == null) {
+            triState(registryKnown, inferred)
+        } else {
+            triState(declared != null, declared == true)
+        }
 
         val visionInput = support(catalogEntry?.takesModality("image"), "image" in inputModalities)
         val toolCalling = support(catalogEntry?.toolUse?.supportsTools, ModelAbility.TOOL in abilities)

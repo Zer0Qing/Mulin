@@ -49,9 +49,9 @@ import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseGlowShapeProvider
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.theme.PresetThemes
 import io.zer0.muse.ui.theme.edgeGlowIndication
 
@@ -134,8 +134,11 @@ private fun ThemePaletteCard(
                 }
                 .onFocusChanged { focused = it.isFocused }
                 .selectable(
-                    selected = selected, interactionSource = null, indication = indication,
-                    enabled = enabled, role = Role.RadioButton,
+                    selected = selected,
+                    interactionSource = null,
+                    indication = indication,
+                    enabled = enabled,
+                    role = Role.RadioButton,
                 ) { onClick(origin.inWindow()) },
             shape = MuseShapes.small,
             color = if (selected) colors.surfaceContainer else colors.surface,

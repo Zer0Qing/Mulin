@@ -11,7 +11,6 @@
 
 package io.zer0.muse.ui.groupchat
 
-import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,14 +30,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -48,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -58,48 +54,52 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.zer0.common.AppJson
-import io.zer0.common.resultOf
+import io.zer0.common.avatarInitial
 import io.zer0.muse.R
-import io.zer0.muse.schedule.GroupRoundPhase
 import io.zer0.muse.data.agentbot.BotAnnotationEntity
 import io.zer0.muse.data.agentbot.visibleAssistantReactions
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
 import io.zer0.muse.data.groupchat.decodeGroupAttachments
+import io.zer0.muse.data.groupchat.groupMemberLabel
+import io.zer0.muse.schedule.GroupRoundPhase
+import io.zer0.muse.ui.chat.AssistantReplyBubbles
+import io.zer0.muse.ui.chat.AssistantReplyReveal
 import io.zer0.muse.ui.chat.AssistantVideoCard
-import io.zer0.muse.ui.chat.SmartImage
 import io.zer0.muse.ui.chat.StickerAwareMarkdownBody
 import io.zer0.muse.ui.chat.formatMessageTime
 import io.zer0.muse.ui.chat.isSameDay
+import io.zer0.muse.ui.chat.rememberAssistantReplyParts
+import io.zer0.muse.ui.common.chat.AssistantMessageSurface
+import io.zer0.muse.ui.common.chat.AssistantReactionBubbleCorner
+import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
+import io.zer0.muse.ui.common.chat.SelectableMessageBody
+import io.zer0.muse.ui.common.chat.chatMessageBodyColors
+import io.zer0.muse.ui.common.chat.messageMenuAccess
+import io.zer0.muse.ui.common.chat.withChatTextBackdrop
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.BubbleRole
 import io.zer0.muse.ui.theme.BubbleSkinResolver
 import io.zer0.muse.ui.theme.ChatBodyTypography
-import io.zer0.muse.ui.theme.LocalIsDarkTheme
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import io.zer0.muse.ui.theme.bubbleOutline
-import io.zer0.muse.ui.theme.bubblePadding
-import io.zer0.muse.ui.theme.bubbleShape
-import io.zer0.muse.ui.theme.MuseAvatarSize
-import io.zer0.muse.ui.common.chat.AssistantMessageSurface
-import io.zer0.muse.ui.common.chat.AssistantReactionBubbleCorner
-import io.zer0.muse.ui.common.chat.SelectableMessageBody
-import io.zer0.muse.ui.common.chat.messageMenuAccess
-import io.zer0.muse.ui.theme.MuseBubbleStyles
 import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
-import io.zer0.muse.ui.theme.rememberBubbleColors
+import io.zer0.muse.ui.theme.LocalIsDarkTheme
+import io.zer0.muse.ui.theme.MuseAvatarSize
+import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.MuseBubbleStyles
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.bubbleOutline
+import io.zer0.muse.ui.theme.bubblePadding
+import io.zer0.muse.ui.theme.bubbleShape
+import io.zer0.muse.ui.theme.rememberBubbleColors
 import io.zer0.muse.ui.theme.semiLarge
-import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.builtins.serializer
 
 /**
  * 群聊消息气泡 — 区分 user(右侧)/ assistant(左侧 + 头像)。
@@ -123,7 +123,7 @@ internal fun GroupChatMessageBubble(
     onToggleReasoningExpanded: () -> Unit = {},
     onOpenMenu: () -> Unit = {},
     // v1.0.74 fix (前端审计 1.4): 搜索跳转高亮 — 目标消息短暂高亮提示用户定位
-    highlighted: Boolean = false,
+    locationCue: Modifier = Modifier,
     // v1.x: 多选模式
     selectionMode: Boolean = false,
     selected: Boolean = false,
@@ -147,6 +147,11 @@ internal fun GroupChatMessageBubble(
     reactionNames: Map<String, String> = emptyMap(),
     userAvatarUri: String? = null,
     userInitial: String = "U",
+    assistantReplyReveal: AssistantReplyReveal? = null,
+    whisperMembers: List<AssistantEntity> = assistants,
+    onAssistantBubbleRevealed: () -> Unit = {},
+    replySender: String? = null,
+    modifier: Modifier = Modifier,
 ) {
     val isUser = message.senderType == "user"
     val radius = chatPrefs.bubbleRadius.coerceIn(0, 28).toFloat()
@@ -165,6 +170,7 @@ internal fun GroupChatMessageBubble(
     }
     val colorRole = if (isUser || message.senderType == "assistant") role else BubbleRole.SYSTEM
     val colors = rememberBubbleColors(chatPrefs, colorRole, skinStyle)
+    val messageCanvas = LocalChatMessageCanvas.current
     val bubbleBorder = if (selected) {
         androidx.compose.foundation.BorderStroke(
             MuseBorderWidth.medium,
@@ -187,18 +193,9 @@ internal fun GroupChatMessageBubble(
     if (isUser) {
         // 用户消息:右侧气泡
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
-                // v1.0.74 fix: 搜索跳转高亮
-                .then(
-                    if (highlighted) {
-                        Modifier
-                            .clip(MuseShapes.semiLarge)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                    } else {
-                        Modifier
-                    },
-                ),
+                .then(locationCue),
             horizontalArrangement = Arrangement.End,
         ) {
             Column(
@@ -218,26 +215,100 @@ internal fun GroupChatMessageBubble(
                     assistantNames = reactionNames,
                     showNames = true,
                 ) {
-                    Surface(
-                        shape = bubbleShape,
-                        color = colors.surface,
-                        border = bubbleBorder,
-                        modifier = bubbleInteraction,
+                    val bodies = remember(message.body, message.fileAttachmentsJson) {
+                        io.zer0.muse.data.groupchat.GroupUserBubbleLayout.decode(message.fileAttachmentsJson)
+                            ?.bodies(message.body).orEmpty()
+                    }
+                    val images = rememberGroupMessageImages(message.imageBase64Json)
+                    if (images.size > 1 && message.body.isBlank() && message.replyToId == null &&
+                        message.whisperTargetId == null && attachments.isEmpty()
                     ) {
-                        Column(modifier = Modifier.padding(bubblePadding)) {
-                            GroupWhisperLabel(message, assistants, color = colors.customSurface?.let { colors.content })
-                            if (message.replyToId != null) GroupReplyQuote(replyExcerpt, onOpenReplySource)
-                            if (message.body.isNotBlank()) {
-                                SelectableMessageBody(enabled = !selectionMode, onOpenMenu = onOpenMenu) {
-                                    Text(text = message.body, style = bodyStyle, color = colors.content)
+                        GroupMessageImages(
+                            message,
+                            outgoing = true,
+                            enabled = !selectionMode,
+                            modifier = bubbleInteraction,
+                            images = images,
+                        )
+                    } else if (bodies.isEmpty()) {
+                        Surface(
+                            shape = bubbleShape,
+                            color = colors.surface,
+                            border = bubbleBorder,
+                            modifier = bubbleInteraction,
+                        ) {
+                            Column(modifier = Modifier.padding(bubblePadding)) {
+                                GroupWhisperLabel(
+                                    message,
+                                    assistants,
+                                    whisperMembers = whisperMembers,
+                                    color = colors.customSurface?.let { colors.content },
+                                )
+                                if (message.replyToId != null) Ui106GroupQuote(replyExcerpt, replySender, onOpenReplySource)
+                                if (message.body.isNotBlank()) {
+                                    SelectableMessageBody(enabled = !selectionMode, onOpenMenu = onOpenMenu) {
+                                        val paint = chatMessageBodyColors(
+                                            chatPrefs,
+                                            BubbleRole.USER,
+                                            colors.surface,
+                                            canvas = messageCanvas,
+                                        )
+                                            ?.paint(colors.content)
+                                        Text(
+                                            text = message.body,
+                                            style = bodyStyle.withChatTextBackdrop(paint),
+                                            color = paint?.foreground ?: colors.content,
+                                        )
+                                    }
+                                }
+                                // 图片附件
+                                GroupMessageImages(
+                                    message = message,
+                                    outgoing = true,
+                                    enabled = !selectionMode,
+                                    modifier = Modifier.align(Alignment.End).padding(top = MusePaddings.tightGap),
+                                    images = images,
+                                )
+                                GroupAttachmentRows(attachments, onOpenAttachment.takeUnless { selectionMode })
+                            }
+                        }
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                        ) {
+                            if (message.replyToId != null) Ui106GroupQuote(replyExcerpt, replySender, onOpenReplySource)
+                            for (body in bodies) {
+                                Surface(
+                                    shape = bubbleShape,
+                                    color = colors.surface,
+                                    border = bubbleBorder,
+                                    modifier = bubbleInteraction,
+                                ) {
+                                    Column(modifier = Modifier.padding(bubblePadding)) {
+                                        SelectableMessageBody(enabled = !selectionMode, onOpenMenu = onOpenMenu) {
+                                            val paint = chatMessageBodyColors(
+                                                chatPrefs,
+                                                BubbleRole.USER,
+                                                colors.surface,
+                                                canvas = messageCanvas,
+                                            )
+                                                ?.paint(colors.content)
+                                            Text(
+                                                text = body,
+                                                style = bodyStyle.withChatTextBackdrop(paint),
+                                                color = paint?.foreground ?: colors.content,
+                                            )
+                                        }
+                                    }
                                 }
                             }
-                            // 图片附件
-                            MessageImageGrid(
-                                imageBase64Json = message.imageBase64Json,
-                                modifier = Modifier.padding(top = 6.dp),
+                            GroupMessageImages(
+                                message = message,
+                                outgoing = true,
+                                enabled = !selectionMode,
+                                images = images,
                             )
-                            GroupAttachmentRows(attachments, onOpenAttachment.takeUnless { selectionMode })
                         }
                     }
                 }
@@ -254,24 +325,54 @@ internal fun GroupChatMessageBubble(
         }
     } else {
         val bubbleless = chatPrefs.assistantBubbleless
+        val bodyColor = if (bubbleless) MaterialTheme.colorScheme.onSurface else colors.content
+        val fullWidth = chatPrefs.bubbleFullWidth && skinStyle == null
+        val assistantImages = rememberGroupMessageImages(message.imageBase64Json)
+        val bareGallery = assistantImages.size > 1 && message.body.isBlank() && message.replyToId == null &&
+            message.whisperTargetId == null && attachments.isEmpty() && message.videoFileUri.isNullOrBlank()
+        val splitParts = rememberAssistantReplyParts(
+            enabled = chatPrefs.showAssistantReplyBubbles && message.senderType == "assistant" &&
+                message.messageType == "normal" && message.imageBase64Json.trim().let { it.isEmpty() || it == "[]" } &&
+                attachments.isEmpty() && message.videoFileUri.isNullOrBlank(),
+            text = message.body,
+        )
+        val prefix: @Composable () -> Unit = {
+            GroupWhisperLabel(message, color = colors.customSurface?.takeUnless { bubbleless }?.let { colors.content })
+            if (message.replyToId != null) Ui106GroupQuote(replyExcerpt, replySender, onOpenReplySource)
+        }
+        val moreAction: @Composable () -> Unit = {
+            if (!selectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    MuseTactileButton(
+                        icon = MuseIcons.moreVertical,
+                        onClick = onOpenMenu,
+                        contentDescription = stringResource(R.string.action_more),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        size = MuseIconSizes.touchTarget,
+                        iconSize = MuseIconSizes.iconSmall,
+                    )
+                }
+            }
+        }
         val assistant = remember(message.senderId, assistants) { assistants.find { it.id == message.senderId } }
-        val senderLabel = if (chatPrefs.showTimestamp) {
-            "${message.senderName} · ${formatMessageTime(message.timestamp, use24Hour = chatPrefs.use24Hour)}"
+        val senderLabel = ui106GroupSender(message)
+        val senderTime = if (chatPrefs.showTimestamp) {
+            formatMessageTime(message.timestamp, use24Hour = chatPrefs.use24Hour)
         } else {
-            message.senderName
+            null
         }
         GroupAssistantMessageLayout(
             assistant = assistant,
             name = senderLabel,
-            fallbackInitial = message.senderName.firstOrNull()?.toString() ?: "A",
-            modifier = if (highlighted) {
-                Modifier.clip(MuseShapes.semiLarge).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-            } else {
-                Modifier
-            },
+            fallbackInitial = message.senderName.avatarInitial().takeIf(String::isNotBlank),
+            modifier = locationCue,
             maxWidth = maxBubbleWidth,
-            fullWidth = bubbleless || (chatPrefs.bubbleFullWidth && skinStyle == null),
+            fullWidth = bubbleless || fullWidth,
             onAvatarLongClick = if (selectionMode) onSelectToggle else onOpenMenu,
+            timestamp = senderTime,
         ) {
             // v1.46: MOOD 标签胶囊(Agent 内部腹稿,可折叠)
             if (chatPrefs.showMoodBlock) {
@@ -281,89 +382,138 @@ internal fun GroupChatMessageBubble(
                         mood = mood,
                         expanded = moodExpanded,
                         onToggle = onToggleMoodExpanded,
+                        translucentBackground = chatPrefs.translucentMoodBackground,
                     )
                 }
             }
-            // v1.46: 思考过程块(统一 MuseThinkingPanel)
-            if (chatPrefs.showReasoning) {
-                message.reasoning?.takeIf { it.isNotBlank() }?.let { reasoning ->
-                    val reasoningExpanded = isReasoningExpanded ?: chatPrefs.reasoningExpandedByDefault
-                    io.zer0.muse.ui.common.chat.MuseThinkingPanel(
-                        reasoning = reasoning,
-                        expanded = reasoningExpanded,
-                        onToggle = onToggleReasoningExpanded,
-                        isThinkingActive = false,
+            val processMetadata = remember(message.reasoningReceiptJson) {
+                GroupReplyProcessMetadata.decode(message.reasoningReceiptJson)
+            }
+            val process =
+                remember(
+                    processMetadata,
+                    message.reasoning,
+                    message.reasoningDurationMs,
+                    chatPrefs.showReasoning,
+                    chatPrefs.showToolCallDetails,
+                ) {
+                    groupReplyProcess(
+                        data = processMetadata.process,
+                        reasoning = message.reasoning.takeIf { chatPrefs.showReasoning },
+                        showOperations = chatPrefs.showToolCallDetails,
                         reasoningDurationMs = message.reasoningDurationMs,
-                        cacheKey = message.id,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = MusePaddings.tightGap),
                     )
                 }
-            }
-            AssistantMessageSurface(
-                bubbleless = bubbleless,
-                shape = bubbleShape,
-                color = colors.surface,
-                contentColor = if (!bubbleless && colors.customSurface != null) colors.content
-                else androidx.compose.material3.contentColorFor(colors.surface),
-                border = bubbleBorder,
-                modifier = Modifier.then(if (bubbleless || (chatPrefs.bubbleFullWidth && skinStyle == null)) Modifier.fillMaxWidth() else Modifier)
-                    .then(bubbleInteraction),
-            ) {
-                Column(modifier = if (bubbleless) Modifier.fillMaxWidth() else Modifier.padding(bubblePadding)) {
-                    GroupWhisperLabel(message, color = colors.customSurface?.takeUnless { bubbleless }?.let { colors.content })
-                    if (message.replyToId != null) GroupReplyQuote(replyExcerpt, onOpenReplySource)
-                    // v2.x: 表情包标记 [[sticker:分类]] → 纯图片卡片(群聊与单聊同管线)
-                    SelectableMessageBody(enabled = !selectionMode, onOpenMenu = onOpenMenu) {
-                        CompositionLocalProvider(
-                            LocalBubbleSurfaceColor provides colors.customSurface.takeUnless { bubbleless },
-                        ) {
-                            StickerAwareMarkdownBody(
-                                text = message.body,
-                                stickerSeed = message.id.hashCode().toLong(),
-                                style = bodyStyle,
-                                color = if (bubbleless) MaterialTheme.colorScheme.onSurface else colors.content,
-                                disableLinks = selectionMode,
-                                onHtmlPreview = onHtmlPreview,
-                                onCardAction = onCardAction.takeIf { message.whisperTargetId == null },
-                                cardId = message.id,
+            io.zer0.muse.ui.common.chat.ConversationReplyProcess(
+                process = process,
+                combineThinkingAndOperations = chatPrefs.combineThinkingAndOperations,
+                expanded = isReasoningExpanded ?: chatPrefs.reasoningExpandedByDefault,
+                onToggle = onToggleReasoningExpanded,
+                translucentBackground = chatPrefs.translucentMoodBackground,
+                modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.tightGap),
+            )
+            if (splitParts.isNotEmpty()) {
+                Box(bubbleInteraction) {
+                    AssistantReplyBubbles(
+                        parts = splitParts,
+                        reveal = assistantReplyReveal,
+                        bubbleless = bubbleless,
+                        fullWidth = fullWidth,
+                        shape = bubbleShape,
+                        surface = colors.surface,
+                        color = bodyColor,
+                        chatPreferences = chatPrefs,
+                        role = colorRole,
+                        canvas = messageCanvas,
+                        customSurface = colors.customSurface.takeUnless { bubbleless },
+                        border = bubbleBorder,
+                        padding = bubblePadding,
+                        style = bodyStyle,
+                        selectionEnabled = !selectionMode,
+                        onOpenMenu = onOpenMenu,
+                        onReveal = onAssistantBubbleRevealed,
+                        leading = prefix,
+                        trailing = moreAction,
+                    )
+                }
+            } else {
+                AssistantMessageSurface(
+                    bubbleless = bubbleless || bareGallery,
+                    shape = bubbleShape,
+                    color = colors.surface,
+                    contentColor = if (!bubbleless && colors.customSurface != null) {
+                        colors.content
+                    } else {
+                        androidx.compose.material3.contentColorFor(colors.surface)
+                    },
+                    border = bubbleBorder,
+                    modifier = Modifier.then(
+                        if (bubbleless || (chatPrefs.bubbleFullWidth && skinStyle == null)) Modifier.fillMaxWidth() else Modifier,
+                    )
+                        .then(bubbleInteraction),
+                ) {
+                    Column(
+                        modifier = if (bareGallery) {
+                            Modifier
+                        } else if (bubbleless) {
+                            Modifier.fillMaxWidth()
+                        } else {
+                            Modifier.padding(
+                                bubblePadding,
+                            )
+                        },
+                    ) {
+                        prefix()
+                        // v2.x: 表情包标记 [[sticker:分类]] → 纯图片卡片(群聊与单聊同管线)
+                        if (!bareGallery) {
+                            SelectableMessageBody(enabled = !selectionMode, onOpenMenu = onOpenMenu) {
+                                CompositionLocalProvider(
+                                    LocalBubbleSurfaceColor provides colors.customSurface.takeUnless { bubbleless },
+                                ) {
+                                    StickerAwareMarkdownBody(
+                                        text = message.body,
+                                        stickerSeed = message.id.hashCode().toLong(),
+                                        style = bodyStyle,
+                                        color = bodyColor,
+                                        disableLinks = selectionMode,
+                                        onHtmlPreview = onHtmlPreview,
+                                        onCardAction = onCardAction.takeIf { message.whisperTargetId == null },
+                                        cardId = message.id,
+                                        messageColors = chatMessageBodyColors(
+                                            chatPrefs,
+                                            colorRole,
+                                            colors.surface.takeUnless { bubbleless },
+                                            canvas = messageCanvas,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        // 图片附件
+                        GroupMessageImages(
+                            message = message,
+                            outgoing = false,
+                            enabled = !selectionMode,
+                            modifier = if (bareGallery) Modifier else Modifier.padding(top = MusePaddings.tightGap),
+                            images = assistantImages,
+                        )
+                        GroupAttachmentRows(attachments, onOpenAttachment.takeUnless { selectionMode })
+                        // v2.x 遗留收尾:群聊生成视频结果卡片(generate_video 写入的 videoFileUri)
+                        // 复用单聊 AssistantVideoCard,点击调起系统播放器。
+                        message.videoFileUri?.takeIf { it.isNotBlank() }?.let { videoUri ->
+                            AssistantVideoCard(
+                                videoUri = videoUri,
+                                modifier = Modifier.padding(top = 6.dp),
                             )
                         }
-                    }
-                    // 图片附件
-                    MessageImageGrid(
-                        imageBase64Json = message.imageBase64Json,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    GroupAttachmentRows(attachments, onOpenAttachment.takeUnless { selectionMode })
-                    // v2.x 遗留收尾:群聊生成视频结果卡片(generate_video 写入的 videoFileUri)
-                    // 复用单聊 AssistantVideoCard,点击调起系统播放器。
-                    message.videoFileUri?.takeIf { it.isNotBlank() }?.let { videoUri ->
-                        AssistantVideoCard(
-                            videoUri = videoUri,
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                    }
-                    // 07①: 操作入口落在气泡右下角。原来只能长按才出菜单，用户找不到；
-                    // 这里复用长按同一套菜单与锚点，不另发明一组动作。作者头像仍在左侧不动。
-                    if (!selectionMode) Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        MuseTactileButton(
-                            icon = MuseIcons.moreVertical,
-                            onClick = onOpenMenu,
-                            contentDescription = stringResource(R.string.action_more),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            size = MuseIconSizes.touchTarget,
-                            iconSize = MuseIconSizes.iconSmall,
-                        )
+                        // 07①: 操作入口落在气泡右下角。原来只能长按才出菜单，用户找不到；
+                        // 这里复用长按同一套菜单与锚点，不另发明一组动作。作者头像仍在左侧不动。
+                        moreAction()
                     }
                 }
             }
             io.zer0.muse.ui.common.chat.replyReasoningMetadata(
-                message.reasoningReceiptJson,
+                processMetadata.receipt,
                 showModel = chatPrefs.showModelName,
                 showReceipt = chatPrefs.showReasoningReceipt,
             )?.let { metadata ->
@@ -388,6 +538,7 @@ internal fun GroupAssistantMessageLayout(
     maxWidth: androidx.compose.ui.unit.Dp = androidx.compose.ui.unit.Dp.Unspecified,
     fullWidth: Boolean = false,
     onAvatarLongClick: (() -> Unit)? = null,
+    timestamp: String? = null,
     content: @Composable () -> Unit,
 ) {
     Row(
@@ -401,15 +552,13 @@ internal fun GroupAssistantMessageLayout(
             Modifier.combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = {},
+                onClick = onAvatarLongClick,
                 onLongClick = onAvatarLongClick,
             )
         }
         Box(
             modifier = Modifier
-                .size(MuseAvatarSize.inline)
-                .clip(CircleShape)
-                .then(if (assistant == null) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier)
+                .size(if (onAvatarLongClick == null) MuseAvatarSize.inline else MuseIconSizes.touchTarget)
                 .then(avatarModifier),
             contentAlignment = Alignment.Center,
         ) {
@@ -419,28 +568,45 @@ internal fun GroupAssistantMessageLayout(
                     avatarSize = MuseAvatarSize.inline,
                     showBuiltInBotPortrait = true,
                 )
-                fallbackInitial != null -> Text(
-                    text = fallbackInitial,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                else -> Icon(
-                    imageVector = MuseIcons.robot,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconSmall),
-                )
+                else -> Box(
+                    modifier = Modifier.size(MuseAvatarSize.inline).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (fallbackInitial != null) {
+                        Text(
+                            text = fallbackInitial,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = MuseIcons.robot,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(MuseIconSizes.iconSmall),
+                        )
+                    }
+                }
             }
         }
         val guideColor = MaterialTheme.colorScheme.outlineVariant
-        val guideWidth = io.zer0.muse.ui.theme.MuseSpacing.xxs
+        val guideWidth = MuseBorderWidth.hairline
         Column(modifier = if (fullWidth) Modifier.weight(1f) else Modifier.widthIn(max = maxWidth)) {
             Text(
                 text = name,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = nameModifier.padding(start = MusePaddings.tightGap, bottom = MusePaddings.tinyGap),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = nameModifier.padding(start = MusePaddings.contentGap, bottom = MusePaddings.tinyGap),
             )
+            if (timestamp != null) {
+                Text(
+                    text = timestamp,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = MusePaddings.contentGap, bottom = MusePaddings.tightGap),
+                )
+            }
             Column(
                 modifier = Modifier
                     .drawBehind {
@@ -461,43 +627,13 @@ internal fun GroupAssistantMessageLayout(
 }
 
 @Composable
-private fun GroupReplyQuote(excerpt: String?, onOpenSource: (() -> Unit)?) {
-    val openLabel = stringResource(R.string.quote_open_source)
-    Surface(
-        modifier = Modifier
-            .padding(bottom = MusePaddings.tightGap)
-            .clip(MuseShapes.small)
-            .then(if (onOpenSource != null) Modifier.clickable(onClickLabel = openLabel, onClick = onOpenSource) else Modifier),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = MuseShapes.small,
-    ) {
-        Column(
-            modifier = Modifier.padding(MusePaddings.contentGap),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
-        ) {
-            if (excerpt != null) {
-                Text(
-                    text = excerpt,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Text(openLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-        }
-    }
-}
-
-/**
- * MOOD 标签胶囊 — 浅绿色背景,品牌色文字,可展开查看完整腹稿。
- */
-@Composable
-internal fun MoodCapsule(mood: String, expanded: Boolean, onToggle: () -> Unit) {
+private fun MoodCapsule(mood: String, expanded: Boolean, onToggle: () -> Unit, translucentBackground: Boolean) {
     io.zer0.muse.ui.common.chat.MuseMoodCard(
         mood = mood,
         expanded = expanded,
         onToggle = onToggle,
+        translucentBackground = translucentBackground,
+        allowSelection = false,
         modifier = Modifier.padding(bottom = MusePaddings.tightGap),
     )
 }
@@ -563,43 +699,15 @@ internal fun GroupChatExpandableBlock(
     }
 }
 
-/**
- * 消息图片网格 — 在气泡内展示用户/Agent 发送的图片附件。
- */
-@Composable
-internal fun MessageImageGrid(imageBase64Json: String, modifier: Modifier = Modifier) {
-    val images = remember(imageBase64Json) {
-        // L4: 用 resultOf 替代 runCatching,getOrNull 替代 getOrDefault
-        resultOf {
-            AppJson.decodeFromString(ListSerializer(String.serializer()), imageBase64Json)
-        }.getOrNull() ?: emptyList()
-    }
-    if (images.isEmpty()) return
-    LazyRow(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        contentPadding = PaddingValues(horizontal = 2.dp),
-    ) {
-        itemsIndexed(images, key = { idx, image -> "$idx:${image.hashCode()}" }) { _, image ->
-            SmartImage(
-                model = image,
-                contentDescription = stringResource(R.string.groupchat_image),
-                modifier = Modifier
-                    .size(120.dp)
-                    .clip(MuseShapes.semiLarge),
-            )
-        }
-    }
-}
-
 @Composable
 internal fun GroupWhisperLabel(
     message: GroupChatMessageEntity,
     assistants: List<AssistantEntity> = emptyList(),
     color: Color? = null,
+    whisperMembers: List<AssistantEntity> = assistants,
 ) {
     val targetId = message.whisperTargetId ?: return
-    val recipientName = assistants.firstOrNull { it.id == targetId }?.name
+    val recipientName = assistants.firstOrNull { it.id == targetId }?.let { groupMemberLabel(it, whisperMembers) }
     val label = when {
         message.senderType == "assistant" -> stringResource(R.string.groupchat_whisper_reply)
         recipientName != null -> stringResource(R.string.groupchat_whisper_to, recipientName)
@@ -609,18 +717,14 @@ internal fun GroupWhisperLabel(
 }
 
 @Composable
-internal fun GroupWhisperLabel(
-    label: String,
-    modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-) {
+internal fun GroupWhisperLabel(label: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
         modifier = modifier.padding(bottom = MusePaddings.tightGap),
     ) {
         Icon(
-            imageVector = MuseIcons.lock,
+            imageVector = MuseIcons.chat,
             contentDescription = null,
             tint = color,
             modifier = Modifier.size(MuseIconSizes.iconTiny),
@@ -641,10 +745,7 @@ internal data class GroupRoundFolds(
     val byHiddenIndex: Map<Int, GroupRoundFold>,
 )
 
-internal fun groupRoundFolds(
-    messages: List<GroupChatMessageEntity>,
-    expandedMessageIds: Set<String>,
-): GroupRoundFolds {
+internal fun groupRoundFolds(messages: List<GroupChatMessageEntity>, expandedMessageIds: Set<String>): GroupRoundFolds {
     val anchors = mutableMapOf<Int, GroupRoundFold>()
     val hidden = mutableMapOf<Int, GroupRoundFold>()
     var start = 0
@@ -821,40 +922,41 @@ internal fun GroupSummaryCard(
             )
         }
         // 落地动作行：FlowRow + fillWidth = false 防止第一颗按钮占满整行挤掉后续操作。
-        if (showActions && body.isNotBlank()) FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-        ) {
-            MuseCapsuleButton(
-                text = stringResource(R.string.common_copy),
-                onClick = onCopy,
-                variant = IosCapsuleButtonVariant.Text,
-                fillWidth = false,
-            )
-            MuseCapsuleButton(
-                text = stringResource(R.string.common_share),
-                onClick = onShare,
-                variant = IosCapsuleButtonVariant.Text,
-                fillWidth = false,
-            )
-            MuseCapsuleButton(
-                text = stringResource(R.string.groupchat_summary_save_doc),
-                onClick = onSaveAsSharedDoc,
-                variant = IosCapsuleButtonVariant.Secondary,
-                fillWidth = false,
-            )
-            // v2.x: 继续落实 — 把总结带回输入框,用户可补充指令或 @成员后继续推进
-            MuseCapsuleButton(
-                text = stringResource(R.string.groupchat_summary_continue),
-                onClick = onContinue,
-                variant = IosCapsuleButtonVariant.Text,
-                fillWidth = false,
-            )
+        if (showActions && body.isNotBlank()) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
+            ) {
+                MuseCapsuleButton(
+                    text = stringResource(R.string.common_copy),
+                    onClick = onCopy,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                )
+                MuseCapsuleButton(
+                    text = stringResource(R.string.common_share),
+                    onClick = onShare,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                )
+                MuseCapsuleButton(
+                    text = stringResource(R.string.groupchat_summary_save_doc),
+                    onClick = onSaveAsSharedDoc,
+                    variant = IosCapsuleButtonVariant.Secondary,
+                    fillWidth = false,
+                )
+                // v2.x: 继续落实 — 把总结带回输入框,用户可补充指令或 @成员后继续推进
+                MuseCapsuleButton(
+                    text = stringResource(R.string.groupchat_summary_continue),
+                    onClick = onContinue,
+                    variant = IosCapsuleButtonVariant.Text,
+                    fillWidth = false,
+                )
+            }
         }
     }
 }
-
 
 @Composable
 internal fun GroupRoundControls(
@@ -910,7 +1012,6 @@ internal fun GroupRoundControls(
     }
 }
 
-
 /**
  * v2.x: 群聊会议操作面板 — 从加号菜单中提升的一级入口。
  *
@@ -950,7 +1051,7 @@ internal fun GroupChatMeetingSheet(
             onDismiss()
             onMentionMember()
         }
-        GroupChatToolRow(MuseIcons.lock, stringResource(R.string.groupchat_whisper)) {
+        GroupChatToolRow(MuseIcons.chat, stringResource(R.string.groupchat_whisper)) {
             onDismiss()
             onWhisper()
         }
@@ -969,13 +1070,8 @@ internal fun GroupChatMeetingSheet(
     }
 }
 
-
 @Composable
-internal fun GroupChatToolRow(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    onClick: () -> Unit,
-) {
+internal fun GroupChatToolRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         color = MaterialTheme.colorScheme.surface,

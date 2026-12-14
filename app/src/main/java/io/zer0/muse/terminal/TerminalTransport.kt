@@ -7,11 +7,18 @@ import android.system.OsConstants
 import android.system.StructPollfd
 import io.zer0.common.Logger
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal enum class TerminalWriteResult {
+    NOT_WRITTEN,
+    WRITTEN,
+    UNCONFIRMED,
+}
 
 internal interface TerminalTransport {
     fun read(buffer: ByteArray, active: () -> Boolean): Int
-    fun write(buffer: ByteArray, active: () -> Boolean): Boolean
+    fun write(buffer: ByteArray, active: () -> Boolean): TerminalWriteResult
     fun waitFor(): Int
     fun stop()
     fun close()
@@ -41,23 +48,10 @@ internal class PtyTerminalTransport private constructor(
         }
     }
 
-    override fun write(buffer: ByteArray, active: () -> Boolean): Boolean {
-        var written = 0
-        while (written < buffer.size && active()) {
-            try {
-                val count = Os.write(master.fileDescriptor, buffer, written, buffer.size - written)
-                if (count == 0) return false
-                written += count
-            } catch (error: ErrnoException) {
-                when (error.errno) {
-                    OsConstants.EINTR -> continue
-                    OsConstants.EAGAIN -> poll(OsConstants.POLLOUT)
-                    else -> throw error
-                }
-            }
+    override fun write(buffer: ByteArray, active: () -> Boolean): TerminalWriteResult =
+        writePtyInput(buffer.size, active, { poll(OsConstants.POLLOUT) }) { offset, count ->
+            Os.write(master.fileDescriptor, buffer, offset, count)
         }
-        return written == buffer.size
-    }
 
     private fun poll(events: Int) {
         val descriptor = StructPollfd().apply {
@@ -112,6 +106,37 @@ internal class PtyTerminalTransport private constructor(
     }
 }
 
+internal fun writePtyInput(
+    size: Int,
+    active: () -> Boolean,
+    waitForWritable: () -> Unit,
+    write: (offset: Int, count: Int) -> Int,
+): TerminalWriteResult {
+    var written = 0
+    try {
+        while (written < size && active()) {
+            try {
+                val count = write(written, size - written)
+                if (count == 0) break
+                written += count
+            } catch (error: ErrnoException) {
+                when (error.errno) {
+                    OsConstants.EINTR -> continue
+                    OsConstants.EAGAIN -> waitForWritable()
+                    else -> throw error
+                }
+            }
+        }
+    } catch (error: ErrnoException) {
+        Logger.w("TerminalSession", "PTY 输入写入失败", error)
+    }
+    return when {
+        written == size -> TerminalWriteResult.WRITTEN
+        written == 0 -> TerminalWriteResult.NOT_WRITTEN
+        else -> TerminalWriteResult.UNCONFIRMED
+    }
+}
+
 internal class PipeTerminalTransport(private val process: Process) : TerminalTransport {
     override fun read(buffer: ByteArray, active: () -> Boolean): Int {
         val stream = process.inputStream
@@ -123,11 +148,17 @@ internal class PipeTerminalTransport(private val process: Process) : TerminalTra
         }
     }
 
-    override fun write(buffer: ByteArray, active: () -> Boolean): Boolean {
-        if (!active()) return false
-        process.outputStream.write(buffer)
-        process.outputStream.flush()
-        return true
+    override fun write(buffer: ByteArray, active: () -> Boolean): TerminalWriteResult {
+        if (!active()) return TerminalWriteResult.NOT_WRITTEN
+        val stream = process.outputStream
+        return try {
+            stream.write(buffer)
+            stream.flush()
+            TerminalWriteResult.WRITTEN
+        } catch (error: IOException) {
+            Logger.w("TerminalSession", "管道输入写入结果未知", error)
+            TerminalWriteResult.UNCONFIRMED
+        }
     }
 
     override fun waitFor(): Int = process.waitFor()

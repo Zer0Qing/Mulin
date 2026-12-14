@@ -1,9 +1,9 @@
 package io.zer0.muse.web.a2a
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /** Bounds handler-owned A2A contexts so authenticated clients cannot create unlimited hidden sessions. */

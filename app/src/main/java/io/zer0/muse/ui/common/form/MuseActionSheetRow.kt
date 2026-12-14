@@ -2,10 +2,12 @@
 
 package io.zer0.muse.ui.common.form
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,20 +24,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseAlpha
+import io.zer0.muse.ui.theme.MuseAnimation
 import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
-import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.anchoredMenuRow
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseListItemSizes
+import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.anchoredMenuRow
 
 /**
  * 底部菜单 / 动作面板的统一下拉行（v2.x 统一化）。
@@ -73,13 +79,16 @@ fun MuseActionSheetRow(
         return
     }
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val colors = MaterialTheme.colorScheme
+    val background = if (pressed) colors.surfaceContainer else colors.surfaceVariant.copy(alpha = MuseAlpha.mutedSurface)
     val effectiveColor = if (enabled) contentColor else contentColor.copy(alpha = MuseAlpha.disabled)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = MuseListItemSizes.compactMinHeight)
             .clip(MuseShapes.medium)
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = MuseAlpha.mutedSurface))
+            .museMenuRowBackground(background)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -125,6 +134,7 @@ internal fun MuseMenuActionRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val color = if (enabled) contentColor else contentColor.copy(alpha = MuseAlpha.disabled)
+    val background = if (pressed || checked == true) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent
     val action = if (checked == null) {
         Modifier.clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
     } else {
@@ -135,9 +145,9 @@ internal fun MuseMenuActionRow(
             .fillMaxWidth()
             .heightIn(min = MuseFloatingMenuSizes.rowHeight.coerceAtLeast(MuseIconSizes.touchTarget))
             .clip(MuseShapes.anchoredMenuRow)
-            .background(if (pressed) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent)
+            .museMenuRowBackground(background)
             .then(action)
-            .padding(horizontal = MuseSpacing.md),
+            .padding(horizontal = MuseSpacing.md, vertical = MuseSpacing.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(MuseSpacing.mdTight),
     ) {
@@ -149,11 +159,24 @@ internal fun MuseMenuActionRow(
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.labelLarge,
             color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
-        if (checked == true) {
-            Icon(MuseIcons.check, null, Modifier.size(MuseFloatingMenuSizes.iconSize), tint = color)
+        if (checked != null) {
+            val target = if (checked) 1f else 0f
+            val alpha by animateFloatAsState(target, MuseMotion.tween(MuseAnimation.FAST_MS), label = "menu check")
+            val reduced = MuseMotion.isReducedMotion()
+            Icon(
+                MuseIcons.check,
+                null,
+                Modifier.size(MuseFloatingMenuSizes.iconSize).graphicsLayer { this.alpha = if (reduced) target else alpha },
+                tint = color,
+            )
         }
     }
+}
+
+@Composable
+private fun Modifier.museMenuRowBackground(target: Color): Modifier {
+    if (MuseMotion.isReducedMotion()) return background(target)
+    val color by animateColorAsState(target, MuseMotion.tween(MuseAnimation.FAST_MS), label = "menu row")
+    return drawBehind { drawRect(color) }
 }

@@ -17,16 +17,15 @@ internal fun copyMediaWithinLimit(input: InputStream, output: OutputStream, limi
     }
 }
 
-internal fun base64MediaInput(source: String, offset: Int = 0): InputStream =
-    Base64.getDecoder().wrap(object : InputStream() {
-        private var index = offset
+internal fun base64MediaInput(source: String, offset: Int = 0): InputStream = Base64.getDecoder().wrap(object : InputStream() {
+    private var index = offset
 
-        override fun read(): Int {
-            while (index < source.length) {
-                val char = source[index++]
-                if (char == ' ' || char == '\r' || char == '\n' || char == '\t') continue
-                return char.code.coerceAtMost(255)
-            }
-            return -1
+    override fun read(): Int {
+        while (index < source.length) {
+            val char = source[index++]
+            if (char == ' ' || char == '\r' || char == '\n' || char == '\t') continue
+            return char.code.coerceAtMost(255)
         }
-    })
+        return -1
+    }
+})

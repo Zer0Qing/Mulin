@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.channel.ChannelHubScreen
@@ -40,9 +43,18 @@ class ChannelHubBotScopeDeviceTest {
         val suffix = UUID.randomUUID().toString().take(8)
         val first = AssistantEntity(id = "fixture-a-$suffix", name = "小聆 · $suffix")
         val second = AssistantEntity(id = "fixture-b-$suffix", name = "BOT B · $suffix")
-        val firstQq = ChannelConfig("fixture-qq-a-$suffix", ChannelPlatform.QQ, name = "QQ A · $suffix", enabled = false, assistantId = first.id)
-        val firstWechat = ChannelConfig("fixture-wechat-a-$suffix", ChannelPlatform.WECLAW, name = "ClawBot A · $suffix", enabled = false, assistantId = first.id)
-        val secondQq = ChannelConfig("fixture-qq-b-$suffix", ChannelPlatform.QQ, name = "QQ B · $suffix", enabled = false, assistantId = second.id)
+        val firstQq =
+            ChannelConfig("fixture-qq-a-$suffix", ChannelPlatform.QQ, name = "QQ A · $suffix", enabled = false, assistantId = first.id)
+        val firstWechat =
+            ChannelConfig(
+                "fixture-wechat-a-$suffix",
+                ChannelPlatform.WECLAW,
+                name = "ClawBot A · $suffix",
+                enabled = false,
+                assistantId = first.id,
+            )
+        val secondQq =
+            ChannelConfig("fixture-qq-b-$suffix", ChannelPlatform.QQ, name = "QQ B · $suffix", enabled = false, assistantId = second.id)
         val fixtures = listOf(firstQq, firstWechat, secondQq)
         try {
             val bindingSnapshot = runBlocking {
@@ -83,6 +95,29 @@ class ChannelHubBotScopeDeviceTest {
                 assistants.delete(first.id)
                 assistants.delete(second.id)
             }
+        }
+    }
+
+    @Test
+    fun selectedAssistantWithNoChannelsCanOpenPlatformSelection() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val assistants = GlobalContext.get().get<AssistantRepository>()
+        val suffix = UUID.randomUUID().toString().take(8)
+        val assistant = AssistantEntity(id = "fixture-empty-$suffix", name = "Empty BOT · $suffix")
+        try {
+            runBlocking { assistants.upsert(assistant) }
+            compose.setContent {
+                MuseTheme {
+                    ChannelHubScreen(onBack = {}, onOpenConversations = {}, onOpenChat = { _, _ -> })
+                }
+            }
+            selectBot(assistant.name)
+            compose.onNodeWithText(context.getString(R.string.channel_empty_title)).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.channel_empty_subtitle)).assertDoesNotExist()
+            compose.onNode(hasClickAction() and hasText(context.getString(R.string.channel_hub_add_action))).performClick()
+            compose.onNodeWithText(context.getString(R.string.channel_wizard_step1_title)).assertIsDisplayed()
+        } finally {
+            runBlocking { assistants.delete(assistant.id) }
         }
     }
 

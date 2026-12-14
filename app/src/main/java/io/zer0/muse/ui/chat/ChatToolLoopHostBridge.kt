@@ -66,6 +66,7 @@ internal interface ChatToolLoopHostBridge {
     fun clearStreamingStateIfLatest(state: StreamRunState, finalPhase: ChatStreamPhase? = null): Boolean
     fun collectStickyToolNames(history: List<UIMessage>): Set<String>
     fun currentSessionIdForApproval(): String?
+    fun sessionSwitchToken(): Int
     fun nextToolGenerationToken(): Long
     fun streamFlushIntervalMs(builderLength: Int): Long
     fun canUseToolModelForRound(history: List<UIMessage>, toolModel: Model): Boolean
@@ -91,12 +92,8 @@ internal interface ChatToolLoopHostBridge {
         args: Map<String, Any?>,
         onWaitingForUser: suspend () -> Unit,
     ): ToolApprovalState
-    suspend fun mayDispatchDeviceTool(
-        sessionId: String,
-        toolName: String,
-        args: Map<String, Any?>,
-        approval: ToolApprovalState,
-    ): Boolean = true
+    suspend fun mayDispatchDeviceTool(sessionId: String, toolName: String, args: Map<String, Any?>, approval: ToolApprovalState): Boolean =
+        true
     fun updateAssistant(
         id: Uuid,
         content: String,

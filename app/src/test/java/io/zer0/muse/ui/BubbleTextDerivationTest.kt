@@ -2,9 +2,9 @@ package io.zer0.muse.ui
 
 import io.zer0.muse.ui.chat.deriveBubbleText
 import io.zer0.muse.ui.chat.needsBubbleTextSanitization
-import org.junit.Assert.assertEquals
 import io.zer0.muse.ui.markdown.MarkdownBlock
 import io.zer0.muse.ui.markdown.parseMarkdown
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 

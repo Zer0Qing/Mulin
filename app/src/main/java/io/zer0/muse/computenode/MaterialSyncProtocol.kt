@@ -3,9 +3,9 @@ package io.zer0.muse.computenode
 import io.zer0.common.Hashing
 import io.zer0.muse.quicktask.MaterialPackageSigner
 import io.zer0.muse.quicktask.MaterialResultPackage
+import kotlinx.serialization.Serializable
 import java.io.File
 import java.util.Base64
-import kotlinx.serialization.Serializable
 
 internal val MATERIAL_SYNC_DIGEST = Regex("[a-f0-9]{64}")
 internal const val MATERIAL_SYNC_PAGE_SIZE = 48
@@ -43,8 +43,10 @@ internal data class MaterialSyncPage(val recipient: String, val deliveries: List
         deliveries.size <= MATERIAL_SYNC_PAGE_SIZE &&
         deliveries.all { it.recipient == expected && (after == null || it.sha256 > after) } &&
         deliveries.zipWithNext().all { (left, right) -> left.sha256 < right.sha256 } &&
-        (next == null || next.matches(MATERIAL_SYNC_DIGEST) && (after == null || next > after) &&
-            (deliveries.isEmpty() || next >= deliveries.last().sha256))
+        (
+            next == null || next.matches(MATERIAL_SYNC_DIGEST) && (after == null || next > after) &&
+                (deliveries.isEmpty() || next >= deliveries.last().sha256)
+            )
 }
 
 @Serializable

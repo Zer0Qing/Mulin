@@ -59,25 +59,27 @@ internal fun LazyListState.isAtNewestItem(): Boolean {
  * 用 [snapshotFlow] 而不是滚动回调:列表布局与消息条数本身就是可观察状态,
  * 每一跳都重新推导一次「在不在底部」,不必累加滚动距离。
  *
- * @param messageTotal 当前消息总条数(不含时间分隔与「正在输入」这类占位行)
+ * @param messages 当前消息(不含时间分隔与「正在输入」这类占位行)
  * @param onCountChanged 待显示条数变化时回调;为 0 表示不该显示胶囊
  */
 @Composable
-internal fun NewMessagesEffect(listState: LazyListState, messageTotal: Int, onCountChanged: (Int) -> Unit) {
-    val latestTotal by rememberUpdatedState(messageTotal)
+internal fun NewMessagesEffect(listState: LazyListState, messages: List<ChatMessageUi>, onCountChanged: (Int) -> Unit) {
+    val latest by rememberUpdatedState(messages)
     val latestCallback by rememberUpdatedState(onCountChanged)
     LaunchedEffect(listState) {
-        var previous = latestTotal
+        var previous = latest.lastOrNull()?.id
         var shown = 0
-        snapshotFlow { latestTotal to listState.isAtNewestItem() }
-            .collect { (total, atBottom) ->
+        snapshotFlow { latest to listState.isAtNewestItem() }
+            .collect { (rows, atBottom) ->
+                // 用上次的末条作锚点，向前翻页只改变锚点之前的区间。
+                val anchor = rows.indexOfLast { it.id == previous }
                 val next = advanceNewMessageCount(
-                    previousTotal = previous,
-                    currentTotal = total,
+                    previousTotal = if (anchor < 0) rows.size else anchor + 1,
+                    currentTotal = rows.size,
                     atBottom = atBottom,
                     displayed = shown,
                 )
-                previous = total
+                previous = rows.lastOrNull()?.id
                 if (next != shown) {
                     shown = next
                     latestCallback(next)

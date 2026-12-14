@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,8 +18,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,14 +65,27 @@ internal fun MomentCardView(
     moment: MomentUi,
     onToggleLike: () -> Unit,
     onOpenImage: (images: List<String>, index: Int) -> Unit,
-    onComment: (parentId: String?, content: String) -> Unit,
+    onComment: suspend (parentId: String?, content: String) -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
     onDeleteComment: (commentId: String) -> Unit = {},
 ) {
     val colors = MiniPhoneTheme.colors
     val dimens = MiniPhoneTheme.dimens
-    var replyTarget by remember(moment.id) { mutableStateOf<CommentTarget?>(null) }
+    var targetId by rememberSaveable(moment.id) { mutableStateOf<String?>(null) }
+    var drafts by rememberSaveable(moment.id) { mutableStateOf(emptyMap<String, String>()) }
+    val target = moment.comments.firstNotNullOfOrNull { comment ->
+        if (comment.id == targetId) {
+            CommentTarget(comment.id, comment.senderName)
+        } else {
+            comment.replies.firstOrNull { it.id == targetId }?.let { CommentTarget(it.id, it.senderName) }
+        }
+    }
+    val key = target?.commentId.orEmpty()
+    val send = io.zer0.muse.miniphone.ui.rememberMiniWrite()
+    androidx.compose.runtime.LaunchedEffect(targetId, target) {
+        if (target == null) targetId = null
+    }
     // 长按评论弹出的「删除」与它的确认框:两件事分开,菜单关掉、确认框还开着
     var commentMenuId by remember(moment.id) { mutableStateOf<String?>(null) }
     var pendingCommentDelete by remember(moment.id) { mutableStateOf<String?>(null) }
@@ -109,7 +126,7 @@ internal fun MomentCardView(
                     MomentComments(
                         comments = moment.comments,
                         menuFor = commentMenuId,
-                        onReply = { target -> replyTarget = target },
+                        onReply = { reply -> targetId = reply.commentId },
                         onAskMenu = { commentId -> commentMenuId = commentId },
                         onDismissMenu = { commentMenuId = null },
                         onDeleteRequested = { commentId ->
@@ -120,10 +137,18 @@ internal fun MomentCardView(
                 }
                 MomentCommentInput(
                     momentId = moment.id,
-                    replyTargetName = replyTarget?.senderName,
+                    replyTargetName = target?.senderName,
+                    draft = drafts[key].orEmpty(),
+                    onChange = { drafts = drafts + (key to it) },
+                    onCancelReply = { targetId = null },
                     onSend = { content ->
-                        onComment(replyTarget?.commentId, content)
-                        replyTarget = null
+                        send {
+                            onComment(target?.commentId, content)
+                            if (drafts[key] == content) {
+                                drafts = drafts - key
+                                if (targetId == target?.commentId) targetId = null
+                            }
+                        }
                     },
                 )
             }
@@ -417,6 +442,7 @@ private fun CommentDeleteMenu(onDismiss: () -> Unit, onDelete: () -> Unit) {
 }
 
 /** 删评论前的确认:一句话写明回复会跟着走。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CommentDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val colors = MiniPhoneTheme.colors
@@ -431,6 +457,7 @@ private fun CommentDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> U
                 .clip(shape)
                 .background(colors.surface)
                 .border(dimens.hairline, colors.divider, shape)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 18.dp),
         ) {
             Text(
@@ -443,7 +470,12 @@ private fun CommentDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> U
                 style = typography.caption.copy(color = colors.textSecondary),
             )
             Spacer(Modifier.height(18.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            val gap = dimens.pageMargin / 2
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(gap),
+            ) {
                 Text(
                     text = stringResource(COMMENT_DELETE_CANCEL_LABEL_RES),
 
@@ -455,7 +487,6 @@ private fun CommentDeleteConfirmDialog(onDismiss: () -> Unit, onConfirm: () -> U
                         .heightIn(min = DialogActionHeight)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                 )
-                Spacer(Modifier.width(8.dp))
                 Text(
                     text = stringResource(DELETE_COMMENT_LABEL_RES),
 
@@ -490,11 +521,31 @@ internal fun replyLineOf(reply: MomentReplyUi, senderName: String, replyToName: 
 
 /** 评论输入:一行输入框加一个发送键,空白内容不发。 */
 @Composable
-private fun MomentCommentInput(momentId: String, replyTargetName: String?, onSend: (String) -> Unit) {
+private fun MomentCommentInput(
+    momentId: String,
+    replyTargetName: String?,
+    draft: String,
+    onChange: (String) -> Unit,
+    onCancelReply: () -> Unit,
+    onSend: (String) -> Unit,
+) {
     val colors = MiniPhoneTheme.colors
     val typography = MiniPhoneTheme.typography
     val shape = RoundedCornerShape(CommentCorner)
-    var draft by rememberSaveable(momentId, replyTargetName) { mutableStateOf("") }
+    if (replyTargetName != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(R.string.mp_moment_reply_prefix, replyTargetName),
+                style = typography.timestamp.copy(color = colors.textSecondary),
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = stringResource(R.string.mp_cancel),
+                style = typography.caption.copy(color = colors.accent),
+                modifier = Modifier.clickable(onClick = onCancelReply),
+            )
+        }
+    }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
@@ -504,16 +555,15 @@ private fun MomentCommentInput(momentId: String, replyTargetName: String?, onSen
                 .border(MiniPhoneTheme.dimens.hairline, colors.divider, shape)
                 .padding(horizontal = InputPaddingH, vertical = InputPaddingV),
         ) {
-            if (draft.isEmpty()) {
+            if (draft.isEmpty() && replyTargetName == null) {
                 Text(
-                    text = replyTargetName?.let { stringResource(R.string.mp_moment_reply_prefix, it) }
-                        ?: stringResource(COMMENT_PLACEHOLDER_RES),
+                    text = stringResource(COMMENT_PLACEHOLDER_RES),
                     style = typography.timestamp.copy(color = colors.textSecondary),
                 )
             }
             BasicTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = onChange,
                 textStyle = typography.caption.copy(color = colors.textPrimary),
                 cursorBrush = SolidColor(colors.accent),
                 modifier = Modifier
@@ -528,7 +578,6 @@ private fun MomentCommentInput(momentId: String, replyTargetName: String?, onSen
                 .clip(RoundedCornerShape(CommentCorner))
                 .clickable(enabled = draft.isNotBlank()) {
                     onSend(draft)
-                    draft = ""
                 }
                 .testTag(MiniPhoneMomentsTags.commentSend(momentId)),
             contentAlignment = Alignment.Center,

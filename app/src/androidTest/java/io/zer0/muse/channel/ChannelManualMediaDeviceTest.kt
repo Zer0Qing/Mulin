@@ -19,10 +19,6 @@ import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.channel.ChannelTakeoverChatScreen
 import io.zer0.muse.ui.theme.MuseTheme
-import java.net.ConnectException
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,6 +27,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.net.ConnectException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class ChannelManualMediaDeviceTest {
@@ -93,13 +93,18 @@ class ChannelManualMediaDeviceTest {
                 repository.upsert(AssistantEntity(owner, "Media fixture"))
                 ChannelConversationStore.attach(context)
                 ChannelContactMetaStore.attach(context)
-                val draft = ChannelConfig("fixture-media", ChannelPlatform.FEISHU, appId = "app", appSecret = "fixture", assistantId = owner)
+                val draft =
+                    ChannelConfig("fixture-media", ChannelPlatform.FEISHU, appId = "app", appSecret = "fixture", assistantId = owner)
                 assertTrue(manager.connectNew(draft).ok)
                 val channel = manager.channels.value.single()
                 val route = ManualMediaRoute(channel.id, channel.replyRouteId, "ou_fixture")
                 val source = ChannelInbox.Source(
-                    "FEISHU", route.target, channel.id, "event",
-                    replyRouteId = route.replyRouteId, replyPolicyVersion = channel.replyPolicyVersion,
+                    "FEISHU",
+                    route.target,
+                    channel.id,
+                    "event",
+                    replyRouteId = route.replyRouteId,
+                    replyPolicyVersion = channel.replyPolicyVersion,
                     anchor = ChannelMessageAnchor("om_fixture"),
                 )
                 assertTrue(ChannelInbox.recordWithJournal(journal, source, "Fixture inbound", ""))
@@ -110,7 +115,13 @@ class ChannelManualMediaDeviceTest {
             }
             compose.setContent {
                 MuseTheme {
-                    ChannelTakeoverChatScreen(route.channelId, route.target, onBack = {}, openedRouteId = route.replyRouteId, manager = manager)
+                    ChannelTakeoverChatScreen(
+                        route.channelId,
+                        route.target,
+                        onBack = {},
+                        openedRouteId = route.replyRouteId,
+                        manager = manager,
+                    )
                 }
             }
             val partial = target.getString(R.string.channel_manual_media_partial)

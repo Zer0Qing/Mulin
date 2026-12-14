@@ -11,7 +11,9 @@ internal fun workflowArtifactMime(fileName: String): String? =
 internal fun verifiedWorkflowArtifactMime(source: RoutineWorkflowShareSource.File, bytes: ByteArray): String? {
     if (!source.generatedFile || bytes.isEmpty() || ToolDataPrivacy.redactText(source.fileName) != source.fileName ||
         Hashing.sha256Hex(bytes) != source.contentHash
-    ) return null
+    ) {
+        return null
+    }
     WorkspaceDocumentFormat.fromPath(source.fileName)?.let { return it.mimeType }
     return ReviewedMediaFormat.fromFileName(source.fileName)?.takeIf { it.matches(bytes) }?.mimeType
 }

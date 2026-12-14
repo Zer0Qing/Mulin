@@ -854,7 +854,9 @@ object ModelRegistry {
     fun enrich(model: Model): Model {
         if (model.hasCatalogEntry || model.userEdited ||
             io.zer0.ai.registry.ModelRegistry.catalogEntryOf(model.id, model.providerId) != null
-        ) return io.zer0.ai.registry.ModelRegistry.enhanceModel(model)
+        ) {
+            return io.zer0.ai.registry.ModelRegistry.enhanceModel(model)
+        }
         val id = model.id
         if (id.isBlank()) return model
 

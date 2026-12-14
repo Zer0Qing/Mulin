@@ -3,10 +3,11 @@ package io.zer0.muse.transformer
 import io.zer0.ai.ChatService
 import io.zer0.ai.core.ChatCompletion
 import io.zer0.ai.core.ChatRequestMode
-import io.zer0.ai.core.ChatStreamEvent
+import io.zer0.ai.core.ConversationContextAuthorization
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.ReasoningLevel
 import io.zer0.ai.core.UIMessage
+import io.zer0.ai.core.collectCompletedText
 import io.zer0.common.Logger
 import io.zer0.common.resultOf
 import io.zer0.muse.session.WarmupHistory
@@ -14,6 +15,7 @@ import io.zer0.muse.util.MessageTokenCache
 import io.zer0.muse.util.TokenEstimator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -154,7 +156,14 @@ class ContextCompressTransformer(
     var lastCoveredBoundaryId: String? = null
         private set
 
-    override suspend fun transform(messages: List<UIMessage>, context: TransformContext): List<UIMessage> {
+    override suspend fun transform(messages: List<UIMessage>, context: TransformContext): List<UIMessage> =
+        transformWithCoverage(messages, context) {}
+
+    internal suspend fun transformWithCoverage(
+        messages: List<UIMessage>,
+        context: TransformContext,
+        onSummary: (CompressionSummaryStore.Entry) -> Unit,
+    ): List<UIMessage> {
         // 本次不再压缩时不能留下上一次的边界，否则调用方会写入一个过期的边界
         lastCoveredBoundaryId = null
         val enabled = (context.extra("compress_enabled") as? Boolean) ?: false
@@ -320,11 +329,12 @@ class ContextCompressTransformer(
         // v2.3.2 (C/D): 摘要**确实被采用**时才记水位线 —— 记录哪些消息已被它覆盖。
         // 记在这里而不是更早,是为了避免"净收益校验否决了这次压缩、原文仍在上下文里,
         // 却把原文标成已摘要"从而在对话树重建时被误过滤(丢历史)。
-        CompressionSummaryStore.remember(
-            sessionId = context.sessionId,
-            coveredIds = adjustedToCompress.map { it.id.toString() }.toSet(),
-            summary = summary,
-        )
+        // An output that can incorporate a checkpoint still depends on this turn's source proof.
+        if (currentCoroutineContext()[ConversationContextAuthorization] == null) {
+            val coveredIds = adjustedToCompress.map { it.id.toString() }.toSet()
+            CompressionSummaryStore.remember(context.sessionId, coveredIds, summary)
+            onSummary(CompressionSummaryStore.Entry(summary, coveredIds))
+        }
         return compacted
     }
 
@@ -380,8 +390,10 @@ class ContextCompressTransformer(
      *
      * @return 组装好的检查点；摘要缺失或边界无法定位时返回 null（宁可不写，也不写一个错边界）
      */
-    fun buildCheckpoint(request: CheckpointRequest): io.zer0.memory.summary.ContextCheckpointEntity? {
-        val entry = CompressionSummaryStore.entry(request.sessionId)
+    fun buildCheckpoint(
+        request: CheckpointRequest,
+        entry: CompressionSummaryStore.Entry? = CompressionSummaryStore.entry(request.sessionId),
+    ): io.zer0.memory.summary.ContextCheckpointEntity? {
         val summary = entry?.summary?.takeIf { it.isNotBlank() }
         val boundaryUuid = entry?.let { resolveBoundaryUuid(it, request) }
         val newlyCovered = request.newlyCoveredCount
@@ -521,7 +533,13 @@ class ContextCompressTransformer(
         sessionId: String?,
         previousSummary: String? = null,
     ): SummaryOutcome {
-        val cached = reusableSummary(CompressionSummaryStore.entry(sessionId), toCompress)
+        val authorization = currentCoroutineContext()[ConversationContextAuthorization]
+        if (authorization?.isCurrent() == false) return SummaryOutcome.KeepOriginal
+        val cached = if (authorization == null) {
+            reusableSummary(CompressionSummaryStore.entry(sessionId), toCompress)
+        } else {
+            null
+        }
         if (cached != null) {
             Logger.i(name, "复用缓存摘要(${toCompress.size} 条),跳过压缩调用")
             return SummaryOutcome.Ok(cached)
@@ -532,16 +550,39 @@ class ContextCompressTransformer(
                 // 超时后走降级标记路径,不再无限等待。
                 val text =
                     withTimeout(COMPRESS_TIMEOUT_MS) {
+                        val hooks = io.zer0.muse.data.plugin.ToolPkgEvents
+                        // Plugin requests cannot recheck this turn's authorization at the transport.
+                        val finalInstruction = if (authorization != null) {
+                            instruction
+                        } else {
+                            val prepared = hooks.summary(
+                                "before_prepare_summary_prompt",
+                                toCompress,
+                                instruction,
+                                sessionId,
+                                previousSummary,
+                            )
+                            hooks.summary("before_send_to_model", toCompress, prepared, sessionId, previousSummary)
+                        }
                         val activeCompressor = compressor
                         if (activeCompressor != null) {
                             // 优先走分块并行 + 独立便宜模型
-                            compressWithCompressor(activeCompressor, toCompress, instruction, previousSummary)
+                            compressWithCompressor(activeCompressor, toCompress, finalInstruction, previousSummary)
                         } else {
                             // 回退:原同步单次 LLM 压缩
-                            compressMessages(toCompress, instruction)
+                            compressMessages(toCompress, finalInstruction)
                         }
                     }
-                text?.let { SummaryOutcome.Ok(it) } ?: SummaryOutcome.KeepOriginal
+                text?.let {
+                    val result = if (authorization != null) {
+                        it
+                    } else {
+                        io.zer0.muse.data.plugin.ToolPkgEvents.summary(
+                            "after_generate_summary", emptyList(), it, sessionId, previousSummary,
+                        )
+                    }
+                    SummaryOutcome.Ok(result ?: it)
+                } ?: SummaryOutcome.KeepOriginal
             } catch (timeout: TimeoutCancellationException) {
                 // 超时属于压缩失败的一种:降级为截断标记,不中断主流程
                 Logger.w(name, "compress timeout after ${COMPRESS_TIMEOUT_MS}ms, fallback to marker")
@@ -655,8 +696,7 @@ class ContextCompressTransformer(
                 Logger.w(name, "completeText 失败,回退 streamChat: $msg", t)
             }.getOrNull() ?: run {
                 // 兜底: 流式收集(仅对非 CancellationException 错误到达此处)
-                val sb = StringBuilder()
-                chatService.streamChat(
+                val result = chatService.streamChat(
                     messages = request,
                     temperature = FALLBACK_COMPRESS_TEMPERATURE,
                     maxTokens = FALLBACK_COMPRESS_MAX_TOKENS,
@@ -664,10 +704,8 @@ class ContextCompressTransformer(
                     mode = ChatRequestMode.UTILITY,
                     utilityPurpose = io.zer0.ai.core.UtilityPurpose.COMPRESS,
                     utilityTrigger = io.zer0.ai.core.UtilityTrigger.STREAM_FALLBACK,
-                ).collect { ev ->
-                    if (ev is ChatStreamEvent.ContentDelta) sb.append(ev.delta)
-                }
-                ChatCompletion(text = sb.toString())
+                ).collectCompletedText()
+                ChatCompletion(text = result.text, finishReason = result.finishReason)
             }
         // v1.0.74 fix: 剥离 <think> 推理标签,防止思考内容混入压缩摘要；空输出返回 null 交由上层保留原文
         return io.zer0.muse.transformer.stripThinkTags(completion.text).takeIf { it.isNotBlank() }

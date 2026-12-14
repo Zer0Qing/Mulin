@@ -12,8 +12,13 @@ suspend fun FactDb.replaceFactsFromBackup(facts: List<FactEntity>) = withTransac
     dao.clearFts()
     val clean = facts.map { fact ->
         fact.copy(
-            id = 0, supersedesId = null, mergedIntoId = null, resolvedById = null,
-            conflictStatus = "none", conflictWithId = null, projectionId = null,
+            id = 0,
+            supersedesId = null,
+            mergedIntoId = null,
+            resolvedById = null,
+            conflictStatus = "none",
+            conflictWithId = null,
+            projectionId = null,
         )
     }
     val ids = dao.insertAll(clean)

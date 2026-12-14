@@ -60,23 +60,34 @@ class AssistantToolSelectionTest {
     }
 
     @Test
-    fun upgradesAnUntouchedSeedWhileKeepingSkillEditsAndTheUserDefault() = runBlocking {
-        val oldTools = repo.serializeStringList(ToolRegistry.BUILT_IN_TOOL_IDS)
+    fun upgradesAnUntouchedSeedWithoutReactivatingADisabledDefault() = runBlocking {
+        // The 2.8.0 seed predates the registration of platform_selfcheck. A current
+        // catalog must not be treated as a shipped legacy selection.
+        val shipped = ToolRegistry.BUILT_IN_TOOL_IDS - "platform_selfcheck"
+        val oldTools = repo.serializeStringList(shipped)
         val chosenSkills = repo.serializeStringList(listOf("saved_skill"))
         repo.upsert(AssistantEntity(id = "default", name = "Renamed", toolIdsJson = oldTools, skillIdsJson = chosenSkills))
         val custom = AssistantEntity(id = "custom", name = "Custom", toolIdsJson = oldTools, enabled = false)
         repo.upsert(custom)
 
-        assertEquals(custom.id, repo.ensureDefaultExists(custom.id, newCatalog))
+        assertEquals("default", repo.ensureDefaultExists(custom.id, newCatalog))
         val upgraded = requireNotNull(repo.getById("default"))
         assertEquals(newCatalog, repo.parseToolIds(upgraded))
         assertEquals("Renamed", upgraded.name)
         assertEquals(chosenSkills, upgraded.skillIdsJson)
         assertEquals(custom, repo.getById(custom.id))
 
-        assertTrue(repo.updateToolIdsIfCurrent(upgraded.id, upgraded.toolIdsJson, ToolRegistry.BUILT_IN_TOOL_IDS))
+        assertTrue(repo.updateToolIdsIfCurrent(upgraded.id, upgraded.toolIdsJson, shipped))
         repo.ensureDefaultExists(custom.id, newCatalog)
         assertEquals(oldTools, repo.getById(upgraded.id)?.toolIdsJson)
+    }
+
+    @Test
+    fun aCurrentToolSelectionMustNotBeReplacedAsALegacySeed() = runBlocking {
+        val current = repo.serializeStringList(ToolRegistry.BUILT_IN_TOOL_IDS)
+        repo.upsert(AssistantEntity(id = "default", name = "Current", toolIdsJson = current))
+        repo.ensureDefaultExists("default", newCatalog)
+        assertEquals(current, repo.getById("default")?.toolIdsJson)
     }
 
     @Test

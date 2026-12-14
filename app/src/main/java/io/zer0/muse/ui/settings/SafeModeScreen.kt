@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.settings
 
-import io.zer0.muse.ui.theme.bodyMediumStrong
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -55,6 +54,7 @@ import io.zer0.muse.ui.common.surface.MuseCardPress
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.util.ShareIntentHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -412,7 +412,8 @@ private fun SafeModeActionButton(
     enabled: Boolean = true,
 ) {
     MuseCardPress(
-        onClick = { if (enabled) onClick() },
+        onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         shape = MuseShapes.medium,
         containerColor = if (enabled) containerColor else containerColor.copy(alpha = 0.4f),
@@ -452,7 +453,9 @@ private fun SafeModeActionButton(
 }
 
 private fun copyCrashInfo(context: Context, summary: String) {
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.safe_mode_copy_crash_info), summary))
-    MuseToast.show(context.getString(R.string.main_activity_crash_log_copied))
+    val copied = runCatching {
+        val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+        clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.safe_mode_copy_crash_info), summary))
+    }.isSuccess
+    MuseToast.show(context.getString(if (copied) R.string.main_activity_crash_log_copied else R.string.chat_copy_failed))
 }

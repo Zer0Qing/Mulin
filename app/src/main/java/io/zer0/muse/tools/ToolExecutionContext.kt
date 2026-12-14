@@ -61,4 +61,19 @@ data class ToolExecutionContext(
     val stageWorkspaceGeneratedFile: (suspend (stepId: String, path: String, title: String, bytes: ByteArray) -> String?)? = null,
     val delegationOrigin: DelegationOrigin? = null,
     val autonomousAccessibility: io.zer0.muse.automation.core.AutonomousAccessibilityAuthorization? = null,
+    val expectedRegistration: ToolRegistry.ToolDef? = null,
+    /** Selected user-message version, so regenerating a reply keeps the same request identity. */
+    val requestUserMessageId: String? = null,
+    val toolCallId: String? = null,
+    val toolPkgSourceCurrent: (() -> Boolean)? = null,
+    val toolPkgSourceModel: io.zer0.ai.core.Model? = null,
+    val toolPkgAllowedTools: Set<String> = emptySet(),
+    val isToolPkgMemoryOriginCurrent: (() -> Boolean)? = null,
+    val liveControl: BotLiveRunControl? = null,
+    /** Native task browser schemas whose implementations are owned by [BotLiveRunControl.dispatch]. */
+    val liveBrowserToolDefinitions: List<io.zer0.ai.core.ToolDefinition> = emptyList(),
+    /** Process-backed receipt from the approved background terminal start handler. */
+    val onTerminalJobStarted: (suspend (io.zer0.muse.terminal.TerminalJobRegistry.StartedJob) -> Unit)? = null,
+    val appUiVisibility: AppUiVisibilityAccess? = null,
+    val botTaskPlans: io.zer0.muse.data.agentbot.BotTaskPlanAccess? = null,
 )

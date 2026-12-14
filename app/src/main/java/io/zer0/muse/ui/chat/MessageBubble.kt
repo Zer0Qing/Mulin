@@ -2,7 +2,7 @@
 
 package io.zer0.muse.ui.chat
 
-import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
+import io.zer0.common.avatarInitial
 import io.zer0.muse.ui.theme.labelLargeStrong
 import android.content.Intent
 import androidx.compose.animation.animateContentSize
@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -41,14 +40,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -84,15 +82,21 @@ import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.MuseRadioIndicator
 import io.zer0.muse.ui.common.form.MuseTactileButton
-import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.icons.MuseIcons
-import io.zer0.muse.ui.common.media.AssistantAvatar
 import io.zer0.muse.ui.common.media.ContextMenuItem
 import io.zer0.muse.ui.common.media.DesktopContextMenu
 import io.zer0.muse.ui.common.chat.AssistantReactionBubbleCorner
+import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
+import io.zer0.muse.ui.common.chat.chatMessageBodyColors
+import io.zer0.muse.ui.common.chat.chatMessageSurface
+import io.zer0.muse.ui.common.chat.materialChatMessageSurface
+import io.zer0.muse.ui.common.chat.withChatTextBackdrop
 import io.zer0.muse.ui.common.chat.SelectableMessageBody
 import io.zer0.muse.ui.common.chat.messageMenuAccess
 import io.zer0.muse.ui.common.media.FullScreenMediaViewer
+import io.zer0.muse.ui.common.media.MessageImageGallery
+import io.zer0.muse.ui.common.media.photoSendArrival
+import io.zer0.muse.ui.common.media.chatImageModels
 import io.zer0.muse.ui.common.media.rememberDesktopShortcutsEnabled
 import io.zer0.muse.ui.common.saveImageToGallery
 import io.zer0.muse.ui.common.state.MuseSpinner
@@ -112,7 +116,6 @@ import io.zer0.muse.ui.theme.bubbleOutline
 import io.zer0.muse.ui.theme.bubblePadding
 import io.zer0.muse.ui.theme.bubbleShape
 import io.zer0.muse.ui.theme.MuseAnimation
-import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseBubbleStyles
 import io.zer0.muse.ui.theme.LocalBubbleSurfaceColor
 import io.zer0.muse.ui.theme.rememberBubbleColors
@@ -123,6 +126,7 @@ import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.tiny
 import kotlinx.coroutines.launch
 
@@ -259,6 +263,7 @@ internal fun MessageBubble(
     isLastAssistant: Boolean,
     isTranslating: Boolean,
     nativeTaskSessionId: String? = null,
+    toolPkgMessageIndex: Int? = null,
     /**
      * H11: 翻译保留原文 — 译文消息的源消息文本(调用方从源消息解析传入)。
      * 非 null 时译文气泡下方显示"查看原文"折叠,展开可对照原文。
@@ -278,12 +283,6 @@ internal fun MessageBubble(
      * 但这条 user 仍是最后提问，重roll按钮必须继续显示，用户不用删掉重发。
      */
     isLastUserMessage: Boolean = false,
-    // v1.0.53: 当前消息的分支索引与总数(助手消息多版本切换)
-    branchIndex: Int = 0,
-    branchCount: Int = 1,
-    canSwitchVersions: Boolean = true,
-    onBranchPrevious: () -> Unit = {},
-    onBranchNext: () -> Unit = {},
     onEdit: (() -> Unit)?,
     onQuote: () -> Unit,
     onOpenQuotedMessage: ((String) -> Unit)? = null,
@@ -336,6 +335,7 @@ internal fun MessageBubble(
     // v0.48: AI 头像来源(从 currentAssistant 取,null 时回退到 muse logo 文字)
     assistant: io.zer0.muse.data.assistant.AssistantEntity? = null,
     displayBody: String? = null,
+    userBubbleDisplayBodies: Map<String, String> = emptyMap(),
     // v1.43: 消息关联的产物卡片列表
     artifacts: List<ArtifactEntity> = emptyList(),
     // v1.43: 产物卡片点击回调
@@ -347,7 +347,7 @@ internal fun MessageBubble(
     // 功能1: 会话内搜索高亮文本
     highlightText: String? = null,
     // v2.3: debug 模式性能摘要(仅最后一条 assistant 消息底部显示)
-    debugInfo: String? = null,
+    debugInfo: ChatReplyDebugInfo? = null,
     /** P1 UI: Token 统计条(由 ChatScreen 传入,显示在助手消息快捷按钮组下方)。 */
     tokenStats: (@Composable () -> Unit)? = null,
     // v1.55: Agent 工作流计划卡(显示最新的活跃计划,随消息一起滚动)
@@ -392,6 +392,8 @@ internal fun MessageBubble(
      * inject rendering code.
      */
     bubbleSkin: BubbleSkin? = null,
+    assistantReplyReveal: AssistantReplyReveal? = null,
+    onSaveMarkdownTable: ((io.zer0.muse.ui.markdown.MarkdownTableCsv) -> Unit)? = null,
     showUserAvatar: Boolean = false,
     userAvatarText: String = "U",
     /** 2.6.24: 本机用户头像 URI；为空或加载失败时回退到 [userAvatarText] 首字。 */
@@ -445,6 +447,9 @@ internal fun MessageBubble(
     liveReasoningDurationMs: Long? = null,
     assistantReactions: List<BotAnnotationEntity> = emptyList(),
     reactionNames: Map<String, String> = emptyMap(),
+    replyTrace: ChatReplyTrace? = null,
+    onPreviewQuotedMessage: ((String) -> Unit)? = null,
+    onCompareReplyVersions: (() -> Unit)? = null,
 ) {
     val isUser = msg.role == MessageRole.USER
     val outerLayout = messageBubbleLayout(
@@ -500,7 +505,9 @@ internal fun MessageBubble(
     val quoteAndBody = remember(msg.content, isUser) {
         if (isUser) {
             parseQuotedContent(io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.displayText(msg.content))
-        } else null to msg.content
+        } else {
+            null to msg.content
+        }
     }
     val parsedQuote = quoteAndBody.first
     val parsedBody = quoteAndBody.second
@@ -519,6 +526,8 @@ internal fun MessageBubble(
     // 切语言时这两行跟着变，不用回头改库里的正文（走查 §十五 三-N4）。
     val interruptedNote = stringResource(R.string.msg_interrupted_note)
     val truncatedNote = stringResource(R.string.err_reply_truncated)
+    val missingReplyNote = stringResource(R.string.chat_reply_missing)
+    val isMissingReply = !isUser && MessageMarkers.isMissingVisibleReply(msg.content)
     val wasInterrupted = !isUser && MessageMarkers.isInterrupted(msg.content)
     val wasTruncated = !isUser && MessageMarkers.isTruncated(msg.content, truncatedNote)
     val hiddenByRule = displayBody?.isBlank() == true
@@ -540,8 +549,11 @@ internal fun MessageBubble(
             truncatedNote,
             wasTruncated,
             hiddenBodyText,
+            missingReplyNote,
+            isMissingReply,
         ) {
             if (!rendersBody) return@remember ""
+            if (isMissingReply) return@remember missingReplyNote
             val raw = hiddenBodyText ?: displayBody ?: if (isUser) {
                 // 用户消息不做内部标签清洗（用户可能贴了含 <think> 的代码），但卡片状态尾巴必须剥。
                 InternalMarkupSanitizer.stripCardState(if (msg.quotedContent != null) msg.content else parsedBody)
@@ -569,6 +581,35 @@ internal fun MessageBubble(
     // v2.4.5 fix: toolCallInfo 不能无条件充当“可见载重”——关闭「显示工具调用过程」时
     //   该载荷不渲染,只剩空白正文会变成一条“空消息栏”。此时只有正文/图/视频/产物/
     //   思考/心情/反思/引用/任务卡 才能让消息可渲染。
+    val thinkingNow = (replyTrace?.active ?: isLastAssistant) && isStreaming &&
+        isThinkingActive && msg.toolCallInfo == null
+    val currentReasoningMs = io.zer0.muse.ui.common.chat.rememberReplyElapsed(
+        thinkingNow && chatPrefs.showReasoning && !msg.reasoning.isNullOrBlank(),
+        reasoningStartedAtMs.takeIf { thinkingNow },
+        liveReasoningDurationMs,
+    )
+    val traceProjection = remember(msg, replyTrace, taskCard?.steps, chatPrefs.showReasoning, currentReasoningMs, thinkingNow) {
+        replyTrace?.let {
+            projectChatReplyTrace(msg, it, taskCard?.steps.orEmpty(), chatPrefs.showReasoning, currentReasoningMs, thinkingNow)
+        }
+    }
+    val hasTrace = traceProjection?.process?.entries?.isNotEmpty() == true
+    val nativeTaskInsideTrace = hasTrace && traceProjection?.taskOperationIds?.isNotEmpty() == true
+    val taskCardContent: @Composable (io.zer0.muse.ui.taskcard.TaskCardData) -> Unit = { data ->
+        val cardAction = remember(onTaskCardCardAction, onCardAction) {
+            onTaskCardCardAction ?: onCardAction?.let { handler -> { _: String, action: CardAction -> handler(action) } }
+        }
+        io.zer0.muse.ui.taskcard.TaskCard(
+            data = data,
+            onToggleExpand = onToggleTaskCardExpand,
+            onRetryStep = onRetryTaskCardStep,
+            onCancel = onCancelTask,
+            onTogglePause = onToggleTaskCardPause,
+            onToggleStepPause = onToggleTaskStepPause,
+            delegationChain = delegationChain,
+            onCardAction = cardAction,
+        )
+    }
     val toolPayloadVisible = (showToolCallDetails && msg.toolCallInfo != null) || msg.toolCallInfo?.delegationReceipt != null
     // v2.6.0: show_card 是内容卡片(非调试信息),不受「显示工具调用详情」开关控制。
     val isShowCardMessage = msg.toolCallInfo?.toolName == SHOW_CARD_TOOL_NAME
@@ -591,8 +632,9 @@ internal fun MessageBubble(
         msg.artifactIds.isNotEmpty() ||
         toolPayloadVisible ||
         isShowCardMessage ||
-        msg.reasoning?.isNotBlank() == true ||
-        msg.mood?.isNotBlank() == true ||
+        hasTrace ||
+        (chatPrefs.showReasoning && msg.reasoning?.isNotBlank() == true) ||
+        (chatPrefs.showMoodBlock && msg.mood?.isNotBlank() == true) ||
         msg.reflection?.isNotBlank() == true ||
         msg.ragCitations.isNotEmpty() ||
         taskCard != null ||
@@ -623,7 +665,9 @@ internal fun MessageBubble(
             onSecondaryClick = if (desktopShortcutsEnabled) ({ showDesktopContextMenu = true }) else null,
             allowLongPress = body.isBlank() && voiceUri == null && msg.reasoning.isNullOrBlank(),
         )
-    } else Modifier
+    } else {
+        Modifier
+    }
 
     // 按当前布局方向计算绝对对齐,避免 RTL 下用户/助手气泡左右颠倒
     val layoutDirection = LocalLayoutDirection.current
@@ -679,7 +723,9 @@ internal fun MessageBubble(
                         mood = mood,
                         expanded = moodExpanded,
                         onToggle = onToggleMoodExpanded,
+                        translucentBackground = chatPrefs.translucentMoodBackground,
                         isStreaming = isLastAssistant && isStreaming && body.isBlank(),
+                        allowSelection = false,
                         modifier = Modifier
                             .padding(horizontal = MusePaddings.screen)
                             .widthIn(max = 360.dp)
@@ -688,38 +734,37 @@ internal fun MessageBubble(
                 }
             }
 
-// Phase 8.3: 推理过程折叠卡片(推理折叠区)
-            // v0.31: 受 chatPrefs.showReasoning 开关控制,默认展开状态由 chatPrefs.reasoningExpandedByDefault 决定
-            // v1.45: 改为外部受控,切页/后台后保持折叠状态
-            // v2.x: 工具轮也保留思考块；用户开启思考后需要能查看和复制工具调用前的推理。
-            if (chatPrefs.showReasoning) {
-                msg.reasoning?.takeIf { it.isNotBlank() }?.let { reasoning ->
-                    val reasoningExpanded = isReasoningExpanded ?: chatPrefs.reasoningExpandedByDefault
-                    val processOps = run {
-                        val silentTool = msg.toolCallInfo?.toolName == "send_sticker" ||
-                            msg.toolCallInfo?.toolName == "list_stickers"
-                        when {
-                            taskCard != null -> taskCard.steps.size
-                            msg.toolCallInfo != null && !silentTool -> 1
-                            else -> 0
+            val reasoningModifier = Modifier
+                .padding(start = MusePaddings.screen, end = MusePaddings.screen, bottom = MusePaddings.contentGap)
+                .fillMaxWidth()
+            val reasoningExpanded = isReasoningExpanded ?: chatPrefs.reasoningExpandedByDefault
+            if (hasTrace && traceProjection != null) {
+                ToolRunCard(
+                    projection = traceProjection,
+                    combineThinkingAndOperations = chatPrefs.combineThinkingAndOperations,
+                    expanded = reasoningExpanded,
+                    onToggle = onToggleReasoningExpanded,
+                    translucentBackground = chatPrefs.translucentMoodBackground,
+                    modifier = reasoningModifier,
+                    onCardAction = onTaskCardCardAction,
+                    nativeDetails = {
+                        if (nativeTaskInsideTrace && taskCard != null) {
+                            taskCardContent(taskCard.copy(title = stringResource(R.string.ux91_traceui_operation_record)))
                         }
-                    }
-                    val thinkingNow = isLastAssistant && isStreaming &&
-                        isThinkingActive && body.isBlank() && msg.toolCallInfo == null
+                    },
+                )
+            } else if (replyTrace == null && chatPrefs.showReasoning) {
+                msg.reasoning?.takeIf { it.isNotBlank() }?.let { reasoning ->
                     io.zer0.muse.ui.common.chat.MuseThinkingPanel(
                         reasoning = reasoning,
                         expanded = reasoningExpanded,
                         onToggle = onToggleReasoningExpanded,
+                        translucentBackground = chatPrefs.translucentMoodBackground,
                         isThinkingActive = thinkingNow,
-                        reasoningStartedAtMs = if (isLastAssistant) reasoningStartedAtMs else null,
+                        reasoningStartedAtMs = reasoningStartedAtMs.takeIf { thinkingNow },
                         reasoningDurationMs = msg.reasoningDurationMs ?: liveReasoningDurationMs,
-                        processOpsCount = processOps,
                         cacheKey = msg.id.toString(),
-                        hasBackgroundImage = hasBackgroundImage,
-                        modifier = Modifier
-                            .padding(horizontal = MusePaddings.screen)
-                            .widthIn(max = 360.dp)
-                            .padding(bottom = 6.dp),
+                        modifier = reasoningModifier,
                     )
                 }
             }
@@ -728,8 +773,8 @@ internal fun MessageBubble(
             // 与 mood/reasoning 块同构:受 chatPrefs.showReflectionBlock 开关 + 默认展开状态控制
             if (chatPrefs.showReflectionBlock) {
                 msg.reflection?.takeIf { it.isNotBlank() }?.let { reflection ->
-                    val reflectionExpanded = isReflectionExpanded ?: chatPrefs.reflectionExpandedByDefault
-                    val showReflectionExpanded = (isLastAssistant && isStreaming) || reflectionExpanded
+                    val showReflectionExpanded = isReflectionExpanded
+                        ?: ((isLastAssistant && isStreaming) || chatPrefs.reflectionExpandedByDefault)
                     Surface(
                         color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.08f),
                         shape = MuseShapes.medium,
@@ -785,24 +830,22 @@ internal fun MessageBubble(
             }
 
             if (isUser) {
-                val showUserName = chatPrefs.showUserName
+                val showUserName = chatPrefs.showUserName && userName.isNotBlank()
                 if (showUserAvatar || showUserName) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = MusePaddings.screen, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.End,
+                            .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.tinyGap),
+                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (showUserName) {
-                            Text(
-                                text = userName.ifBlank { userAvatarText },
+                            ChatWallpaperLabel(
+                                text = userName,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(Modifier.width(MusePaddings.contentGap))
                         }
                         if (showUserAvatar) {
                             ChatUserAvatar(userAvatarUri, userAvatarText)
@@ -812,7 +855,6 @@ internal fun MessageBubble(
                 // 用户消息: 浅色圆角气泡 + 右下小尾巴(决策 D1,与群聊一致)
                 // F-41: 圆角由 chatPrefs.bubbleRadius 控制(0=方形/8=圆角/20=大圆角/28=胶囊)
                 val bubbleRadius = chatPrefs.bubbleRadius.coerceIn(0, 28).toFloat()
-                val hasImages = msg.imageBase64List.isNotEmpty()
                 val userColors = rememberBubbleColors(chatPrefs, BubbleRole.USER, resolvedSkin?.style)
                 // v2.0: 无皮肤时给用户气泡加主色描边,避免气泡在浅色背景上"看不见"
                 val userBorder = if (resolvedSkin == null) {
@@ -833,45 +875,36 @@ internal fun MessageBubble(
                     (screenWidthDp * userWidthFraction).dp
                 }
                 val userPadding = resolvedSkin?.style?.bubblePadding() ?: MusePaddings.bubbleInner
-                val userBubbleBody: @Composable () -> Unit = {
+                val hiddenUserBubble = stringResource(R.string.assistant_regex_hidden_body)
+                val bubbles = remember(
+                    msg.content,
+                    msg.userBubbles,
+                    msg.imageBase64List,
+                    msg.attachments,
+                    userBubbleDisplayBodies,
+                    hiddenUserBubble,
+                ) {
+                    msg.sentUserBubbles(userBubbleDisplayBodies, hiddenUserBubble)
+                }.ifEmpty {
+                    listOf(SentUserBubble(body, quote, msg.replyToMessageId, msg.imageBase64List, msg.attachments))
+                }
+                val userBubbleBody: @Composable (SentUserBubble, Boolean) -> Unit = { bubble, bareGallery ->
+                    val hasImages = bubble.images.isNotEmpty()
                     Column(
                         modifier = Modifier
                             // v2.0: 按内容自适应宽度(最多 78% 屏宽),短消息不再被拉成通栏长条
                             .widthIn(max = userMaxWidthDp)
-                            .padding(userPadding),
+                            .then(if (bareGallery) Modifier else Modifier.padding(userPadding)),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        // 引用回复:用户消息顶部显示引用块
-                        quote?.let {
-                            val sourceId = msg.replyToMessageId
-                            val canOpenSource = sourceId != null && onOpenQuotedMessage != null
-                            val openLabel = stringResource(R.string.quote_open_source)
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().then(
-                                    if (canOpenSource) Modifier.clickable(onClickLabel = openLabel) {
-                                        onOpenQuotedMessage(sourceId)
-                                    } else Modifier,
-                                ),
-                                color = if (userColors.customSurface != null) MaterialTheme.colorScheme.surfaceVariant
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                shape = MuseShapes.small,
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(MusePaddings.contentGap),
-                                    verticalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
-                                ) {
-                                    Text(
-                                        text = it,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    if (canOpenSource) {
-                                        Text(openLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
+                        bubble.quote?.let { excerpt ->
+                            Ui106MessageQuote(
+                                text = excerpt,
+                                contentColor = userColors.content,
+                                onOpen = bubble.replyToMessageId?.let { id ->
+                                    onOpenQuotedMessage?.let { open -> { open(id) } }
+                                },
+                            )
                         }
                         // 视频附件:缩略图 + 时长 + 播放图标,点击用 ACTION_VIEW 调起系统播放器
                         // 缩略图缺失时降级为深色占位 + 视频图标,保持高度一致避免布局抖动
@@ -945,16 +978,30 @@ internal fun MessageBubble(
                         }
                         if (hasImages) {
                             // v1.60-B: 用户图片也可点击放大进入全屏媒体查看器
-                            val userImageUris = msg.imageBase64List.map { "data:image/jpeg;base64,$it" }
-                            userImageUris.forEachIndexed { index, uri ->
+                            val userImageUris = remember(bubble.images) {
+                                chatImageModels(bubble.images)
+                            }
+                            if (userImageUris.size > 1) {
+                                MessageImageGallery(
+                                    images = userImageUris,
+                                    outgoing = true,
+                                    onOpenImage = { mediaPreview = userImageUris to it },
+                                    sendingMessageId = msg.id.toString(),
+                                    modifier = Modifier.align(Alignment.End),
+                                    enabled = !selectionMode,
+                                )
+                            } else {
+                                val arrival = photoSendArrival(msg.id.toString(), 0, 1, fitsFrame = true)
                                 SmartImage(
-                                    model = uri,
+                                    model = userImageUris.first(),
+                                    onImageReady = arrival.onImageReady,
                                     contentDescription = stringResource(R.string.chat_user_image_cd),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(max = 220.dp)
+                                        .then(arrival.modifier)
                                         .clip(MuseShapes.medium)
-                                        .clickable { mediaPreview = userImageUris to index },
+                                        .clickable(enabled = !selectionMode) { mediaPreview = userImageUris to 0 },
                                 )
                             }
                             // v1.138: 视觉辅助标签 — 在图片下方显示"辅助视觉"状态
@@ -1016,12 +1063,12 @@ internal fun MessageBubble(
                                 }
                             }
                         }
-                        val userText = body.ifEmpty { if (hasImages || videoAttachment != null || voiceUri != null) "" else " " }
+                        val userText = bubble.body.ifEmpty { if (hasImages || videoAttachment != null || voiceUri != null) "" else " " }
                         // v2.6.13: 附件芯片放在正文上方。正文里那行「已存入工作区」是给模型看的引用，
                         // 对用户来说它只说明有文件、不说明是哪个、多大、能不能打开。
-                        if (msg.attachments.isNotEmpty()) {
+                        if (bubble.attachments.isNotEmpty()) {
                             MessageAttachmentChips(
-                                attachments = msg.attachments,
+                                attachments = bubble.attachments,
                                 onOpen = { attachmentPreviewId = it.id },
                             )
                         }
@@ -1033,6 +1080,8 @@ internal fun MessageBubble(
                                 transcript = userText.takeIf { it.isNotBlank() },
                                 showTranscriptToggle = userText.isNotBlank(),
                                 onOpenMessageMenu = openMessageMenu.takeUnless { selectionMode },
+                                transcriptPreferences = chatPrefs,
+                                transcriptCanvas = materialChatMessageSurface(userColors.surface.takeUnless { bareGallery }),
                             )
                         } else if (userText.isNotBlank()) {
                             val userStyle = ChatBodyTypography.style(
@@ -1041,7 +1090,13 @@ internal fun MessageBubble(
                                 resolvedSkin?.style?.fontScale ?: 1f,
                             )
                             SelectableMessageBody(enabled = !selectionMode, onOpenMenu = openMessageMenu) {
-                                Text(text = userText, style = userStyle, color = userContentColor)
+                                val paint = chatMessageBodyColors(chatPrefs, BubbleRole.USER, userColors.surface)
+                                    ?.paint(userContentColor)
+                                Text(
+                                    text = userText,
+                                    style = userStyle.withChatTextBackdrop(paint),
+                                    color = paint?.foreground ?: userContentColor,
+                                )
                             }
                         }
                     }
@@ -1060,23 +1115,36 @@ internal fun MessageBubble(
                         bottom = MusePaddings.tinyGap,
                     ),
                 ) {
-                    Surface(
-                        color = userColors.surface,
-                        contentColor = if (userColors.customSurface == null) {
-                            androidx.compose.material3.contentColorFor(userColors.surface)
-                        } else userContentColor,
-                        shape = userShape,
-                        border = userBorder,
-                        modifier = bubbleClickModifier,
-                        content = userBubbleBody,
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(MuseSpacing.xs),
+                    ) {
+                        bubbles.forEach { bubble ->
+                            val bareGallery = bubble.images.size > 1 && bubble.body.isBlank() && bubble.quote == null &&
+                                bubble.attachments.isEmpty() && videoAttachment == null && voiceUri == null
+                            if (bareGallery) {
+                                Box(bubbleClickModifier) { userBubbleBody(bubble, true) }
+                            } else {
+                                Surface(
+                                    color = userColors.surface,
+                                    contentColor = if (userColors.customSurface == null) {
+                                        androidx.compose.material3.contentColorFor(userColors.surface)
+                                    } else {
+                                        userContentColor
+                                    },
+                                    shape = userShape,
+                                    border = userBorder,
+                                    modifier = bubbleClickModifier,
+                                ) { userBubbleBody(bubble, false) }
+                            }
+                        }
+                    }
                 }
                 // v0.48: USER 消息气泡下方右对齐显示时间戳(受 showTimestamp && chatPrefs.showTimestamp 控制)
                 if (showTimestamp && chatPrefs.showTimestamp) {
-                    Text(
+                    ChatWallpaperLabel(
                         text = formatMessageTime(msg.createdAt, use24Hour = chatPrefs.use24Hour),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 2.dp, end = MusePaddings.tinyGap),
                     )
                 }
@@ -1085,7 +1153,7 @@ internal fun MessageBubble(
                 //   工具轮占位消息 updateAssistant 不更新 toolCalls(恒为 null),无法按工具轮判断;
                 //   流式期间保留(ThinkingIndicator 是正常生成反馈),结束后/加载时空消息隐藏。
                 // C-22: 含产物卡(artifactIds)/任务卡(经 taskCardInfo)的消息即使正文为空也不隐藏
-                val isToolRoundPlaceholder = !isStreaming &&
+                val isToolRoundPlaceholder = !isStreaming && !hasTrace &&
                     body.isBlank() &&
                     msg.imageUrls.isEmpty() && msg.imageBase64List.isEmpty() &&
                     msg.artifactIds.isEmpty() &&
@@ -1103,56 +1171,34 @@ internal fun MessageBubble(
                 // surfaceVariant 底,气泡底只在左侧露出 48px 宽灰条(实测的“灰色残块”);
                 // 与工具轮同理,自带背景块的内容不需要再套气泡。
                 val isPureToolBubble =
-                    isBodylessMessageShell(
-                        message = msg,
-                        body = body,
-                        rendersBody = rendersBody,
-                        taskCard = taskCard,
-                    )
+                    (
+                        hasTrace && body.isBlank() && msg.imageUrls.isEmpty() && msg.imageBase64List.isEmpty() &&
+                            msg.videoFileUri.isNullOrBlank() && voiceUri == null && artifacts.isEmpty()
+                        ) ||
+                        isBodylessMessageShell(
+                            message = msg,
+                            body = body,
+                            rendersBody = rendersBody,
+                            taskCard = taskCard,
+                        )
                 // v0.48: AI 头像 — 消息分组时连续同角色消息压缩头像(showAvatar=false 时跳过)
                 if (rendersHeader && showAvatar && !isToolRoundPlaceholder) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth(outerLayout.widthFraction)
-                            .padding(
-                                start = MusePaddings.screen,
-                                end = MusePaddings.screen,
-                                bottom = MusePaddings.tinyGap,
-                            ),
-                        horizontalArrangement = Arrangement.Start,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        AssistantAvatar(
-                            assistant = assistant ?: io.zer0.muse.data.assistant.AssistantEntity(
-                                id = "default",
-                                name = BUILT_IN_ASSISTANT_NAME,
-                            ),
-                            avatarSize = MuseAvatarSize.inline,
-                        )
-                        // v2.6.10: 名字与时间戳解耦。
-                        // 名字是身份锚点（多助手场景能分清谁在说话），由 showAssistantName 控制，默认开；
-                        // 时间戳是元信息，单独受 showTimestamp 控制。
-                        val showName = chatPrefs.showAssistantName
-                        val showTime = showTimestamp && chatPrefs.showTimestamp
-                        if (showName || showTime) {
-                            Spacer(Modifier.width(MusePaddings.contentGap))
-                            val nameText = assistant?.name?.takeIf { it.isNotBlank() } ?: BUILT_IN_ASSISTANT_NAME
-                            val timeText =
-                                formatMessageTime(msg.createdAt, use24Hour = chatPrefs.use24Hour)
-                            Text(
-                                text =
-                                when {
-                                    showName && showTime -> "$nameText · $timeText"
-                                    showName -> nameText
-                                    else -> timeText
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    Ui106AssistantMessageIdentity(
+                        assistant = assistant,
+                        showName = chatPrefs.showAssistantName,
+                        timestamp = if (showTimestamp && chatPrefs.showTimestamp) {
+                            formatMessageTime(msg.createdAt, use24Hour = chatPrefs.use24Hour)
+                        } else {
+                            null
+                        },
+                        modifier = Modifier.fillMaxWidth(outerLayout.widthFraction).padding(
+                            start = MusePaddings.screen,
+                            end = MusePaddings.screen,
+                            bottom = MusePaddings.tinyGap,
+                        ),
+                    )
                 }
-                val colorRole = if (msg.role == io.zer0.ai.core.MessageRole.ASSISTANT) BubbleRole.ASSISTANT else BubbleRole.SYSTEM
+                val colorRole = if (msg.role == MessageRole.ASSISTANT) BubbleRole.ASSISTANT else BubbleRole.SYSTEM
                 val assistantColors = rememberBubbleColors(chatPrefs, colorRole, resolvedSkin?.style)
                 val isLongFormBubble = !isPureToolBubble && resolvedSkin == null && assistantColors.customSurface == null &&
                     !hasBackgroundImage && isLongFormContent(body)
@@ -1197,10 +1243,59 @@ internal fun MessageBubble(
                         } else {
                             resolvedSkin.style.bubbleOutline()
                         }
+                        val isCompressed = msg.role == MessageRole.SYSTEM && msg.content.startsWith("[COMPRESSED]")
+                        val holdStreamingBody = chatPrefs.showAssistantReplyBubbles &&
+                            msg.role == MessageRole.ASSISTANT && isAnimating
+                        val bubbleText =
+                            remember(rendersBody, holdStreamingBody, msg.content, msg.imageUrls, msg.imageBase64List, body, isCompressed) {
+                                if (!rendersBody || holdStreamingBody) {
+                                    BubbleText("", "")
+                                } else {
+                                    deriveBubbleText(
+                                        content = msg.content,
+                                        body = body,
+                                        imageUrls = msg.imageUrls,
+                                        imageBase64List = msg.imageBase64List,
+                                        isCompressed = isCompressed,
+                                    )
+                                }
+                            }
+                        val bodyContent = bubbleText.bodyContent
+                        val hasInlineEffect = remember(bodyContent) { MoodSkinParser.containsInlineEffect(bodyContent) }
+                        val splitParts = rememberAssistantReplyParts(
+                            enabled = chatPrefs.showAssistantReplyBubbles && rendersBody && !isAnimating &&
+                                msg.role == MessageRole.ASSISTANT && !wasInterrupted && !wasTruncated &&
+                                !isVoiceOnlyPlaceholder && !hasInlineEffect && !isCompressed && !hiddenByRule &&
+                                msg.imageUrls.isEmpty() && msg.imageBase64List.isEmpty() && msg.videoFileUri == null &&
+                                !msg.content.contains("![") && !msg.content.contains("/stickers/") &&
+                                msg.artifactIds.isEmpty() && msg.toolCallInfo == null && msg.toolCalls.isNullOrEmpty() &&
+                                msg.callReceipt == null && taskCard == null && voiceUri == null && !isSynthesizingVoice &&
+                                highlightText.isNullOrBlank(),
+                            text = bodyContent,
+                        )
+                        val assistantPadding = resolvedSkin?.style?.bubblePadding() ?: if (chatPrefs.bubbleFullWidth) {
+                            PaddingValues(
+                                horizontal = MusePaddings.contentGap,
+                                vertical = MusePaddings.cardInner.calculateTopPadding(),
+                            )
+                        } else {
+                            MusePaddings.cardInner
+                        }
+                        val bareGallery = bodyContent.isBlank() && (msg.imageUrls.size > 1 || msg.imageBase64List.size > 1) &&
+                            voiceUri == null && !isSynthesizingVoice && taskCard == null && msg.artifactIds.isEmpty()
+                        val paintedBubbleSurface = assistantColors.surface.takeUnless {
+                            bubbleless || isLongFormBubble || isPureToolBubble || bareGallery || splitParts.isNotEmpty()
+                        }
                         Column(
-                            modifier = if (bubbleless) {
+                            modifier = if (splitParts.isNotEmpty()) {
+                                if (bubbleless || resolvedSkin != null || chatPrefs.bubbleFullWidth) {
+                                    Modifier
+                                } else {
+                                    Modifier.widthIn(max = MuseBubbleStyles.maxBubbleWidth())
+                                }
+                            } else if (bubbleless) {
                                 Modifier.fillMaxWidth()
-                            } else if (isPureToolBubble) {
+                            } else if (isPureToolBubble || bareGallery) {
                                 Modifier
                             } else if (isLongFormBubble) {
                                 // v2.x: 长文“不进卡” — 无底色/无描边/无圆角/无宽度上限,全宽直排。
@@ -1227,18 +1322,7 @@ internal fun MessageBubble(
                                             Modifier.widthIn(max = MuseBubbleStyles.maxBubbleWidth())
                                         },
                                     )
-                                    .padding(
-                                        resolvedSkin?.style?.bubblePadding() ?: if (chatPrefs.bubbleFullWidth) {
-                                            PaddingValues(
-                                                // v1.0.92: 通栏也保留呼吸边 — 旧实现 horizontal=0 会直接贴屏
-                                                // (用户反馈"左右一点空隙都没有");与用户侧通栏的 8dp 对齐。
-                                                horizontal = MusePaddings.contentGap,
-                                                vertical = MusePaddings.cardInner.calculateTopPadding(),
-                                            )
-                                        } else {
-                                            MusePaddings.cardInner
-                                        },
-                                    )
+                                    .padding(assistantPadding)
                             },
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -1251,6 +1335,11 @@ internal fun MessageBubble(
                                     showTranscriptToggle = isVoiceOnlyPlaceholder,
                                     onPlaybackCompleted = onVoiceCompleted,
                                     onOpenMessageMenu = openMessageMenu.takeUnless { selectionMode },
+                                    transcriptPreferences = chatPrefs.takeIf { colorRole == BubbleRole.ASSISTANT && !isPureToolBubble },
+                                    transcriptCanvas = chatMessageSurface(
+                                        paintedBubbleSurface,
+                                        LocalChatMessageCanvas.current,
+                                    ),
                                 )
                             }
                             if (voiceUri == null && isSynthesizingVoice) {
@@ -1268,9 +1357,9 @@ internal fun MessageBubble(
                                 isStreaming,
                             ) {
                                 val fromUrls = if (msg.imageUrls.isNotEmpty()) {
-                                    msg.imageUrls
+                                    chatImageModels(emptyList(), msg.imageUrls)
                                 } else {
-                                    msg.imageBase64List.map { "data:image/png;base64,$it" }
+                                    chatImageModels(msg.imageBase64List)
                                 }
                                 // v1.100: 流式期间跳过表情包路径扫描(正则开销随 content 增长),
                                 // 流式结束后(非 isStreaming)才扫描,与 MarkdownText 降级策略对齐
@@ -1285,44 +1374,23 @@ internal fun MessageBubble(
                                 }
                             }
                             if (displayImageUris.size > 1) {
-                                // v2.0.1: 多图网格 — 两列排布（单图仍走下方大图展示，多图不再纵向堆叠）。
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    displayImageUris.chunked(2).forEachIndexed { rowIndex, rowUris ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            rowUris.forEachIndexed { colIndex, imageUri ->
-                                                val globalIndex = rowIndex * 2 + colIndex
-                                                GeneratedImageCard(
-                                                    imageUri = imageUri,
-                                                    onPreview = { mediaPreview = displayImageUris to globalIndex },
-                                                    onSave = {
-                                                        scope.launch {
-                                                            resultOf {
-                                                                saveImageToGallery(context, imageUri)
-                                                            }.onSuccess { path ->
-                                                                MuseToast.show(localizedResources.getString(R.string.chat_image_saved_toast, path))
-                                                            }.onError { msg, t ->
-                                                                MuseToast.show(
-                                                                    localizedResources.getString(R.string.chat_image_save_failed_toast, msg),
-                                                                )
-                                                            }
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f),
-                                                    compact = true,
-                                                )
-                                            }
-                                            if (rowUris.size == 1) {
-                                                Box(Modifier.weight(1f))
+                                MessageImageGallery(
+                                    images = displayImageUris,
+                                    outgoing = false,
+                                    onOpenImage = { mediaPreview = displayImageUris to it },
+                                    enabled = !selectionMode,
+                                    onSaveImage = { index ->
+                                        scope.launch {
+                                            resultOf {
+                                                saveImageToGallery(context, displayImageUris[index])
+                                            }.onSuccess { path ->
+                                                MuseToast.show(localizedResources.getString(R.string.chat_image_saved_toast, path))
+                                            }.onError { msg, _ ->
+                                                MuseToast.show(localizedResources.getString(R.string.chat_image_save_failed_toast, msg))
                                             }
                                         }
-                                    }
-                                }
+                                    },
+                                )
                             } else {
                                 // v2.0.1: 作品卡 — 提示词摘要 + 保存 / 分享（本地资源才给分享）
                                 val genPromptSummary = remember(msg.toolCalls, msg.toolCallInfo) {
@@ -1388,36 +1456,13 @@ internal fun MessageBubble(
                             // v1.0.54: list_stickers 同样静默(列表情包是内部工作)。
                             val isSilentTool = toolInfo?.toolName == "send_sticker" ||
                                 toolInfo?.toolName == "list_stickers"
-                            if (taskCard != null) {
-                                // 消重:任务卡已把每次工具调用作为“步骤”展示;
-                                // 此前二者并存时 TaskCard + ToolCallCard 会同时渲染,同一操作显示两遍,
-                                // 多轮操作串成长串卡片。现在只保留任务卡;孤立工具调用才单独成卡。
-                                // v2.6.8: 任务卡步骤里的产物卡要传桥。
-                                // 没传 onClick 的卡片只能看:点击无响应、长按退化为系统选字。
-                                // 调用方没给 messageId 维度的处理器时,回落到本条消息维度的
-                                // 处理器(卡片身份仍然用消息 id,与单条内联卡同一空间)。
-                                val taskCardCardAction = remember(onTaskCardCardAction, onCardAction) {
-                                    onTaskCardCardAction ?: onCardAction?.let { handler ->
-                                        { _: String, action: CardAction -> handler(action) }
-                                    }
-                                }
-                                io.zer0.muse.ui.taskcard.TaskCard(
-                                    data = taskCard,
-                                    onToggleExpand = onToggleTaskCardExpand,
-                                    onRetryStep = onRetryTaskCardStep,
-                                    onCancel = onCancelTask,
-                                    onTogglePause = onToggleTaskCardPause,
-                                    onToggleStepPause = onToggleTaskStepPause,
-                                    delegationChain = delegationChain,
-                                    onCardAction = taskCardCardAction,
-                                )
-                            }
+                            if (taskCard != null && !nativeTaskInsideTrace) taskCardContent(taskCard)
                             if (taskCard == null && toolInfo?.let { it.delegationReceipt != null || it.delegationMembers.isNotEmpty() } == true) {
                                 io.zer0.muse.ui.taskcard.DelegationReceiptsCard(
                                     toolInfo.delegationMembers.ifEmpty { listOfNotNull(toolInfo.delegationReceipt) },
                                 )
                             } else if (
-                                taskCard == null && toolInfo != null &&
+                                taskCard == null && toolInfo != null && !hasTrace &&
                                 shouldRenderStandaloneToolCard(
                                     toolInfo,
                                     isSilentTool,
@@ -1441,7 +1486,6 @@ internal fun MessageBubble(
                                 )
                             } else if (taskCard == null || body.isNotBlank()) {
                                 // v5: 已压缩标记 — SYSTEM 消息且内容以 [COMPRESSED] 开头时显示
-                                val isCompressed = msg.role == io.zer0.ai.core.MessageRole.SYSTEM && msg.content.startsWith("[COMPRESSED]")
                                 if (isCompressed) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -1467,57 +1511,18 @@ internal fun MessageBubble(
                                 // 这一段曾经每次重组都重跑：表情包路径 findAll、两条整段正则替换（贴纸路径、artifact 标记）、
                                 // 流式期间每个 chunk 都会触发重组，长消息的清理代价随正文长度增长。
                                 // 仅在正文、图片或压缩状态变化时重新清理。
-                                val bubbleText = remember(
-                                    rendersBody,
-                                    msg.content,
-                                    msg.imageUrls,
-                                    msg.imageBase64List,
-                                    body,
-                                    isCompressed,
-                                ) {
-                                    if (!rendersBody) return@remember BubbleText("", "")
-                                    deriveBubbleText(
-                                        content = msg.content,
-                                        body = body,
-                                        imageUrls = msg.imageUrls,
-                                        imageBase64List = msg.imageBase64List,
-                                        isCompressed = isCompressed,
-                                    )
-                                }
                                 val content = bubbleText.content
-                                val bodyContent = bubbleText.bodyContent
-                                if (rendersBody && !isVoiceOnlyPlaceholder && content.isNotBlank()) {
-                                    // 引用回复:AI 消息顶部显示引用块(兼容含引用标记的内容)
-                                    quote?.let {
-                                        Surface(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            color = if (customSurface == null) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                            else MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = MuseShapes.small,
-                                        ) {
-                                            Box {
-                                                Text(
-                                                    text = it,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 3,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(MusePaddings.contentGap),
-                                                )
-                                                val bgColor = MaterialTheme.colorScheme.surface
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .background(
-                                                            Brush.verticalGradient(
-                                                                0.5f to Color.Transparent,
-                                                                1.0f to bgColor,
-                                                            ),
-                                                        ),
-                                                )
-                                            }
+                                if (rendersBody && !holdStreamingBody && !isVoiceOnlyPlaceholder && content.isNotBlank()) {
+                                    val quoteContent: @Composable () -> Unit = {
+                                        quote?.let { excerpt ->
+                                            Ui106MessageQuote(
+                                                text = excerpt,
+                                                contentColor = bodyTextColor,
+                                                onOpen = msg.replyToMessageId?.let { id ->
+                                                    onOpenQuotedMessage?.let { open -> { open(id) } }
+                                                },
+                                            )
                                         }
-                                        Spacer(Modifier.height(6.dp))
                                     }
                                     // v2.0: 正文排版 — 字号缩放与字间距走用户偏好(默认值下与旧版一致)
                                     val bodyStyle = ChatBodyTypography.style(
@@ -1525,58 +1530,99 @@ internal fun MessageBubble(
                                         chatPrefs,
                                         resolvedSkin?.style?.fontScale ?: 1f,
                                     )
-                                    // 内联特效判定与剥离都在这里每帧跑；两个结果只由 bodyContent 决定，按它缓存。
-                                    val hasInlineEffect = remember(bodyContent) {
-                                        MoodSkinParser.containsInlineEffect(bodyContent)
-                                    }
                                     val bodyWithoutInlineEffect = remember(bodyContent, hasInlineEffect) {
                                         if (hasInlineEffect) bodyContent else MoodSkinParser.stripInlineEffects(bodyContent)
                                     }
                                     // v1.79 (H-B3): 防御性处理 citationUrls,MarkdownText 内部应保证 [N] 不越界
                                     val safeCitationUrls = msg.citationUrls
-                                    androidx.compose.runtime.key(msg.id) {
-                                        SelectableMessageBody(enabled = !selectionMode, onOpenMenu = openMessageMenu) {
-                                            if (!highlightText.isNullOrBlank() && bodyContent.contains(highlightText, ignoreCase = true)) {
-                                                androidx.compose.material3.Text(
-                                                    text = buildHighlightedText(bodyContent, highlightText),
-                                                    style = bodyStyle,
-                                                    color = bodyTextColor,
-                                                    modifier = Modifier.fillMaxWidth(),
+                                    val nativeLinkSource = if (msg.role == io.zer0.ai.core.MessageRole.ASSISTANT) {
+                                        NativeChatLinkSource(msg.id.toString(), taskCardSessionId = nativeTaskSessionId)
+                                    } else {
+                                        null
+                                    }
+                                    if (splitParts.isNotEmpty()) {
+                                        CompositionLocalProvider(LocalNativeChatLinkSource provides nativeLinkSource) {
+                                            AssistantReplyBubbles(
+                                                parts = splitParts,
+                                                reveal = assistantReplyReveal,
+                                                bubbleless = bubbleless,
+                                                fullWidth = chatPrefs.bubbleFullWidth,
+                                                shape = assistantShape,
+                                                surface = assistantColors.surface,
+                                                color = if (bubbleless) bodyTextColor else assistantColors.content,
+                                                chatPreferences = chatPrefs,
+                                                role = BubbleRole.ASSISTANT,
+                                                backgroundIsDark = backgroundIsDark,
+                                                customSurface = customSurface,
+                                                border = assistantBorder,
+                                                padding = assistantPadding,
+                                                style = bodyStyle,
+                                                citationUrls = safeCitationUrls,
+                                                selectionEnabled = !selectionMode,
+                                                onOpenMenu = openMessageMenu,
+                                                leading = quoteContent,
+                                                onSaveMarkdownTable = onSaveMarkdownTable,
+                                            )
+                                        }
+                                    } else {
+                                        quoteContent()
+                                        if (quote != null) Spacer(Modifier.height(6.dp))
+                                        androidx.compose.runtime.key(msg.id) {
+                                            SelectableMessageBody(enabled = !selectionMode, onOpenMenu = openMessageMenu) {
+                                                val messageColors = chatMessageBodyColors(
+                                                    preferences = chatPrefs,
+                                                    role = if (isPureToolBubble) BubbleRole.TOOL else colorRole,
+                                                    bubbleSurface = paintedBubbleSurface,
+                                                    materialSurface = false,
+                                                    backgroundIsDark = backgroundIsDark,
                                                 )
-                                            } else if (hasInlineEffect) {
-                                                Text(
-                                                    text = buildMoodSkinAnnotated(bodyContent),
-                                                    style = bodyStyle,
-                                                    color = bodyTextColor,
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            } else {
-                                                // v2.x: 表情包标记 [[sticker:分类]] → 纯图片卡片;无标记时零开销直通原 MarkdownText
-                                                // ```card 块已在 MarkdownText 内按块级内联渲染，不再吞掉前后正文。
-                                                val nativeLinkSource = if (msg.role == io.zer0.ai.core.MessageRole.ASSISTANT) {
-                                                    NativeChatLinkSource(msg.id.toString(), taskCardSessionId = nativeTaskSessionId)
-                                                } else {
-                                                    null
-                                                }
-                                                CompositionLocalProvider(
-                                                    LocalNativeChatLinkSource provides nativeLinkSource,
-                                                    LocalBubbleSurfaceColor provides customSurface,
-                                                ) {
-                                                    StickerAwareMarkdownBody(
-                                                        text = bodyWithoutInlineEffect,
-                                                        stickerSeed = msg.id.hashCode().toLong(),
-                                                        style = bodyStyle,
-                                                        color = bodyTextColor,
+                                                if (!highlightText.isNullOrBlank() && bodyContent.contains(highlightText, ignoreCase = true)) {
+                                                    val paint = messageColors?.paint(bodyTextColor)
+                                                    androidx.compose.material3.Text(
+                                                        text = buildHighlightedText(bodyContent, highlightText),
+                                                        style = bodyStyle.withChatTextBackdrop(paint),
+                                                        color = paint?.foreground ?: bodyTextColor,
                                                         modifier = Modifier.fillMaxWidth(),
-                                                        citationUrls = safeCitationUrls,
-                                                        isStreaming = isLastAssistant && isStreaming,
-                                                        disableLinks = selectionMode,
-                                                        onHtmlPreview = onHtmlPreview,
-                                                        onCardAction = onCardAction,
-                                                        // v2.6.13: 卡片身份必须直通 —— 正文里的 ```html / ```svg
-                                                        // 卡片靠它读自己的绑定数据、回传时带来源。
-                                                        cardId = msg.id.toString(),
                                                     )
+                                                } else if (hasInlineEffect) {
+                                                    val paint = messageColors?.paint(bodyTextColor)
+                                                    Text(
+                                                        text = buildMoodSkinAnnotated(bodyContent) { span ->
+                                                            if (messageColors == null || paint == null || span.color == Color.Unspecified) {
+                                                                span
+                                                            } else {
+                                                                span.copy(color = messageColors.readableForeground(span.color, paint))
+                                                            }
+                                                        },
+                                                        style = bodyStyle.withChatTextBackdrop(paint),
+                                                        color = paint?.foreground ?: bodyTextColor,
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                    )
+                                                } else {
+                                                    // v2.x: 表情包标记 [[sticker:分类]] → 纯图片卡片;无标记时零开销直通原 MarkdownText
+                                                    // ```card 块已在 MarkdownText 内按块级内联渲染，不再吞掉前后正文。
+                                                    CompositionLocalProvider(
+                                                        LocalNativeChatLinkSource provides nativeLinkSource,
+                                                        LocalBubbleSurfaceColor provides customSurface,
+                                                        io.zer0.muse.ui.markdown.LocalMarkdownTableExport provides onSaveMarkdownTable,
+                                                    ) {
+                                                        StickerAwareMarkdownBody(
+                                                            text = bodyWithoutInlineEffect,
+                                                            stickerSeed = msg.id.hashCode().toLong(),
+                                                            style = bodyStyle,
+                                                            color = bodyTextColor,
+                                                            messageColors = messageColors,
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            citationUrls = safeCitationUrls,
+                                                            isStreaming = isLastAssistant && isStreaming,
+                                                            disableLinks = selectionMode,
+                                                            onHtmlPreview = onHtmlPreview,
+                                                            onCardAction = onCardAction,
+                                                            // v2.6.13: 卡片身份必须直通 —— 正文里的 ```html / ```svg
+                                                            // 卡片靠它读自己的绑定数据、回传时带来源。
+                                                            cardId = msg.id.toString(),
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1608,7 +1654,11 @@ internal fun MessageBubble(
                                 // v2.3: debug 模式性能摘要(可选)
                                 if (!isStreaming && debugInfo != null) {
                                     Text(
-                                        text = debugInfo,
+                                        text = if (chatPrefs.showModelName) {
+                                            debugInfo.format(stringResource(R.string.chat_debug_model_label))
+                                        } else {
+                                            debugInfo.metrics
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.tertiary,
                                         modifier = Modifier.padding(top = 2.dp),
@@ -1658,12 +1708,21 @@ internal fun MessageBubble(
                 } // closes AI bubble Surface
             }
 
-            val willContinueShow = isLastAssistant && onContinue != null &&
-                canContinueGeneration(isStreaming, msg)
-            val copyBody = remember(msg.content, msg.quotedContent, msg.role, msg.toolCallInfo) { messageCopyText(msg) }
-            val copyReasoning = remember(msg.reasoning, msg.role, chatPrefs.showReasoning) {
-                if (chatPrefs.showReasoning) messageReasoningCopyText(msg) else ""
+            MessageBubbleTranslations(
+                translations = translations,
+                isTranslating = isTranslating,
+                isTranslationExpanded = isTranslationExpanded,
+                sourceContent = translationSourceContent,
+                onToggleTranslationExpanded = onToggleTranslationExpanded,
+            )
+
+            val continueReply = onContinue?.takeIf { isLastAssistant && !selectionMode }
+            val continuation = continueReply?.let { replyContinuationAction(isStreaming, msg) }
+            val regenerateReply = onRegenerate?.takeIf {
+                !isStreaming && !selectionMode &&
+                    (if (isUser) isLastUserMessage && msg.content.isNotBlank() else isLastAssistant && !isMissingReply)
             }
+            val copyBody = remember(msg.content, msg.quotedContent, msg.role, msg.toolCallInfo) { messageCopyText(msg) }
             fun copyText(text: String) {
                 actionSurface = MessageActionSurface.Hidden
                 MuseHaptics.light(hapticFeedback)
@@ -1673,6 +1732,7 @@ internal fun MessageBubble(
                 if (isStreaming) "" else chatShareBody(msg.content, isUser)
             }
             val latestShareableBody by rememberUpdatedState(shareableBody)
+            val shareSingleMessage = rememberSingleMessageShare(msg.id.toString(), shareableBody)
             val forwardMessage = onForward?.takeIf { canForwardChatMessage(msg, shareableBody) }
             val messageShareLabel = stringResource(R.string.chat_share_message_text)
             val canSaveChecklist = msg.role == MessageRole.ASSISTANT && onSaveChecklist != null && shareableBody.isNotBlank()
@@ -1693,17 +1753,13 @@ internal fun MessageBubble(
             val rowActions = chatPrefs.quickActionsForMessage(
                 role = msg.role,
                 hasText = msg.content.isNotEmpty(),
-                hasReasoning = copyReasoning.isNotBlank(),
-                canRegenerate = onRegenerate != null && (if (isUser) isLastUserMessage else isLastAssistant),
+                hasReasoning = false,
+                canRegenerate = regenerateReply != null,
                 canSelect = onEnterMultiSelect != null,
                 canSaveChecklist = canSaveChecklist,
             ).mapNotNull { action ->
                 when (action) {
-                    QuickAction.COPY -> when {
-                        copyBody.isNotBlank() -> action
-                        copyReasoning.isNotBlank() -> QuickAction.REASONING
-                        else -> null
-                    }
+                    QuickAction.COPY -> action.takeIf { copyBody.isNotBlank() }
                     QuickAction.SHARE -> action.takeIf { shareableBody.isNotBlank() }
                     QuickAction.FORWARD -> action.takeIf { forwardMessage != null }
                     QuickAction.EDIT -> action.takeIf { editMessage != null }
@@ -1717,9 +1773,10 @@ internal fun MessageBubble(
             val showQuickActionRow = !isStreaming && !isTranslating && !isCardOnlyMessage
             fun shareMessage() {
                 MuseHaptics.light(hapticFeedback)
-                scope.launch { shareChatMessageText(context, latestShareableBody, messageShareLabel) }
+                shareSingleMessage()
             }
-            if (showQuickActionRow && (rowActions.isNotEmpty() || willContinueShow)) {
+            val showMoreAction = !isUser || chatPrefs.hasCustomQuickActions
+            if (showQuickActionRow && (rowActions.isNotEmpty() || continuation != null)) {
                 FlowRow(
                     modifier = Modifier.padding(top = MuseSpacing.xxs),
                     horizontalArrangement = Arrangement.spacedBy(MuseSpacing.xxs),
@@ -1732,10 +1789,9 @@ internal fun MessageBubble(
                             isSpeaking = isSpeaking,
                             favorite = msg.favorite,
                             onCopyBody = { copyText(copyBody) },
-                            onCopyReasoning = { copyText(copyReasoning) },
                             onRegenerate = {
                                 MuseHaptics.light(hapticFeedback)
-                                onRegenerate?.invoke()
+                                regenerateReply?.invoke()
                             },
                             onDelete = { showDeleteConfirm = true },
                             onQuote = onQuote,
@@ -1756,8 +1812,6 @@ internal fun MessageBubble(
                             onForward = { forwardMessage?.invoke() },
                             onTranslate = {
                                 MuseHaptics.light(hapticFeedback)
-                                // v1.0.88 (R-1): 直达语言子菜单（跳过精简面板）。
-                                actionSurface = MessageActionSurface.Extended
                                 actionSurface = MessageActionSurface.TranslationLanguages
                             },
                             onShare = ::shareMessage,
@@ -1766,16 +1820,18 @@ internal fun MessageBubble(
                         )
                     }
                     // 恢复是回复本身的状态操作，始终可用，不受快捷按钮配置影响。
-                    if (willContinueShow) {
-                        MuseTextAction(
-                            text = stringResource(R.string.chat_tool_resume_action),
-                            onClick = {
-                                MuseHaptics.light(hapticFeedback)
-                                onContinue()
-                            },
-                        )
+                    if (continueReply != null && continuation != null) {
+                        val label = when (continuation) {
+                            ReplyContinuationAction.COMPLETE_BODY -> R.string.chat_reply_missing_retry
+                            ReplyContinuationAction.KEEP_WRITING -> R.string.chat_tool_resume_action
+                            ReplyContinuationAction.REWRITE_BODY -> R.string.ux89_reply_rewrite_body
+                        }
+                        ChatWallpaperTextAction(text = stringResource(label)) {
+                            MuseHaptics.light(hapticFeedback)
+                            continueReply()
+                        }
                     }
-                    if (!isUser || chatPrefs.hasCustomQuickActions) {
+                    if (showMoreAction) {
                         MuseTactileButton(
                             icon = MuseIcons.moreVertical,
                             onClick = {
@@ -1783,7 +1839,8 @@ internal fun MessageBubble(
                                 actionSurface = MessageActionSurface.Extended
                             },
                             contentDescription = stringResource(R.string.action_more),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.chatWallpaperActionBackdrop(),
+                            tint = chatWallpaperActionColor(),
                             size = MuseIconSizes.touchTarget,
                             iconSize = MuseIconSizes.iconSmall,
                         )
@@ -1792,16 +1849,15 @@ internal fun MessageBubble(
             }
             if (msg.role == MessageRole.ASSISTANT && showQuickActionRow) {
                 val reasoningMetadata = io.zer0.muse.ui.common.chat.replyReasoningMetadata(
-                    msg.reasoningReceiptJson,
+                    chatReasoningReceipt(msg.reasoningReceiptJson),
                     chatPrefs.showModelName,
                     modelName,
                     showReceipt = chatPrefs.showReasoningReceipt,
                 )
                 if (!isUser && reasoningMetadata != null) {
-                    Text(
+                    ChatWallpaperLabel(
                         text = reasoningMetadata,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.End,
                         // 自定义端点常见带分组前缀的长模型名，贴屏右缘会被裁；
                         // 两侧留边距并超长省略，保证标签完整可读。
@@ -1813,39 +1869,6 @@ internal fun MessageBubble(
                 // P1 UI: Token 统计独立一行(快捷按钮下方,不再挤占按钮行)
                 if (!isUser && tokenStats != null) {
                     tokenStats()
-                }
-                // 分支切换器独立一行,避免窄屏被顶出屏幕
-                if (branchCount > 1) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BranchSelector(
-                            currentIndex = branchIndex,
-                            totalCount = branchCount,
-                            enabled = canSwitchVersions,
-                            onPrevious = onBranchPrevious,
-                            onNext = onBranchNext,
-                        )
-                    }
-                }
-            }
-
-            // 用户消息版本切换器：编辑/重试产生的用户提问版本
-            if (isUser && branchCount > 1) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = MuseSpacing.xxs),
-                    horizontalArrangement = if (isUser == isLtr) Arrangement.End else Arrangement.Start,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BranchSelector(
-                        currentIndex = branchIndex,
-                        totalCount = branchCount,
-                        enabled = canSwitchVersions,
-                        onPrevious = onBranchPrevious,
-                        onNext = onBranchNext,
-                    )
                 }
             }
 
@@ -1916,297 +1939,315 @@ internal fun MessageBubble(
                         destructive: Boolean = false,
                         onClick: () -> Unit,
                     ) {
-                        add(ChatMoreRow.Action(
-                            key = text, icon = icon, label = text, description = contentDescription,
-                            iconTint = tint, destructive = destructive, onClick = {
-                                actionSurface = MessageActionSurface.Hidden
-                                onClick()
-                            },
-                        ))
-                    }
-                if (showLanguageSubmenu) {
-                    // 翻译语言子菜单(从主菜单"翻译"项触发)
-                    messageAction(
-                        icon = MuseIcons.arrowLeft,
-                        text = stringResource(R.string.action_back),
-                        contentDescription = stringResource(R.string.action_back),
-                        // 返回是"回到主扩展菜单",不是关掉整个菜单 —— 关闭会让用户
-                        // 只能重新长按两轮才能找回刚才的位置。
-                        onClick = { actionSurface = MessageActionSurface.Extended },
-                    )
-                    TranslationLanguages.forEach { lang ->
-                        messageAction(
-                            icon = MuseIcons.languages,
-                            text = lang,
-                            contentDescription = stringResource(R.string.chat_translate_to_cd, lang),
-                            onClick = {
-                                actionSurface = MessageActionSurface.Hidden
-                                actionSurface = MessageActionSurface.Hidden
-                                onTranslate(lang)
-                            },
-                        )
-                    }
-                } else {
-                    // M-UI2: 助手消息长按菜单严格精简为 引用/委托/分支,
-                    // 用户消息保留原有完整菜单(编辑/翻译/收藏/复制/分享/删除等)。
-                    messageAction(
-                        icon = MuseIcons.reply,
-                        text = stringResource(R.string.message_action_quote),
-                        contentDescription = stringResource(R.string.message_action_quote),
-                        onClick = {
-                            actionSurface = MessageActionSurface.Hidden
-                            onQuote()
-                        },
-                    )
-                    // v1.0.92: 批注 — 对这条消息写/看本地批注(带已有批注数)
-                    val annotCount = io.zer0.muse.annotation.AnnotationStore
-                        .ofMessage(msg.id.toString()).size
-                    messageAction(
-                        icon = MuseIcons.edit,
-                        text = if (annotCount > 0) {
-                            stringResource(R.string.message_action_annotate) + " ($annotCount)"
-                        } else {
-                            stringResource(R.string.message_action_annotate)
-                        },
-                        contentDescription = stringResource(R.string.message_action_annotate),
-                        onClick = {
-                            actionSurface = MessageActionSurface.Hidden
-                            showAnnotateDialog = true
-                        },
-                    )
-                    messageAction(
-                        // 委托统一用 robot(与加号菜单、进程列表同一口径),users 留给真正的群组/成员。
-                        icon = MuseIcons.robot,
-                        text = stringResource(R.string.chat_delegate_action),
-                        contentDescription = stringResource(R.string.chat_delegate_action),
-                        onClick = {
-                            actionSurface = MessageActionSurface.Hidden
-                            onDelegate()
-                        },
-                    )
-                    messageAction(
-                        icon = MuseIcons.gitMerge,
-                        text = stringResource(R.string.chat_fork_action),
-                        contentDescription = stringResource(R.string.chat_fork_action),
-                        onClick = {
-                            actionSurface = MessageActionSurface.Hidden
-                            onFork()
-                        },
-                    )
-                    messageAction(
-                        icon = MuseIcons.square,
-                        text = stringResource(R.string.chat_select_messages),
-                        contentDescription = stringResource(R.string.chat_select_messages),
-                        onClick = {
-                            actionSurface = MessageActionSurface.Hidden
-                            onEnterMultiSelect?.invoke()
-                        },
-                    )
-                    // A5: 消息信息弹层(模型/耗时/Token 用量)
-                    messageAction(
-                        icon = MuseIcons.info,
-                        text = stringResource(R.string.msg_info_title),
-                        contentDescription = stringResource(R.string.msg_info_title),
-                        onClick = {
-                            actionSurface = MessageActionSurface.Hidden
-                            showInfoSheet = true
-                        },
-                    )
-                    if (copyBody.isNotBlank()) {
-                        val selectLabel = stringResource(R.string.action_select_text)
-                        messageAction(MuseIcons.square, selectLabel, selectLabel) { textSelection = copyBody }
-                    }
-                    if (copyBody.isNotBlank()) {
-                        messageAction(
-                            icon = MuseIcons.copy,
-                            text = stringResource(R.string.common_copy),
-                            contentDescription = stringResource(R.string.common_copy),
-                            onClick = { copyText(copyBody) },
-                        )
-                    }
-                    if (msg.content.isNotBlank()) {
-                        messageAction(
-                            icon = MuseIcons.languages,
-                            text = stringResource(R.string.common_translate),
-                            contentDescription = stringResource(R.string.common_translate),
-                            onClick = { actionSurface = MessageActionSurface.TranslationLanguages },
-                        )
-                        if (shareableBody.isNotBlank()) {
-                            messageAction(
-                                icon = MuseIcons.share,
-                                text = messageShareLabel,
-                                contentDescription = messageShareLabel,
+                        add(
+                            ChatMoreRow.Action(
+                                key = text,
+                                icon = icon,
+                                label = text,
+                                description = contentDescription,
+                                iconTint = tint,
+                                destructive = destructive,
                                 onClick = {
                                     actionSurface = MessageActionSurface.Hidden
-                                    shareMessage()
+                                    onClick()
+                                },
+                            ),
+                        )
+                    }
+                    if (showLanguageSubmenu) {
+                        // 翻译语言子菜单(从主菜单"翻译"项触发)
+                        messageAction(
+                            icon = MuseIcons.arrowLeft,
+                            text = stringResource(R.string.action_back),
+                            contentDescription = stringResource(R.string.action_back),
+                            // 返回是"回到主扩展菜单",不是关掉整个菜单 —— 关闭会让用户
+                            // 只能重新长按两轮才能找回刚才的位置。
+                            onClick = { actionSurface = MessageActionSurface.Extended },
+                        )
+                        TranslationLanguages.forEach { lang ->
+                            messageAction(
+                                icon = MuseIcons.languages,
+                                text = lang,
+                                contentDescription = stringResource(R.string.chat_translate_to_cd, lang),
+                                onClick = {
+                                    onTranslate(lang)
                                 },
                             )
                         }
-                        if (forwardMessage != null) {
+                    } else {
+                        // M-UI2: 助手消息长按菜单严格精简为 引用/委托/分支,
+                        // 用户消息保留原有完整菜单(编辑/翻译/收藏/复制/分享/删除等)。
+                        messageAction(
+                            icon = MuseIcons.reply,
+                            text = stringResource(R.string.message_action_quote),
+                            contentDescription = stringResource(R.string.message_action_quote),
+                            onClick = {
+                                actionSurface = MessageActionSurface.Hidden
+                                onQuote()
+                            },
+                        )
+                        val replySourceId = msg.replyToMessageId
+                        val showReplySource = onPreviewQuotedMessage ?: onOpenQuotedMessage
+                        if (replySourceId != null && showReplySource != null) {
+                            val label = stringResource(R.string.quote_open_source)
                             messageAction(
-                                icon = MuseIcons.swapHorizontal,
-                                text = stringResource(R.string.chat_forward_action),
-                                contentDescription = stringResource(R.string.chat_forward_action),
-                                onClick = {
-                                    actionSurface = MessageActionSurface.Hidden
-                                    forwardMessage()
-                                },
+                                icon = MuseIcons.chevronRight,
+                                text = label,
+                                contentDescription = label,
+                                onClick = { showReplySource(replySourceId) },
                             )
                         }
-                    }
-                    if (onShareConversation != null) {
-                        val label = stringResource(R.string.chat_share_whole_conversation)
-                        messageAction(
-                            icon = MuseIcons.share,
-                            text = label,
-                            contentDescription = label,
-                            onClick = {
-                                actionSurface = MessageActionSurface.Hidden
-                                onShareConversation()
-                            },
-                        )
-                    }
-                    if (copyReasoning.isNotBlank()) {
-                        val label = stringResource(R.string.message_quick_copy_reasoning)
-                        messageAction(
-                            icon = MuseIcons.atom,
-                            text = label,
-                            contentDescription = label,
-                            onClick = { copyText(copyReasoning) },
-                        )
-                    }
-                    if (msg.content.isNotBlank() || msg.reasoning?.isNotBlank() == true) {
-                        messageAction(
-                            // §11-8: 图标只有一枚实心 star（MuseIcons 里没有 starOutline，
-                            // 本项目不为这个状态新增图标），选中/未选中靠 tint 区分：
-                            // 已收藏 = 主题强调色，未收藏 = 中性色。
-                            icon = MuseIcons.star,
-                            tint = favoriteStarTint(msg.favorite),
-                            text = if (msg.favorite) {
-                                stringResource(
-                                    R.string.chat_favorite_remove,
-                                )
-                            } else {
-                                stringResource(R.string.chat_favorite_add)
-                            },
-                            contentDescription = if (msg.favorite) {
-                                stringResource(
-                                    R.string.chat_favorite_remove,
-                                )
-                            } else {
-                                stringResource(R.string.chat_favorite_add)
-                            },
-                            onClick = {
-                                actionSurface = MessageActionSurface.Hidden
-                                MuseHaptics.light(hapticFeedback)
-                                onToggleFavorite()
-                            },
-                        )
-                    }
-                    if (!isUser && msg.content.isNotBlank()) {
-                        val ttsLabel = when {
-                            isSpeaking -> stringResource(R.string.chat_tts_stop)
-                            voiceUri == null -> stringResource(R.string.chat_voice_convert_action)
-                            else -> stringResource(R.string.chat_tts_play)
+                        if (onCompareReplyVersions != null) {
+                            val label = stringResource(R.string.ui107_chat_compare_versions)
+                            messageAction(
+                                icon = MuseIcons.stack,
+                                text = label,
+                                contentDescription = label,
+                                onClick = onCompareReplyVersions,
+                            )
                         }
-                        messageAction(
-                            icon = MuseIcons.play,
-                            text = ttsLabel,
-                            contentDescription = ttsLabel,
-                            onClick = {
-                                actionSurface = MessageActionSurface.Hidden
-                                onToggleTts()
-                            },
-                        )
-                    }
-                    if (editMessage != null) {
+                        // v1.0.92: 批注 — 对这条消息写/看本地批注(带已有批注数)
+                        if (!isStreaming && nativeTaskSessionId != null && toolPkgMessageIndex != null &&
+                            (isUser || msg.role == MessageRole.ASSISTANT) && shareableBody.isNotBlank()
+                        ) {
+                            io.zer0.muse.ui.plugin.ToolPkgPanels.messagePlugins().forEach { plugin ->
+                                messageAction(
+                                    icon = MuseIcons.puzzle,
+                                    text = plugin.name,
+                                    contentDescription = plugin.name,
+                                    onClick = {
+                                        io.zer0.muse.ui.plugin.ToolPkgPanels.showMessage(
+                                            plugin,
+                                            nativeTaskSessionId,
+                                            msg.id.toString(),
+                                            if (isUser) "user" else "ai",
+                                            latestShareableBody,
+                                            toolPkgMessageIndex,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        val annotCount = io.zer0.muse.annotation.AnnotationStore
+                            .ofMessage(msg.id.toString()).size
                         messageAction(
                             icon = MuseIcons.edit,
-                            text = stringResource(R.string.common_edit),
-                            contentDescription = stringResource(R.string.common_edit),
+                            text = if (annotCount > 0) {
+                                stringResource(R.string.message_action_annotate) + " ($annotCount)"
+                            } else {
+                                stringResource(R.string.message_action_annotate)
+                            },
+                            contentDescription = stringResource(R.string.message_action_annotate),
                             onClick = {
                                 actionSurface = MessageActionSurface.Hidden
-                                editMessage()
+                                showAnnotateDialog = true
                             },
                         )
-                    }
-                    val canRegenerate = if (isUser) isLastUserMessage && msg.content.isNotBlank() else isLastAssistant
-                    if (onRegenerate != null && canRegenerate) {
-                        val label = stringResource(if (isUser) R.string.common_retry else R.string.chat_regenerate_cd)
                         messageAction(
-                            icon = MuseIcons.refresh,
-                            text = label,
-                            contentDescription = label,
+                            // 委托统一用 robot(与加号菜单、进程列表同一口径),users 留给真正的群组/成员。
+                            icon = MuseIcons.robot,
+                            text = stringResource(R.string.chat_delegate_action),
+                            contentDescription = stringResource(R.string.chat_delegate_action),
                             onClick = {
                                 actionSurface = MessageActionSurface.Hidden
-                                onRegenerate()
+                                onDelegate()
                             },
                         )
-                    }
-                    if (canSaveChecklist) {
                         messageAction(
-                            icon = MuseIcons.check,
-                            text = checklistLabel,
-                            contentDescription = checklistLabel,
-                            onClick = ::openReplyChecklist,
+                            icon = MuseIcons.gitMerge,
+                            text = stringResource(R.string.chat_fork_action),
+                            contentDescription = stringResource(R.string.chat_fork_action),
+                            onClick = {
+                                actionSurface = MessageActionSurface.Hidden
+                                onFork()
+                            },
                         )
-                    }
-                    if (!isUser && (msg.content.isNotBlank() || !msg.reasoning.isNullOrBlank())) {
-                        onSavePresentation?.let { savePresentation ->
-                            val hasPresentation = artifacts.any {
-                                it.type == PRESENTATION_ARTIFACT_TYPE && it.id == replyPresentationId(msg.id.toString())
-                            }
-                            val label = stringResource(
-                                if (hasPresentation) R.string.deck_open_existing else R.string.deck_create_from_reply,
-                            )
+                        if (onEnterMultiSelect != null) {
+                            val selectMessagesLabel = stringResource(R.string.chat_select_messages)
+                            messageAction(MuseIcons.square, selectMessagesLabel, selectMessagesLabel, onClick = onEnterMultiSelect)
+                        }
+                        // A5: 消息信息弹层(模型/耗时/Token 用量)
+                        messageAction(
+                            icon = MuseIcons.info,
+                            text = stringResource(R.string.msg_info_title),
+                            contentDescription = stringResource(R.string.msg_info_title),
+                            onClick = {
+                                actionSurface = MessageActionSurface.Hidden
+                                showInfoSheet = true
+                            },
+                        )
+                        if (copyBody.isNotBlank()) {
+                            val selectLabel = stringResource(R.string.action_select_text)
+                            messageAction(MuseIcons.square, selectLabel, selectLabel) { textSelection = copyBody }
+                        }
+                        if (copyBody.isNotBlank()) {
                             messageAction(
-                                icon = MuseIcons.fileText,
+                                icon = MuseIcons.copy,
+                                text = stringResource(R.string.common_copy),
+                                contentDescription = stringResource(R.string.common_copy),
+                                onClick = { copyText(copyBody) },
+                            )
+                        }
+                        if (msg.content.isNotBlank()) {
+                            messageAction(
+                                icon = MuseIcons.languages,
+                                text = stringResource(R.string.common_translate),
+                                contentDescription = stringResource(R.string.common_translate),
+                                onClick = { actionSurface = MessageActionSurface.TranslationLanguages },
+                            )
+                            if (shareableBody.isNotBlank()) {
+                                messageAction(
+                                    icon = MuseIcons.share,
+                                    text = messageShareLabel,
+                                    contentDescription = messageShareLabel,
+                                    onClick = {
+                                        actionSurface = MessageActionSurface.Hidden
+                                        shareMessage()
+                                    },
+                                )
+                            }
+                            if (forwardMessage != null) {
+                                messageAction(
+                                    icon = MuseIcons.swapHorizontal,
+                                    text = stringResource(R.string.chat_forward_action),
+                                    contentDescription = stringResource(R.string.chat_forward_action),
+                                    onClick = {
+                                        actionSurface = MessageActionSurface.Hidden
+                                        forwardMessage()
+                                    },
+                                )
+                            }
+                        }
+                        if (onShareConversation != null) {
+                            val label = stringResource(R.string.chat_share_whole_conversation)
+                            messageAction(
+                                icon = MuseIcons.share,
                                 text = label,
                                 contentDescription = label,
                                 onClick = {
                                     actionSurface = MessageActionSurface.Hidden
-                                    savePresentation()
+                                    onShareConversation()
+                                },
+                            )
+                        }
+                        if (msg.content.isNotBlank() || msg.reasoning?.isNotBlank() == true) {
+                            messageAction(
+                                // §11-8: 图标只有一枚实心 star（MuseIcons 里没有 starOutline，
+                                // 本项目不为这个状态新增图标），选中/未选中靠 tint 区分：
+                                // 已收藏 = 主题强调色，未收藏 = 中性色。
+                                icon = MuseIcons.star,
+                                tint = favoriteStarTint(msg.favorite),
+                                text = if (msg.favorite) {
+                                    stringResource(
+                                        R.string.chat_favorite_remove,
+                                    )
+                                } else {
+                                    stringResource(R.string.chat_favorite_add)
+                                },
+                                contentDescription = if (msg.favorite) {
+                                    stringResource(
+                                        R.string.chat_favorite_remove,
+                                    )
+                                } else {
+                                    stringResource(R.string.chat_favorite_add)
+                                },
+                                onClick = {
+                                    actionSurface = MessageActionSurface.Hidden
+                                    MuseHaptics.light(hapticFeedback)
+                                    onToggleFavorite()
+                                },
+                            )
+                        }
+                        if (!isUser && msg.content.isNotBlank()) {
+                            val ttsLabel = when {
+                                isSpeaking -> stringResource(R.string.chat_tts_stop)
+                                voiceUri == null -> stringResource(R.string.chat_voice_convert_action)
+                                else -> stringResource(R.string.chat_tts_play)
+                            }
+                            messageAction(
+                                icon = MuseIcons.play,
+                                text = ttsLabel,
+                                contentDescription = ttsLabel,
+                                onClick = {
+                                    actionSurface = MessageActionSurface.Hidden
+                                    onToggleTts()
+                                },
+                            )
+                        }
+                        if (editMessage != null) {
+                            messageAction(
+                                icon = MuseIcons.edit,
+                                text = stringResource(R.string.common_edit),
+                                contentDescription = stringResource(R.string.common_edit),
+                                onClick = {
+                                    actionSurface = MessageActionSurface.Hidden
+                                    editMessage()
+                                },
+                            )
+                        }
+                        if (regenerateReply != null) {
+                            val label = stringResource(if (isUser) R.string.common_retry else R.string.chat_regenerate_cd)
+                            messageAction(
+                                icon = MuseIcons.refresh,
+                                text = label,
+                                contentDescription = label,
+                                onClick = {
+                                    actionSurface = MessageActionSurface.Hidden
+                                    regenerateReply()
+                                },
+                            )
+                        }
+                        if (canSaveChecklist) {
+                            messageAction(
+                                icon = MuseIcons.check,
+                                text = checklistLabel,
+                                contentDescription = checklistLabel,
+                                onClick = ::openReplyChecklist,
+                            )
+                        }
+                        if (!isUser && (msg.content.isNotBlank() || !msg.reasoning.isNullOrBlank())) {
+                            onSavePresentation?.let { savePresentation ->
+                                val hasPresentation = artifacts.any {
+                                    it.type == PRESENTATION_ARTIFACT_TYPE && it.id == replyPresentationId(msg.id.toString())
+                                }
+                                val label = stringResource(
+                                    if (hasPresentation) R.string.deck_open_existing else R.string.deck_create_from_reply,
+                                )
+                                messageAction(
+                                    icon = MuseIcons.fileText,
+                                    text = label,
+                                    contentDescription = label,
+                                    onClick = {
+                                        actionSurface = MessageActionSurface.Hidden
+                                        savePresentation()
+                                    },
+                                )
+                            }
+                        }
+                        if (!showQuickActionRow || QuickAction.DELETE !in rowActions) {
+                            val label = stringResource(R.string.chat_delete_message)
+                            messageAction(
+                                icon = MuseIcons.trash,
+                                destructive = true,
+                                text = label,
+                                contentDescription = label,
+                                onClick = {
+                                    actionSurface = MessageActionSurface.Hidden
+                                    showDeleteConfirm = true
                                 },
                             )
                         }
                     }
-                    if (!showQuickActionRow || QuickAction.DELETE !in rowActions) {
-                        val label = stringResource(R.string.chat_delete_message)
-                        messageAction(
-                            icon = MuseIcons.trash,
-                            destructive = true,
-                            text = label,
-                            contentDescription = label,
-                            onClick = {
-                                actionSurface = MessageActionSurface.Hidden
-                                showDeleteConfirm = true
-                            },
-                        )
-                    }
                 }
-                }
-                val commonIcons = listOf(MuseIcons.reply, MuseIcons.copy, MuseIcons.square, MuseIcons.edit, MuseIcons.refresh)
-                val common = menuRows.filter { it.icon in commonIcons }.sortedBy { commonIcons.indexOf(it.icon) }
-                ChatMoreActionSheet(
-                    quickActions = emptyList(),
-                    sessionRows = if (showLanguageSubmenu) menuRows else common,
-                    toolRows = if (showLanguageSubmenu) emptyList() else menuRows - common.toSet(),
-                    sessionTitle = if (showLanguageSubmenu) null else stringResource(R.string.chat_message_menu_actions),
-                    toolTitle = stringResource(R.string.chat_message_menu_content),
-                    dangerTitle = stringResource(R.string.chat_message_menu_danger),
+                Ui106MessageActionsMenu(
+                    rows = menuRows,
+                    showLanguages = showLanguageSubmenu,
                     onDismiss = {
                         actionSurface = if (showLanguageSubmenu) MessageActionSurface.Extended else MessageActionSurface.Hidden
                     },
                 )
             }
 
-            MessageBubbleTranslations(
-                translations = translations,
-                isTranslating = isTranslating,
-                isTranslationExpanded = isTranslationExpanded,
-                sourceContent = translationSourceContent,
-                onToggleTranslationExpanded = onToggleTranslationExpanded,
-            )
 
             // v1.79 (H-B2): 空列表检查移到 LaunchedEffect,避免 composition 期间写状态
             // L-MB2: mediaPreview 为 null 时跳过,避免多余触发
@@ -2259,7 +2300,10 @@ internal fun MessageBubble(
                         Column(Modifier.selectableGroup()) {
                             Text(stringResource(R.string.chat_delete_message_confirm))
                             Spacer(Modifier.height(MuseSpacing.sm))
-                            for ((includeFollowing, label) in listOf(false to onlyThis, true to R.string.chat_delete_scope_with_following)) {
+                            for ((includeFollowing, label) in listOf(
+                                false to onlyThis,
+                                true to R.string.chat_delete_scope_with_following,
+                            )) {
                                 val selected = includeFollowing == deleteWithFollowing
                                 Row(
                                     modifier = Modifier.fillMaxWidth()
@@ -2295,8 +2339,7 @@ internal fun MessageBubble(
             if (showDesktopContextMenu) {
                 // 在 @Composable 上下文预提取本地化字符串,remember 块内不能调用 stringResource
                 val copyLabel = stringResource(R.string.common_copy)
-                val reasoningLabel = stringResource(R.string.message_quick_copy_reasoning)
-                val regenerateLabel = stringResource(R.string.desktop_context_regenerate)
+                val regenerateLabel = stringResource(R.string.chat_regenerate_cd)
                 val canShare = shareableBody.isNotBlank()
                 val conversationShareLabel = stringResource(R.string.chat_share_whole_conversation)
                 val deleteLabel = stringResource(R.string.common_delete)
@@ -2308,10 +2351,9 @@ internal fun MessageBubble(
                     isLastAssistant,
                     copyLabel,
                     copyBody,
-                    copyReasoning,
-                    reasoningLabel,
                     onCopyMessage,
                     regenerateLabel,
+                    regenerateReply,
                     canShare,
                     messageShareLabel,
                     onShareConversation,
@@ -2329,18 +2371,15 @@ internal fun MessageBubble(
                                 ),
                             )
                         }
-                        if (copyReasoning.isNotBlank()) {
-                            add(ContextMenuItem(label = reasoningLabel, icon = MuseIcons.atom, onClick = { copyText(copyReasoning) }))
-                        }
                         // 仅末尾 AI 消息提供"重新生成"
-                        if (!isUser && isLastAssistant && msg.content.isNotEmpty() && onRegenerate != null) {
+                        if (!isUser && msg.content.isNotEmpty() && regenerateReply != null) {
                             add(
                                 ContextMenuItem(
                                     label = regenerateLabel,
                                     icon = MuseIcons.refresh,
                                     onClick = {
                                         MuseHaptics.light(hapticFeedback)
-                                        onRegenerate()
+                                        regenerateReply()
                                     },
                                 ),
                             )
@@ -2430,7 +2469,7 @@ internal fun ChatUserAvatar(userAvatarUri: String?, userAvatarText: String) {
 private fun UserAvatarInitial(text: String) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Text(
-            text = text.take(1).ifBlank { "U" },
+            text = text.avatarInitial().ifBlank { "U" },
             style = MaterialTheme.typography.labelLargeStrong,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
         )

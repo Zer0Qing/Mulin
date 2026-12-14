@@ -26,8 +26,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Test
 import org.junit.Rule
+import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -76,9 +76,12 @@ class ConversationMemoryFlowTest {
             }
         }
         fun scheduler() = MemoryAutoSaveScheduler(
-            factDbProvider = provider, llmClient = model, scope = scope,
+            factDbProvider = provider,
+            llmClient = model,
+            scope = scope,
             edgeBuilder = MemoryEdgeBuilder(primaryLinks, model, rejects),
-            edgeEnhanceEnabled = { true }, fingerprintFile = fingerprints,
+            edgeEnhanceEnabled = { true },
+            fingerprintFile = fingerprints,
         )
         try {
             for (text in listOf("A wooden cube", "Snow fell at dawn", "A copper bell rings")) {
@@ -111,6 +114,7 @@ class ConversationMemoryFlowTest {
             provider.releaseAll()
         }
     }
+
     @Test
     fun pausedExtractionKeepsItsSpaceAndCannotReturnAfterReauthorization() = runBlocking {
         val owner = "synthetic-${java.util.UUID.randomUUID()}"
@@ -136,19 +140,23 @@ class ConversationMemoryFlowTest {
             val authorization = checkNotNull(ConversationMemoryAuthorization.capture(owner, sessionId))
             fun record(key: MemoryScopeKey, text: String) = checkNotNull(
                 histories.record(
-                    sessionId, key, authorization,
+                    sessionId,
+                    key,
+                    authorization,
                     UIMessage(role = MessageRole.USER, content = text),
                     UIMessage(role = MessageRole.ASSISTANT, content = "Understood"),
                 ),
             )
             val a = record(scopeA, first)
-            val jobA = checkNotNull(scheduler.scheduleAutoSave(sessionId, a.messages, owner, "a", owner, isAuthorized = authorization::isCurrent))
+            val jobA =
+                checkNotNull(scheduler.scheduleAutoSave(sessionId, a.messages, owner, "a", owner, isAuthorized = authorization::isCurrent))
             val requestA = withTimeout(10_000) { model.requests.receive() }
             val b = record(scopeB, second)
             assertTrue(requestA.input.contains(first))
             assertFalse(requestA.input.contains(second))
             assertEquals(scopeB, histories.current(sessionId)?.scope)
-            val jobB = checkNotNull(scheduler.scheduleAutoSave(sessionId, b.messages, owner, "b", owner, isAuthorized = authorization::isCurrent))
+            val jobB =
+                checkNotNull(scheduler.scheduleAutoSave(sessionId, b.messages, owner, "b", owner, isAuthorized = authorization::isCurrent))
 
             requestA.response.complete(response(first))
             withTimeout(10_000) { jobA.join() }

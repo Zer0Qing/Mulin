@@ -1,6 +1,5 @@
 package io.zer0.muse.ui.agentbot
 
-import io.zer0.muse.ui.common.form.MuseTextAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +19,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.skill.SkillEntity
 import io.zer0.muse.tools.SkillImporter
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.theme.MuseSpacing
@@ -64,7 +64,10 @@ internal fun ChatSkillEditorDialog(draft: ChatSkillDraft, onDismiss: () -> Unit,
                     maxLines = 7,
                 )
                 if (exceedsLimit) {
-                    Text(stringResource(R.string.agent_chat_skill_limit, SkillImporter.MAX_PROMPT_CHARS), color = MaterialTheme.colorScheme.error)
+                    Text(
+                        stringResource(R.string.agent_chat_skill_limit, SkillImporter.MAX_PROMPT_CHARS),
+                        color = MaterialTheme.colorScheme.error,
+                    )
                 }
                 draft.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             }
@@ -91,7 +94,10 @@ internal fun ChatSkillDetailsDialog(
         ConfirmDeleteDialog(
             title = stringResource(R.string.agent_chat_skill_delete),
             itemName = skill.name,
-            onConfirm = { onDelete(); onDismiss() },
+            onConfirm = {
+                onDelete()
+                onDismiss()
+            },
             onDismiss = { deleteConfirm = false },
         )
         return
@@ -111,7 +117,14 @@ internal fun ChatSkillDetailsDialog(
                     MuseTextAction(text = stringResource(R.string.agent_hub_teach_trial_run), onClick = { showingTrial = true })
                 }
                 if (skill.sourceMessageId.isNotBlank()) {
-                    MuseTextAction(text = stringResource(if (showingSource) R.string.common_close else R.string.agent_chat_skill_view_source), onClick = { showingSource = !showingSource })
+                    MuseTextAction(
+                        text = stringResource(
+                            if (showingSource) R.string.common_close else R.string.agent_chat_skill_view_source,
+                        ),
+                        onClick = {
+                            showingSource = !showingSource
+                        },
+                    )
                 }
                 if (showingSource) {
                     val source by produceState<SourcePreview>(SourcePreview.Loading, skill.id) {
@@ -129,7 +142,11 @@ internal fun ChatSkillDetailsDialog(
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                MuseTextAction(text = stringResource(R.string.agent_chat_skill_delete), onClick = { deleteConfirm = true }, destructive = true)
+                MuseTextAction(
+                    text = stringResource(R.string.agent_chat_skill_delete),
+                    onClick = { deleteConfirm = true },
+                    destructive = true,
+                )
             }
         },
     )

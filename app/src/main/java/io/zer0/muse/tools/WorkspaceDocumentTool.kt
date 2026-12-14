@@ -117,9 +117,11 @@ internal object WorkspaceDocumentTool {
             requireShareableDocumentText(table.columns.joinToString("\n"))
             requireShareableDocumentText(table.rows.joinToString("\n") { row -> row.joinToString(" ") { it.content } })
             val sensitive = table.columns.indices.filter { ToolDataPrivacy.isSensitiveFieldLabel(table.columns[it]) }
-            require(sensitive.none { column ->
-                table.rows.any { row -> row.getOrNull(column)?.contentOrNull?.isNotBlank() == true }
-            }) {
+            require(
+                sensitive.none { column ->
+                    table.rows.any { row -> row.getOrNull(column)?.contentOrNull?.isNotBlank() == true }
+                },
+            ) {
                 "产物含疑似凭据，请移除后再生成"
             }
         }
@@ -141,7 +143,10 @@ internal object WorkspaceDocumentTool {
     ): ToolOutcome {
         val id = Uuid.random().toString()
         val file = WorkspaceFileArtifact(
-            path, path.substringAfterLast('/'), format.mimeType, bytes.size.toLong(),
+            path,
+            path.substringAfterLast('/'),
+            format.mimeType,
+            bytes.size.toLong(),
             contentSha256 = Hashing.sha256Hex(bytes),
         )
         val saved = resultOf {

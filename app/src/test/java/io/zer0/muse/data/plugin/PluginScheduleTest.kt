@@ -92,11 +92,8 @@ class PluginScheduleTest {
             grant(PluginCapabilityGateway.SCHEDULE)
         }
 
-        fun grant(
-            capability: String,
-            allowed: Boolean = true,
-            tier: PluginPermissionTier = PluginPermissionTier.ALWAYS,
-        ) = ledger.grant("p1", capability, allowed, capabilities, tier)
+        fun grant(capability: String, allowed: Boolean = true, tier: PluginPermissionTier = PluginPermissionTier.ALWAYS) =
+            ledger.grant("p1", capability, allowed, capabilities, tier)
 
         fun runner() = PluginScheduleRunner(manager, bridge, ledger, settings, PluginScheduleStore(file), { visible }) { clock }
     }

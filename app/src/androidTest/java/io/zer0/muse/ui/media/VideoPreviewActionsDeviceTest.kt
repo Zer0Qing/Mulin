@@ -36,18 +36,18 @@ import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.zer0.muse.R
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.ceil
-import kotlin.math.floor
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
+import kotlin.math.floor
 
 @RunWith(AndroidJUnit4::class)
 class VideoPreviewActionsDeviceTest {
@@ -271,19 +271,18 @@ class VideoPreviewActionsDeviceTest {
         }
     }
 
-    private fun galleryEntries(context: Context, collection: Uri, size: Int): Set<Uri> =
-        context.contentResolver.query(
-            collection,
-            arrayOf(MediaStore.MediaColumns._ID),
-            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.SIZE} = ? AND " +
-                "${MediaStore.MediaColumns.IS_PENDING} = 0",
-            arrayOf("Movies/Muse/", size.toString()),
-            null,
-        )?.use { cursor ->
-            buildSet {
-                while (cursor.moveToNext()) add(ContentUris.withAppendedId(collection, cursor.getLong(0)))
-            }
-        }.orEmpty()
+    private fun galleryEntries(context: Context, collection: Uri, size: Int): Set<Uri> = context.contentResolver.query(
+        collection,
+        arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.SIZE} = ? AND " +
+            "${MediaStore.MediaColumns.IS_PENDING} = 0",
+        arrayOf("Movies/Muse/", size.toString()),
+        null,
+    )?.use { cursor ->
+        buildSet {
+            while (cursor.moveToNext()) add(ContentUris.withAppendedId(collection, cursor.getLong(0)))
+        }
+    }.orEmpty()
 
     private fun read(context: Context, uri: Uri): ByteArray =
         requireNotNull(context.contentResolver.openInputStream(uri)).use { it.readBytes() }

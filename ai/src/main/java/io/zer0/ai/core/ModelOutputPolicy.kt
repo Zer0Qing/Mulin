@@ -32,7 +32,7 @@ object ModelOutputPolicy {
             total += MESSAGE_OVERHEAD_TOKENS
             total += estimateTextTokens(message.content)
             total += estimateTextTokens(message.reasoning.orEmpty())
-            total += message.imageBase64List.size * IMAGE_TOKEN_RESERVE
+            total += message.imageBase64List.size.toLong() * IMAGE_TOKEN_RESERVE
             if (!message.videoFileUri.isNullOrBlank()) total += VIDEO_TOKEN_RESERVE
             if (!message.thinkingEncryptedContent.isNullOrBlank()) {
                 total += estimateTextTokens(message.thinkingEncryptedContent)
@@ -55,6 +55,7 @@ object ModelOutputPolicy {
         tools: List<ToolDefinition>?,
         model: Model,
         reserveTokens: Int,
+        fitImages: Boolean = false,
     ): List<UIMessage> {
         val window = model.contextWindow?.takeIf { it > 0 }
         val sharedInputBudget = window?.let { it - reserveTokens - 1 }
@@ -75,6 +76,16 @@ object ModelOutputPolicy {
                 return messages.filterIndexed { index, message -> index >= start || message.role == MessageRole.SYSTEM }
             }
             previous = start
+        }
+        if (fitImages && starts.isNotEmpty()) {
+            val latest = messages[starts.last()]
+            val availableImages = latest.imageBase64List
+            val textCost = remaining - availableImages.size.toLong() * IMAGE_TOKEN_RESERVE
+            if (availableImages.isNotEmpty() && textCost <= maxInput) {
+                val count = ((maxInput - textCost) / IMAGE_TOKEN_RESERVE).toInt()
+                return messages.filterIndexed { index, message -> index >= starts.last() || message.role == MessageRole.SYSTEM }
+                    .map { if (it === latest) it.copy(imageBase64List = availableImages.take(count)) else it }
+            }
         }
         throw ModelInputBudgetException(remaining.toInt(), maxInput)
     }

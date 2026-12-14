@@ -1,8 +1,9 @@
 package io.zer0.muse.ui.translate
 
 import android.content.Context
+import android.util.AtomicFile
 import io.zer0.common.AppJson
-import io.zer0.common.Logger
+import io.zer0.muse.data.AtomicFileStore
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 
@@ -28,14 +29,14 @@ class GlossaryStore(private val context: Context) {
 
     private val mapSerializer = MapSerializer(String.serializer(), String.serializer())
 
-    private val lock = Any()
+    private val atomic by lazy { AtomicFile(file) }
 
     /** 列出全部术语映射(原文 → 译文)。 */
     fun list(): Map<String, String> = synchronized(lock) { readAll() }
 
     /** 添加或更新一条术语映射(原文 → 译文)。 */
     fun add(original: String, translated: String) {
-        if (original.isBlank()) return
+        if (original.isBlank() || translated.isBlank()) return
         synchronized(lock) {
             val all = readAll().toMutableMap()
             all[original.trim()] = translated.trim()
@@ -70,26 +71,23 @@ class GlossaryStore(private val context: Context) {
     fun toPromptSnippet(): String = synchronized(lock) { formatPromptSnippet(readAll()) }
 
     private fun readAll(): Map<String, String> {
-        return try {
-            if (!file.exists()) return emptyMap()
-            AppJson.decodeFromString(mapSerializer, file.readText())
-        } catch (e: Exception) {
-            Logger.w(TAG, "读取术语表失败: ${e.message}")
-            emptyMap()
+        if (!file.exists() && !java.io.File(file.path + ".bak").exists()) {
+            check(file.parentFile?.isDirectory == true && file.parentFile?.canRead() == true)
+            return emptyMap()
         }
+        return atomic.openRead().bufferedReader().use { AppJson.decodeFromString(mapSerializer, it.readText()) }
     }
 
     private fun save(map: Map<String, String>) {
-        try {
-            file.parentFile?.mkdirs()
-            file.writeText(AppJson.encodeToString(mapSerializer, map))
-        } catch (e: Exception) {
-            Logger.w(TAG, "保存术语表失败: ${e.message}")
-        }
+        val bytes = AppJson.encodeToString(mapSerializer, map).toByteArray()
+        // Finish any pending legacy AtomicFile recovery before replacing its base.
+        if (java.io.File(file.path + ".bak").exists()) atomic.openRead().use { }
+        AtomicFileStore.writeBytes(file, bytes)
+        check(readAll() == map)
     }
 
     companion object {
-        private const val TAG = "GlossaryStore"
+        private val lock = Any()
 
         /**
          * v2.6.7: 术语表 → prompt 片段，抽为纯函数只留一份实现。

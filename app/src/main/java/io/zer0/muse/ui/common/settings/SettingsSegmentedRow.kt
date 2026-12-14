@@ -14,9 +14,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import io.zer0.muse.ui.theme.MuseSettingsSizes
 import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSettingsSizes
 
 /**
  * 带分段控件的设置项行 — 左侧图标 + 标题 + 副标题,下方嵌入 [MusePropertyOptions]。

@@ -2,4 +2,6 @@
 <resources>
     <string name="automation_tasker_title">Tasker / acionamento de automação externa</string>
     <string name="automation_tasker_desc">Permite que outros aplicativos enviem uma solicitação de conclusão de texto. Não concede acesso a ferramentas, mas pode consumir a cota do modelo.</string>
+    <string name="automation_master_title">Permitir automação da tela</string>
+    <string name="automation_master_desc">Permite que o Mulin leia a tela e opere o dispositivo. Ao desativar, as solicitações de leitura da tela, toques, digitação e tarefas em várias etapas são bloqueadas imediatamente.</string>
 </resources>

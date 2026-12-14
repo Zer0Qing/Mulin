@@ -34,17 +34,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import io.zer0.muse.ui.common.form.LocalMuseActionMenu
 import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
-import io.zer0.muse.ui.theme.MuseSettingsSizes
-import io.zer0.muse.ui.theme.MuseShapes
-import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.anchoredMenuRow
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseFloatingMenuSizes
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseListItemSizes
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
+import io.zer0.muse.ui.theme.MuseSettingsSizes
+import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseSpringTier
+import io.zer0.muse.ui.theme.anchoredMenuRow
 import io.zer0.muse.ui.theme.edgeGlowIndication
 
 /** 菜单/选择面板使用紧凑行，页面正文保持原有密度。 */
@@ -116,8 +116,11 @@ fun MuseListItem(
     val pressed by interactionSource.collectIsPressedAsState()
     val rowBgColor by animateColorAsState(
         targetValue = if (pressed && onClick != null) {
-            if (menu) MaterialTheme.colorScheme.surfaceContainer
-            else MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.rowPressed)
+            if (menu) {
+                MaterialTheme.colorScheme.surfaceContainer
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = MuseAlpha.rowPressed)
+            }
         } else {
             Color.Transparent
         },

@@ -41,8 +41,7 @@ internal fun rememberGlassBackdrop(config: LiquidGlassConfig): LayerBackdrop? =
         null
     }
 
-internal fun Modifier.recordGlassBackdrop(backdrop: LayerBackdrop?): Modifier =
-    if (backdrop != null) layerBackdrop(backdrop) else this
+internal fun Modifier.recordGlassBackdrop(backdrop: LayerBackdrop?): Modifier = if (backdrop != null) layerBackdrop(backdrop) else this
 
 @Composable
 internal fun conversationGlassBackdrop(background: LayerBackdrop?, messages: LayerBackdrop?): Backdrop? =
@@ -69,7 +68,15 @@ internal fun glassSurfaceModifier(
         resolveGlass(opticalConfig, role, surfaceColor, colors.onSurface, colors.onSurfaceVariant)
     }
     val finish = remember(material) { GlassFinish(material) }
-    val lift = if (recording || material.elevation <= MuseElevation.none) Modifier else Modifier.shadow(material.elevation, shape, clip = false)
+    val lift = if (recording || material.elevation <= MuseElevation.none) {
+        Modifier
+    } else {
+        Modifier.shadow(
+            material.elevation,
+            shape,
+            clip = false,
+        )
+    }
     return when (treatment) {
         GlassTreatment.SOLID -> lift.background(material.tint, shape)
         GlassTreatment.TONAL -> lift.clip(shape).background(material.fallbackTint).background(finish.reflection).glassRim(shape, finish)
@@ -77,12 +84,7 @@ internal fun glassSurfaceModifier(
     }
 }
 
-private fun Modifier.backdropGlass(
-    backdrop: Backdrop,
-    shape: Shape,
-    material: GlassMaterial,
-    finish: GlassFinish,
-): Modifier {
+private fun Modifier.backdropGlass(backdrop: Backdrop, shape: Shape, material: GlassMaterial, finish: GlassFinish): Modifier {
     val supportsLens = shape is CornerBasedShape
     return drawBackdrop(
         backdrop = backdrop,

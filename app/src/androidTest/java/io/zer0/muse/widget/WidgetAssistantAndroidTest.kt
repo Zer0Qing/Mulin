@@ -31,6 +31,8 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
+import io.zer0.muse.data.HomeLayoutMode
+import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.session.MessageEntity
 import io.zer0.muse.data.session.MuseDb
@@ -38,10 +40,8 @@ import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.intent.ShareIntentHandler
 import io.zer0.muse.quicktask.QuickTaskActivity
-import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
+import io.zer0.muse.ui.settings.awaitClassicHomeTab
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,6 +50,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class WidgetAssistantAndroidTest {
@@ -70,11 +74,26 @@ class WidgetAssistantAndroidTest {
         try {
             withWidgets(WidgetAssistantSlot.CHAT, WidgetAssistantSlot.CHAT) { firstWidget, secondWidget ->
                 WidgetAssistantSlot.CHAT.save(context, firstWidget.id, first.id)
-                WidgetAssistantSlot.CHAT.save(context, secondWidget.id, second.id)
+                WidgetAssistantSlot.CHAT.saveChatConfig(
+                    context,
+                    secondWidget.id,
+                    WidgetChatConfig(second.id, WidgetChatPreviewMode.RECENT_REPLY),
+                )
                 runBlocking { MuseChatWidget().updateAll(context) }
+                awaitText(firstWidget, first.name)
+                compose.runOnIdle { assertEquals(null, findText(firstWidget.view, "First artist replied")) }
+                config<MuseChatWidgetConfigureActivity>(firstWidget.id).use { scenario ->
+                    awaitOption(context.getString(R.string.ux89_widget_name_only)).assertIsSelected()
+                    select(context.getString(R.string.ux89_widget_recent_reply))
+                    scenario.recreate()
+                    awaitOption(context.getString(R.string.ux89_widget_recent_reply)).assertIsSelected()
+                    confirm()
+                    assertEquals(Activity.RESULT_OK, scenario.result.resultCode)
+                }
                 awaitText(firstWidget, "First artist replied")
                 awaitText(secondWidget, "Second artist replied")
                 insertMessage(secondSession, "Second artist replied again", System.currentTimeMillis() + 1_000)
+                runBlocking { MuseWidgetRefresher.refreshAll(context) }
                 awaitText(secondWidget, "Second artist replied again")
                 awaitText(firstWidget, "First artist replied")
 
@@ -97,9 +116,14 @@ class WidgetAssistantAndroidTest {
                 assertEquals(second.id, WidgetAssistantSlot.CHAT.read(context, firstWidget.id))
 
                 val sessions = GlobalContext.get().get<SessionRepository>()
+                runBlocking { sessions.setArchived(secondSession, true) }
+                awaitText(firstWidget, context.getString(R.string.ux89_widget_no_reply))
+                awaitText(secondWidget, context.getString(R.string.ux89_widget_no_reply))
+                runBlocking { sessions.setArchived(secondSession, false) }
+                awaitText(secondWidget, "Second artist replied again")
                 runBlocking { sessions.softDeleteSession(secondSession) }
-                awaitText(firstWidget, context.getString(R.string.widget_chat_no_content))
-                awaitText(secondWidget, context.getString(R.string.widget_chat_no_content))
+                awaitText(firstWidget, context.getString(R.string.ux89_widget_no_reply))
+                awaitText(secondWidget, context.getString(R.string.ux89_widget_no_reply))
                 runBlocking { sessions.restoreSession(secondSession) }
                 awaitText(firstWidget, "Second artist replied again")
                 awaitText(secondWidget, "Second artist replied again")
@@ -158,8 +182,45 @@ class WidgetAssistantAndroidTest {
         }
     }
 
+    @Test
+    fun recentSessionsOpensTheChatListWithoutChangingTheGroupDefault() {
+        requireWidgetFixture()
+        val settings = GlobalContext.get().get<SettingsRepository>()
+        // The shortcut opens the home screen after the isolated guest has completed onboarding.
+        runBlocking {
+            if (!settings.onboardingShownFlow.first()) settings.saveOnboardingShown()
+            assertTrue(settings.onboardingShownFlow.first())
+        }
+        val appearance = settings.appearance
+        val original = runBlocking { appearance.homeLaunchPreferencesFlow.first() }
+        try {
+            runBlocking {
+                appearance.saveHomeLayoutMode(HomeLayoutMode.CLASSIC)
+                appearance.saveDefaultHomePage(2)
+            }
+            withWidgets(WidgetAssistantSlot.QUICK, WidgetAssistantSlot.CHAT) { quick, _ ->
+                runBlocking { MuseQuickWidget().updateAll(context) }
+                val recent = context.getString(R.string.widget_recent_sessions)
+                awaitText(quick, recent)
+                val launch = clickWidgetAndReadLaunch(quick, recent) { activity ->
+                    compose.awaitClassicHomeTab(activity.getString(R.string.home_drawer_navigation_title))
+                }
+                assertEquals(ShareIntentHandler.WIDGET_ACTION_OPEN_CHATS, launch.getStringExtra(ShareIntentHandler.EXTRA_WIDGET_ACTION))
+                assertEquals(2, runBlocking { appearance.defaultHomePageFlow.first() })
+            }
+        } finally {
+            runBlocking {
+                appearance.saveHomeLayoutMode(original.layout)
+                appearance.saveDefaultHomePage(original.defaultPage)
+            }
+        }
+    }
+
     private fun requireWidgetFixture() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("quickWidgetFixture") == "true")
+        assumeTrue(
+            "Run on an isolated widget host with quickWidgetFixture=true",
+            InstrumentationRegistry.getArguments().getString("quickWidgetFixture") == "true",
+        )
     }
 
     private fun assistant(label: String, sortIndex: Int = Int.MAX_VALUE): AssistantEntity {
@@ -180,7 +241,7 @@ class WidgetAssistantAndroidTest {
         db.messageDao().upsert(MessageEntity(UUID.randomUUID().toString(), sessionId, "ASSISTANT", text, createdAt = createdAt))
     }
 
-    private fun clickWidgetAndReadLaunch(widget: BoundWidget, label: String): Intent {
+    private fun clickWidgetAndReadLaunch(widget: BoundWidget, label: String, verifyScreen: ((MainActivity) -> Unit)? = null): Intent {
         val resumed = CountDownLatch(1)
         val activity = AtomicReference<MainActivity>()
         val callback = ActivityLifecycleCallback { screen, stage ->
@@ -198,7 +259,10 @@ class WidgetAssistantAndroidTest {
                 assertTrue(checkNotNull(button).performClick())
             }
             assertTrue("The widget did not open Muse", resumed.await(12, TimeUnit.SECONDS))
-            return Intent(checkNotNull(activity.get()).intent)
+            val screen = checkNotNull(activity.get())
+            val launch = Intent(screen.intent)
+            verifyScreen?.invoke(screen)
+            return launch
         } finally {
             // The launcher callback is observable before unrelated home screen work finishes.
             instrumentation.runOnMainSync {
@@ -208,11 +272,12 @@ class WidgetAssistantAndroidTest {
         }
     }
 
-    private inline fun <reified T : Activity> config(widgetId: Int): ActivityScenario<T> =
-        ActivityScenario.launchActivityForResult(Intent(context, T::class.java).apply {
+    private inline fun <reified T : Activity> config(widgetId: Int): ActivityScenario<T> = ActivityScenario.launchActivityForResult(
+        Intent(context, T::class.java).apply {
             action = AppWidgetManager.ACTION_APPWIDGET_CONFIGURE
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-        })
+        },
+    )
 
     private fun awaitOption(name: String) = compose.onNode(hasText(name) and hasClickAction()).also {
         compose.waitUntil(12_000) { compose.onAllNodes(hasScrollAction()).fetchSemanticsNodes().isNotEmpty() }
@@ -225,8 +290,11 @@ class WidgetAssistantAndroidTest {
 
     private fun withWidgets(first: WidgetAssistantSlot, second: WidgetAssistantSlot, test: (BoundWidget, BoundWidget) -> Unit) {
         val host = object : AppWidgetHost(context, 702_462) {
-            override fun onCreateView(context: Context, appWidgetId: Int, appWidget: android.appwidget.AppWidgetProviderInfo): AppWidgetHostView =
-                TestWidgetView(context)
+            override fun onCreateView(
+                context: Context,
+                appWidgetId: Int,
+                appWidget: android.appwidget.AppWidgetProviderInfo,
+            ): AppWidgetHostView = TestWidgetView(context)
         }
         val firstId = host.allocateAppWidgetId()
         val secondId = host.allocateAppWidgetId()
@@ -267,10 +335,10 @@ class WidgetAssistantAndroidTest {
         compose.waitUntil(12_000) { compose.runOnIdle { findText(widget.view, label) != null } }
     }
 
-    private fun findText(view: View, label: String): TextView? = when (view) {
+    private fun findText(view: View, label: String): View? = when (view) {
         is TextView -> view.takeIf { it.text.toString() == label }
         is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findText(view.getChildAt(it), label) }
-        else -> null // Layout containers and images have no text label to match.
+        else -> view.takeIf { it.contentDescription?.toString() == label }
     }
 
     private class TestWidgetView(context: Context) : AppWidgetHostView(context) {

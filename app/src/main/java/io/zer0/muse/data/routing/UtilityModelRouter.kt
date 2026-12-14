@@ -44,7 +44,7 @@ data class UtilityModelBinding(
  *  - [UtilityTier.SMALL] 留空 → 返回 null,调用方沿用主对话模型
  *  - [UtilityTier.VISION] 沿用现有视觉模型配置,未启用/未选择 → null
  *
- * 解析失败(Provider 已删 / 模型已删)同样返回 null,调用方回退主模型,不阻断任务。
+ * 显式绑定失效时要求重选，防止将后台任务交给其他供应商。
  */
 class UtilityModelRouter(private val settings: SettingsRepository) {
 
@@ -55,8 +55,7 @@ class UtilityModelRouter(private val settings: SettingsRepository) {
             UtilityTier.LARGE -> settings.utilityLargeModelBindingFlow.first()
                 ?: settings.utilityModelBindingFlow.first()
             UtilityTier.VISION -> {
-                val providerId = settings.visionProviderIdFlow.first()
-                val modelId = settings.visionModelIdFlow.first()
+                val (providerId, modelId) = settings.visionSelectionFlow.first()
                 if (providerId.isNullOrBlank() || modelId.isNullOrBlank()) {
                     null
                 } else {
@@ -71,6 +70,7 @@ class UtilityModelRouter(private val settings: SettingsRepository) {
 
     /** 直接解析一个绑定(供设置页"检测"按钮等场景复用)。 */
     suspend fun resolveBinding(binding: UtilityModelBinding): Pair<ProviderConfig, Model>? {
+        if (binding.providerId.isBlank()) return null
         val provider = settings.getProviderById(binding.providerId) ?: return null
         if (!provider.hasProviderCredentials(binding.modelId)) return null
         val model = provider.models.firstOrNull { it.id == binding.modelId } ?: return null

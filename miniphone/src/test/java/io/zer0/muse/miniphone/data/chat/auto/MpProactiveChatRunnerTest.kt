@@ -212,6 +212,7 @@ class MpProactiveChatRunnerTest {
     }
 
     private fun runner(host: MiniPhoneHost, store: MpMomentAutoStore): MpProactiveChatRunner = MpProactiveChatRunner(
+        db = db,
         host = host,
         threadDao = db.threadDao(),
         messageDao = db.messageDao(),

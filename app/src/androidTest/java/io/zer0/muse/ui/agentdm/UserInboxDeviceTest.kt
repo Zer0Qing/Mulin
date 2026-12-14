@@ -2,6 +2,7 @@ package io.zer0.muse.ui.agentdm
 
 import android.app.Application
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -22,18 +23,20 @@ import io.zer0.muse.data.session.MessageImageStore
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.ui.theme.MuseTheme
-import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class UserInboxDeviceTest {
+    @OptIn(ExperimentalTestApi::class)
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createComposeRule(effectContext = StandardTestDispatcher())
 
     @Test
     fun twoBotPublicationsShareTheUserInboxAndResolveTheirOwnTaskSources() {
@@ -126,9 +129,13 @@ class UserInboxDeviceTest {
                         kind = BotEventKind.TASK_FAILED,
                         dedupeKey = "fixture-failure-$index",
                     )
+                    // A failed task alone is insufficient while its execution is still outstanding.
+                    assertEquals(AgentBotResultPublisher.Outcome.REFUSED, publisher.dispatch(event, sender, fallback))
+                    checkNotNull(bots.closeRun(run.runId, io.zer0.muse.data.agentbot.TaskRunStatus.FAILED))
                     repeat(2) {
                         assertEquals(AgentBotResultPublisher.Outcome.PUBLISHED, publisher.dispatch(event, sender, fallback))
                     }
+                    db.assistantDao().upsert(AssistantEntity(id = sender, name = "$name renamed"))
                     task.taskId to origin
                 }
             }
@@ -137,6 +144,8 @@ class UserInboxDeviceTest {
                 compose.onNodeWithText(name).performClick()
                 val openTask = context.getString(R.string.agent_dm_open_task)
                 awaitText(openTask)
+                compose.onNodeWithText(name).assertExists()
+                compose.onNodeWithText("$name renamed").assertDoesNotExist()
                 compose.onNodeWithText(openTask).performClick()
             }
             compose.runOnIdle { assertEquals(expected, opened) }

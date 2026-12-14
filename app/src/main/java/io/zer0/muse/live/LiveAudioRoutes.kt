@@ -12,7 +12,16 @@ import android.os.Looper
 import androidx.annotation.RequiresApi
 import io.zer0.common.Logger
 
-internal enum class LiveRoute { SPEAKER, EARPIECE, HEADSET }
+internal data class LiveRoute(val kind: Kind, val deviceId: Int? = null, val name: String = "") {
+    enum class Kind { SPEAKER, EARPIECE, HEADSET }
+
+    companion object {
+        val SPEAKER = LiveRoute(Kind.SPEAKER)
+        val EARPIECE = LiveRoute(Kind.EARPIECE)
+        val HEADSET = LiveRoute(Kind.HEADSET)
+        val entries = listOf(SPEAKER, EARPIECE, HEADSET)
+    }
+}
 
 @Suppress("DEPRECATION")
 internal class LiveAudioRoutes(
@@ -23,12 +32,14 @@ internal class LiveAudioRoutes(
     private val main = Handler(Looper.getMainLooper())
     private val modern = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) CommunicationDevice() else null
     private var selected: LiveRoute? = null
+
     @Volatile private var requestedDevice: AudioDeviceInfo? = null
     private var speakerBefore = false
     private var scoStarted = false
     private var observing = false
     private var routeFailed = false
     private var track: AudioTrack? = null
+
     @Volatile var current: LiveRoute? = null
         private set
 
@@ -79,9 +90,13 @@ internal class LiveAudioRoutes(
     fun select(route: LiveRoute) {
         if (!observing) return
         main.removeCallbacks(confirm)
-        val device = devices().firstOrNull { it.route() == route }
-        val success = device != null && safely {
+        val success = safely {
+            val device = devices().firstOrNull { it.route() == route } ?: return@safely false
             if (modern != null) modern.set(device) else selectLegacy(device, route)
+        }
+        if (!success && modern == null) {
+            selected = null
+            releaseSelection()
         }
         routeFailed = !success
         if (success) {
@@ -92,6 +107,7 @@ internal class LiveAudioRoutes(
     }
 
     private fun selectLegacy(device: AudioDeviceInfo, route: LiveRoute): Boolean {
+        requestedDevice = device
         if (device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
             if (!manager.isBluetoothScoAvailableOffCall) return false
             if (!manager.isBluetoothScoOn && !scoStarted) {
@@ -105,14 +121,22 @@ internal class LiveAudioRoutes(
             scoStarted = false
         }
         manager.isSpeakerphoneOn = route == LiveRoute.SPEAKER
-        requestedDevice = device
         return track?.setPreferredDevice(device) ?: true
     }
 
     private fun refresh() {
         if (!observing) return
-        val devices = devices()
-        val actual = if (modern != null) modern.current() else legacyRoute(devices)
+        val devices: List<AudioDeviceInfo>
+        val actual: LiveRoute?
+        try {
+            devices = this.devices()
+            actual = if (modern != null) modern.current() else legacyRoute(devices)
+        } catch (failure: RuntimeException) {
+            Logger.w("MuseLive", "Unable to read audio routes (${failure.javaClass.simpleName})")
+            current = null
+            changed(null, emptySet(), true)
+            return
+        }
         val available = devices.mapNotNull { it.route() }.toSet()
         if (selected != null && selected !in available) {
             selected = null
@@ -126,7 +150,8 @@ internal class LiveAudioRoutes(
     private fun legacyRoute(devices: List<AudioDeviceInfo>): LiveRoute? =
         track?.takeIf { it.playState == AudioTrack.PLAYSTATE_PLAYING }?.routedDevice?.route() ?: when {
             manager.isSpeakerphoneOn -> LiveRoute.SPEAKER
-            manager.isBluetoothScoOn -> LiveRoute.HEADSET
+            manager.isBluetoothScoOn -> devices.singleOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.route()
+                ?: LiveRoute.HEADSET
             else -> devices.firstOrNull { it.type in WIRED_TYPES }?.route()
                 ?: LiveRoute.EARPIECE.takeIf { route -> devices.any { it.route() == route } }
                 ?: LiveRoute.SPEAKER.takeIf { route -> devices.any { it.route() == route } }
@@ -188,14 +213,16 @@ internal class LiveAudioRoutes(
     }
 
     companion object {
-        private val WIRED_TYPES = setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
+        private val WIRED_TYPES =
+            setOf(AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET)
 
         private fun AudioDeviceInfo.route(): LiveRoute? = when (type) {
             AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> LiveRoute.SPEAKER
             AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> LiveRoute.EARPIECE
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_HEARING_AID,
             AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
-            AudioDeviceInfo.TYPE_USB_DEVICE -> LiveRoute.HEADSET
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            -> LiveRoute(LiveRoute.Kind.HEADSET, id, productName.toString())
             else -> null
         }
     }

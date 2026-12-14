@@ -42,6 +42,7 @@ internal class GenerationDeps(
     val idListJson: Json,
     val messageController: ChatMessageController,
     val addError: (ChatErrorType, String, Boolean) -> Unit,
+    val scheduleAutoDismiss: (String) -> Unit,
     val updateMcpNotice: (List<io.zer0.muse.mcp.McpServerConfig>) -> Unit,
     val generateImage: (prompt: String, sessionId: String) -> Unit,
     val sessionMemoryCache: SessionMemoryCache,
@@ -88,7 +89,11 @@ internal class GenerationDeps(
     val onAutoVoiceBar: (assistantId: String, sessionId: String, messageId: Uuid) -> Unit = { _, _, _ -> },
     /** 流式完成后提取模型末尾附带的 `<proactive_thought>` 并写入牵挂账本。 */
     val onProactiveThoughtsExtracted: (
-        memoryScope: io.zer0.memory.runtime.MemoryScopeKey, sessionId: String, messageId: Uuid, rawContent: String, isAuthorized: () -> Boolean,
+        memoryScope: io.zer0.memory.runtime.MemoryScopeKey,
+        sessionId: String,
+        messageId: Uuid,
+        rawContent: String,
+        isAuthorized: () -> Boolean,
     ) -> Unit = { _, _, _, _, _ -> },
     val dispatchExplicitDelegation: suspend (SendRequest) -> Boolean = { false },
 )

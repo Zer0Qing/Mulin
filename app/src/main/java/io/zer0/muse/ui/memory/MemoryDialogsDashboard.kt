@@ -3,10 +3,6 @@
 
 package io.zer0.muse.ui.memory
 
-import io.zer0.muse.ui.theme.bodyMediumStrong
-import io.zer0.muse.ui.theme.bodySmallMedium
-import io.zer0.muse.ui.theme.headlineMediumStrong
-import io.zer0.muse.ui.theme.titleMediumStrong
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,8 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.form.MuseTextField
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
@@ -56,7 +51,12 @@ import io.zer0.muse.ui.markdown.MarkdownText
 import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseSpacing
+import io.zer0.muse.ui.theme.bodyMediumStrong
+import io.zer0.muse.ui.theme.bodySmallMedium
+import io.zer0.muse.ui.theme.headlineMediumStrong
 import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.titleMediumStrong
 
 /**
  * P2: 通用内容编辑对话框。
@@ -96,6 +96,7 @@ internal fun FactEditDialog(
                 }
                 MuseTextField(
                     value = text,
+                    enabled = !isSaving,
                     onValueChange = { text = it },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -175,6 +176,7 @@ internal fun ImportanceSelectDialog(currentImportance: Int, onDismiss: () -> Uni
         onDismiss = onDismiss,
     )
 }
+
 /**
  * v4: 重要程度选项行。
  */
@@ -468,68 +470,35 @@ internal fun HealthStepRow(stepKey: String, health: io.zer0.memory.ticker.Memory
  */
 @Composable
 internal fun MemorySummaryCard(markdown: String) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val hasSummary = markdown.isNotBlank()
-
-    CardGroup {
-        item(
-            onClick = { expanded = !expanded },
-            headlineContent = {
+    Ui106MemoryPanel {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MuseSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm),
+        ) {
+            Ui106MemoryHeading(R.string.memory_screen_ai_understanding)
+            if (markdown.isBlank()) {
                 Text(
-                    text = stringResource(R.string.memory_screen_ai_understanding),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = stringResource(R.string.memory_screen_no_summary_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.ui106_memory_compiled_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                MarkdownText(
+                    text = markdown,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-            },
-            trailingContent = {
-                Icon(
-                    imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                    contentDescription = if (expanded) {
-                        stringResource(
-                            R.string.memory_screen_collapse,
-                        )
-                    } else {
-                        stringResource(R.string.common_expand)
-                    },
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            },
-        )
-        if (expanded || !hasSummary) {
-            item(
-                headlineContent = {
-                    if (!hasSummary) {
-                        Text(
-                            text = stringResource(R.string.memory_screen_no_summary_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.memory_screen_click_collapse),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.size(8.dp))
-                            MarkdownText(
-                                text = markdown,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                },
-            )
+            }
         }
     }
 }
 
-/**
- * v1.98: 经验库卡片。
- */
 @Composable
 internal fun ExperienceLibraryCard(
     items: List<MemoryItem>,
@@ -537,71 +506,63 @@ internal fun ExperienceLibraryCard(
     onEdit: (MemoryItem) -> Unit,
     onDelete: (MemoryItem) -> Unit,
     defaultExpanded: Boolean = false,
+    onOpen: ((MemoryItem) -> Unit)? = null,
 ) {
     var expanded by rememberSaveable(defaultExpanded) { mutableStateOf(defaultExpanded) }
-
-    CardGroup {
-        item(
-            onClick = { expanded = !expanded },
-            headlineContent = {
-                Column {
+    Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(vertical = MuseSpacing.sm)) {
+                Ui106MemoryHeading(R.string.memory_screen_experience_title)
+                if (items.isNotEmpty()) {
                     Text(
-                        text = stringResource(R.string.memory_screen_experience_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.size(2.dp))
-                    Text(
-                        text = stringResource(R.string.memory_screen_experience_desc),
+                        text = stringResource(R.string.memory_screen_experience_count, items.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = MuseShapes.pill,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.memory_screen_experience_count, items.size),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            }
+            MuseTactileButton(
+                icon = MuseIcons.plus,
+                contentDescription = stringResource(R.string.memory_screen_experience_add_dialog_title),
+                onClick = onAdd,
+            )
+        }
+        CardGroup {
+            if (!defaultExpanded) {
+                item(
+                    onClick = { expanded = !expanded },
+                    headlineContent = {
+                        Text(stringResource(R.string.memory_screen_experience_title))
+                    },
+                    trailingContent = {
+                        Icon(
+                            imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
+                            contentDescription = stringResource(
+                                if (expanded) R.string.memory_screen_collapse else R.string.common_expand,
+                            ),
                         )
-                    }
-                    Icon(
-                        imageVector = if (expanded) MuseIcons.chevronUp else MuseIcons.chevronDown,
-                        contentDescription = if (expanded) {
-                            stringResource(
-                                R.string.memory_screen_collapse,
-                            )
-                        } else {
-                            stringResource(R.string.common_expand)
-                        },
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            },
-        )
-
-        if (expanded) {
-            if (items.isEmpty()) {
+                    },
+                )
+            }
+            if (expanded && items.isEmpty()) {
                 item(
                     headlineContent = {
                         Text(
                             text = stringResource(R.string.memory_screen_experience_empty),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     },
                 )
-            } else {
+            }
+            if (expanded) {
                 items.forEach { item ->
                     item(
                         key = item.id,
+                        onClick = onOpen?.let { open -> { open(item) } },
                         headlineContent = { MemoryRowHeadline(item) },
                         supportingContent = { MemoryRowSupporting(item) },
                         trailingContent = {
@@ -615,22 +576,6 @@ internal fun ExperienceLibraryCard(
                     )
                 }
             }
-            item(
-                headlineContent = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        MuseCapsuleButton(
-                            text = stringResource(R.string.memory_screen_experience_add_dialog_title),
-                            onClick = onAdd,
-                            variant = IosCapsuleButtonVariant.Secondary,
-                            leadingIcon = MuseIcons.plus,
-                            fillWidth = false,
-                        )
-                    }
-                },
-            )
         }
     }
 }
@@ -646,15 +591,16 @@ internal fun ExperienceEditDialog(
     initialCategory: String,
     initialTags: String,
     onDismiss: () -> Unit,
-    onConfirm: (title: String, content: String, category: String, tags: List<String>) -> Unit,
+    onConfirm: (title: String, content: String, category: String, tags: List<String>, onResult: (Boolean) -> Unit) -> Unit,
 ) {
+    var saving by remember { mutableStateOf(false) }
     var titleText by remember(initialTitle) { mutableStateOf(initialTitle) }
     var contentText by remember(initialContent) { mutableStateOf(initialContent) }
     var categoryText by remember(initialCategory) { mutableStateOf(initialCategory) }
     var tagsText by remember(initialTags) { mutableStateOf(initialTags) }
 
     MuseDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = title,
         content = {
             Column(
@@ -662,6 +608,7 @@ internal fun ExperienceEditDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MuseTextField(
+                    enabled = !saving,
                     value = titleText,
                     onValueChange = { titleText = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -670,6 +617,7 @@ internal fun ExperienceEditDialog(
                     singleLine = true,
                 )
                 MuseTextField(
+                    enabled = !saving,
                     value = contentText,
                     onValueChange = { contentText = it },
                     modifier = Modifier
@@ -679,6 +627,7 @@ internal fun ExperienceEditDialog(
                     placeholder = { Text(stringResource(R.string.memory_screen_experience_content_hint)) },
                 )
                 MuseTextField(
+                    enabled = !saving,
                     value = categoryText,
                     onValueChange = { categoryText = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -686,6 +635,7 @@ internal fun ExperienceEditDialog(
                     singleLine = true,
                 )
                 MuseTextField(
+                    enabled = !saving,
                     value = tagsText,
                     onValueChange = { tagsText = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -696,14 +646,20 @@ internal fun ExperienceEditDialog(
         },
         confirmText = stringResource(R.string.common_save),
         // MEM-07: 标题或内容为空时禁用保存按钮
-        confirmEnabled = titleText.isNotBlank() && contentText.isNotBlank(),
+        confirmEnabled = !saving && titleText.isNotBlank() && contentText.isNotBlank(),
         onConfirm = {
             val tags = tagsText.split(",", "，", ";", "；")
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
-            onConfirm(titleText, contentText, categoryText, tags)
+            if (!saving) {
+                saving = true
+                onConfirm(titleText, contentText, categoryText, tags) { saved ->
+                    saving = false
+                    if (saved) onDismiss()
+                }
+            }
         },
-        dismissText = stringResource(R.string.common_cancel),
+        dismissText = if (saving) null else stringResource(R.string.common_cancel),
         onDismiss = onDismiss,
     )
 }

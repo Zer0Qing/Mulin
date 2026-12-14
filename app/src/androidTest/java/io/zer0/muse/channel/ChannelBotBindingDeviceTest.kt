@@ -66,7 +66,8 @@ class ChannelBotBindingDeviceTest {
             }
         }
         val manager = ChannelManager(
-            context, mapOf(ChannelPlatform.QQ to sender),
+            context,
+            mapOf(ChannelPlatform.QQ to sender),
             bindingValidator = { ChannelValidationResult(ok = true, botName = "Test bot") },
             inboxJournal = journal,
             botAvailable = { it in setOf("device-a", "device-b") },
@@ -80,19 +81,27 @@ class ChannelBotBindingDeviceTest {
                 val port = requireNotNull(arguments.getString("fixturePort" + label.uppercase())).toInt()
                 val providerId = "fixture-device-provider-$label"
                 val modelId = "device-model-$label"
-                settings.upsertProvider(ProviderConfig(
-                    id = providerId, displayName = providerId, type = ProviderType.OPENAI,
-                    baseUrl = "http://127.0.0.1:$port/v1", apiKey = "synthetic-device-$label",
-                    models = listOf(Model(id = modelId, providerId = providerId)),
-                ))
+                settings.upsertProvider(
+                    ProviderConfig(
+                        id = providerId,
+                        displayName = providerId,
+                        type = ProviderType.OPENAI,
+                        baseUrl = "http://127.0.0.1:$port/v1",
+                        apiKey = "synthetic-device-$label",
+                        models = listOf(Model(id = modelId, providerId = providerId)),
+                    ),
+                )
                 assistants.upsert(AssistantEntity("device-$label", "Device BOT $label", modelId = modelId, providerId = providerId))
             }
         }
         val runtime = ChannelAutoReply(
             manager, koin.get(), koin.get(), context, this, koin.get(), koin.get(), koin.get(),
             koin.get(), koin.get(), inboxJournal = journal,
-            generateForDispatch = if (useProviders) null
-                else { config, _ -> ChannelAgentRunResult.Ready("reply by ${config.assistantId}") },
+            generateForDispatch = if (useProviders) {
+                null
+            } else {
+                { config, _ -> ChannelAgentRunResult.Ready("reply by ${config.assistantId}") }
+            },
         )
         try {
             exerciseRouting(manager, journal, runtime, deliveries)
@@ -112,7 +121,14 @@ class ChannelBotBindingDeviceTest {
         runtime: ChannelAutoReply,
         deliveries: List<Receipt>,
     ) {
-        val draft = ChannelConfig("device-channel", ChannelPlatform.QQ, appId = "synthetic-account", appSecret = "fixture", assistantId = "device-a")
+        val draft =
+            ChannelConfig(
+                "device-channel",
+                ChannelPlatform.QQ,
+                appId = "synthetic-account",
+                appSecret = "fixture",
+                assistantId = "device-a",
+            )
         assertTrue(manager.connectNew(draft).ok)
         val first = manager.channels.value.single()
         assertTrue(record(journal, first, "first"))

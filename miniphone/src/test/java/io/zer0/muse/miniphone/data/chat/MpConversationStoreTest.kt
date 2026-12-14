@@ -45,6 +45,17 @@ class MpConversationStoreTest {
     }
 
     @Test
+    fun deletingThreadsAlsoRemovesInterruptedReplies() = runBlocking {
+        val queue = MpOfflineQueueStore(db.offlineMessageDao())
+        queue.enqueue("m1", "t1", "c1", "私信", 1L)
+        queue.enqueue("m2", "t2", "c2", "其他", 2L)
+        store.deleteThread("t1")
+        assertEquals(listOf("m2"), queue.observeAll().first().map { it.id })
+        store.clearAll()
+        assertEquals(0, queue.observeAll().first().size)
+    }
+
+    @Test
     fun pinnedThreadSortsAboveTheNewerOne() = runBlocking {
         // 「旧」这条更早,但置顶之后要压过更近的「新」
         db.threadDao().upsert(thread(id = "old", characterId = "c1", lastMessageAt = 1_000L))

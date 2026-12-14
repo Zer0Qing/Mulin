@@ -69,6 +69,7 @@ internal class PluginCatalogRepository(
     private var cacheLoaded = false
 
     /** null 表示无任何已验证目录（未配置/缓存不可用）。 */
+    private var cacheGeneration = 0L
     private var verifiedCatalog: SignedPluginCatalog? = null
 
     /** 每个目录 id 已接受的最大 sequence；缺失表示该目录尚未接受过。 */
@@ -93,6 +94,7 @@ internal class PluginCatalogRepository(
         val url = catalogUrl.trim()
         if (url.isEmpty()) return@withContext CatalogRefreshResult.NotConfigured
         ensureCacheLoaded()
+        val generation = synchronized(lock) { cacheGeneration }
         val keys = trustRootKeys()
         if (keys.isEmpty()) {
             return@withContext CatalogRefreshResult.Rejected(REASON_NO_TRUST_ROOT)
@@ -106,6 +108,9 @@ internal class PluginCatalogRepository(
         //  这里把「读最新 accepted + 校验 + 写缓存 + 推进 sequence」整体放进锁内:
         //  两个并发 refresh 串行化,sequence 严格单调不回退。
         val outcome = synchronized(lock) {
+            if (cacheGeneration != generation || keys != trustRootKeys()) {
+                return@synchronized CatalogRefreshResult.Rejected("目录设置已更改，请重新刷新")
+            }
             val catalogId = signed.payload.catalogId
             val lastAccepted = acceptedSequences[catalogId]
             val verification = PluginCatalogVerifier.verify(
@@ -143,22 +148,16 @@ internal class PluginCatalogRepository(
     /** 指定目录已接受的 sequence；null 表示该目录尚未接受过。 */
     fun lastAcceptedSequence(catalogId: String): Long? = synchronized(lock) { acceptedSequences[catalogId] }
 
-    /**
-     * P0-9: 清空市场缓存条目与已接受 sequence。
-     *
-     * 撤销目录信任根后调用:旧缓存是依据已被移除的信任根验证的,继续保留会误导用户
-     * (界面仍显示旧条目)。清空后下次 [refresh] 用当前信任根重新验证,拒绝则无条目。
-     */
+    /** 失效旧目录时保留每个目录的版本下限，避免切换来源后接受更旧的签名。 */
     suspend fun clearCache() = withContext(Dispatchers.IO) {
+        ensureCacheLoaded()
         synchronized(lock) {
-            runCatching {
-                catalogFile.delete()
-                sequenceFile.delete()
-            }.onFailure { error -> Logger.w(TAG, "市场缓存清理失败(忽略)", error) }
+            cacheGeneration++
             verifiedCatalog = null
-            acceptedSequences.clear()
             cacheError = null
-            cacheLoaded = true
+            if (catalogFile.exists() && !catalogFile.delete()) {
+                Logger.w(TAG, "无法移除目录缓存")
+            }
         }
     }
 

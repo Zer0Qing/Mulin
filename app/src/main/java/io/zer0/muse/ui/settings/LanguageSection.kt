@@ -1,9 +1,7 @@
 package io.zer0.muse.ui.settings
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,6 +17,7 @@ import io.zer0.muse.R
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.form.MuseChoiceRow
+import io.zer0.muse.ui.common.form.MuseSelectionGroup
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.surface.CardGroup
 import io.zer0.muse.ui.common.surface.navigationItem
@@ -62,9 +61,14 @@ internal fun LanguageChoiceDialog(settings: SettingsRepository, language: String
         title = stringResource(R.string.settings_theme_language),
         onDismiss = close,
         content = {
-            Column(Modifier.fillMaxWidth().selectableGroup()) {
+            MuseSelectionGroup {
                 choices.forEach { (code, label) ->
-                    LanguageChoice(label, selected = selected == code, enabled = !saving) {
+                    MuseChoiceRow(
+                        title = label,
+                        modifier = Modifier.fillMaxWidth(),
+                        selected = selected == code,
+                        enabled = !saving,
+                    ) {
                         if (selected == code) {
                             onClose()
                         } else if (!saving) {
@@ -78,16 +82,5 @@ internal fun LanguageChoiceDialog(settings: SettingsRepository, language: String
                 }
             }
         },
-    )
-}
-
-@Composable
-private fun LanguageChoice(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    MuseChoiceRow(
-        title = label,
-        selected = selected,
-        enabled = enabled,
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
     )
 }

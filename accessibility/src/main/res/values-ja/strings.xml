@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_automation_cloud_vision_disclosure">クラウドのビジョンモデルを使うと、画面画像や画面の要約がモデル提供元に送信される場合があります。</string>
+    <string name="standalone_accessibility_service_name">Mulin ユーザー補助サービス（単体版）</string>
+</resources>

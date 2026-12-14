@@ -112,17 +112,26 @@ class AutomationObservationRegistryTest {
         val resized = before.copy(nodes = listOf(before.nodes.single().copy(boundsRight = 55)))
         val original = AutomationObservationRegistry.record("session-1", initial, now = 100)
         assertNull(AutomationObservationRegistry.consume("session-2", original.id, initial, now = 101))
-        assertNull(AutomationObservationRegistry.consume(
-            "session-1", original.id, ScreenChange.observationFingerprint(changed), now = 102,
-        ))
+        assertNull(
+            AutomationObservationRegistry.consume(
+                "session-1",
+                original.id,
+                ScreenChange.observationFingerprint(changed),
+                now = 102,
+            ),
+        )
         assertNull(AutomationObservationRegistry.consume("session-1", original.id, initial, now = 103))
         val again = AutomationObservationRegistry.record("session-1", initial, now = 104)
-        assertNull(AutomationObservationRegistry.consume(
-            "session-1", again.id, ScreenChange.observationFingerprint(resized), now = 105,
-        ))
+        assertNull(
+            AutomationObservationRegistry.consume(
+                "session-1",
+                again.id,
+                ScreenChange.observationFingerprint(resized),
+                now = 105,
+            ),
+        )
         val next = AutomationObservationRegistry.record("session-1", initial, now = 106)
         assertEquals(next, AutomationObservationRegistry.consume("session-1", next.id, initial, now = 107))
         assertNull(AutomationObservationRegistry.consume("session-1", next.id, initial, now = 108))
     }
-
 }

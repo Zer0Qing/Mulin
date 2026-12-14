@@ -7,7 +7,11 @@ import io.zer0.muse.runtime.MuseRuntime
 import io.zer0.muse.runtime.NodeLauncher
 import io.zer0.muse.runtime.RuntimeMissing
 import io.zer0.muse.runtime.classifyProcessExit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
@@ -18,8 +22,6 @@ import kotlinx.serialization.json.contentOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -59,7 +61,6 @@ class NodePluginEngine(private val context: Context) {
      *   返回 [SkillBridge.HandleResult]：`Output` 成功、`Failure` 会让插件那侧抛出异常。
      *   调用方必须在这里做能力判定 —— 引擎本身不知道插件被授予了什么。
      */
-    @Suppress("TooGenericExceptionCaught") // 子进程启动/管道/解析失败的统一兜底
     suspend fun callPluginFunction(
         entryCode: String,
         functionName: String,
@@ -70,15 +71,49 @@ class NodePluginEngine(private val context: Context) {
         bridgeHandler: suspend (String) -> SkillBridge.HandleResult = {
             SkillBridge.HandleResult.Failure("桥接不可用（宿主未接入能力总线）")
         },
+    ): SkillEngineResult = execute(
+        entryCode, functionName, argsJson, timeoutMs, scopeKey, pluginConfigJson, bridgeHandler,
+        toolPkg = false, background = false,
+    )
+
+    internal suspend fun callToolPkgFunction(
+        entryCode: String,
+        functionName: String,
+        argsJson: String,
+        timeoutMs: Long,
+        scopeKey: String,
+        pluginConfigJson: String?,
+        background: Boolean,
+        bridgeHandler: suspend (String) -> SkillBridge.HandleResult,
+    ): SkillEngineResult = execute(
+        entryCode, functionName, argsJson, timeoutMs, scopeKey, pluginConfigJson, bridgeHandler,
+        toolPkg = true, background = background,
+    )
+
+    @Suppress("TooGenericExceptionCaught") // 子进程启动/管道/解析失败的统一兜底
+    private suspend fun execute(
+        entryCode: String,
+        functionName: String,
+        argsJson: String,
+        timeoutMs: Long,
+        scopeKey: String?,
+        pluginConfigJson: String?,
+        bridgeHandler: suspend (String) -> SkillBridge.HandleResult,
+        toolPkg: Boolean,
+        background: Boolean,
     ): SkillEngineResult {
-        if (!tryEnterSlot()) {
+        if (!(if (background) backgroundSlot.tryAcquire() else tryEnterSlot())) {
             // 旧实现靠全局锁顺带限流；池化/子进程化之后那层保护没了，必须显式补回来：
             // 助手一次并行调 5 个插件工具是常规场景，不限并发就是 5 个 Node 进程同时吃内存。
             // 这里选"快速失败"而不是排队：排队会让调用方以为还在跑，超时报错更难归因。
-            return SkillEngineResult.Error(
-                message = "插件并发已满（同时最多 $MAX_CONCURRENT_PROCESSES 个 Node 执行），请稍后重试；" +
-                    "内置 JS 工具与其他插件不受影响，它们不占这个额度",
-            )
+            return if (background) {
+                SkillEngineResult.Error("ToolPkg background slot is busy")
+            } else {
+                SkillEngineResult.Error(
+                    message = "插件并发已满（同时最多 $MAX_CONCURRENT_PROCESSES 个 Node 执行），请稍后重试；" +
+                        "内置 JS 工具与其他插件不受影响，它们不占这个额度",
+                )
+            }
         }
         val work = File(MuseRuntime.runtimeDir(context), PLUGIN_WORK_DIR)
         val tmp = File(work, "plugin-${UUID.randomUUID()}.js")
@@ -90,16 +125,18 @@ class NodePluginEngine(private val context: Context) {
                 SkillEngineResult.Error(message = RuntimeMissing.toJson())
             } else {
                 work.mkdirs()
-                tmp.writeText(buildWrapper(entryCode, functionName, argsJson, scopeKey, pluginConfigJson, timeoutMs))
-                runPump(tmp, errFile, timeoutMs, bridgeHandler)
+                tmp.writeText(buildWrapper(entryCode, functionName, argsJson, scopeKey, pluginConfigJson, timeoutMs, toolPkg))
+                runPump(tmp, errFile, timeoutMs, bridgeHandler, toolPkg, background)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             // 子进程启动/管道/解析失败的统一兜底：任何异常都得变成可读的 Error，
             // 不能把堆栈甩给模型 —— 与 ProcessSkillEngine 同一口径。
             Logger.w(TAG, "Node 插件执行失败: ${e.message}", e)
             SkillEngineResult.Error(message = e.message ?: "Node 插件执行异常")
         } finally {
-            exitSlot()
+            if (background) backgroundSlot.release() else exitSlot()
             runCatching { tmp.delete() }
             runCatching { errFile.delete() }
         }
@@ -120,10 +157,20 @@ class NodePluginEngine(private val context: Context) {
         errFile: File,
         timeoutMs: Long,
         bridgeHandler: suspend (String) -> SkillBridge.HandleResult,
+        toolPkg: Boolean,
+        background: Boolean,
     ): SkillEngineResult = withContext(Dispatchers.IO) {
         val launch = NodeLauncher.prepareNode(
             context = context,
-            args = listOf("--max-old-space-size=$MAX_HEAP_MB", script.absolutePath),
+            args = buildList {
+                add("--max-old-space-size=$MAX_HEAP_MB")
+                if (toolPkg) {
+                    add("--permission")
+                    add("--allow-fs-read")
+                    add(script.absolutePath)
+                }
+                add(script.absolutePath)
+            },
         )
         val builder = when (launch) {
             is NodeLauncher.Launch.Missing ->
@@ -133,18 +180,34 @@ class NodePluginEngine(private val context: Context) {
         builder.redirectError(errFile)
         val process = runCatching { builder.start() }
             .getOrElse { return@withContext SkillEngineResult.Error("Node 子进程启动失败: ${it.message}") }
-        val outcome = try {
-            withTimeoutOrNull(timeoutMs + PROCESS_GRACE_MS) {
-                readLoop(
-                    BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)),
-                    BufferedWriter(OutputStreamWriter(process.outputStream, Charsets.UTF_8)),
-                    bridgeHandler,
-                )
-            } ?: LoopOutcome(resultLine = null, timedOut = true)
-        } finally {
-            if (process.isAlive) {
-                process.destroyForcibly()
-                process.waitFor(GRACE_AFTER_KILL_MS, TimeUnit.MILLISECONDS)
+        val outcome = coroutineScope {
+            val lines = Channel<String>(1)
+            val reader = launch {
+                try {
+                    process.inputStream.bufferedReader(Charsets.UTF_8).use { input ->
+                        while (true) {
+                            val line = readBoundedLine(input) ?: break
+                            lines.send(line)
+                        }
+                    }
+                    lines.close()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    lines.close(error)
+                }
+            }
+            try {
+                withTimeoutOrNull(timeoutMs + PROCESS_GRACE_MS) {
+                    readLoop(lines, process.outputStream.bufferedWriter(Charsets.UTF_8), bridgeHandler, toolPkg, background)
+                } ?: LoopOutcome(resultLine = null, timedOut = true)
+            } finally {
+                reader.cancel()
+                lines.cancel()
+                if (process.isAlive) {
+                    process.destroyForcibly()
+                    process.waitFor(GRACE_AFTER_KILL_MS, TimeUnit.MILLISECONDS)
+                }
             }
         }
         val stderr = runCatching { errFile.readText() }.getOrDefault("")
@@ -160,29 +223,40 @@ class NodePluginEngine(private val context: Context) {
         }
     }
 
-    /**
-     * 行协议主循环：读一行 → 是 request 就执行并回写，是 result 就收尾。
-     *
-     * 整个循环跑在 [Dispatchers.IO]（[BufferedReader.readLine] 是阻塞调用），
-     * 桥接本身是挂起函数，在同一个 IO 块里直接 await 是安全的。
-     */
+    private fun readBoundedLine(reader: BufferedReader): String? {
+        val line = StringBuilder()
+        while (true) {
+            val char = reader.read()
+            if (char == -1) return line.toString().takeIf(String::isNotEmpty)
+            if (char == '\n'.code) return line.toString()
+            check(line.length < MAX_PROTOCOL_CHARS) { "Node protocol message too large" }
+            line.append(char.toChar())
+        }
+    }
+
     private suspend fun readLoop(
-        reader: BufferedReader,
+        lines: Channel<String>,
         writer: BufferedWriter,
         bridgeHandler: suspend (String) -> SkillBridge.HandleResult,
+        toolPkg: Boolean,
+        background: Boolean,
     ): LoopOutcome {
         var bridgeCalls = 0
+        var followups = 0
         while (true) {
-            val line = reader.readLine() ?: return LoopOutcome(resultLine = null, streamEnded = true)
+            val received = lines.receiveCatching()
+            received.exceptionOrNull()?.let { throw it }
+            val line = received.getOrNull() ?: return LoopOutcome(resultLine = null, streamEnded = true)
             val request = parseBridgeRequest(line)
             if (request != null) {
-                bridgeCalls++
-                val reply = if (bridgeCalls > MAX_BRIDGE_CALLS) {
-                    replyError(request.id, "单次执行的桥接次数超过上限($MAX_BRIDGE_CALLS)，已中止")
+                val allowed = if (toolPkg && request.actionJson in toolPkgFollowups) {
+                    ++followups <= MAX_TOOLPKG_FOLLOWUPS
                 } else {
-                    runBridge(request, bridgeHandler)
+                    val limit = if (background) MAX_BACKGROUND_CALLS else if (toolPkg) MAX_TOOLPKG_CALLS else MAX_BRIDGE_CALLS
+                    ++bridgeCalls <= limit
                 }
-                writeLine(writer, reply)
+                if (!allowed) return LoopOutcome(resultLine = """{"ok":false,"error":"Node bridge budget exhausted"}""")
+                writeLine(writer, runBridge(request, bridgeHandler))
                 continue
             }
             if (line.trim().startsWith("{")) return LoopOutcome(resultLine = line.trim())
@@ -201,11 +275,15 @@ class NodePluginEngine(private val context: Context) {
         val payload = "{\"action\":${request.actionJson},\"params\":${request.paramsJson}}"
         return when (
             val result = runCatching { bridgeHandler(payload) }.getOrElse {
+                if (it is CancellationException) throw it
                 return replyError(request.id, "桥接执行异常: ${it.message}")
             }
         ) {
-            is SkillBridge.HandleResult.Output ->
-                "{\"kind\":\"reply\",\"id\":${request.id},\"ok\":true,\"result\":${result.json}}"
+            is SkillBridge.HandleResult.Output -> {
+                val data = runCatching { AppJson.parseToJsonElement(result.json).toString() }
+                    .getOrElse { JsonPrimitive(result.json).toString() }
+                "{\"kind\":\"reply\",\"id\":${request.id},\"ok\":true,\"result\":$data}"
+            }
             is SkillBridge.HandleResult.Failure -> replyError(request.id, result.message)
             is SkillBridge.HandleResult.NotBridge -> replyError(request.id, "这条请求不是桥接调用")
         }
@@ -233,7 +311,7 @@ class NodePluginEngine(private val context: Context) {
         val action = (obj?.get("action") as? JsonPrimitive)?.contentOrNull
         val isRequest = obj != null && (obj["kind"] as? JsonPrimitive)?.contentOrNull == "bridge" && action != null
         return when {
-            !isRequest || action == null -> null
+            !isRequest -> null
             else -> BridgeRequest(
                 id = (obj["id"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0,
                 actionJson = JsonPrimitive(action).toString(),
@@ -316,16 +394,22 @@ class NodePluginEngine(private val context: Context) {
         scopeKey: String?,
         pluginConfigJson: String?,
         timeoutMs: Long,
-    ): String = WRAPPER_TEMPLATE
-        .replace("__SYNC_TIMEOUT_MS__", timeoutMs.toString())
-        .replace("__ENTRY_CODE__", JsonPrimitive(entryCode).toString())
-        .replace("__FUNCTION_NAME__", JsonPrimitive(functionName).toString())
-        .replace("__ARGS_JSON__", argsJson.ifBlank { "[]" })
-        .replace("__PLUGIN_ID__", JsonPrimitive(scopeKey ?: "").toString())
-        .replace("__CONFIG_JSON__", pluginConfigJson ?: "null")
+        toolPkg: Boolean = false,
+    ): String {
+        // Expand only known placeholders in the original template. User payloads can contain any marker.
+        val parts = mapOf(
+            "__SYNC_TIMEOUT_MS__" to timeoutMs.toString(),
+            "__ENTRY_CODE__" to JsonPrimitive(entryCode).toString(),
+            "__FUNCTION_NAME__" to JsonPrimitive(functionName).toString(),
+            "__ARGS_JSON__" to JsonPrimitive(argsJson.ifBlank { "[]" }).toString(),
+            "__PLUGIN_ID__" to JsonPrimitive(scopeKey ?: "").toString(),
+            "__CONFIG_JSON__" to JsonPrimitive(pluginConfigJson ?: "null").toString(),
+            "__GUEST_SETUP__" to if (toolPkg) ToolPkgNodeGuest.setup else "vm.createContext(__sandbox);",
+        )
+        val template = WRAPPER_TEMPLATE.replace("__GUEST_SETUP__", parts.getValue("__GUEST_SETUP__"))
+        return Regex("__[A-Z_]+__").replace(template) { parts[it.value] ?: it.value }
+    }
 
-    // 不用 private companion：测试要读 MAX_CONCURRENT_PROCESSES 来验证并发闸门，
-    // 而且这个上限本来就是对外的行为约定（写死在拒绝文案里）。
     companion object {
         const val TAG = "NodePluginEngine"
         const val PLUGIN_WORK_DIR = "plugin-sandbox"
@@ -338,9 +422,22 @@ class NodePluginEngine(private val context: Context) {
 
         /** 进程级共享：所有 NodePluginEngine 实例共用同一份额度。 */
         private val slots = java.util.concurrent.Semaphore(MAX_CONCURRENT_PROCESSES)
+        private val backgroundSlot = java.util.concurrent.Semaphore(1)
 
         /** 单次执行的桥接次数上限：插件与宿主互相打转时的硬闸。 */
         const val MAX_BRIDGE_CALLS = 16
+        private const val MAX_TOOLPKG_CALLS = 96
+        private const val MAX_BACKGROUND_CALLS = 1_024
+        private const val MAX_TOOLPKG_FOLLOWUPS = 24_000
+        private const val MAX_PROTOCOL_CHARS = 8 * 1024 * 1024
+        private val toolPkgFollowups = setOf(
+            "toolpkg_transfer_next",
+            "toolpkg_transfer_cancel",
+            "toolpkg_socket_next",
+            "toolpkg_socket_close",
+            "toolpkg_ipc_next",
+            "toolpkg_ipc_reply",
+        ).map { JsonPrimitive(it).toString() }.toSet()
 
         /** 进程级兜底超时的宽限：`vm` 的同步超时先到，杀进程只是最后手段。 */
         const val PROCESS_GRACE_MS = 3_000L
@@ -357,13 +454,14 @@ class NodePluginEngine(private val context: Context) {
             |};
             |['log', 'warn', 'error', 'info'].forEach(function (k) {
             |  __consoleSink[k] = function () {
-            |    __logs.push('[' + k + '] ' + Array.prototype.map.call(arguments, __fmt).join(' '));
+            |    if (__logs.length < 100) __logs.push(('[' + k + '] ' + Array.prototype.map.call(arguments, __fmt).join(' ')).slice(0, 2048));
             |  };
             |});
-            |const __config = __CONFIG_JSON__;
+            |const __config = JSON.parse(__CONFIG_JSON__);
             |// ── 行协议：request 走 stdout，reply 从 stdin 同步读 ──
             |let __seq = 0;
             |let __inBuf = '';
+            |const __decode = new (require('string_decoder').StringDecoder)('utf8');
             |const __emit = function (obj) { process.stdout.write(JSON.stringify(obj) + '\n'); };
             |const __readLineSync = function () {
             |  const buf = Buffer.alloc(65536);
@@ -376,7 +474,7 @@ class NodePluginEngine(private val context: Context) {
             |      throw new Error('读取宿主回包失败: ' + e.message);
             |    }
             |    if (n <= 0) throw new Error('宿主没有回话（进程被终止或管道断裂）');
-            |    __inBuf += buf.toString('utf8', 0, n);
+            |    __inBuf += __decode.write(buf.subarray(0, n));
             |  }
             |};
             |// 返回 **JSON 文本**而不是对象：让上下文自己的 JSON.parse 去还原，
@@ -412,7 +510,7 @@ class NodePluginEngine(private val context: Context) {
             |// 定时器：回调在宿主 event loop 上跑，所以只在"返回 Promise 的插件"里真正会触发；
             |// 同步阶段排的定时器要等 vm 交回控制权之后才跑。延迟一律夹到本次执行预算内。
             |const __capDelay = function (ms) { return Math.min(Math.max(0, Number(ms) || 0), __SYNC_TIMEOUT_MS__); };
-            |const __sandbox = {
+            |let __sandbox = {
             |  console: __consoleSink,
             |  fetch: __fetch,
             |  setTimeout: function (fn, ms) { return setTimeout(fn, __capDelay(ms)); },
@@ -441,14 +539,14 @@ class NodePluginEngine(private val context: Context) {
             |    }
             |  }
             |};
-            |vm.createContext(__sandbox);
+            |__GUEST_SETUP__
             |let __value;
             |try {
             |  vm.runInContext(__ENTRY_CODE__, __sandbox, { filename: 'plugin-entry.js', timeout: __SYNC_TIMEOUT_MS__ });
             |  __value = vm.runInContext(
             |    '(function(){ var f = globalThis[' + JSON.stringify(__FUNCTION_NAME__) + '];' +
             |    ' if (typeof f !== "function") { throw new Error("入口里没有该函数: " + ' + JSON.stringify(__FUNCTION_NAME__) + '); }' +
-            |    ' return f.apply(undefined, __ARGS_JSON__); })()',
+            |    ' return f.apply(undefined, JSON.parse(' + JSON.stringify(__ARGS_JSON__) + ')); })()',
             |    __sandbox,
             |    { filename: 'plugin-invoke.js', timeout: __SYNC_TIMEOUT_MS__ }
             |  );

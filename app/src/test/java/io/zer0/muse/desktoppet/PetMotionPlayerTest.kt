@@ -1,6 +1,5 @@
 package io.zer0.muse.desktoppet
 
-import kotlin.random.Random
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -9,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PetMotionPlayerTest {
@@ -37,9 +37,13 @@ class PetMotionPlayerTest {
     @Test
     fun clickInterruptsIdleWithOneWaveAndDraggingAndHidingCancelIt() = runTest {
         val presented = mutableListOf<PetPresentation>()
-        val player = PetMotionPlayer(backgroundScope, { presented.add(it) }, object : Random() {
-            override fun nextBits(bitCount: Int): Int = 0
-        })
+        val player = PetMotionPlayer(
+            backgroundScope,
+            { presented.add(it) },
+            object : Random() {
+                override fun nextBits(bitCount: Int): Int = 0
+            },
+        )
         player.configure(PetMotionOptions(mode = PetIdleMode.FIXED, fixed = PetMotion.LISTEN), PetMotion.entries.toSet())
         player.setVisibility(visible = true, reduceMotion = false)
         advanceTimeBy(6_002)
@@ -48,8 +52,11 @@ class PetMotionPlayerTest {
         runCurrent()
         assertEquals(PetPose.WAVE_IN, presented.last().pose)
         advanceTimeBy(700)
-        assertEquals(listOf(PetPose.WAVE_IN, PetPose.WAVE_OUT, PetPose.WAVE_IN, PetPose.WAVE_OUT), presented.map { it.pose }
-            .filter { it == PetPose.WAVE_IN || it == PetPose.WAVE_OUT })
+        assertEquals(
+            listOf(PetPose.WAVE_IN, PetPose.WAVE_OUT, PetPose.WAVE_IN, PetPose.WAVE_OUT),
+            presented.map { it.pose }
+                .filter { it == PetPose.WAVE_IN || it == PetPose.WAVE_OUT },
+        )
         assertEquals(PetPose.STAND, presented.last().pose)
 
         player.click()
@@ -74,7 +81,10 @@ class PetMotionPlayerTest {
     fun clicksCycleOnlyMotionsAvailableInTheSelectedArtwork() = runTest {
         val presented = mutableListOf<PetPresentation>()
         val player = PetMotionPlayer(backgroundScope, { presented.add(it) })
-        player.configure(PetMotionOptions(mode = PetIdleMode.QUIET, clickWave = false), setOf(PetMotion.WAVE, PetMotion.STRETCH, PetMotion.TIPTOE))
+        player.configure(
+            PetMotionOptions(mode = PetIdleMode.QUIET, clickWave = false),
+            setOf(PetMotion.WAVE, PetMotion.STRETCH, PetMotion.TIPTOE),
+        )
         player.setVisibility(visible = true, reduceMotion = false)
         player.click()
         runCurrent()
@@ -83,6 +93,37 @@ class PetMotionPlayerTest {
         player.click()
         runCurrent()
         assertEquals(PetPose.TIPTOE, presented.last().pose)
+    }
+
+    @Test
+    fun quietModeStillPreviewsEveryMotionAndGreetingHonorsReducedMotion() = runTest {
+        val presented = mutableListOf<PetPresentation>()
+        val player = PetMotionPlayer(backgroundScope, { presented.add(it) }, Random(3))
+        player.configure(PetMotionOptions(mode = PetIdleMode.QUIET, blink = false, clickWave = false), PetMotion.entries.toSet())
+        player.setVisibility(visible = true, reduceMotion = false)
+        advanceTimeBy(30_000)
+        assertEquals(listOf(PetPose.STAND, PetPose.STAND), presented.map { it.pose })
+
+        for (motion in PetMotion.entries) {
+            player.preview(motion)
+            runCurrent()
+            assertEquals(motion.pose, presented.last().pose)
+            advanceTimeBy(900)
+            assertEquals(PetPresentation(), presented.last())
+        }
+
+        player.greet()
+        runCurrent()
+        assertEquals(PetPose.WAVE_IN, presented.last().pose)
+        advanceTimeBy(PetMotion.WAVE.durationMs + 1)
+        assertEquals(PetPose.WAVE_OUT, presented.last().pose)
+        player.setVisibility(visible = true, reduceMotion = true)
+        assertEquals(PetPresentation(), presented.last())
+        player.greet()
+        runCurrent()
+        assertEquals(PetPresentation(feedback = true), presented.last())
+        advanceTimeBy(200)
+        assertEquals(PetPresentation(), presented.last())
     }
 
     @Test

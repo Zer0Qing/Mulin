@@ -4,18 +4,23 @@ import android.content.Context
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -56,8 +61,8 @@ class GroupChatMeetingDeviceTest {
             R.string.groupchat_tool_members,
             R.string.groupchat_tool_context,
             R.string.groupchat_edit_cd,
-        ).forEach { compose.onNodeWithText(label(it)).assertIsDisplayed() }
-        compose.onNodeWithText(label(R.string.groupchat_tool_mention)).performClick()
+        ).forEach { compose.onNodeWithText(label(it)).performScrollTo().assertIsDisplayed().assertIsEnabled() }
+        compose.onNodeWithText(label(R.string.groupchat_tool_mention)).performScrollTo().performClick()
         compose.onNodeWithText(members.last().name).performClick()
         compose.onNode(hasSetTextAction()).assertTextContains("@${members.last().name} ")
     }
@@ -65,7 +70,7 @@ class GroupChatMeetingDeviceTest {
     @Test
     fun voteKeepsItsTopicWhenTheGroupCannotStart() = withMeeting { chatId, _ ->
         openMeeting()
-        compose.onNodeWithText(label(R.string.groupchat_tool_vote)).performClick()
+        compose.onNodeWithText(label(R.string.groupchat_tool_vote)).performScrollTo().performClick()
         val confirm = compose.onNode(hasText(label(R.string.groupchat_vote)) and hasClickAction() and dialogContent)
         confirm.assertIsNotEnabled()
         val topic = compose.onNode(hasSetTextAction() and dialogContent)
@@ -87,7 +92,7 @@ class GroupChatMeetingDeviceTest {
             groups.sendMessage(chatId, "user", "local_user", "User", "Private only", whisperTargetId = members.first().id)
         }
         openMeeting()
-        compose.onNodeWithText(label(R.string.groupchat_tool_summary)).performClick()
+        compose.onNodeWithText(label(R.string.groupchat_tool_summary)).performScrollTo().performClick()
         compose.onNodeWithText(members.first().name).assertIsSelected()
         compose.onNodeWithText(members.last().name).performClick()
         compose.onNodeWithText(members.last().name).assertIsSelected()
@@ -99,7 +104,7 @@ class GroupChatMeetingDeviceTest {
     @Test
     fun whisperCanStartBeforeAnyReplyAndKeepsTheDraftWhenSendingIsBlocked() = withMeeting { chatId, members ->
         openMeeting()
-        compose.onNodeWithText(label(R.string.groupchat_whisper)).performClick()
+        compose.onNodeWithText(label(R.string.groupchat_whisper)).performScrollTo().performClick()
         val recipient = members.last()
         compose.onNodeWithText(recipient.name).performClick()
         val whisperTitle = context.getString(R.string.groupchat_whisper_to, recipient.name)
@@ -138,8 +143,14 @@ class GroupChatMeetingDeviceTest {
                 ),
             )
             groups.sendMessage(
-                chatId, "assistant", recipient.id, recipient.name, "Private answer",
-                whisperTargetId = "local_user", expectedWriteGeneration = generation, expectedWhisperMemberId = recipient.id,
+                chatId,
+                "assistant",
+                recipient.id,
+                recipient.name,
+                "Private answer",
+                whisperTargetId = "local_user",
+                expectedWriteGeneration = generation,
+                expectedWhisperMemberId = recipient.id,
             )
             assertTrue(groups.getRecentPublicMessages(chatId, 20).isEmpty())
         }
@@ -157,7 +168,8 @@ class GroupChatMeetingDeviceTest {
         }
         try {
             compose.setContent { MuseTheme { GroupChatDetailScreen(chatId = chatId, onBack = {}) } }
-            waitForText("Meeting fixture")
+            val editor = compose.onNode(hasSetTextAction() and isEnabled())
+            compose.waitUntil(10_000) { compose.onNodeWithText("Meeting fixture").isDisplayed() && editor.isDisplayed() }
             test(chatId, members)
         } finally {
             runBlocking {
@@ -168,7 +180,13 @@ class GroupChatMeetingDeviceTest {
     }
 
     private fun openMeeting() {
-        compose.onNodeWithContentDescription(label(R.string.groupchat_meeting)).performClick()
+        val input = hasSetTextAction() and isEnabled()
+        compose.waitUntil(10_000) { compose.onAllNodes(input).fetchSemanticsNodes().isNotEmpty() }
+        val meeting = compose.onNodeWithContentDescription(label(R.string.groupchat_meeting))
+        meeting.assertDoesNotExist()
+        compose.onNode(input).performClick().assertIsFocused()
+        compose.waitUntil(10_000) { meeting.isDisplayed() }
+        meeting.assertIsDisplayed().assertIsEnabled().performClick()
         waitForText(label(R.string.groupchat_tool_vote))
     }
 

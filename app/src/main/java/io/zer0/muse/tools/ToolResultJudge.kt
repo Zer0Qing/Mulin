@@ -22,6 +22,9 @@ package io.zer0.muse.tools
  *    长文本(文件正文 / 网页正文)即使以这些词开头,也按正常内容处理。
  */
 internal object ToolResultJudge {
+    const val UNKNOWN_OUTCOME_PREFIX = "[结果未知]"
+    const val UNAVAILABLE_OUTPUT = "(工具不可用)"
+    const val MISSING_CONTEXT_OUTPUT = "(无上下文)"
 
     private val BRACKET_FAILURE_MARKERS = listOf(
         "[超时]",
@@ -30,7 +33,7 @@ internal object ToolResultJudge {
         "[错误]",
         "[失败]",
         "[取消]",
-        "[结果未知]",
+        UNKNOWN_OUTCOME_PREFIX,
         "[未派发]",
     )
     private val STRUCTURED_ERROR_PATTERN = Regex("\"error\"\\s*:\\s*\"[^\"]")

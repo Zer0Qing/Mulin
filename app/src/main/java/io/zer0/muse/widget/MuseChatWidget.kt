@@ -1,6 +1,7 @@
 package io.zer0.muse.widget
 
 import android.content.Context
+import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,18 +30,23 @@ import io.zer0.common.Logger
 import io.zer0.muse.MainActivity
 import io.zer0.muse.R
 import io.zer0.muse.data.session.MuseDb
-import io.zer0.muse.intent.ShareIntentHandler
+import io.zer0.muse.transformer.InternalMarkupSanitizer
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseTypography
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -53,28 +59,46 @@ class MuseChatWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val widgetId = GlanceAppWidgetManager(context).getAppWidgetId(id)
         val slot = WidgetAssistantSlot.CHAT
-        val noReply = context.getString(R.string.widget_chat_no_content)
-        val initial = ChatWidgetData(slot.read(context, widgetId), null, noReply, 0)
-        val replies = slot.observe(context, widgetId).flatMapLatest { assistantId ->
-            val fallback = ChatWidgetData(assistantId, null, noReply, 0)
+        val unavailable = context.getString(R.string.ux89_widget_unavailable)
+        val unnamed = context.getString(R.string.chat_delegate_unnamed_assistant)
+        val noReply = context.getString(R.string.ux89_widget_no_reply)
+        val initial = ChatWidgetData(unavailable)
+        val replies = slot.observeChatConfig(context, widgetId).flatMapLatest { config ->
             flow {
-                emit(fallback)
-                emitAll(MuseDb.get(context).messageDao().observeWidgetReply(assistantId, MAX_PREVIEW_LEN).map { message ->
-                    if (message == null) fallback else ChatWidgetData(
-                        assistantId = assistantId,
-                        sessionId = message.sessionId,
-                        preview = message.preview,
-                        updatedAt = message.createdAt,
-                    )
-                })
+                emit(initial)
+                val db = MuseDb.get(context)
+                val assistants = db.assistantDao().observeById(config.assistantId)
+                val previews = when (config.mode) {
+                    WidgetChatPreviewMode.NAME_ONLY -> flowOf(null)
+                    WidgetChatPreviewMode.RECENT_REPLY -> db.messageDao().observeWidgetReply(config.assistantId, PREVIEW_SCAN_LEN)
+                }
+                emitAll(
+                    assistants.combine(previews) { assistant, reply ->
+                        if (assistant == null || !assistant.enabled) return@combine initial
+                        val name = assistant.name.ifBlank { unnamed }
+                        val preview = reply?.preview?.let(InternalMarkupSanitizer::exportContent)
+                            ?.take(MAX_PREVIEW_LEN)?.takeIf(String::isNotBlank)
+                        val target = if (reply != null && preview != null) WidgetChatReplyTarget(reply.sessionId, reply.messageId) else null
+                        ChatWidgetData(
+                            title = name,
+                            assistantId = assistant.id,
+                            reply = target,
+                            preview = when (config.mode) {
+                                WidgetChatPreviewMode.NAME_ONLY -> null
+                                WidgetChatPreviewMode.RECENT_REPLY -> preview ?: noReply
+                            },
+                            updatedAt = if (target != null) reply?.createdAt else null,
+                        )
+                    },
+                )
             }.catch { error ->
-                Logger.w("MuseChatWidget", "读取助手最近回复失败", error)
-                emit(fallback)
+                Logger.w("MuseChatWidget", "读取组件内容失败", error)
+                emit(initial)
             }
         }.distinctUntilChanged()
         provideContent {
             val data by replies.collectAsState(initial)
-            MuseChatWidgetContent(data, buildActionParams(data.sessionId, data.assistantId))
+            MuseChatWidgetContent(data, buildActionParams(widgetId, data))
         }
     }
 
@@ -82,35 +106,34 @@ class MuseChatWidget : GlanceAppWidget() {
         WidgetAssistantSlot.CHAT.clear(context, GlanceAppWidgetManager(context).getAppWidgetId(glanceId))
     }
 
-    private fun buildActionParams(sessionId: String?, assistantId: String): ActionParameters {
-        return if (sessionId != null) {
-            actionParametersOf(
-                WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_OPEN_SESSION,
-                WidgetSessionIdKey to sessionId,
-            )
-        } else {
-            // 没有历史消息时新建会话,但仍要带上是哪个助手 —— 否则点开就退回全局默认助手。
-            actionParametersOf(
-                WidgetActionKey to ShareIntentHandler.WIDGET_ACTION_NEW_SESSION,
-                WidgetAssistantIdKey to assistantId,
-            )
-        }
+    private fun buildActionParams(widgetId: Int, data: ChatWidgetData): ActionParameters? = data.assistantId?.let { assistantId ->
+        val keys = listOf(
+            WidgetChatRequest.ActionKey to WidgetChatRequest.ACTION,
+            WidgetChatRequest.WidgetIdKey to widgetId,
+            WidgetChatRequest.AssistantIdKey to assistantId,
+        )
+        val replyKeys = data.reply?.let { reply ->
+            listOf(WidgetChatRequest.SessionIdKey to reply.sessionId, WidgetChatRequest.MessageIdKey to reply.messageId)
+        }.orEmpty()
+        actionParametersOf(*(keys + replyKeys).toTypedArray())
     }
 
     private companion object {
         const val MAX_PREVIEW_LEN = 100
+        const val PREVIEW_SCAN_LEN = 512
     }
 }
 
 private data class ChatWidgetData(
-    val assistantId: String,
-    val sessionId: String?,
-    val preview: String,
-    val updatedAt: Long,
+    val title: String,
+    val assistantId: String? = null,
+    val reply: WidgetChatReplyTarget? = null,
+    val preview: String? = null,
+    val updatedAt: Long? = null,
 )
 
 @Composable
-private fun MuseChatWidgetContent(data: ChatWidgetData, params: ActionParameters) {
+private fun MuseChatWidgetContent(data: ChatWidgetData, params: ActionParameters?) {
     val tall = LocalSize.current.height >= MuseIconSizes.touchTarget * 2
     GlanceTheme {
         Column(
@@ -118,17 +141,24 @@ private fun MuseChatWidgetContent(data: ChatWidgetData, params: ActionParameters
                 .fillMaxSize()
                 .background(GlanceTheme.colors.widgetBackground)
                 .padding(if (tall) MuseSpacing.md else MuseSpacing.sm)
-                .clickable(actionStartActivity<MainActivity>(params)),
+                .then(if (params != null) GlanceModifier.clickable(actionStartActivity<MainActivity>(params)) else GlanceModifier),
         ) {
             Text(
-                text = data.preview,
+                text = data.title,
                 style = TextStyle(
                     color = GlanceTheme.colors.onSurface,
                     fontSize = MuseTypography.bodyMedium.fontSize,
                 ),
-                maxLines = if (tall) 3 else 2,
+                maxLines = if (data.preview == null) 2 else 1,
             )
-            if (tall && data.updatedAt > 0L) {
+            if (data.preview != null) {
+                Text(
+                    text = data.preview,
+                    style = TextStyle(color = GlanceTheme.colors.onSurface, fontSize = MuseTypography.bodyMedium.fontSize),
+                    maxLines = if (tall) 2 else 1,
+                )
+            }
+            if (tall && data.updatedAt != null && data.updatedAt > 0L) {
                 Spacer(GlanceModifier.height(MuseSpacing.xs))
                 Text(
                     text = formatTime(data.updatedAt),
@@ -151,13 +181,19 @@ private fun formatTime(timestamp: Long): String {
 
 class MuseChatWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = MuseChatWidget()
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) {
+            super.onReceive(context, intent)
+            return
+        }
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.Default).launch {
+            try {
+                MuseWidgetRefresher.refreshChatWidget(context.applicationContext)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
 }
-
-private val WidgetActionKey =
-    ActionParameters.Key<String>(ShareIntentHandler.EXTRA_WIDGET_ACTION)
-
-private val WidgetSessionIdKey =
-    ActionParameters.Key<String>(ShareIntentHandler.EXTRA_WIDGET_SESSION_ID)
-
-private val WidgetAssistantIdKey =
-    ActionParameters.Key<String>(ShareIntentHandler.EXTRA_WIDGET_ASSISTANT_ID)

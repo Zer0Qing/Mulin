@@ -36,7 +36,7 @@ object PluginInstallLink {
         val query = rest.substringAfter('?', missingDelimiterValue = "")
         val target = query.split('&')
             .map { it.substringBefore('=') to it.substringAfter('=', "") }
-            .firstOrNull { it.first == PARAM_URL }
+            .singleOrNull { it.first == PARAM_URL }
             ?.second
             ?.let { decode(it) }
             ?.trim()

@@ -8,6 +8,8 @@ import io.zer0.muse.miniphone.api.MpReplyEvent
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.data.db.MpActorType
 import io.zer0.muse.miniphone.data.db.MpMessageStatus
+import io.zer0.muse.miniphone.data.db.MpMessageType
+import io.zer0.muse.miniphone.data.db.dao.MpMessageDao
 import io.zer0.muse.miniphone.data.db.entity.MpThreadEntity
 import io.zer0.muse.miniphone.data.media.MpImageStore
 import io.zer0.muse.miniphone.newInMemoryMiniPhoneDb
@@ -16,7 +18,9 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -88,7 +92,12 @@ class ChatSendControllerTest {
     }
 
     /** 计调用次数的宿主；`gate` 非空时第一次应答挂住不返回。 */
-    private class RecordingHost(private val gate: CompletableDeferred<Unit>? = null) : MiniPhoneHost {
+    private class RecordingHost(
+        private val gate: CompletableDeferred<Unit>? = null,
+        private val reply: suspend (Int, FlowCollector<MpReplyEvent>) -> Unit = { _, out ->
+            out.emit(MpReplyEvent.Text("好的"))
+        },
+    ) : MiniPhoneHost {
         var respondCalls = 0
             private set
 
@@ -103,7 +112,7 @@ class ChatSendControllerTest {
             respondCalls += 1
             asked += characterId
             gate?.await()
-            emit(MpReplyEvent.Text("好的"))
+            reply(respondCalls, this)
         }
 
         override suspend fun composeMoment(characterId: String, hint: String?): String? = null
@@ -129,6 +138,7 @@ class ChatSendControllerTest {
         group: Boolean = false,
         groupMembers: List<GroupResponderCandidate> = emptyList(),
         recentSpeakers: List<String> = emptyList(),
+        messageDao: MpMessageDao = db.messageDao(),
     ): Box {
         val state = MutableStateFlow(
             ChatUiState(
@@ -139,8 +149,9 @@ class ChatSendControllerTest {
             ),
         )
         val writer = ChatMessageWriter(
+            db = db,
             threadId = THREAD_ID,
-            messageDao = db.messageDao(),
+            messageDao = messageDao,
             threadDao = db.threadDao(),
             now = { ++clock },
             newId = { "m${++idCounter}" },
@@ -190,6 +201,145 @@ class ChatSendControllerTest {
             "作用域里有被吞的异常：" + errors.map { "${it.javaClass.name}: ${it.message}" },
             errors.isEmpty(),
         )
+    }
+
+    @Test
+    fun settlementFailureKeepsTheConsumerAliveWithoutRepeatingGeneration() {
+        val firstReplyStarted = CompletableDeferred<Unit>()
+        val releaseFirstReply = CompletableDeferred<Unit>()
+        val host = RecordingHost { call, out ->
+            if (call == 1) {
+                firstReplyStarted.complete(Unit)
+                releaseFirstReply.await()
+            }
+            out.emit(MpReplyEvent.Text("回复 $call"))
+        }
+        val realDao = db.messageDao()
+        var rejected = 0
+        val messageDao = object : MpMessageDao by realDao {
+            override suspend fun updateStatus(messageId: String, status: MpMessageStatus) {
+                if (messageId == "m1" && status == MpMessageStatus.SENT && rejected++ == 0) {
+                    throw IllegalStateException("合成单次写入故障")
+                }
+                realDao.updateStatus(messageId, status)
+            }
+        }
+        val box = box(host, messageDao = messageDao)
+        box.controller.start()
+        box.controller.send("甲")
+        settleUntil { firstReplyStarted.isCompleted }
+        assertTrue(firstReplyStarted.isCompleted)
+        box.controller.send("乙")
+        settleUntil { box.state.value.messages.any { it.content == "乙" } }
+        assertTrue(box.state.value.messages.any { it.content == "乙" })
+        releaseFirstReply.complete(Unit)
+        settleUntil { box.state.value.messages.size == 4 && !box.state.value.isGenerating }
+        assertEquals(2, host.respondCalls)
+        assertEquals(listOf("甲", "乙", "回复 1", "回复 2"), box.state.value.messages.map { it.content })
+        assertTrue(box.state.value.messages.filter { it.isMine }.all { it.status == MpMessageStatus.SENT })
+        assertNoSwallowedErrors()
+    }
+
+    @Test
+    fun partialReplyStaysSentIfTheModelStreamFails() {
+        val host = RecordingHost { _, out ->
+            out.emit(MpReplyEvent.Text("已落库的回复"))
+            throw IllegalStateException("合成弱网")
+        }
+        val box = box(host)
+        box.controller.start()
+        box.controller.send("问题")
+        settleUntil { box.state.value.messages.size == 2 && !box.state.value.isGenerating }
+        assertEquals(1, host.respondCalls)
+        assertEquals(MpMessageStatus.SENT, box.state.value.messages.first().status)
+        assertEquals(listOf("问题", "已落库的回复"), box.state.value.messages.map { it.content })
+        assertNoSwallowedErrors()
+    }
+
+    @Test
+    fun customVoiceReplyRetainsItsMediaAndSettlesBeforeTheNextRole() {
+        val host = RecordingHost { call, out ->
+            if (call == 1) {
+                out.emit(MpReplyEvent.Voice("content://synthetic-pet/voice", 320))
+            } else {
+                out.emit(MpReplyEvent.Text("后一位角色"))
+            }
+        }
+        val box = box(
+            host,
+            group = true,
+            groupMembers = listOf(
+                GroupResponderCandidate("custom-character", "乙"),
+                GroupResponderCandidate("existing-character", "甲"),
+            ),
+        )
+        box.controller.start()
+        box.controller.send("乙、甲")
+        settleUntil { box.state.value.messages.size == 3 && !box.state.value.isGenerating }
+        val voice = checkNotNull(runBlocking { db.messageDao().getMessage("m2") })
+        assertEquals(MpMessageType.VOICE, voice.type)
+        assertEquals("content://synthetic-pet/voice", voice.mediaUri)
+        assertEquals(320L, voice.voiceDurationMs)
+        assertEquals(2, host.respondCalls)
+        assertEquals(MpMessageStatus.SENT, box.state.value.messages.first().status)
+        assertNoSwallowedErrors()
+    }
+
+    @Test
+    fun cancellingAfterTheFirstGroupReplyDoesNotAskTheNextCharacter() {
+        val firstReplyStored = CompletableDeferred<Unit>()
+        val host = RecordingHost { _, out ->
+            out.emit(MpReplyEvent.Text("已经回复"))
+            firstReplyStored.complete(Unit)
+            awaitCancellation()
+        }
+        val box = box(
+            host,
+            group = true,
+            groupMembers = listOf(
+                GroupResponderCandidate("existing-character", "甲"),
+                GroupResponderCandidate("custom-character", "乙"),
+            ),
+        )
+        box.controller.start()
+        box.controller.send("甲、乙")
+        settleUntil { firstReplyStored.isCompleted }
+        assertTrue(firstReplyStored.isCompleted)
+        val firstUserMessage = box.state.value.messages.first()
+        box.controller.resend(firstUserMessage.id)
+        assertEquals(1, host.respondCalls)
+        scope.coroutineContext[Job]?.cancel()
+        settleUntil { !box.state.value.isGenerating }
+        assertEquals(1, host.respondCalls)
+        assertEquals(listOf("甲、乙", "已经回复"), box.state.value.messages.map { it.content })
+        assertEquals(MpMessageStatus.SENT, runBlocking { db.messageDao().getMessage("m1") }?.status)
+        assertNoSwallowedErrors()
+    }
+
+    @Test
+    fun settledMessageCanBeRequestedAgainWithoutDuplicatingTheUserText() {
+        val host = RecordingHost()
+        val box = box(host)
+        box.controller.start()
+        box.controller.send("再试一次")
+        settleUntil { box.state.value.messages.size == 2 && !box.state.value.isGenerating }
+        box.controller.resend(box.state.value.messages.first().id)
+        settleUntil { box.state.value.messages.size == 3 && !box.state.value.isGenerating }
+        assertEquals(2, host.respondCalls)
+        assertEquals(1, box.state.value.messages.count { it.isMine })
+        assertEquals(MpMessageStatus.SENT, box.state.value.messages.first().status)
+    }
+
+    @Test
+    fun missingThreadReportsAnUnstoredDraft() {
+        runBlocking { db.threadDao().delete(THREAD_ID) }
+        val receipt = CompletableDeferred<Boolean>()
+        val box = box(RecordingHost())
+        box.controller.send("保留草稿") { receipt.complete(it) }
+        settleUntil { receipt.isCompleted }
+        assertTrue(receipt.isCompleted)
+        assertEquals(false, runBlocking { receipt.await() })
+        assertTrue(box.state.value.messages.isEmpty())
     }
 
     @Test

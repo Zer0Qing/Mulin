@@ -29,6 +29,14 @@ class ChatInputDraftTest {
     }
 
     @Test
+    fun imageReferenceOrderSurvivesDraftReopen() {
+        val imageRefs = listOf(4, 1, 3, 2).map { "file:///chat/$it.jpg" }
+        val draft = ChatInputDraft(imageRefs = imageRefs)
+
+        assertEquals(imageRefs, ChatInputDraft.decode(draft.encode()).imageRefs)
+    }
+
+    @Test
     fun legacyTextAndReservedPrefixRemainEditable() {
         val legacy = "旧草稿\n附件已存入工作区：attachments/result.pdf（1 KB）"
         assertEquals(legacy, ChatInputDraft.decode(legacy).text)

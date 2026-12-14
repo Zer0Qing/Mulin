@@ -15,13 +15,18 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import io.zer0.common.AppJson
 import io.zer0.common.Logger
+import io.zer0.muse.data.agentbot.BotWebsiteOrigin
+import io.zer0.muse.data.agentbot.botWebsiteOrigin
+import io.zer0.muse.ui.common.SsrfGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
@@ -51,7 +56,13 @@ import kotlin.coroutines.resume
  *
  * @param context 应用 Context(用 applicationContext 创建 WebView,避免 Activity 泄漏)
  */
-class BrowserManager(private val context: Context) {
+class BrowserManager private constructor(
+    private val context: Context,
+    private val offlinePreview: Boolean,
+    private val isNativeBotSession: suspend () -> Boolean = { false },
+) {
+    constructor(context: Context) : this(context, false)
+    internal constructor(context: Context, isNativeBotSession: suspend () -> Boolean) : this(context, false, isNativeBotSession)
 
     /**
      * 浏览器设置。懒建：`getSharedPreferences` 第一次访问会读盘，
@@ -60,6 +71,7 @@ class BrowserManager(private val context: Context) {
     internal val browserSettings: BrowserSettingsStore by lazy { BrowserSettingsStore.of(context) }
 
     companion object {
+        internal fun packagePreview(context: Context) = BrowserManager(context, true)
         private const val TAG = "BrowserManager"
 
         /** 所有 WebView 异步操作的默认超时(毫秒)。 */
@@ -68,10 +80,30 @@ class BrowserManager(private val context: Context) {
         /** 提取页面 HTML 的 JS 片段。 */
         private const val GET_OUTER_HTML_JS =
             "(function(){ try { return document.documentElement.outerHTML; } catch(e){ return ''; } })();"
+
+        private const val LOGIN_FIELDS = """input[type="password" i],input[autocomplete~="one-time-code" i],
+            input[autocomplete~="username" i],input[name="password" i],
+            input[name="otp" i],input[name="totp" i],input[name*="verification_code" i],
+            input[name*="verificationCode" i],input[name*="captcha" i],input[id*="captcha" i],[data-sitekey],
+            iframe[src*="/captcha" i],iframe[src*="/recaptcha" i],iframe[src*="hcaptcha.com/" i],
+            iframe[src*="challenges.cloudflare.com/" i],iframe[title*="captcha" i]"""
+        private const val PAYMENT_FIELDS = """input[autocomplete^="cc-" i],input[name="cardnumber" i],
+            input[autocomplete*=" cc-" i],input[name="cvc" i],input[name="cvv" i]"""
+        private const val LOGIN_PRESENT_JS =
+            """document.readyState === "complete" && document.querySelector(`$LOGIN_FIELDS`) !== null"""
+        private const val TOOL_PAGE_ALLOWED_JS =
+            """document.readyState === "complete" && !document.querySelector(`$LOGIN_FIELDS,$PAYMENT_FIELDS`)"""
+        private const val PAGE_INSPECTION_TIMEOUT_MS = 1_500L
     }
 
     // ── StateFlows(供 UI / AI 观察当前页状态)─────────────────────────────
 
+    private val navigationLock = kotlinx.coroutines.sync.Mutex()
+    private var pageGeneration = 0L
+    private var protectBotPage = false
+    private var botNavigationStarted = false
+    private var committedBotUrl: String? = null
+    private var committedBotOrigin: BotWebsiteOrigin? = null
     private val _currentUrl = MutableStateFlow("")
 
     /** 当前页 URL。 */
@@ -130,8 +162,14 @@ class BrowserManager(private val context: Context) {
      * @param url 目标 URL(可省略 scheme,自动补 https://)
      * @return Result<Unit> — 成功或失败(超时/异常)
      */
-    suspend fun navigate(url: String): Result<Unit> {
+    suspend fun navigate(url: String): Result<Unit> = navigationLock.withLock {
+        navigateLocked(url)
+    }
+
+    private suspend fun navigateLocked(url: String): Result<Unit> {
+        check(!offlinePreview) { "A package preview has no WebView network access" }
         val target = normalizeUrl(url)
+        val nativeBotSession = isNativeBotSession()
         // C-3: SSRF 防护 — 拒绝内网/回环地址,防止 AI agent 被 prompt injection 诱导访问内网服务
         // about:blank / file:// 不经过 SSRF 检查(无网络请求)
         // B-32: WebView 不暴露 DNS 固定(pinning)/连接期 socket 地址,无法像 OkHttp 那样把解析结果
@@ -141,114 +179,138 @@ class BrowserManager(private val context: Context) {
         // 主线程只消费判定结果;首次解析结果写缓存,后续回调(主线程)直接命中。
         if (!target.startsWith("about:") && !target.startsWith("file:")) {
             if (ssrfGate.isBlockedAsync(target)) {
-                Logger.w(TAG, "navigate 被 SSRF 守卫拦截: $target")
+                Logger.w(TAG, "navigate 被 SSRF 守卫拦截")
                 return Result.failure(
-                    java.lang.SecurityException("SSRF blocked: $target"),
+                    java.lang.SecurityException("Blocked navigation"),
                 )
             }
         }
         return withContext(Dispatchers.Main) {
             try {
                 val webView = ensureWebView()
+                protectBotPage = protectBotPage || nativeBotSession
+                if (protectBotPage) {
+                    webView.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                }
                 _isActive.value = true
                 _isLoading.value = true
 
                 // B-16b: 超时/异常分支需还原临时 client,故把原 client 提到 withTimeoutOrNull 外层捕获,
                 // 否则超时后 onPageFinished 不触发,临时 client 会残留并持续产生孤儿回调。
                 val previousClient = webView.webViewClient
+                var mainFrameHttpFailure: java.io.IOException? = null
                 // 临时替换 WebViewClient 拦截 onPageFinished;用 suspendCancellableCoroutine 等待完成
-                val success = withTimeoutOrNull(DEFAULT_TIMEOUT_MS) {
-                    suspendCancellableCoroutine { cont ->
-                        webView.webViewClient = object : WebViewClient() {
-                            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                                super.onPageStarted(view, url, favicon)
-                                if (isBlockedHttpUrl(url)) {
-                                    Logger.w(TAG, "navigate 重定向被 SSRF 守卫拦截: $url")
-                                    view?.stopLoading()
-                                    view?.webViewClient = previousClient
-                                    if (cont.isActive) {
-                                        cont.resumeWith(
-                                            Result.failure(java.lang.SecurityException("SSRF blocked: $url")),
-                                        )
+                invalidatePage()
+                val success = try {
+                    withTimeoutOrNull(DEFAULT_TIMEOUT_MS) {
+                        suspendCancellableCoroutine<Boolean> { cont ->
+                            webView.webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    super.onPageStarted(view, url, favicon)
+                                    if (!cont.isActive || view !== webViewRef) return
+                                    invalidatePage()
+                                    mainFrameHttpFailure = null
+                                    if (isBlockedHttpUrl(url)) {
+                                        Logger.w(TAG, "navigate 重定向被 SSRF 守卫拦截")
+                                        view?.stopLoading()
+                                        view?.webViewClient = previousClient
+                                        if (cont.isActive) {
+                                            cont.resumeWith(
+                                                Result.failure(SecurityException("Blocked navigation")),
+                                            )
+                                        }
+                                        return
                                     }
-                                    return
+                                    botNavigationStarted = protectBotPage
+                                    _isLoading.value = true
                                 }
-                                _isLoading.value = true
-                            }
-                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                                val requestUrl = request?.url?.toString()
-                                if (isBlockedHttpUrl(requestUrl)) {
-                                    Logger.w(TAG, "navigate URL 重定向被 SSRF 守卫拦截: $requestUrl")
-                                    return true
+                                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                    val requestUrl = request?.url?.toString()
+                                    if (isBlockedHttpUrl(requestUrl)) {
+                                        Logger.w(TAG, "navigate URL 重定向被 SSRF 守卫拦截")
+                                        if (request?.isForMainFrame == true && cont.isActive) {
+                                            cont.resumeWith(Result.failure(SecurityException("Blocked navigation")))
+                                        }
+                                        return true
+                                    }
+                                    return false
                                 }
-                                return false
-                            }
-                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                                val requestUrl = request?.url?.toString()
-                                if (isBlockedHttpUrlOffMainThread(requestUrl)) {
-                                    Logger.w(TAG, "navigate 资源请求被 SSRF 守卫拦截: $requestUrl")
-                                    return blockedResourceResponse()
+                                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                    val requestUrl = request?.url?.toString()
+                                    if (isBlockedHttpUrlOffMainThread(requestUrl)) {
+                                        Logger.w(TAG, "navigate 资源请求被 SSRF 守卫拦截")
+                                        return blockedResourceResponse()
+                                    }
+                                    return super.shouldInterceptRequest(view, request)
                                 }
-                                return super.shouldInterceptRequest(view, request)
-                            }
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                _isLoading.value = false
-                                _currentUrl.value = view?.url ?: url ?: target
-                                _currentTitle.value = view?.title ?: ""
-                                // 异步拉取 HTML,即便失败也认为导航完成
-                                view?.evaluateJavascript(GET_OUTER_HTML_JS) { raw ->
-                                    updateCurrentHtmlFromEvaluation(raw)
-                                }
-                                // 恢复原有 client,避免后续 navigate 拦截器累积
-                                view?.webViewClient = previousClient
-                                if (cont.isActive) cont.resume(true)
-                            }
-                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                                super.onReceivedError(view, request, error)
-                                _isLoading.value = false
-                                if (request?.isForMainFrame != false && cont.isActive) {
-                                    val code = error?.errorCode ?: -1
-                                    val desc = error?.description?.toString() ?: "页面加载失败"
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    if (!cont.isActive || view !== webViewRef || url != view?.url) return
+                                    _isLoading.value = false
+                                    _currentUrl.value = view?.url ?: url ?: target
+                                    _currentTitle.value = view?.title ?: ""
+                                    syncNavState(view)
+                                    recordCommittedBotPage(view)
+                                    refreshHtml(view)
+                                    // 恢复原有 client,避免后续 navigate 拦截器累积
                                     view?.webViewClient = previousClient
-                                    cont.resumeWith(Result.failure(java.io.IOException("页面加载失败($code): $desc")))
+                                    if (cont.isActive) cont.resume(true)
+                                }
+                                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                    super.onReceivedError(view, request, error)
+                                    if (request?.isForMainFrame != false && cont.isActive) {
+                                        val code = error?.errorCode ?: -1
+                                        val desc = error?.description?.toString() ?: "页面加载失败"
+                                        view?.webViewClient = previousClient
+                                        cont.resumeWith(Result.failure(java.io.IOException("页面加载失败($code): $desc")))
+                                    }
+                                }
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?,
+                                ) {
+                                    super.onReceivedHttpError(view, request, errorResponse)
+                                    if (request?.isForMainFrame == true && cont.isActive) {
+                                        val code = errorResponse?.statusCode ?: -1
+                                        if (protectBotPage && code in setOf(401, 403, 429, 503)) {
+                                            // 验证页可能以错误状态返回，需要等原页完成渲染才能判定。
+                                            mainFrameHttpFailure = java.io.IOException("HTTP $code")
+                                            return
+                                        }
+                                        val reason = errorResponse?.reasonPhrase ?: "HTTP 错误"
+                                        view?.webViewClient = previousClient
+                                        cont.resumeWith(Result.failure(java.io.IOException("HTTP $code: $reason")))
+                                    }
                                 }
                             }
-                            override fun onReceivedHttpError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                errorResponse: WebResourceResponse?,
-                            ) {
-                                super.onReceivedHttpError(view, request, errorResponse)
-                                _isLoading.value = false
-                                if (request?.isForMainFrame == true && cont.isActive) {
-                                    val code = errorResponse?.statusCode ?: -1
-                                    val reason = errorResponse?.reasonPhrase ?: "HTTP 错误"
-                                    view?.webViewClient = previousClient
-                                    cont.resumeWith(Result.failure(java.io.IOException("HTTP $code: $reason")))
-                                }
-                            }
+                            webView.loadUrl(target)
                         }
-                        webView.loadUrl(target)
+                    }
+                } finally {
+                    if (webViewRef === webView) {
+                        if (webView.webViewClient !== previousClient) {
+                            webView.webViewClient = previousClient
+                            webView.stopLoading()
+                        }
+                        syncNavState(webView)
+                        _isLoading.value = false
                     }
                 }
 
                 if (success == null) {
-                    _isLoading.value = false
-                    // B-16b: 超时后 onPageFinished 通常不会触发,残留临时 client 会在后台持续回调
-                    // 孤儿状态;显式停止加载 + 还原原 client,终止后台继续加载并清除临时拦截器。
-                    webView.stopLoading()
-                    webView.webViewClient = previousClient
-                    Logger.w(TAG, "navigate 超时: $target")
-                    Result.failure(java.util.concurrent.TimeoutException("navigate 超时(${DEFAULT_TIMEOUT_MS}ms): $target"))
+                    invalidatePage()
+                    Logger.w(TAG, "navigate 超时")
+                    Result.failure(java.util.concurrent.TimeoutException("navigate 超时(${DEFAULT_TIMEOUT_MS}ms)"))
                 } else {
-                    Logger.i(TAG, "navigate 成功: $target → ${_currentUrl.value} | title=${_currentTitle.value.take(60)}")
-                    Result.success(Unit)
+                    mainFrameHttpFailure?.let { Result.failure(it) } ?: Result.success(Unit)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // B-16b: 协程取消(CancellationException)必须原样重抛,不能当作普通异常吞掉,否则破坏结构化并发。
+                botNavigationStarted = false
                 throw e
             } catch (e: Exception) {
+                botNavigationStarted = false
                 _isLoading.value = false
                 Logger.e(TAG, "navigate 异常: ${e.message}", e)
                 Result.failure(e)
@@ -265,20 +327,37 @@ class BrowserManager(private val context: Context) {
     suspend fun evaluateJs(script: String): Result<String> = withContext(Dispatchers.Main) {
         try {
             val webView = ensureWebView()
+            val generation = pageGeneration
+            val url = webView.url
+            val guarded = protectBotPage
+            if (guarded && !hasCommittedBotPage(webView)) return@withContext restrictedPage()
+            val evaluatedScript = if (guarded) {
+                """(function() {
+                    if (!($TOOL_PAGE_ALLOWED_JS)) return null;
+                    return [(${script.trim().removeSuffix(";")})];
+                })();"""
+            } else {
+                script
+            }
             val raw = withTimeoutOrNull(DEFAULT_TIMEOUT_MS) {
                 suspendCancellableCoroutine<String> { cont ->
-                    webView.evaluateJavascript(script) { value ->
+                    webView.evaluateJavascript(evaluatedScript) { value ->
                         // withTimeoutOrNull 取消后回调仍可能触发,用 isActive 守卫
                         if (cont.isActive) cont.resume(value ?: "null")
                     }
                 }
             } ?: run {
-                Logger.w(TAG, "evaluateJs 超时(${DEFAULT_TIMEOUT_MS}ms): ${script.take(120)}")
+                Logger.w(TAG, "evaluateJs 超时(${DEFAULT_TIMEOUT_MS}ms)")
                 return@withContext Result.failure(
                     java.util.concurrent.TimeoutException("evaluateJs 超时(${DEFAULT_TIMEOUT_MS}ms)"),
                 )
             }
-            Result.success(raw)
+            if (!guarded) return@withContext Result.success(raw)
+            if (pageGeneration != generation || webView.url != url || !hasCommittedBotPage(webView)) {
+                return@withContext restrictedPage()
+            }
+            val result = (AppJson.parseToJsonElement(raw) as? JsonArray)?.singleOrNull()
+            if (result == null) restrictedPage() else Result.success(result.toString())
         } catch (e: kotlinx.coroutines.CancellationException) {
             // B-16b: 协程取消必须原样重抛,不能当作普通异常吞掉,否则破坏结构化并发。
             throw e
@@ -364,6 +443,7 @@ class BrowserManager(private val context: Context) {
     suspend fun captureScreenshot(): Result<String> = withContext(Dispatchers.Main) {
         try {
             val webView = ensureWebView()
+            if (protectBotPage && !inspectBotPage(webView, TOOL_PAGE_ALLOWED_JS)) return@withContext restrictedPage()
             val width = webView.width.coerceAtLeast(1)
             val height = webView.height.coerceAtLeast(1)
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
@@ -375,6 +455,8 @@ class BrowserManager(private val context: Context) {
             val base64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
             _currentScreenshot.value = base64
             Result.success(base64)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Logger.e(TAG, "captureScreenshot 异常: ${e.message}", e)
             Result.failure(e)
@@ -392,6 +474,11 @@ class BrowserManager(private val context: Context) {
      */
     @SuppressLint("SetJavaScriptEnabled")
     fun initialize(): WebView = ensureWebView()
+
+    internal fun displayPackagePage(html: String) {
+        check(offlinePreview)
+        ensureWebView().loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+    }
 
     /**
      * 为用户打开一个可见的初始页面。
@@ -442,6 +529,7 @@ class BrowserManager(private val context: Context) {
     /** 刷新当前页面(UI 工具条按钮)。 */
     fun reload() {
         val wv = webViewRef ?: return
+        if (protectBotPage) invalidatePage()
         _isLoading.value = true
         wv.reload()
     }
@@ -450,6 +538,7 @@ class BrowserManager(private val context: Context) {
     fun goBack(): Boolean {
         val wv = webViewRef ?: return false
         if (!wv.canGoBack()) return false
+        if (protectBotPage) invalidatePage()
         _isLoading.value = true
         wv.goBack()
         return true
@@ -459,33 +548,21 @@ class BrowserManager(private val context: Context) {
     fun goForward(): Boolean {
         val wv = webViewRef ?: return false
         if (!wv.canGoForward()) return false
+        if (protectBotPage) invalidatePage()
         _isLoading.value = true
         wv.goForward()
         return true
     }
 
     /**
-     * 清除 Cookie + WebStorage + 缓存。
-     *
-     * 用户手动浏览后会带着登录态(和 AI 共用同一个 WebView),需要一个显式出口
-     * 把会话态清干净,让后续抓取回到未登录状态。
-     */
-    fun clearCookies() {
-        // 站点数据清理走共享定义（与设置页同一个口径），这里只额外清 WebView 实例级缓存。
-        clearBrowserSiteData()
-        runCatching { webViewRef?.clearCache(true) }.onFailure { e ->
-            Logger.w(TAG, "清除浏览器缓存失败: ${e.message}")
-        }
-    }
-
-    /**
      * 把设置里的 Cookie 接受策略应用到 WebView 全局 CookieManager。
      *
      * 第三方 Cookie 一律不开：那不是用户能承担的选项，也不是这次要暴露的开关。
-     * 关掉「接受 Cookies」＝之后不再保存，不等于清空既有登录态——那由 [clearCookies] 负责，
+     * 关掉「接受 Cookies」＝之后不再保存，不等于清空既有登录态——那由 [clearBrowserSiteData] 负责，
      * 两者分开才不会出现"关了开关结果把账号登出了"的意外。
      */
     fun applyCookiePolicy() {
+        if (offlinePreview) return
         runCatching {
             android.webkit.CookieManager.getInstance().setAcceptCookie(browserSettings.acceptCookies.value)
         }.onFailure { e ->
@@ -523,6 +600,7 @@ class BrowserManager(private val context: Context) {
         _isLoading.value = false
         val webView = webViewRef ?: return
         val destroyAction = {
+            invalidatePage()
             try {
                 webView.stopLoading()
                 webView.removeAllViews()
@@ -543,7 +621,7 @@ class BrowserManager(private val context: Context) {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             destroyAction()
         } else {
-            webView.post { destroyAction() }
+            android.os.Handler(Looper.getMainLooper()).post { destroyAction() }
         }
     }
 
@@ -558,9 +636,28 @@ class BrowserManager(private val context: Context) {
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "BrowserManager WebView 必须在主线程创建和访问"
         }
-        webViewRef?.let { return it }
+        webViewRef?.let {
+            applyCookiePolicy()
+            return it
+        }
 
         val wv = WebView(context.applicationContext).apply {
+            if (offlinePreview) {
+                settings.javaScriptEnabled = false
+                settings.allowContentAccess = false
+                settings.allowFileAccess = false
+                settings.domStorageEnabled = false
+                settings.blockNetworkLoads = true
+                settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?) = true
+                    override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                        close()
+                        return true
+                    }
+                }
+                return@apply
+            }
             // ── WebSettings:启用 JS + 浏览器必需功能 + 严格安全限制 ──
             settings.javaScriptEnabled = true
 
@@ -591,18 +688,21 @@ class BrowserManager(private val context: Context) {
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    if (view !== webViewRef) return
+                    invalidatePage()
                     if (isBlockedHttpUrl(url)) {
-                        Logger.w(TAG, "页面导航被 SSRF 守卫拦截: $url")
+                        Logger.w(TAG, "页面导航被 SSRF 守卫拦截")
                         view?.stopLoading()
                         return
                     }
+                    botNavigationStarted = protectBotPage
                     _isLoading.value = true
                     _currentUrl.value = url ?: ""
                 }
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val requestUrl = request?.url?.toString()
                     if (isBlockedHttpUrl(requestUrl)) {
-                        Logger.w(TAG, "URL 重定向被 SSRF 守卫拦截: $requestUrl")
+                        Logger.w(TAG, "URL 重定向被 SSRF 守卫拦截")
                         return true
                     }
                     return false
@@ -610,19 +710,26 @@ class BrowserManager(private val context: Context) {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val requestUrl = request?.url?.toString()
                     if (isBlockedHttpUrlOffMainThread(requestUrl)) {
-                        Logger.w(TAG, "资源请求被 SSRF 守卫拦截: $requestUrl")
+                        Logger.w(TAG, "资源请求被 SSRF 守卫拦截")
                         return blockedResourceResponse()
                     }
                     return super.shouldInterceptRequest(view, request)
                 }
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    if (view !== webViewRef || url != view?.url) return
                     _isLoading.value = false
                     _currentUrl.value = view?.url ?: url ?: ""
                     _currentTitle.value = view?.title ?: ""
                     syncNavState(view)
-                    view?.evaluateJavascript(GET_OUTER_HTML_JS) { raw ->
-                        updateCurrentHtmlFromEvaluation(raw)
+                    recordCommittedBotPage(view)
+                    refreshHtml(view)
+                }
+
+                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                    super.onReceivedError(view, request, error)
+                    if (protectBotPage && view === webViewRef && request?.isForMainFrame == true) {
+                        invalidatePage()
                     }
                 }
 
@@ -632,12 +739,26 @@ class BrowserManager(private val context: Context) {
                  */
                 override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                     super.doUpdateVisitedHistory(view, url, isReload)
+                    if (view !== webViewRef) return
+                    if (protectBotPage && !_isLoading.value && (isReload || url != _currentUrl.value)) {
+                        val wasCommitted = committedBotUrl != null
+                        val previousOrigin = committedBotOrigin
+                        invalidatePage()
+                        if (!isReload && wasCommitted && url != null && view?.url == url) {
+                            committedBotUrl = url
+                            committedBotOrigin = previousOrigin?.takeIf {
+                                it == botWebsiteOrigin(url, allowPageParameters = true)
+                            }
+                        }
+                    }
+                    if (!url.isNullOrBlank()) _currentUrl.value = url
                     syncNavState(view)
                 }
 
                 /** ROM 兼容:渲染进程崩溃(部分 ROM 的 WebView 不稳定)时销毁重建,下次调用自动恢复。 */
                 override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                     Logger.e(TAG, "WebView 渲染进程崩溃: ${detail?.didCrash()}, 销毁重建")
+                    invalidatePage()
                     _isLoading.value = false
                     view?.let { v ->
                         (v.parent as? android.view.ViewGroup)?.removeView(v)
@@ -672,7 +793,13 @@ class BrowserManager(private val context: Context) {
      */
     private fun isBlockedHttpUrl(url: String?): Boolean {
         if (url == null || !isHttpUrl(url)) return false
-        return ssrfGate.isBlockedNow(url) { webViewRef?.loadUrl(url) }
+        val view = webViewRef
+        val generation = pageGeneration
+        return ssrfGate.isBlockedNow(url) {
+            if (view === webViewRef && generation == pageGeneration && _isActive.value) {
+                view?.loadUrl(url)
+            }
+        }
     }
 
     /**
@@ -729,6 +856,90 @@ class BrowserManager(private val context: Context) {
         }
     }
 
+    private fun refreshHtml(view: WebView?) {
+        if (protectBotPage) return
+        val generation = pageGeneration
+        view?.evaluateJavascript(GET_OUTER_HTML_JS) { raw ->
+            if (view === webViewRef && generation == pageGeneration && view.url == _currentUrl.value) {
+                updateCurrentHtmlFromEvaluation(raw)
+            }
+        }
+    }
+
+    private fun invalidatePage() {
+        pageGeneration++
+        botNavigationStarted = false
+        committedBotUrl = null
+        committedBotOrigin = null
+        _currentHtml.value = ""
+        if (protectBotPage) _currentScreenshot.value = null
+    }
+
+    private fun recordCommittedBotPage(view: WebView?) {
+        if (!botNavigationStarted) return
+        botNavigationStarted = false
+        val url = view?.url ?: return
+        committedBotUrl = url
+        committedBotOrigin = botWebsiteOrigin(url, allowPageParameters = true)
+            ?.takeIf { SsrfGuard.cachedVerdictOrNull(it.url) == false }
+    }
+
+    private fun hasCommittedBotPage(view: WebView): Boolean =
+        _isActive.value && !_isLoading.value && view === webViewRef && view.url != null && view.url == committedBotUrl
+
+    private suspend fun inspectBotPage(view: WebView, script: String): Boolean {
+        if (!hasCommittedBotPage(view)) return false
+        val generation = pageGeneration
+        val found = try {
+            withTimeoutOrNull(PAGE_INSPECTION_TIMEOUT_MS) {
+                suspendCancellableCoroutine<Boolean> { continuation ->
+                    view.evaluateJavascript(script) { raw ->
+                        if (continuation.isActive) continuation.resume(raw == "true")
+                    }
+                }
+            }
+        } catch (e: IllegalStateException) {
+            Logger.w(TAG, "页面已无法访问，忽略本次检测")
+            false
+        }
+        return found == true && generation == pageGeneration && hasCommittedBotPage(view)
+    }
+
+    internal suspend fun currentLoginPage(): BrowserLoginPage? = withContext(Dispatchers.Main.immediate) {
+        val view = webViewRef ?: return@withContext null
+        val origin = committedBotOrigin ?: return@withContext null
+        if (SsrfGuard.cachedVerdictOrNull(origin.url) == true || !inspectBotPage(view, LOGIN_PRESENT_JS)) {
+            return@withContext null
+        }
+        BrowserLoginPage(pageGeneration, origin)
+    }
+
+    internal suspend fun isCurrentLoginPage(page: BrowserLoginPage): Boolean = withContext(Dispatchers.Main.immediate) {
+        val view = webViewRef ?: return@withContext false
+        pageGeneration == page.generation && page.origin == committedBotOrigin && inspectBotPage(view, LOGIN_PRESENT_JS)
+    }
+
+    private fun <T> restrictedPage(): Result<T> = Result.failure(SecurityException("此页面需要你在原网站完成操作"))
+
+    /** 地址与正文必须在同一次脚本执行中取样，页面切换后旧回调不再有效。 */
+    internal suspend fun readCurrentPage(): Result<BrowserPage> = withContext(Dispatchers.Main) {
+        val view = webViewRef
+        val before = view?.url
+        val generation = pageGeneration
+        if (view == null || before.isNullOrBlank() || before == "about:blank" || _isLoading.value) {
+            return@withContext Result.failure(IllegalStateException("页面尚未就绪"))
+        }
+        evaluateJs(
+            """document.readyState === "complete" && document.documentElement ?
+                [location.href, document.documentElement.outerHTML] : null""",
+        ).mapCatching { raw ->
+            check(view === webViewRef && generation == pageGeneration && !_isLoading.value && view.url == before) {
+                "页面已切换，请重试"
+            }
+            decodeBrowserPage(raw, before).also { _currentHtml.value = it.html }
+        }
+    }
+
     internal fun updateCurrentHtmlFromEvaluation(raw: String?) {
         _currentHtml.value = parseJsValue(raw)
     }
@@ -758,4 +969,17 @@ class BrowserManager(private val context: Context) {
         sb.append("\"")
         return sb.toString()
     }
+}
+
+internal data class BrowserPage(val url: String, val html: String)
+internal data class BrowserLoginPage(val generation: Long, val origin: BotWebsiteOrigin)
+
+internal fun decodeBrowserPage(raw: String, expectedUrl: String): BrowserPage {
+    val pair = AppJson.parseToJsonElement(raw) as? kotlinx.serialization.json.JsonArray
+    val url = pair?.getOrNull(0)?.jsonPrimitive?.takeIf { it.isString }?.contentOrNull
+    val html = pair?.getOrNull(1)?.jsonPrimitive?.takeIf { it.isString }?.contentOrNull
+    check(!url.isNullOrBlank() && url != "about:blank" && url == expectedUrl && !html.isNullOrBlank()) {
+        "页面尚未就绪，请重试"
+    }
+    return BrowserPage(url, html)
 }

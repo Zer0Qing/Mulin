@@ -8,7 +8,6 @@ import io.zer0.muse.quicktask.QuickTaskAction
 import io.zer0.muse.quicktask.QuickTaskDraft
 import io.zer0.muse.quicktask.QuickTaskReceipt
 import io.zer0.muse.quicktask.QuickTaskStore
-import java.util.UUID
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -16,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class LiveChecklistDeviceTest {

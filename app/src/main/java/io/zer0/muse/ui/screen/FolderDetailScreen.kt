@@ -1,22 +1,20 @@
 package io.zer0.muse.ui.screen
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,30 +22,29 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.data.session.FolderEntity
 import io.zer0.muse.data.session.SessionEntity
 import io.zer0.muse.ui.chat.ListActionFeedback
 import io.zer0.muse.ui.chat.rememberListAction
 import io.zer0.muse.ui.common.feedback.MuseDialog
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseActionSheetRow
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextAction
 import io.zer0.muse.ui.common.form.MuseTextField
+import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
 import io.zer0.muse.ui.common.state.MuseEmptyState
+import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.theme.MuseDateFormats
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.MuseIconSizes
+import io.zer0.muse.ui.theme.MuseSpacing
 import java.util.Date
 
 @Composable
@@ -84,6 +81,7 @@ internal fun FolderDetailScreen(
 
     val missingFolder = stringResource(R.string.folder_detail_missing)
     MusePageScaffold(
+        modifier = Modifier.navigationBarsPadding(),
         topBar = { MuseTopBar(title = folderName ?: missingFolder, onBack = onBack) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
@@ -91,7 +89,6 @@ internal fun FolderDetailScreen(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
             state = folderListState,
             contentPadding = PaddingValues(MusePaddings.screen),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
         ) {
             if (folderName != null) {
                 item {
@@ -103,36 +100,35 @@ internal fun FolderDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-                    ) {
-                        MuseCapsuleButton(
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                        MuseTextAction(
                             text = stringResource(R.string.folder_detail_new_here),
                             onClick = onCreateInFolder,
-                            leadingIcon = MuseIcons.plus,
-                            loading = creatingSession,
-                            enabled = !open.pending,
-                            fillWidth = false,
+                            enabled = !open.pending && !creatingSession,
                         )
-                        MuseCapsuleButton(
+                        MuseTextAction(
                             text = stringResource(R.string.folder_detail_add_existing),
                             onClick = { showAddPicker = true },
                             enabled = !open.pending && !creatingSession,
-                            variant = IosCapsuleButtonVariant.Secondary,
-                            fillWidth = false,
                         )
                     }
+                    if (creatingSession) MuseSpinner()
                     ListActionFeedback(open, R.string.chat_open_session_failed)
                 }
 
+                if (childFolders.isNotEmpty()) {
+                    item("folder_section") { Ui106FindHeading(stringResource(R.string.chat_list_section_folders), childFolders.size) }
+                }
                 items(childFolders, key = { "folder:${it.id}" }) { folder ->
-                    MuseActionSheetRow(
-                        text = folder.name,
+                    Ui106FindRow(
+                        title = AnnotatedString(folder.name),
                         icon = MuseIcons.folder,
                         enabled = !open.pending && !creatingSession,
                         onClick = { onOpenFolder(folder.id) },
                     )
+                }
+                if (sessions.isNotEmpty()) {
+                    item("session_section") { Ui106FindHeading(stringResource(R.string.search_section_sessions), sessions.size) }
                 }
                 items(sessions, key = { "session:${it.id}" }) { session ->
                     FolderSessionRow(
@@ -181,37 +177,28 @@ private fun FolderSessionRow(
     session: SessionEntity,
     onOpen: () -> Unit,
     enabled: Boolean = true,
+    selected: Boolean? = null,
     onRemove: (() -> Unit)? = null,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MuseShapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(
-                modifier = Modifier.weight(1f)
-                    .clickable(role = Role.Button, enabled = enabled, onClick = onOpen)
-                    .padding(MusePaddings.itemGap),
-                verticalArrangement = Arrangement.spacedBy(MusePaddings.tightGap),
-            ) {
-                Text(
-                    text = folderSessionTitle(session),
-                    style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = remember(session.updatedAt) { MuseDateFormats.dateTimeShort().format(Date(session.updatedAt)) },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val title = folderSessionTitle(session)
+    Ui106FindRow(
+        title = AnnotatedString(title),
+        icon = MuseIcons.chat,
+        preview = AnnotatedString(session.lastMessagePreview),
+        metadata = remember(session.updatedAt) { MuseDateFormats.dateTimeShort().format(Date(session.updatedAt)) },
+        enabled = enabled,
+        selected = selected,
+        onClick = onOpen,
+        actions = onRemove?.let { remove ->
+            {
+                Ui106FindMenu(
+                    title = title,
+                    enabled = enabled,
+                    actions = listOf(Ui106FindAction(stringResource(R.string.folder_detail_remove), remove)),
                 )
             }
-            if (onRemove != null) {
-                MuseTextAction(text = stringResource(R.string.folder_detail_remove_action), onClick = onRemove, enabled = enabled)
-            }
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -222,8 +209,20 @@ private fun AddExistingChatsScreen(
     onBack: () -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selectedIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val focusManager = LocalFocusManager.current
     val add = rememberListAction()
-    val back = { if (!add.pending) onBack() }
+    val back = {
+        if (!add.pending) {
+            if (selecting) {
+                selecting = false
+                selectedIds = arrayListOf()
+            } else {
+                onBack()
+            }
+        }
+    }
     val untitled = stringResource(R.string.session_repo_default_title)
     val matches = remember(candidates, query, untitled) {
         val keyword = query.trim()
@@ -232,9 +231,31 @@ private fun AddExistingChatsScreen(
                 session.lastMessagePreview.contains(keyword, ignoreCase = true)
         }
     }
+    val availableIds = remember(candidates) { candidates.mapTo(HashSet()) { it.id } }
+    val selectedCount = selectedIds.count { it in availableIds }
     BackHandler(onBack = back)
     MusePageScaffold(
-        topBar = { MuseTopBar(title = stringResource(R.string.folder_detail_add_existing), onBack = back) },
+        modifier = Modifier.navigationBarsPadding().imePadding(),
+        topBar = {
+            MuseTopBar(
+                title = stringResource(R.string.folder_detail_add_existing),
+                onBack = back,
+                actions = {
+                    if (candidates.isNotEmpty() || selecting) {
+                        MuseTactileButton(
+                            icon = if (selecting) MuseIcons.x else MuseIcons.check,
+                            contentDescription = stringResource(if (selecting) R.string.favorites_exit_select else R.string.favorites_select_mode),
+                            size = MuseIconSizes.touchTarget,
+                            enabled = !add.pending,
+                            onClick = {
+                                selecting = !selecting
+                                selectedIds = arrayListOf()
+                            },
+                        )
+                    }
+                },
+            )
+        },
         containerColor = MaterialTheme.colorScheme.background,
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
@@ -251,6 +272,24 @@ private fun AddExistingChatsScreen(
             }
             Column(modifier = Modifier.padding(horizontal = MusePaddings.screen)) {
                 ListActionFeedback(add, R.string.folder_detail_add_failed)
+                if (selecting) {
+                    MuseTextAction(
+                        text = stringResource(R.string.ui106_find_add_selected, selectedCount),
+                        enabled = selectedCount > 0 && !add.pending,
+                        onClick = {
+                            val targets = selectedIds.filter { it in availableIds }
+                            focusManager.clearFocus()
+                            add.submit(onAdded) {
+                                val failed = arrayListOf<String>()
+                                for (id in targets) {
+                                    if (!onPick(id)) failed += id
+                                }
+                                selectedIds = failed
+                                failed.isEmpty()
+                            }
+                        },
+                    )
+                }
             }
             if (matches.isEmpty()) {
                 val empty = if (candidates.isEmpty()) R.string.folder_detail_add_empty else R.string.command_palette_no_results
@@ -259,13 +298,21 @@ private fun AddExistingChatsScreen(
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(MusePaddings.screen),
-                    verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
                 ) {
                     items(matches, key = { it.id }) { session ->
                         FolderSessionRow(
                             session = session,
-                            onOpen = { add.submit(onAdded) { onPick(session.id) } },
+                            onOpen = {
+                                if (selecting) {
+                                    selectedIds = ArrayList(
+                                        if (session.id in selectedIds) selectedIds - session.id else selectedIds + session.id,
+                                    )
+                                } else {
+                                    add.submit(onAdded) { onPick(session.id) }
+                                }
+                            },
                             enabled = !add.pending,
+                            selected = (session.id in selectedIds).takeIf { selecting },
                         )
                     }
                 }

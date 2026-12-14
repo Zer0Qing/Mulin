@@ -24,7 +24,11 @@ class ActiveBackendSummaryTest {
     }
 
     private fun summary(state: EmbeddingService.BackendState?) = resolveActiveBackendSummary(
-        state, localName = "本地知识库", onnxName = "本地 ONNX", cloudName = "云端 API", degradedFallback = fallback,
+        state,
+        localName = "本地知识库",
+        onnxName = "本地 ONNX",
+        cloudName = "云端 API",
+        degradedFallback = fallback,
     )
 
     private fun state(id: String) = EmbeddingService.BackendState(id, "Backend", "test-model", false)

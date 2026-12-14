@@ -226,11 +226,14 @@ class RagStreamedIndexTest {
         assertEquals("第一章正文第二章正文", storedChunks.joinToString("") { it.content })
         assertTrue("第一页定位必须进入 chunk 元数据", storedChunks.any { it.metadataJson.contains("p1s1") })
         assertTrue("第二页定位必须进入 chunk 元数据", storedChunks.any { it.metadataJson.contains("p2s3") })
-        assertTrue("每段定位不得串到别的块", storedChunks.all {
-            val hasFirst = it.metadataJson.contains("p1s1")
-            val hasSecond = it.metadataJson.contains("p2s3")
-            hasFirst != hasSecond
-        })
+        assertTrue(
+            "每段定位不得串到别的块",
+            storedChunks.all {
+                val hasFirst = it.metadataJson.contains("p1s1")
+                val hasSecond = it.metadataJson.contains("p2s3")
+                hasFirst != hasSecond
+            },
+        )
     }
 
     @Test

@@ -1,7 +1,7 @@
 package io.zer0.muse.automation
 
-import kotlinx.coroutines.runBlocking
 import io.zer0.muse.automation.vdisplay.VirtualDisplayClient.ScreenshotResult
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse

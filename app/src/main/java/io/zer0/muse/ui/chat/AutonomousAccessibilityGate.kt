@@ -3,6 +3,7 @@ package io.zer0.muse.ui.chat
 import io.zer0.muse.automation.core.AutonomousAccessibilityApproval
 import io.zer0.muse.automation.core.AutonomousAccessibilityRuntimeSnapshot
 import io.zer0.muse.automation.core.AutonomousAccessibilityTaskScope
+import io.zer0.muse.tools.ToolApprovalPolicy
 import io.zer0.muse.tools.ToolApprovalState
 
 /**
@@ -12,6 +13,9 @@ import io.zer0.muse.tools.ToolApprovalState
  * settings-page time window is a permission boundary, never a standalone grant.
  */
 object AutonomousAccessibilityGate {
+    internal fun canPromote(policy: ToolApprovalPolicy?): Boolean =
+        policy != ToolApprovalPolicy.ASK_EVERY_TIME && policy != ToolApprovalPolicy.ALWAYS_DENY
+
     // 守卫链：每个提前返回都带一条**不同的**人类可读原因（策略/谓词的共同形状）。
     // 拧成单一返回会把原因塞进可空值再层层解包，读的人反而看不出谁在挡 ——
     // 这是规则的已知误报（阈值 4），逐点豁免并把理由留在这里。

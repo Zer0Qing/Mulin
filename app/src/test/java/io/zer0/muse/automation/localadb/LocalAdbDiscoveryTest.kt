@@ -35,8 +35,16 @@ class LocalAdbDiscoveryTest {
         val context = mockk<Context>()
         val manager = mockk<NsdManager>(relaxed = true)
         every { context.getSystemService(NsdManager::class.java) } returns manager
-        val remote = NsdServiceInfo().apply { serviceName = "other"; port = 4444; host = InetAddress.getByName("192.0.2.1") }
-        val local = NsdServiceInfo().apply { serviceName = "self"; port = 37123; host = InetAddress.getLoopbackAddress() }
+        val remote = NsdServiceInfo().apply {
+            serviceName = "other"
+            port = 4444
+            host = InetAddress.getByName("192.0.2.1")
+        }
+        val local = NsdServiceInfo().apply {
+            serviceName = "self"
+            port = 37123
+            host = InetAddress.getLoopbackAddress()
+        }
         every { manager.discoverServices(any<String>(), any<Int>(), any<NsdManager.DiscoveryListener>()) } answers {
             thirdArg<NsdManager.DiscoveryListener>().onServiceFound(remote)
             thirdArg<NsdManager.DiscoveryListener>().onServiceFound(local)

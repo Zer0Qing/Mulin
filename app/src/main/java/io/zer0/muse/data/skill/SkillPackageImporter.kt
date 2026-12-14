@@ -2,8 +2,10 @@ package io.zer0.muse.data.skill
 
 import android.content.Context
 import android.net.Uri
+import io.zer0.muse.R
 import io.zer0.muse.tools.SkillImporter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -56,7 +58,9 @@ class SkillPackageImporter(
         try {
             if (io.zer0.common.Hashing.sha256Hex(cache) != preview.sha256) {
                 Outcome.Failed("技能包内容已变化，请重新选择并核对")
-            } else importFile(cache)
+            } else {
+                importFile(cache)
+            }
         } finally {
             cache.delete()
             cache.parentFile?.delete()
@@ -107,6 +111,47 @@ class SkillPackageImporter(
      *
      * 只接受 github.com（见 [SkillSourceUrl]）：让应用去下载任意 URL 等于把它变成内网探测器。
      */
+    internal suspend fun importReviewedUrl(
+        rawUrl: String,
+        downloader: ArchiveDownloader = httpDownloader(),
+        confirm: suspend (Preview) -> Boolean,
+    ): Outcome? = withContext(Dispatchers.IO) {
+        val github = when (val parsed = SkillSourceUrl.parse(rawUrl)) {
+            is SkillSourceUrl.Parsed.Invalid -> return@withContext Outcome.Failed(parsed.reason)
+            is SkillSourceUrl.Parsed.GitHub -> parsed
+        }
+        val staging = File(appContext.cacheDir, "skill-url-" + UUID.randomUUID() + ".zip")
+        try {
+            downloader.download(github.archiveUrl, staging)?.let { return@withContext Outcome.Failed(it) }
+            ensureActive()
+            val hash = io.zer0.common.Hashing.sha256Hex(staging)
+            val names = SkillPackageZip().inspect(staging).getOrThrow().skills.map {
+                SkillPackage.parse(it.manifestText).getOrThrow().name
+            }
+            val ids = mutableSetOf<String>()
+            for (name in names) {
+                val id = store.deriveSkillId(name)
+                if (!ids.add(id) || id in SkillImporter.RESERVED_IDS || repository.getById(id) != null) {
+                    return@withContext Outcome.Failed(appContext.getString(io.zer0.muse.R.string.skill_link_collision, name))
+                }
+            }
+            if (!confirm(Preview(names, hash))) return@withContext null
+            ensureActive()
+            if (hash != io.zer0.common.Hashing.sha256Hex(staging)) {
+                Outcome.Failed(appContext.getString(io.zer0.muse.R.string.skill_source_changed))
+            } else {
+                importFile(staging)
+            }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            io.zer0.common.Logger.w("SkillPackageImporter", "无法预览技能包", error)
+            Outcome.Failed(appContext.getString(io.zer0.muse.R.string.skill_link_failed))
+        } finally {
+            staging.delete()
+        }
+    }
+
     suspend fun importUrl(rawUrl: String, downloader: ArchiveDownloader = httpDownloader()): Outcome = withContext(Dispatchers.IO) {
         val github = when (val parsed = SkillSourceUrl.parse(rawUrl)) {
             is SkillSourceUrl.Parsed.Invalid -> return@withContext Outcome.Failed(parsed.reason)
@@ -132,30 +177,42 @@ class SkillPackageImporter(
         var connection: java.net.HttpURLConnection? = null
         try {
             val request = java.net.URL(url).openConnection() as? java.net.HttpURLConnection
-                ?: return@ArchiveDownloader "只接受 HTTPS 下载地址"
+                ?: return@ArchiveDownloader appContext.getString(R.string.skill_github_archive_requires_https)
             connection = request.apply {
                 instanceFollowRedirects = true
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 requestMethod = "GET"
             }
-            if (connection.url.protocol != "https") return@ArchiveDownloader "只接受 https 下载地址"
+            if (connection.url.protocol != "https") {
+                return@ArchiveDownloader appContext.getString(R.string.skill_github_archive_requires_https)
+            }
             val code = connection.responseCode
-            if (code !in 200..299) return@ArchiveDownloader "下载失败：HTTP $code"
+            if (code !in 200..299) {
+                return@ArchiveDownloader appContext.getString(R.string.skill_download_failed, "HTTP $code")
+            }
             val declared = connection.contentLengthLong
             if (declared > MAX_IMPORT_BYTES) {
-                return@ArchiveDownloader "仓库归档过大（${declared / (1024 * 1024)}MB，上限 ${MAX_IMPORT_BYTES / (1024 * 1024)}MB）"
+                return@ArchiveDownloader appContext.getString(
+                    R.string.skill_github_archive_declared_size,
+                    declared / (1024 * 1024),
+                    MAX_IMPORT_BYTES / (1024 * 1024),
+                )
             }
             var total = 0L
             target.outputStream().use { output ->
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(8 * 1024)
                     while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val read = input.read(buffer)
                         if (read < 0) break
                         total += read
                         if (total > MAX_IMPORT_BYTES) {
-                            return@ArchiveDownloader "仓库归档超过 ${MAX_IMPORT_BYTES / (1024 * 1024)}MB 上限，已中止"
+                            return@ArchiveDownloader appContext.getString(
+                                R.string.skill_github_archive_over_limit,
+                                MAX_IMPORT_BYTES / (1024 * 1024),
+                            )
                         }
                         output.write(buffer, 0, read)
                     }
@@ -165,7 +222,7 @@ class SkillPackageImporter(
         } catch (cancellation: kotlinx.coroutines.CancellationException) {
             throw cancellation
         } catch (error: Throwable) {
-            "下载失败：${error.message ?: error.javaClass.simpleName}"
+            appContext.getString(R.string.skill_download_failed, error.message ?: error.javaClass.simpleName)
         } finally {
             runCatching { connection?.disconnect() }
         }
@@ -186,10 +243,15 @@ class SkillPackageImporter(
     }
 
     suspend fun uninstall(skill: SkillEntity) {
-        if (SkillImporter.promptFilePath(skill.implementationKotlin) != null && store.dirFor(skill.id).exists()) {
-            check(store.delete(skill.id)) { "无法删除技能文件，请重试" }
+        require(!skill.pluginOwned && skill.id !in SkillImporter.RESERVED_IDS)
+        val path = SkillImporter.promptFilePath(skill.implementationKotlin)
+        require(path == null || path == store.relativeManifestPath(skill.id))
+        store.uninstall(skill.id, path != null) {
+            repository.deleteManaged(skill)
         }
-        repository.delete(skill.id)
+        io.zer0.muse.extension.ExtensionRunHistory.get(
+            appContext, io.zer0.muse.extension.ExtensionRunHistory.Domain.SKILL,
+        ).forget(skill.runHistoryOwner())
     }
 
     /** 技能被删除时一并回收它的包目录（非技能包是 no-op）。 */

@@ -14,6 +14,7 @@ import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.common.AppJson
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
 import kotlin.uuid.Uuid
 
 /**
@@ -73,6 +74,22 @@ internal fun MessageOutboxEntity.readUserMessage(): UIMessage {
     )
 }
 
+internal fun MessageOutboxEntity.withoutQueuedQuote(): MessageOutboxEntity {
+    require(queueOrder != null)
+    // Edit the stored object in place to preserve fields added by other versions.
+    val updated = payloadJson?.let { raw ->
+        val payload = try {
+            AppJson.parseToJsonElement(raw) as? JsonObject ?: return@let raw
+        } catch (error: IllegalArgumentException) {
+            io.zer0.common.Logger.w("Outbox", "Keeping unreadable queued draft while clearing the source link")
+            return@let raw
+        }
+        val composer = payload["composer"] as? JsonObject ?: return@let raw
+        JsonObject(payload + ("composer" to JsonObject(composer - "reply"))).toString()
+    }
+    return copy(replyToMessageId = null, payloadJson = updated)
+}
+
 internal fun editedQuestionOutboxId(questionId: String): String = "edit/$questionId"
 
 @Dao
@@ -93,7 +110,9 @@ interface MessageOutboxDao {
     @Query("SELECT * FROM message_outbox WHERE queueOrder IS NULL AND id NOT LIKE 'edit/%' ORDER BY createdAt ASC, rowid ASC")
     suspend fun getSubmitted(): List<MessageOutboxEntity>
 
-    @Query("SELECT * FROM message_outbox WHERE sessionId = :sessionId AND queueOrder IS NULL AND id NOT LIKE 'edit/%' ORDER BY createdAt ASC, rowid ASC")
+    @Query(
+        "SELECT * FROM message_outbox WHERE sessionId = :sessionId AND queueOrder IS NULL AND id NOT LIKE 'edit/%' ORDER BY createdAt ASC, rowid ASC",
+    )
     suspend fun getBySessionId(sessionId: String): List<MessageOutboxEntity>
 
     @Query(

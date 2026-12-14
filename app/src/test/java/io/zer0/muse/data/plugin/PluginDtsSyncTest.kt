@@ -1,5 +1,10 @@
 package io.zer0.muse.data.plugin
 
+import io.zer0.common.AppJson
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -19,8 +24,13 @@ class PluginDtsSyncTest {
     /** 测试工作目录是 app 模块，作者资料在仓库根的 docs/ 下。 */
     private fun docsFile(relative: String): File = File("../docs/plugin/$relative")
 
+    private fun toolPackageNames(field: String): Set<String> =
+        AppJson.parseToJsonElement(docsFile("parity/protocol-vocabulary.json").readText()).jsonObject
+            .getValue("plugins").jsonObject.getValue(field).jsonArray
+            .map { it.jsonPrimitive.content }.toSet()
+
     @Test
-    fun `every bridge action is documented in the type declarations`() {
+    fun `bridge action vocabulary covers legacy declarations and the tool package host`() {
         val dts = docsFile("muse-plugin.d.ts")
         assertTrue("找不到类型声明文件: ${dts.absolutePath}", dts.isFile)
         val text = dts.readText()
@@ -28,9 +38,10 @@ class PluginDtsSyncTest {
         val actions = PluginCapabilityGateway.CAPABILITY_ACTIONS.values.flatten().toSet()
         assertTrue("动作表不该为空", actions.isNotEmpty())
         val missing = actions.filterNot { text.contains("action: $it") }
-        assertTrue(
-            "以下桥动作没有出现在 muse-plugin.d.ts 里（作者会踩坑）: $missing",
-            missing.isEmpty(),
+        assertEquals(
+            "Only the recorded tool package host actions can sit outside the legacy script type declarations",
+            toolPackageNames("toolPackageHostActionsOutsideLegacyTypeDeclarations"),
+            missing.toSet(),
         )
     }
 
@@ -41,7 +52,10 @@ class PluginDtsSyncTest {
         // 只校验"能声明的那些"：CAPABILITY_ACTIONS 的键就是清单里可写的名字
         val declared = PluginCapabilityGateway.CAPABILITY_ACTIONS.keys
         val missing = declared.filterNot { text.contains("\"$it\"") }
-        assertTrue("以下能力没有出现在类型声明里: $missing", missing.isEmpty())
+        assertEquals(
+            toolPackageNames("toolPackageCapabilitiesOutsideLegacyTypeDeclarations"),
+            missing.toSet(),
+        )
     }
 
     @Test

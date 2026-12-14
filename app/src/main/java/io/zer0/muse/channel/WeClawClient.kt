@@ -15,10 +15,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -125,54 +125,59 @@ internal object WeClawClient {
     }
 
     /** 2. 轮询扫码状态;confirmed 时携带凭据。 */
-    suspend fun getQrStatus(qrcode: String, baseUrl: String = DEFAULT_BASE_URL, pin: String? = null): Result<QrStatus> = withContext(Dispatchers.IO) {
-        runCatching {
-            val endpoint = requireNotNull(weClawApiOrigin(baseUrl))
-            val url = "$endpoint/ilink/bot/get_qrcode_status".toHttpUrl().newBuilder()
-                .addQueryParameter("qrcode", qrcode)
-            if (!pin.isNullOrBlank()) url.addQueryParameter("verify_code", pin)
-            val resp = request("GET", url.build().toString()).getOrThrow()
-            val obj = AppJson.parseToJsonElement(resp).jsonObject
-            QrStatus(
-                status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "wait",
-                botToken = obj["bot_token"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                botId = obj["ilink_bot_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                userId = obj["ilink_user_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                baseUrl = obj["baseurl"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                redirectHost = obj["redirect_host"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            )
-        }
-    }
-
-    /** 3. 长轮询收消息(服务端 hold 约 30s,无消息返回空列表)。 */
-    suspend fun getUpdates(botToken: String, buffer: String, baseUrl: String = DEFAULT_BASE_URL, pollTimeoutMillis: Long? = null): Result<Updates> =
+    suspend fun getQrStatus(qrcode: String, baseUrl: String = DEFAULT_BASE_URL, pin: String? = null): Result<QrStatus> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val url = "${baseUrl.trimEnd('/')}/ilink/bot/getupdates"
-                val body = buildJsonObject {
-                    put("get_updates_buf", buffer)
-                    put("base_info", baseInfo())
-                }.toString()
-                val resp = request(
-                    "POST",
-                    url,
-                    body,
-                    headers = mapOf(
-                        "Authorization" to "Bearer $botToken",
-                        "AuthorizationType" to "ilink_bot_token",
-                    ),
-                    readTimeoutMillis = pollTimeoutMillis?.coerceIn(5_000L, 95_000L)?.plus(5_000L),
-                ).getOrThrow()
+                val endpoint = requireNotNull(weClawApiOrigin(baseUrl))
+                val url = "$endpoint/ilink/bot/get_qrcode_status".toHttpUrl().newBuilder()
+                    .addQueryParameter("qrcode", qrcode)
+                if (!pin.isNullOrBlank()) url.addQueryParameter("verify_code", pin)
+                val resp = request("GET", url.build().toString()).getOrThrow()
                 val obj = AppJson.parseToJsonElement(resp).jsonObject
-                checkWeClawStatus(obj)
-                val messages = parseMessages(obj["msgs"] as? JsonArray ?: JsonArray(emptyList()))
-                Updates(
-                    messages = messages,
-                    buffer = obj["get_updates_buf"]?.jsonPrimitive?.contentOrNull ?: buffer,
-                    pollTimeoutMillis = obj["longpolling_timeout_ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
+                QrStatus(
+                    status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "wait",
+                    botToken = obj["bot_token"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    botId = obj["ilink_bot_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    userId = obj["ilink_user_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    baseUrl = obj["baseurl"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    redirectHost = obj["redirect_host"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 )
             }
         }
+
+    /** 3. 长轮询收消息(服务端 hold 约 30s,无消息返回空列表)。 */
+    suspend fun getUpdates(
+        botToken: String,
+        buffer: String,
+        baseUrl: String = DEFAULT_BASE_URL,
+        pollTimeoutMillis: Long? = null,
+    ): Result<Updates> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "${baseUrl.trimEnd('/')}/ilink/bot/getupdates"
+            val body = buildJsonObject {
+                put("get_updates_buf", buffer)
+                put("base_info", baseInfo())
+            }.toString()
+            val resp = request(
+                "POST",
+                url,
+                body,
+                headers = mapOf(
+                    "Authorization" to "Bearer $botToken",
+                    "AuthorizationType" to "ilink_bot_token",
+                ),
+                readTimeoutMillis = pollTimeoutMillis?.coerceIn(5_000L, 95_000L)?.plus(5_000L),
+            ).getOrThrow()
+            val obj = AppJson.parseToJsonElement(resp).jsonObject
+            checkWeClawStatus(obj)
+            val messages = parseMessages(obj["msgs"] as? JsonArray ?: JsonArray(emptyList()))
+            Updates(
+                messages = messages,
+                buffer = obj["get_updates_buf"]?.jsonPrimitive?.contentOrNull ?: buffer,
+                pollTimeoutMillis = obj["longpolling_timeout_ms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull(),
+            )
+        }
+    }
 
     /** 4. 发送消息(message_type=2 / message_state=2 表示完成的 Bot 消息)。 */
     suspend fun sendMessage(
@@ -250,7 +255,8 @@ internal object WeClawClient {
             }
             val encrypted = cipher.doFinal(file.bytes)
             if (!canSend()) throw ChannelWorkflowFileRouteChanged()
-            val upload = workflowFilePreparation { requestWorkflowFileUpload(file, fileKey, key, encrypted.size, headers, apiOrigin, mediaType) }
+            val upload =
+                workflowFilePreparation { requestWorkflowFileUpload(file, fileKey, key, encrypted.size, headers, apiOrigin, mediaType) }
             if (!canSend()) throw ChannelWorkflowFileRouteChanged()
             val download = workflowFilePreparation { uploadWorkflowFile(upload, encrypted) }
             if (!canSend()) throw ChannelWorkflowFileRouteChanged()
@@ -269,8 +275,12 @@ internal object WeClawClient {
                 put("base_info", baseInfo())
             }
             val raw = request(
-                "POST", "$apiOrigin/ilink/bot/sendmessage", body.toString(), headers,
-                delivery = true, fileTransfer = true,
+                "POST",
+                "$apiOrigin/ilink/bot/sendmessage",
+                body.toString(),
+                headers,
+                delivery = true,
+                fileTransfer = true,
             ).getOrThrow()
             val receipt = channelDeliveryObject(raw)
             val ret = (receipt["ret"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
@@ -282,7 +292,12 @@ internal object WeClawClient {
     }
 
     private fun requestWorkflowFileUpload(
-        file: ChannelOutgoingFile, fileKey: String, key: String, encryptedBytes: Int, headers: Map<String, String>, apiOrigin: String,
+        file: ChannelOutgoingFile,
+        fileKey: String,
+        key: String,
+        encryptedBytes: Int,
+        headers: Map<String, String>,
+        apiOrigin: String,
         mediaType: Int,
     ): HttpUrl {
         val md5 = MessageDigest.getInstance("MD5").digest(file.bytes).joinToString("") { "%02x".format(it) }
@@ -298,7 +313,11 @@ internal object WeClawClient {
             put("base_info", baseInfo())
         }
         val raw = request(
-            "POST", "$apiOrigin/ilink/bot/getuploadurl", body.toString(), headers, fileTransfer = true,
+            "POST",
+            "$apiOrigin/ilink/bot/getuploadurl",
+            body.toString(),
+            headers,
+            fileTransfer = true,
         ).getOrThrow()
         val receipt = channelDeliveryObject(raw)
         val ret = (receipt["ret"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
@@ -500,8 +519,10 @@ internal object WeClawClient {
         val full = media.fullUrl.trim()
         if (full.isNotBlank()) {
             val parsed = requireNotNull(full.toHttpUrlOrNull())
-            require(parsed.isHttps && parsed.port == 443 && parsed.username.isEmpty() && parsed.password.isEmpty() &&
-                parsed.host.endsWith(".weixin.qq.com"))
+            require(
+                parsed.isHttps && parsed.port == 443 && parsed.username.isEmpty() && parsed.password.isEmpty() &&
+                    parsed.host.endsWith(".weixin.qq.com"),
+            )
             return parsed.toString()
         }
         require(media.encryptedQueryParam.isNotBlank()) { "媒体缺少下载参数" }
@@ -558,31 +579,30 @@ internal object WeClawClient {
         delivery: Boolean = false,
         fileTransfer: Boolean = false,
         readTimeoutMillis: Long? = null,
-    ): Result<String> =
-        runCatching {
-            val builder = Request.Builder().url(url)
-            builder.header("iLink-App-Id", "bot")
-            builder.header("iLink-App-ClientVersion", STABLE_CLIENT_VERSION)
-            if (method == "POST") {
-                builder.header("AuthorizationType", "ilink_bot_token")
-                builder.header("X-WECHAT-UIN", randomUin())
-            }
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            when (method) {
-                "GET" -> builder.get()
-                else -> builder.post((body ?: "{}").toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
-            }
-            val client = when {
-                fileTransfer -> FILE_HTTP
-                readTimeoutMillis != null -> HTTP.newBuilder().readTimeout(readTimeoutMillis, TimeUnit.MILLISECONDS).build()
-                else -> HTTP
-            }
-            client.newCall(builder.build()).execute().use { resp ->
-                val text = resp.body.string()
-                if (!resp.isSuccessful) throw channelHttpFailure(resp)
-                text
-            }
+    ): Result<String> = runCatching {
+        val builder = Request.Builder().url(url)
+        builder.header("iLink-App-Id", "bot")
+        builder.header("iLink-App-ClientVersion", STABLE_CLIENT_VERSION)
+        if (method == "POST") {
+            builder.header("AuthorizationType", "ilink_bot_token")
+            builder.header("X-WECHAT-UIN", randomUin())
         }
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        when (method) {
+            "GET" -> builder.get()
+            else -> builder.post((body ?: "{}").toRequestBody(JSON_MEDIA).forChannelDelivery(delivery))
+        }
+        val client = when {
+            fileTransfer -> FILE_HTTP
+            readTimeoutMillis != null -> HTTP.newBuilder().readTimeout(readTimeoutMillis, TimeUnit.MILLISECONDS).build()
+            else -> HTTP
+        }
+        client.newCall(builder.build()).execute().use { resp ->
+            val text = resp.body.string()
+            if (!resp.isSuccessful) throw channelHttpFailure(resp)
+            text
+        }
+    }
 
     /** 每次请求随机生成的设备标识(协议要求,base64)。 */
     private fun randomUin(): String {

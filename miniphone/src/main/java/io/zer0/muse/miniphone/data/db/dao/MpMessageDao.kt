@@ -32,7 +32,7 @@ interface MpMessageDao {
     @Query("UPDATE mp_message SET status = :status WHERE id = :messageId")
     suspend fun updateStatus(messageId: String, status: MpMessageStatus)
 
-    /** 本机删掉一条;会话行不动,预览文案与时间保留删除前的样子。 */
+    /** 本机删掉一条;预览和待答队列由写入方在同一事务内维护。 */
     @Query("DELETE FROM mp_message WHERE id = :messageId")
     suspend fun deleteMessage(messageId: String)
 

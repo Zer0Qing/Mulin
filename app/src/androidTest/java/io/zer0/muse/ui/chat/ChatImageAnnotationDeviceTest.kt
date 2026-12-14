@@ -14,12 +14,12 @@ import androidx.compose.ui.test.swipe
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
-import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
 class ChatImageAnnotationDeviceTest {
@@ -33,17 +33,27 @@ class ChatImageAnnotationDeviceTest {
         val save = context.getString(R.string.chat_annotation_save_copy)
         val undo = context.getString(R.string.chat_annotation_undo)
         val bitmap = Bitmap.createBitmap(60, 60, Bitmap.Config.ARGB_8888)
-        val original = try { encodeChatImage(bitmap) } finally { bitmap.recycle() }
+        val original = try {
+            encodeChatImage(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
         val saved = AtomicReference<String>()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        var closed = false
 
         compose.setContent {
             ChatImageAnnotationDialog(
                 original,
                 onSaveCopy = {
-                    saved.set(it)
-                    true
+                    if (attempts.incrementAndGet() == 1) {
+                        false
+                    } else {
+                        saved.set(it)
+                        true
+                    }
                 },
-                onClose = {},
+                onClose = { closed = true },
             )
         }
         compose.waitUntil(timeoutMillis = 5_000) {
@@ -59,7 +69,12 @@ class ChatImageAnnotationDeviceTest {
         compose.onNodeWithText(save).assertIsNotEnabled()
         draw()
         compose.onNodeWithText(save).performClick()
+        compose.waitUntil(timeoutMillis = 5_000) { attempts.get() > 0 }
+        compose.runOnIdle { assertFalse(closed) }
+        compose.onNodeWithText(context.getString(R.string.chat_annotation_failed)).assertExists()
+        compose.onNodeWithText(save).performClick()
         compose.waitUntil(timeoutMillis = 5_000) { saved.get() != null }
+        compose.runOnIdle { assertTrue(closed) }
 
         assertTrue(AnnotatedChatImage.isCopy(saved.get()))
         assertFalse(AnnotatedChatImage.isCopy(original))

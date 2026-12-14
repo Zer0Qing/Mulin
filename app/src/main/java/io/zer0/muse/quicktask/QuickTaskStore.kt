@@ -11,16 +11,16 @@ import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.computenode.MaterialSyncDelivery
 import io.zer0.muse.data.AtomicFileStore
 import io.zer0.muse.tools.reminder.ReminderStore
-import java.io.File
-import java.nio.charset.StandardCharsets
-import java.util.UUID
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.charset.StandardCharsets
+import java.util.UUID
 
 private val Context.quickTaskDataStore by preferencesDataStore("quick_tasks")
 
@@ -56,6 +56,22 @@ internal class QuickTaskStore(context: Context) {
         val entry = QuickTaskInboxMaterial.capture(input, receivedAt, chatSessionId, retained)
         if (entry != null) saveMaterial(entry, generation)
         entry
+    }
+
+    suspend fun completeMaterial(
+        input: QuickTaskInput.Content,
+        source: String,
+        missing: Int,
+        priorId: String?,
+        receivedAt: Long,
+        generation: Long,
+    ): QuickTaskInboxMaterial = stageOriginals(input.originals, generation, requireAll = true) { retained ->
+        val picked = requireNotNull(QuickTaskInboxMaterial.capture(input, receivedAt, files = retained))
+        val prior = priorId?.let { id -> requireNotNull(library.first().materials.find { it.id == id }) }
+        // 原件和补选内容一次登记，避免占满收件箱后只留下孤立的补选材料。
+        val completed = completeMissingMaterial(source, missing, prior, picked)
+        saveMaterial(completed, generation)
+        completed
     }
 
     suspend fun importMaterialPackage(review: ReviewedMaterialPackage, generation: Long): MaterialPackageImport =
@@ -108,8 +124,9 @@ internal class QuickTaskStore(context: Context) {
         data.edit { preferences ->
             val current = decodePendingSync(preferences[SYNC_PENDING_ACKS])
             val remaining = current.filterNot { it.id == delivery.id }
-            if (remaining.isEmpty()) preferences.remove(SYNC_PENDING_ACKS)
-            else if (remaining.size != current.size) preferences[SYNC_PENDING_ACKS] = AppJson.encodeToString(remaining)
+            if (remaining.isEmpty()) {
+                preferences.remove(SYNC_PENDING_ACKS)
+            } else if (remaining.size != current.size) preferences[SYNC_PENDING_ACKS] = AppJson.encodeToString(remaining)
         }
     }
 
@@ -183,11 +200,7 @@ internal class QuickTaskStore(context: Context) {
         return selected
     }
 
-    suspend fun saveReviewedCard(
-        review: NativeTaskCardReview,
-        seenRevision: String?,
-        generation: Long,
-    ): NativeTaskDestination {
+    suspend fun saveReviewedCard(review: NativeTaskCardReview, seenRevision: String?, generation: Long): NativeTaskDestination {
         var destination: NativeTaskDestination? = null
         update(generation) { library ->
             val (updated, target) = review.save(library, seenRevision, System.currentTimeMillis())
@@ -217,26 +230,23 @@ internal class QuickTaskStore(context: Context) {
         }
     }
 
-    suspend fun readableOriginal(materialId: String, original: QuickTaskInboxFile): File? =
-        checkedOriginal(materialId, original)?.first
+    suspend fun readableOriginal(materialId: String, original: QuickTaskInboxFile): File? = checkedOriginal(materialId, original)?.first
 
     suspend fun readableOriginalBytes(materialId: String, original: QuickTaskInboxFile): ByteArray? =
         checkedOriginal(materialId, original)?.second
 
-    suspend fun saveOriginalIndex(
-        materialId: String,
-        original: QuickTaskInboxFile,
-        indexed: QuickTaskInboxFile,
-        generation: Long,
-    ) = update(generation) { current ->
-        require(indexed.hash == original.hash && indexed.mime == original.mime && indexed.size == original.size)
-        require(indexed.excerptsIndexed && indexed.isValid)
-        val material = checkNotNull(current.materials.firstOrNull { it.id == materialId && original in it.files })
-        val updated = material.copy(files = material.files.map { if (it == original) it.withSourceIndex(indexed) else it })
-        current.copy(materials = current.materials.map { if (it.id == materialId) updated else it })
-    }
+    suspend fun saveOriginalIndex(materialId: String, original: QuickTaskInboxFile, indexed: QuickTaskInboxFile, generation: Long) =
+        update(generation) { current ->
+            require(indexed.hash == original.hash && indexed.mime == original.mime && indexed.size == original.size)
+            require(indexed.excerptsIndexed && indexed.isValid)
+            val material = checkNotNull(current.materials.firstOrNull { it.id == materialId && original in it.files })
+            val updated = material.copy(files = material.files.map { if (it == original) it.withSourceIndex(indexed) else it })
+            current.copy(materials = current.materials.map { if (it.id == materialId) updated else it })
+        }
 
-    private suspend fun checkedOriginal(materialId: String, original: QuickTaskInboxFile): Pair<File, ByteArray>? = withContext(Dispatchers.IO) {
+    private suspend fun checkedOriginal(materialId: String, original: QuickTaskInboxFile): Pair<File, ByteArray>? = withContext(
+        Dispatchers.IO,
+    ) {
         materialFiles.withLock {
             if (ProcessWriteGate.restoring || library.first().materials.none { it.id == materialId && original in it.files }) {
                 return@withLock null
@@ -254,29 +264,23 @@ internal class QuickTaskStore(context: Context) {
         return File(File(appContext.filesDir, QuickTaskInboxFile.DIRECTORY), original.hash)
     }
 
-    suspend fun addApprovedLiveChecklist(
-        receipt: QuickTaskReceipt,
-        generation: Long,
-        source: QuickTaskInboxMaterial? = null,
-    ) = update(generation) { library ->
-        if (library.receipts.any { it.id == receipt.id }) {
-            library
-        } else {
-            check(library.receipts.size < MAX_RECEIPTS)
-            val linked = source?.takeIf { library.materials.size < MAX_MATERIALS || library.materials.any { row -> row.id == it.id } }
-            val current = if (linked == null) library else library.receiveMaterial(linked)
-            current.copy(receipts = listOf(receipt.copy(materialId = linked?.id)) + current.receipts)
+    suspend fun addApprovedLiveChecklist(receipt: QuickTaskReceipt, generation: Long, source: QuickTaskInboxMaterial? = null) =
+        update(generation) { library ->
+            if (library.receipts.any { it.id == receipt.id }) {
+                library
+            } else {
+                check(library.receipts.size < MAX_RECEIPTS)
+                val linked = source?.takeIf { library.materials.size < MAX_MATERIALS || library.materials.any { row -> row.id == it.id } }
+                val current = if (linked == null) library else library.receiveMaterial(linked)
+                current.copy(receipts = listOf(receipt.copy(materialId = linked?.id)) + current.receipts)
+            }
         }
-    }
 
-    suspend fun change(
-        id: String,
-        generation: Long = ProcessWriteGate.generation,
-        change: (QuickTaskReceipt) -> QuickTaskReceipt,
-    ) = update(generation) { library ->
-        check(library.receipts.any { it.id == id })
-        library.copy(receipts = library.receipts.map { if (it.id == id) change(it) else it })
-    }
+    suspend fun change(id: String, generation: Long = ProcessWriteGate.generation, change: (QuickTaskReceipt) -> QuickTaskReceipt) =
+        update(generation) { library ->
+            check(library.receipts.any { it.id == id })
+            library.copy(receipts = library.receipts.map { if (it.id == id) change(it) else it })
+        }
 
     suspend fun remove(id: String) = update { library ->
         library.copy(receipts = library.receipts.filterNot { it.id == id })
@@ -339,29 +343,41 @@ internal class QuickTaskStore(context: Context) {
         ReminderStore(appContext).removeOrphanedQuickTasks(live)
     }
 
+    internal suspend fun restoreLocalLibrary(previous: String?) {
+        data.edit { prefs ->
+            if (previous == null) prefs.remove(LIBRARY) else prefs[LIBRARY] = previous
+        }
+    }
+
     suspend fun restoreSnapshot(
         raw: String,
         merge: Boolean,
         recovery: Boolean = false,
+        beforeMerge: (String?) -> Unit = {},
         resolveImportedSession: (String) -> String? = { null },
     ): QuickTaskLibrary {
         val snapshot = decodeSnapshot(raw)
         val decoded = if (merge) snapshot.remapMaterialSessions(resolveImportedSession) else snapshot
-        val imported = if (recovery) decoded else decoded.copy(receipts = decoded.receipts.map { receipt ->
-            receipt.copy(reminderNeedsReview = receipt.reminderAt != null)
-        })
+        val imported = if (recovery) {
+            decoded
+        } else {
+            decoded.copy(
+                receipts = decoded.receipts.map { receipt ->
+                    receipt.copy(reminderNeedsReview = receipt.reminderAt != null)
+                },
+            )
+        }
         data.edit { preferences ->
             val existing = preferences[LIBRARY]?.let(QuickTaskLibraryCodec::decode) ?: QuickTaskLibrary()
             val restored = if (merge) mergeLibraries(existing, imported) else imported
-            preferences[LIBRARY] = QuickTaskLibraryCodec.encode(restored)
+            val encoded = QuickTaskLibraryCodec.encode(restored)
+            if (merge) beforeMerge(preferences[LIBRARY])
+            preferences[LIBRARY] = encoded
         }
         return imported
     }
 
-    private suspend fun update(
-        generation: Long = ProcessWriteGate.generation,
-        change: (QuickTaskLibrary) -> QuickTaskLibrary,
-    ) {
+    private suspend fun update(generation: Long = ProcessWriteGate.generation, change: (QuickTaskLibrary) -> QuickTaskLibrary) {
         data.edit { preferences ->
             check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
             val before = preferences[LIBRARY]?.let(QuickTaskLibraryCodec::decode) ?: QuickTaskLibrary()
@@ -388,9 +404,11 @@ internal class QuickTaskStore(context: Context) {
 
             // Source indexes can be rebuilt from the originals when the backup reaches its size limit.
             val materials = library.materials.map { material ->
-                material.copy(files = material.files.map { file ->
-                    file.copy(excerpts = emptyList(), excerptsTruncated = false, pdfPageCount = null, excerptsIndexed = false)
-                })
+                material.copy(
+                    files = material.files.map { file ->
+                        file.copy(excerpts = emptyList(), excerptsTruncated = false, pdfPageCount = null, excerptsIndexed = false)
+                    },
+                )
             }
             return QuickTaskLibraryCodec.encode(library.copy(materials = materials))
         }
@@ -405,10 +423,12 @@ internal class QuickTaskStore(context: Context) {
             require(materialIds.size == library.materials.size)
             require(library.receipts.map { it.id }.distinct().size == library.receipts.size)
             require(library.templates.map { it.id }.distinct().size == library.templates.size)
-            require(library.receipts.all {
-                safeId.matches(it.id) && it.source.length <= QuickTaskDrafts.SOURCE_LIMIT &&
-                    (it.materialId == null || it.materialId in materialIds)
-            })
+            require(
+                library.receipts.all {
+                    safeId.matches(it.id) && it.source.length <= QuickTaskDrafts.SOURCE_LIMIT &&
+                        (it.materialId == null || it.materialId in materialIds)
+                },
+            )
             require(library.templates.all { safeId.matches(it.id) && it.name.isNotBlank() && it.name.length <= MAX_NAME })
             require(library.calendarLead == null || library.calendarLead in QuickTaskDrafts.reminderOptions)
             return library.copy(widgetTemplateId = library.widgetTemplateId?.takeIf { id -> library.templates.any { it.id == id } })
@@ -446,12 +466,7 @@ internal class QuickTaskStore(context: Context) {
         private fun materialBytes(materials: List<QuickTaskInboxMaterial>): Long =
             materials.flatMap(QuickTaskInboxMaterial::files).distinctBy(QuickTaskInboxFile::hash).sumOf { it.size.toLong() }
 
-        private fun <T> mergeRows(
-            current: List<T>,
-            imported: List<T>,
-            id: (T) -> String,
-            copy: (T, String) -> T,
-        ): List<T> {
+        private fun <T> mergeRows(current: List<T>, imported: List<T>, id: (T) -> String, copy: (T, String) -> T): List<T> {
             val rows = current.associateByTo(linkedMapOf(), id)
             for (row in imported) {
                 val sourceId = id(row)

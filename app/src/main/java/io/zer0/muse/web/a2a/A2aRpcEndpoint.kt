@@ -70,12 +70,7 @@ internal class A2aRpcEndpoint(
         return response.takeUnless { request.notification && !version.isNullOrBlank() && version.trim() != "0.3" }
     }
 
-    private suspend fun handleStandard(
-        method: String,
-        params: JsonObject,
-        owner: String,
-        transport: Transport,
-    ): JsonObject {
+    private suspend fun handleStandard(method: String, params: JsonObject, owner: String, transport: Transport): JsonObject {
         if (params.optionalString("tenant")?.isNotEmpty() == true) invalidA2aParams("tenant is unavailable")
         return when (method) {
             "SendMessage", "message/send" -> sendStandard(params, owner, transport)
@@ -197,10 +192,9 @@ internal class A2aRpcEndpoint(
         else -> invalidA2aParams("status is invalid")
     }
 
-    private fun cursorToken(cursor: A2aTaskCursor, scope: String): String =
-        Base64.getUrlEncoder().withoutPadding().encodeToString(
-            "$scope\n${cursor.updatedAt}\n${cursor.taskId}".toByteArray(Charsets.UTF_8),
-        )
+    private fun cursorToken(cursor: A2aTaskCursor, scope: String): String = Base64.getUrlEncoder().withoutPadding().encodeToString(
+        "$scope\n${cursor.updatedAt}\n${cursor.taskId}".toByteArray(Charsets.UTF_8),
+    )
 
     private fun readCursor(value: String, scope: String): A2aTaskCursor {
         if (value.length > 512) invalidA2aParams("pageToken is invalid")
@@ -232,11 +226,18 @@ internal class A2aRpcEndpoint(
         A2aJsonRpc.taskIdFrom(request.params, request.envelopeId) ?: invalidA2aParams("missing task id")
 
     private suspend fun requireTask(
-        taskId: String, owner: String, signingScope: String? = null, includeSharedResult: Boolean = false,
+        taskId: String,
+        owner: String,
+        signingScope: String? = null,
+        includeSharedResult: Boolean = false,
     ): A2aTask {
         val task = if (signingScope != null && taskId.startsWith(PHONE_TASK_ID_PREFIX)) {
             phoneTasks?.get(
-                owner, signingScope, taskId, includeSharedResult && supportsWorkflowResults, workflowRuns,
+                owner,
+                signingScope,
+                taskId,
+                includeSharedResult && supportsWorkflowResults,
+                workflowRuns,
                 includeWorkflowRunId = includeSharedResult,
             )
         } else {
@@ -248,10 +249,13 @@ internal class A2aRpcEndpoint(
     private fun error(id: JsonElement, code: Int, message: String): JsonObject = buildJsonObject {
         put("jsonrpc", "2.0")
         put("id", id)
-        put("error", buildJsonObject {
-            put("code", code)
-            put("message", message)
-        })
+        put(
+            "error",
+            buildJsonObject {
+                put("code", code)
+                put("message", message)
+            },
+        )
     }
 
     private companion object {

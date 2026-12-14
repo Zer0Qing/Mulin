@@ -47,6 +47,21 @@ class MessageImageStoreTest {
     }
 
     @Test
+    fun `request read respects size and refuses missing and foreign references`() {
+        val dir = Files.createTempDirectory("muse-image-request").toFile()
+        val store = MessageImageStore(dir)
+        val encoded = Base64.getEncoder().encodeToString(ByteArray(1024) { 5 })
+        val stored = store.toPersistable("request", listOf(encoded)).single()
+        val foreign = Files.createTempFile("foreign-image", ".bin").toFile().apply { writeBytes(ByteArray(1024)) }
+
+        assertEquals(encoded, store.readImageForRequest(stored, encoded.length))
+        assertEquals("", store.readImageForRequest(stored, encoded.length - 1))
+        assertEquals("", store.readImageForRequest("file://" + foreign.absolutePath, encoded.length))
+        assertTrue(File(stored.removePrefix("file://")).delete())
+        assertEquals("", store.readImageForRequest(stored, encoded.length))
+    }
+
+    @Test
     fun `missing file returns empty string`() {
         val dir = Files.createTempDirectory("muse-image-missing").toFile()
         val store = MessageImageStore(dir)

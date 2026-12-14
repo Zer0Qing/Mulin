@@ -1,5 +1,6 @@
 package io.zer0.muse.hook
 
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import io.zer0.muse.notification.MuseNotificationManager
@@ -29,6 +30,9 @@ class TaskStageNotificationHookTest {
     @Before
     fun setUp() {
         notificationManager = mockk(relaxed = true)
+        every { notificationManager.taskStageText(any(), any()) } answers {
+            (if (secondArg<Boolean>()) "等你批准：" else "正在执行：") + firstArg<String>()
+        }
         hook = TaskStageNotificationHook(notificationManager)
     }
 

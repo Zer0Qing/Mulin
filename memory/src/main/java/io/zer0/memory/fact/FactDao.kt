@@ -43,7 +43,7 @@ interface FactDao {
 
     @Query(
         "SELECT * FROM facts WHERE scope = :scope AND space_id = :spaceId AND (supersedes_id = :id OR " +
-        "merged_into_id = :id OR resolved_by_id = :id) ORDER BY id DESC LIMIT 30",
+            "merged_into_id = :id OR resolved_by_id = :id) ORDER BY id DESC LIMIT 30",
     )
     suspend fun getFactsLinkedTo(id: Long, scope: String, spaceId: String): List<FactEntity>
 
@@ -143,6 +143,9 @@ interface FactDao {
      */
     @Query("UPDATE facts SET fact = :content, scope = COALESCE(:scope, scope) WHERE id = :id")
     suspend fun updateContent(id: Long, content: String, scope: String? = null): Int
+
+    @Query("UPDATE facts SET fact = :content WHERE id = :id AND scope = :scope AND space_id = :spaceId")
+    suspend fun updateOwnedContent(id: Long, content: String, scope: String, spaceId: String): Int
 
     @Query("UPDATE facts SET fact = :content, source = 'user_corrected', confidence = 1.0 WHERE id = :id")
     suspend fun updateCorrection(id: Long, content: String): Int

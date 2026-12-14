@@ -51,12 +51,14 @@ class AgentChatHistoryTest {
         addSession("phone-run")
         addSession("deleted-chat", deletedAt = 100)
         addSession("empty-chat")
-        database.routineWorkflowRunDao().upsert(RoutineWorkflowRun(
-            runId = "phone-run", routineId = "routine", botId = "default", originSessionId = "phone-run", planJson = "",
-            firstTaskId = "step", currentTaskId = "step", stepIndex = 0, skippedSteps = 0, interventionsJson = "",
-            previousResult = "", status = "RUNNING", pauseRequested = false, runAt = 0, scheduledAt = null,
-            createdAt = 0, updatedAt = 0,
-        ))
+        database.routineWorkflowRunDao().upsert(
+            RoutineWorkflowRun(
+                runId = "phone-run", routineId = "routine", botId = "default", originSessionId = "phone-run", planJson = "",
+                firstTaskId = "step", currentTaskId = "step", stepIndex = 0, skippedSteps = 0, interventionsJson = "",
+                previousResult = "", status = "RUNNING", pauseRequested = false, runAt = 0, scheduledAt = null,
+                createdAt = 0, updatedAt = 0,
+            ),
+        )
         listOf("old-agent", "new-agent", "other-assistant", "regular-task", "remote-chat", "phone-run", "deleted-chat")
             .forEachIndexed { index, id -> addMessage(id, index + 1, "$id message") }
 
@@ -104,17 +106,31 @@ class AgentChatHistoryTest {
         external: Boolean = false,
         deletedAt: Long? = null,
     ) {
-        database.sessionDao().insert(SessionEntity(
-            id = id, title = "Agent", createdAt = 0, updatedAt = updatedAt, assistantId = assistantId,
-            isAgentSession = isAgent, externalA2aSession = external, deletedAt = deletedAt,
-        ))
+        database.sessionDao().insert(
+            SessionEntity(
+                id = id,
+                title = "Agent",
+                createdAt = 0,
+                updatedAt = updatedAt,
+                assistantId = assistantId,
+                isAgentSession = isAgent,
+                externalA2aSession = external,
+                deletedAt = deletedAt,
+            ),
+        )
     }
 
     private suspend fun addMessage(sessionId: String, ordinal: Int, text: String, deletedAt: Long? = null) {
         val id = "00000000-0000-0000-0000-${ordinal.toString().padStart(12, '0')}"
-        database.messageDao().upsert(MessageEntity(
-            id = id, sessionId = sessionId, role = MessageRole.USER.name, content = text, createdAt = 1,
-            deletedAt = deletedAt,
-        ))
+        database.messageDao().upsert(
+            MessageEntity(
+                id = id,
+                sessionId = sessionId,
+                role = MessageRole.USER.name,
+                content = text,
+                createdAt = 1,
+                deletedAt = deletedAt,
+            ),
+        )
     }
 }

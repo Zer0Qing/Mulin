@@ -142,7 +142,10 @@ class ThemeDecisionCalculatorTest {
 
         assertFalse(inputs.decisionAt(firstWake, false, zone).isDark)
         assertFalse(inputs.decisionAt(repeatedEarlierMinute, false, zone).isDark)
-        assertEquals(Instant.parse("2026-11-02T03:00:00Z").toEpochMilli(), inputs.decisionAt(repeatedEarlierMinute, false, zone).nextChangeAt)
+        assertEquals(
+            Instant.parse("2026-11-02T03:00:00Z").toEpochMilli(),
+            inputs.decisionAt(repeatedEarlierMinute, false, zone).nextChangeAt,
+        )
     }
 
     @Test
@@ -150,7 +153,10 @@ class ThemeDecisionCalculatorTest {
         val zone = ZoneId.of("America/New_York")
         val schedule = ThemeScheduleConfig(
             autoPolicy = ThemeAutoPolicy.CUSTOM_TIME,
-            wakeUpHour = 2, wakeUpMinute = 5, sleepHour = 2, sleepMinute = 50,
+            wakeUpHour = 2,
+            wakeUpMinute = 5,
+            sleepHour = 2,
+            sleepMinute = 50,
         )
         val inputs = ThemeSettingsSnapshot(BaseThemeMode.LIGHT, schedule)
         val firstValidTime = Instant.parse("2026-03-08T07:00:00Z")

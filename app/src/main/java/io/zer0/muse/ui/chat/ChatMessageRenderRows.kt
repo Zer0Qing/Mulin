@@ -31,10 +31,11 @@ data class ChatMessageRenderRow(
 }
 
 object ChatMessageRenderRows {
-    fun needsFooterDecision(message: UIMessage, isStreaming: Boolean, hasRichContent: Boolean, displayBody: String? = null): Boolean = !isStreaming &&
-        !hasRichContent &&
-        message.role == io.zer0.ai.core.MessageRole.ASSISTANT &&
-        (displayBody ?: message.content).length > ChatRenderChunks.maxChunkCharacters
+    fun needsFooterDecision(message: UIMessage, isStreaming: Boolean, hasRichContent: Boolean, displayBody: String? = null): Boolean =
+        !isStreaming &&
+            !hasRichContent &&
+            message.role == io.zer0.ai.core.MessageRole.ASSISTANT &&
+            (displayBody ?: message.content).length > ChatRenderChunks.maxChunkCharacters
 
     /**
      * 决定「这条消息要不要留页脚」所需的全部事实。
@@ -56,10 +57,10 @@ object ChatMessageRenderRows {
     )
 
     fun hasRenderableFooter(facts: FooterFacts): Boolean {
-        if (facts.isStreaming || facts.isTranslating) return false
         if (facts.message.role != io.zer0.ai.core.MessageRole.ASSISTANT) return false
-        // 只要有一块别的信息要显示（模型名 / token 统计 / 多个分支 / 可继续），页脚就得存在
-        if (facts.showsModelName || facts.showsTokenStats || facts.branchCount > 1 || facts.canContinue) {
+        if (facts.branchCount > 1) return true
+        if (facts.isStreaming || facts.isTranslating) return false
+        if (facts.showsModelName || facts.showsTokenStats || facts.canContinue) {
             return true
         }
         return facts.chatPreferences.quickActionsForMessage(

@@ -2,19 +2,20 @@ package io.zer0.muse.data.provider
 
 import io.zer0.ai.ProviderRegistry
 import io.zer0.ai.core.Model
+import io.zer0.ai.core.ModelListCache
 import io.zer0.ai.core.Provider
+import io.zer0.ai.core.ProviderConfig
 import io.zer0.ai.core.ProviderSpecificConfig
 import io.zer0.ai.core.hasProviderCredentials
+import io.zer0.ai.core.isToolPkgProvider
 import io.zer0.ai.core.parseProviderAddress
-import io.zer0.muse.auth.prepareProviderOAuth
-import kotlinx.coroutines.withTimeoutOrNull
-import io.zer0.ai.core.ModelListCache
 import io.zer0.ai.registry.ModelRegistry
-import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Result
 import io.zer0.common.resultOf
+import io.zer0.muse.auth.prepareProviderOAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * v2.x: 供应商模型清单拉取管线(引导页 / 供应商编辑页共用口径)。
@@ -36,13 +37,26 @@ internal object ProviderModelFetcher {
     }
 
     /** 拉取并富化模型清单。全策略失败时返回 [Outcome.Failure]。 */
-    suspend fun fetch(config: ProviderConfig, forceFresh: Boolean = false, exactAddress: Boolean = false): Outcome = withContext(Dispatchers.IO) {
-        if (exactAddress && !canList(config)) return@withContext Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
-        if (parseProviderAddress(config.resolvedBaseUrl()) == null) return@withContext Outcome.Failure(ProviderProbeFailure.ENDPOINT)
-        if (!config.hasProviderCredentials()) return@withContext Outcome.Failure(ProviderProbeFailure.AUTH)
-        withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) { fetchFromEndpoint(config, forceFresh, exactAddress) }
-            ?: Outcome.Failure(ProviderProbeFailure.TIMEOUT)
-    }
+    suspend fun fetch(config: ProviderConfig, forceFresh: Boolean = false, exactAddress: Boolean = false): Outcome =
+        withContext(Dispatchers.IO) {
+            if (config.isToolPkgProvider) {
+                return@withContext withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) {
+                    when (val result = resultOf { ProviderRegistry.createForDiagnostics(config).listModels(config) }) {
+                        is Result.Success -> if (result.data.isEmpty()) {
+                            Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
+                        } else {
+                            Outcome.Success(result.data, config)
+                        }
+                        is Result.Error -> Outcome.Failure(result.probeFailure())
+                    }
+                } ?: Outcome.Failure(ProviderProbeFailure.TIMEOUT)
+            }
+            if (exactAddress && !canList(config)) return@withContext Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
+            if (parseProviderAddress(config.resolvedBaseUrl()) == null) return@withContext Outcome.Failure(ProviderProbeFailure.ENDPOINT)
+            if (!config.hasProviderCredentials()) return@withContext Outcome.Failure(ProviderProbeFailure.AUTH)
+            withTimeoutOrNull(Provider.HEALTH_CHECK_TIMEOUT_MS) { fetchFromEndpoint(config, forceFresh, exactAddress) }
+                ?: Outcome.Failure(ProviderProbeFailure.TIMEOUT)
+        }
 
     fun canList(config: ProviderConfig): Boolean = when (val specific = config.resolvedSpecific()) {
         is ProviderSpecificConfig.Anthropic -> specific.modelsPath.isNotBlank()
@@ -101,8 +115,11 @@ internal object ProviderModelFetcher {
             }
             if (result is Result.Error) {
                 lastError = result.probeFailure()
-                if (lastError in setOf(ProviderProbeFailure.AUTH, ProviderProbeFailure.PERMISSION, ProviderProbeFailure.QUOTA,
-                        ProviderProbeFailure.RATE_LIMIT, ProviderProbeFailure.MODEL, ProviderProbeFailure.SERVER)) {
+                if (lastError in setOf(
+                        ProviderProbeFailure.AUTH, ProviderProbeFailure.PERMISSION, ProviderProbeFailure.QUOTA,
+                        ProviderProbeFailure.RATE_LIMIT, ProviderProbeFailure.MODEL, ProviderProbeFailure.SERVER,
+                    )
+                ) {
                     return Outcome.Failure(lastError)
                 }
             }
@@ -112,15 +129,21 @@ internal object ProviderModelFetcher {
 
     private fun projectModels(models: List<Model>, config: ProviderConfig): Outcome {
         val available = models.map { ModelRegistry.enhanceForProvider(it, config) }.filterNot { it.catalogUnavailable }
-        return if (available.isEmpty()) Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
-        else Outcome.Success(available, config)
+        return if (available.isEmpty()) {
+            Outcome.Failure(ProviderProbeFailure.EMPTY_MODELS)
+        } else {
+            Outcome.Success(available, config)
+        }
     }
 }
 
 internal fun mergeDiscoveredModels(config: ProviderConfig, discovered: List<Model>): List<Model> {
     val knownIds = config.models.mapTo(mutableSetOf()) { it.id }
     return config.models + discovered.mapNotNull { model ->
-        if (model.id.isBlank() || model.id in config.hiddenModelIds || !knownIds.add(model.id)) null
-        else model.copy(providerId = config.id)
+        if (model.id.isBlank() || model.id in config.hiddenModelIds || !knownIds.add(model.id)) {
+            null
+        } else {
+            model.copy(providerId = config.id)
+        }
     }
 }

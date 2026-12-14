@@ -30,10 +30,10 @@ import androidx.core.content.IntentCompat
 import androidx.core.graphics.createBitmap
 import io.zer0.common.Logger
 import io.zer0.muse.R
-import java.io.ByteArrayOutputStream
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
+import kotlin.math.roundToInt
 
 internal enum class LiveShareMode { ONCE, CONTINUOUS }
 internal data class LiveShareState(
@@ -226,7 +226,9 @@ internal class LiveProjectionService : Service() {
                         val now = SystemClock.elapsedRealtime()
                         if (!frames.canCollect(requested, captureRequest) ||
                             (lastFrame != Long.MIN_VALUE && now - lastFrame < 650) || !liveScreenUnlocked(this@LiveProjectionService)
-                        ) return@use
+                        ) {
+                            return@use
+                        }
                         lastFrame = now
                         val plane = image.planes.first()
                         val stride = plane.rowStride / plane.pixelStride
@@ -268,7 +270,10 @@ internal class LiveProjectionService : Service() {
             .putExtra(EXTRA_OWNER, requested).putExtra(EXTRA_REQUEST, request)
             .setData(android.net.Uri.fromParts("mulin-screen", "$requested-$request", null))
         val stopPending = PendingIntent.getService(
-            this, requested.hashCode(), stop, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            this,
+            requested.hashCode(),
+            stop,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
@@ -348,6 +353,5 @@ internal class LiveProjectionService : Service() {
     }
 }
 
-internal fun liveScreenUnlocked(context: Context): Boolean =
-    context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
-        context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+internal fun liveScreenUnlocked(context: Context): Boolean = context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
+    context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false

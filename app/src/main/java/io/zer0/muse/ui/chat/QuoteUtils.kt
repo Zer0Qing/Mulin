@@ -2,8 +2,8 @@ package io.zer0.muse.ui.chat
 
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
-import kotlin.uuid.Uuid
 import kotlinx.serialization.Serializable
+import kotlin.uuid.Uuid
 
 private const val QUOTE_PREFIX = "> "
 

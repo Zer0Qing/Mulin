@@ -13,23 +13,23 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import io.zer0.muse.R
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelReference
 import io.zer0.ai.core.ProviderConfig
+import io.zer0.muse.R
 import io.zer0.muse.data.AgentTeam
 import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.museSettingsDataStore
 import io.zer0.muse.ui.settings.MultiAgentSettingsPage
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
-import org.junit.Assert.assertEquals
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class AgentTeamSettingsDeviceTest {
@@ -50,7 +50,13 @@ class AgentTeamSettingsDeviceTest {
             compose.onNode(hasText(second.description) and hasAnyAncestor(isDialog())).assertIsDisplayed()
             compose.onNode(hasText(first.description) and hasAnyAncestor(isDialog())).assertDoesNotExist()
         } finally {
-            runBlocking { settings.updateMultiAgentConfig { it.copy(teams = it.teams.filterNot { team -> team.id == first.id || team.id == second.id }) } }
+            runBlocking {
+                settings.updateMultiAgentConfig {
+                    it.copy(
+                        teams = it.teams.filterNot { team -> team.id == first.id || team.id == second.id },
+                    )
+                }
+            }
         }
     }
 
@@ -84,6 +90,7 @@ class AgentTeamSettingsDeviceTest {
             awaitText(modelName)
             compose.onNodeWithText(modelName).performScrollTo().performClick()
             compose.waitUntil(10_000) { runBlocking { settings.teamReviewSettingsFlow.first().target?.reference } == target }
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText(pickerTitle)).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithText(pickerTitle).assertDoesNotExist()
             assertEquals(primary.id, runBlocking { settings.activeProviderIdFlow.first() })
 
@@ -97,6 +104,7 @@ class AgentTeamSettingsDeviceTest {
                     review.followsMainModel && review.target?.provider?.id == primary.id
                 }
             }
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText(pickerTitle)).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithText(pickerTitle).assertDoesNotExist()
         } finally {
             runBlocking {

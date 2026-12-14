@@ -117,5 +117,4 @@ class ConfigBundleCodecTest {
     }
 }
 
-private fun MuseConfigBundle.toJsonIgnoringValidation(): String =
-    Json.encodeToString(MuseConfigBundle.serializer(), this)
+private fun MuseConfigBundle.toJsonIgnoringValidation(): String = Json.encodeToString(MuseConfigBundle.serializer(), this)

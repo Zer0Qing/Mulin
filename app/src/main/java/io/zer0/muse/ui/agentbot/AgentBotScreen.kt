@@ -2,16 +2,19 @@
 
 package io.zer0.muse.ui.agentbot
 
+import io.zer0.muse.data.agentbot.agentReplyFailure
+
+import io.zer0.muse.ui.markdown.LocalChatLinkConsent
+import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
+import io.zer0.muse.ui.markdown.rememberChatLinkConsent
 import io.zer0.muse.tools.DelegationOrigin
 import io.zer0.muse.ui.taskcard.ForMessage
 import io.zer0.muse.ui.taskcard.rememberDelegationApprovals
 
-import io.zer0.muse.ui.chat.rememberComposerAudioCapture
 import org.koin.compose.koinInject
-import io.zer0.muse.ui.common.chat.ConversationStatusEvent
 import io.zer0.muse.ui.common.chat.ConversationStatusKind
-import io.zer0.muse.ui.common.chat.rememberConversationStatus
 import io.zer0.muse.ui.chat.ChatMoreRow
+import io.zer0.muse.ui.chat.LocalComposerWidthObserver
 import io.zer0.muse.ui.chat.ChatQuickAction
 import io.zer0.muse.ui.theme.recordGlassBackdrop
 import io.zer0.muse.ui.theme.rememberGlassBackdrop
@@ -22,42 +25,24 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -69,37 +54,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import coil.compose.AsyncImage
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import io.zer0.ai.core.ProviderConfig
 import io.zer0.common.Logger
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.data.agentbot.AgentBotError
 import io.zer0.muse.data.agentbot.AgentBotScopeState
@@ -107,10 +80,11 @@ import io.zer0.muse.data.agentbot.ConnectorFixTarget
 import io.zer0.muse.data.agentbot.connectorFixTarget
 import io.zer0.muse.data.agentbot.AgentBotUiState
 import io.zer0.muse.data.agentbot.LiveMissionProgressBus.ActiveVirtualDisplay
-import io.zer0.muse.data.agentbot.AgentSuggestion
 import io.zer0.muse.data.agentbot.AgentWatcherEngine
 import io.zer0.muse.data.agentbot.BotCardKind
 import io.zer0.muse.data.agentbot.BotCardStatus
+import io.zer0.muse.data.agentbot.BotGoalPlan
+import io.zer0.muse.data.agentbot.BotGoalPlanRun
 import io.zer0.muse.data.agentbot.BotTaskStatus
 import io.zer0.muse.data.agentbot.ReconnectActionKind
 import io.zer0.muse.data.computenode.ComputeNodeMode
@@ -130,24 +104,23 @@ import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.museJumpRail
 import io.zer0.muse.ui.common.icons.MuseIcons
+import io.zer0.muse.ui.common.media.PhotoSendHandoffHost
+import io.zer0.muse.ui.common.media.rememberPhotoSendHandoff
 import io.zer0.muse.ui.chat.ListActionFeedback
 import io.zer0.muse.ui.chat.rememberListAction
 import io.zer0.muse.ui.common.state.MuseIndeterminateProgressBar
-import io.zer0.muse.ui.speech.SpeechInput
 import io.zer0.muse.ui.theme.brush
-import io.zer0.muse.ui.theme.MuseBorderWidth
+import io.zer0.muse.ui.theme.ChatWallpaperImage
+import io.zer0.muse.ui.theme.LocalChatWallpaperIsDark
 import io.zer0.muse.ui.theme.MuseButtonSize
-import io.zer0.muse.ui.theme.MuseElevation
-import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 import io.zer0.muse.ui.theme.MuseSpacing
-import io.zer0.muse.ui.theme.pill
+import io.zer0.muse.ui.theme.rememberChatWallpaper
+import io.zer0.muse.ui.theme.rememberChatWallpaperIsDark
 import io.zer0.muse.util.launchSafely
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
@@ -215,14 +188,11 @@ internal fun AgentBotScreen(
     val approvalFeedback by viewModel.approvalFeedback.collectAsStateWithLifecycle()
     val reconnectFeedback by viewModel.reconnectFeedback.collectAsStateWithLifecycle()
     val scopeState by viewModel.scopeState.collectAsStateWithLifecycle()
-    val suggestions by viewModel.suggestions.collectAsStateWithLifecycle()
+    val composerPrediction by viewModel.composerPrediction.collectAsStateWithLifecycle()
     val aboutYouProfile by viewModel.aboutYouProfile.collectAsStateWithLifecycle()
     val connectorHealth by viewModel.connectorHealth.collectAsStateWithLifecycle()
     val computeNodes by viewModel.computeNodes.collectAsStateWithLifecycle()
     val computeNodeSnapshots by viewModel.computeNodeSnapshots.collectAsStateWithLifecycle()
-    val computeNodeSetup by viewModel.computeNodeSetup.collectAsStateWithLifecycle()
-    val computeTerminal by viewModel.computeTerminal.collectAsStateWithLifecycle()
-    val computeFiles by viewModel.computeFiles.collectAsStateWithLifecycle()
     val hasOlderTranscript by viewModel.hasOlderTranscript.collectAsStateWithLifecycle()
     val loadingOlderTranscript by viewModel.loadingOlderTranscript.collectAsStateWithLifecycle()
     val taskDetails by viewModel.taskDetails.collectAsStateWithLifecycle()
@@ -231,12 +201,13 @@ internal fun AgentBotScreen(
     val activeVirtualDisplays by viewModel.activeVirtualDisplays.collectAsStateWithLifecycle()
     val boundSessionId by viewModel.boundSessionId.collectAsStateWithLifecycle()
     val delegationApprovals = rememberDelegationApprovals(
-        DelegationOrigin.Surface.AGENT, boundSessionId, composer.botId,
+        DelegationOrigin.Surface.AGENT,
+        boundSessionId,
+        composer.botId,
     )
     val sessionMemoryEnabled by remember(viewModel, boundSessionId) {
         viewModel.observeSessionMemoryEnabled(boundSessionId)
     }.collectAsStateWithLifecycle(initialValue = null)
-    val remoteBrowser by viewModel.remoteBrowser.collectAsStateWithLifecycle()
     val modelRoutes by viewModel.modelRoutes.collectAsStateWithLifecycle()
     val routines by viewModel.routinesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val watchers by viewModel.watchersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -245,19 +216,20 @@ internal fun AgentBotScreen(
     val spaces by viewModel.spacesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val refreshingSpaceIds by viewModel.refreshingSpaceIds.collectAsStateWithLifecycle()
     val teachState by viewModel.teachState.collectAsStateWithLifecycle()
-    val teachReview by viewModel.teachReview.collectAsStateWithLifecycle()
-    val preferenceDraft by viewModel.preferenceDraft.collectAsStateWithLifecycle()
+    LifecycleResumeEffect(viewModel) {
+        viewModel.refreshTeachPresentation()
+        onPauseOrDispose { }
+    }
     val replyPreference by viewModel.replyPreference.collectAsStateWithLifecycle()
-    val replyPreferenceEditor by viewModel.replyPreferenceEditor.collectAsStateWithLifecycle()
-    val chatSkillDraft by viewModel.chatSkillDraft.collectAsStateWithLifecycle()
     val selectedChatSkill by viewModel.selectedChatSkill.collectAsStateWithLifecycle()
+    val agentTextDrafts by viewModel.agentTextDrafts.collectAsStateWithLifecycle()
+    val agentTextDraftSaving by viewModel.agentTextDraftSaving.collectAsStateWithLifecycle()
     val assistants by viewModel.assistantsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val channels by viewModel.channelsFlow.collectAsStateWithLifecycle()
     val squadIdentities by viewModel.squadIdentityBindings.collectAsStateWithLifecycle()
     val artifacts by viewModel.artifactsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    val chatPreferences by viewModel.chatPreferencesFlow.collectAsStateWithLifecycle(
-        initialValue = io.zer0.muse.data.ChatPreferences(),
-    )
+    val chatPreferencesSnapshot by viewModel.chatPreferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+    val chatPreferences = chatPreferencesSnapshot ?: io.zer0.muse.data.ChatPreferences(botPlanVisible = false)
     val webSearchConfig by viewModel.webSearchConfigFlow.collectAsStateWithLifecycle(
         initialValue = io.zer0.muse.web.WebSearchConfig(),
     )
@@ -266,31 +238,10 @@ internal fun AgentBotScreen(
     val asrState by viewModel.asrState.collectAsStateWithLifecycle()
     val taskVoiceDraft by viewModel.taskVoiceDraft.collectAsStateWithLifecycle()
     val taskSteeringSelection by viewModel.taskSteeringSelection.collectAsStateWithLifecycle()
-    val localModelReady by io.zer0.muse.asr.local.LocalModelStoreBridge.readyFlow.collectAsStateWithLifecycle()
-
     val context = LocalContext.current
     val localizedResources = LocalResources.current
-    val systemRecognizerAvailable = remember(context) { SpeechInput.isAvailable(context) }
-    val showMic = io.zer0.muse.asr.isAsrInputAvailable(
-        provider = asrConfig.provider,
-        apiKey = asrConfig.apiKey,
-        localModelReady = localModelReady,
-        systemRecognizerAvailable = systemRecognizerAvailable,
-    )
-    var systemRecording by remember { mutableStateOf(false) }
-    var systemSpeechTarget by rememberSaveable { mutableStateOf<String?>(null) }
-    var systemSpeechInFlight by rememberSaveable { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
-    val voiceUnavailableText = stringResource(R.string.agent_hub_voice_unavailable)
-    val voiceRecordingPrompt = stringResource(R.string.agent_hub_voice_recording)
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (!granted) {
-            MuseToast.show(localizedResources.getString(R.string.chat_err_mic_permission))
-        }
-    }
+    val composerVoice = rememberAgentComposerVoice(viewModel, boundSessionId, composer.botId, profileOpen, asrConfig)
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -300,24 +251,7 @@ internal fun AgentBotScreen(
         }
     }
 
-    val lifecycleOwnerForAsr = LocalLifecycleOwner.current
-    androidx.compose.runtime.DisposableEffect(lifecycleOwnerForAsr, viewModel) {
-        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                systemRecording = false
-                viewModel.disposeAsr()
-            }
-        }
-        lifecycleOwnerForAsr.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwnerForAsr.lifecycle.removeObserver(observer)
-            systemRecording = false
-            viewModel.disposeAsr()
-        }
-    }
-
     val pickVisualMedia = io.zer0.muse.ui.chat.rememberVisualAttachmentPicker(
-        maxItems = AgentBotUiState.MAX_PENDING_IMAGES,
         currentRecipient = viewModel::composerRecipient,
         onSelected = { request, uris -> viewModel.addPendingImages(request.recipient, uris, context) },
     )
@@ -326,31 +260,15 @@ internal fun AgentBotScreen(
         onSelected = { request, uri -> viewModel.addPendingImages(request.recipient, listOf(uri), context) },
     )
 
-    val audioCapture = rememberComposerAudioCapture()
-    val recordedAudio by audioCapture.state.collectAsStateWithLifecycle()
-    LaunchedEffect(boundSessionId, composer.botId, profileOpen) {
-        audioCapture.cancel()
-        systemRecording = false
-        systemSpeechTarget = null
-    }
-
-    val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val target = systemSpeechTarget
-        systemSpeechTarget = null
-        systemSpeechInFlight = false
-        val spoken = SpeechInput.parseResult(result.resultCode, result.data?.extras)
-        if (target != null && spoken != null && !viewModel.sendComposerSpeech(target, spoken)) {
-            MuseToast.show(voiceUnavailableText)
-        }
-    }
-
+    val assistantId = composer.botId.ifBlank { AgentBotViewModel.DEFAULT_BOT_ID }
+    val receiptEmphasis = key(assistantId, boundSessionId) { rememberApprovalReceiptEmphasis(approvalFeedback.receipt) }
     val projection = when (val state = scopeState) {
         is AgentBotScopeState.Content -> state.projection
         is AgentBotScopeState.Error -> state.lastContent
         AgentBotScopeState.Empty,
         AgentBotScopeState.Loading,
         -> null
-    }
+    }?.takeIf { it.assistantId == assistantId && it.sessionId == boundSessionId }
     val scopeError = scopeState is AgentBotScopeState.Error
     val isLoading = scopeState is AgentBotScopeState.Loading
 
@@ -359,17 +277,44 @@ internal fun AgentBotScreen(
     var showPersona by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = profileOpen) { onProfileOpenChange(false) }
     var taskDisplayPreview by remember(boundSessionId) { mutableStateOf<AgentTaskDisplaySelection?>(null) }
-    var showComputeNodeSetup by rememberSaveable { mutableStateOf(false) }
-    var sshRepairTarget by remember { mutableStateOf<RemoteComputeNodeEntity?>(null) }
+    val setupOpen = rememberSaveable { mutableStateOf(false) }
+    var showComputeNodeSetup by setupOpen
+    val repairTarget = remember { mutableStateOf<RemoteComputeNodeEntity?>(null) }
+    var sshRepairTarget by repairTarget
     var showKnowledgePicker by rememberSaveable { mutableStateOf(false) }
     var viewerMedia by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
+    var goalPlanSelection by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    fun selectGoalPlan(plan: BotGoalPlan) {
+        goalPlanSelection = arrayListOf(
+            assistantId, boundSessionId, plan.sourceMessageId, plan.id, ProcessWriteGate.generation.toString(),
+        )
+    }
+    LaunchedEffect(assistantId, boundSessionId) {
+        val selection = goalPlanSelection
+        if (selection != null && boundSessionId.isNotBlank() &&
+            (selection.getOrNull(0) != assistantId || selection.getOrNull(1) != boundSessionId)
+        ) goalPlanSelection = null
+    }
+    var pendingImagePreviewIndex by remember(boundSessionId, composer.botId, composer.pendingImages.isEmpty()) {
+        mutableStateOf<Int?>(null)
+    }
+
+    fun openChannelSettings() {
+        workbenchTab = null
+        onOpenProfileDestination(AgentProfileDestination.CHANNELS, composer.botId.ifBlank { AgentBotViewModel.DEFAULT_BOT_ID })
+    }
 
     val reconnectFixActions = buildMap<ReconnectActionKind, () -> Unit> {
         onOpenProviderSettings?.let { put(ReconnectActionKind.API_KEY, it) }
         onOpenRuntimeInstall?.let { put(ReconnectActionKind.RUNTIME, it) }
         put(ReconnectActionKind.ACCESSIBILITY) { openAccessibilitySettings(context) }
-        put(ReconnectActionKind.CHANNEL) { workbenchTab = AgentWorkbenchTab.SQUAD }
-        if (showExecutionDetails) put(ReconnectActionKind.COMPUTE_NODE) { workbenchTab = AgentWorkbenchTab.SQUAD }
+        put(ReconnectActionKind.CHANNEL) { openChannelSettings() }
+        if (showExecutionDetails) {
+            put(ReconnectActionKind.COMPUTE_NODE) {
+                profilePanel = AgentWorkbenchProfilePanel.ENVIRONMENT
+                workbenchTab = AgentWorkbenchTab.SQUAD
+            }
+        }
     }
 
     LaunchedEffect(externalWorkbenchTab) {
@@ -383,20 +328,17 @@ internal fun AgentBotScreen(
         if (profileOpen || workbenchTab != null && showExecutionDetails) viewModel.refreshComputeNodes()
     }
 
-    val transcriptListState = key(boundSessionId) { rememberLazyListState() }
+    val transcriptFollow = rememberAgentTranscriptFollow(
+        boundSessionId,
+        transcript.lastOrNull()?.messageId,
+        streaming,
+        foregroundMcpApproval?.requestId,
+        projection?.inProgress?.size,
+        busy.error,
+        chatPreferences,
+    )
+    val transcriptListState = transcriptFollow.list
     val reducedTranscriptMotion = io.zer0.muse.ui.theme.MuseMotion.isReducedMotion()
-    var shouldFollowTranscript by rememberSaveable(boundSessionId) { mutableStateOf(true) }
-    var jumpRailActive by remember(boundSessionId) { mutableStateOf(false) }
-    LaunchedEffect(transcriptListState) {
-        snapshotFlow {
-            val layout = transcriptListState.layoutInfo
-            val nearEnd = layout.totalItemsCount == 0 ||
-                (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 2
-            nearEnd to !transcriptListState.canScrollForward
-        }.collect { (nearEnd, atEnd) ->
-            if (!jumpRailActive) shouldFollowTranscript = if (shouldFollowTranscript) nearEnd else atEnd
-        }
-    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
@@ -409,54 +351,32 @@ internal fun AgentBotScreen(
         }
     }
 
-    LaunchedEffect(
-        boundSessionId, transcript.lastOrNull()?.messageId, streaming.active, foregroundMcpApproval?.requestId,
-        projection?.inProgress?.size, busy.error,
-    ) {
-        if (jumpRailActive || !shouldFollowTranscript || !chatPreferences.autoScrollToBottom) return@LaunchedEffect
-        snapshotFlow { transcriptListState.layoutInfo.totalItemsCount }.first { it > 0 }
-        val lastIndex = transcriptListState.layoutInfo.totalItemsCount - 1
-        if (!jumpRailActive && lastIndex >= 0) {
-            if (reducedTranscriptMotion) transcriptListState.scrollToItem(lastIndex)
-            else transcriptListState.animateScrollToItem(lastIndex)
-        }
-    }
-    LaunchedEffect(boundSessionId, streaming.active, reducedTranscriptMotion, chatPreferences.agentShowThinking, chatPreferences.agentShowMood) {
-        if (!streaming.active) return@LaunchedEffect
-        var lastScrollUptime = 0L
-        snapshotFlow {
-            streaming.text.length +
-                (if (chatPreferences.agentShowThinking) streaming.reasoning.length else 0) +
-                (if (chatPreferences.agentShowMood) streaming.mood.length else 0)
-        }
-            .collect { length ->
-                if (length <= 0 || jumpRailActive || !shouldFollowTranscript || !chatPreferences.autoScrollToBottom) return@collect
-                val now = android.os.SystemClock.uptimeMillis()
-                if (now - lastScrollUptime >= 280L) {
-                    val lastIndex = transcriptListState.layoutInfo.totalItemsCount - 1
-                    if (lastIndex >= 0) {
-                        lastScrollUptime = now
-                        if (reducedTranscriptMotion) transcriptListState.scrollToItem(lastIndex)
-                        else transcriptListState.animateScrollToItem(lastIndex)
-                    }
-                }
-            }
-    }
-
     val activeAssistant = assistants.firstOrNull { it.id == composer.botId }
     val resolvedName = activeAssistant?.name.orEmpty().ifBlank {
         assistantName.ifBlank { stringResource(R.string.assistant_repo_default_name) }
     }
-    val assistantId = composer.botId.ifBlank { AgentBotViewModel.DEFAULT_BOT_ID }
     val profileAssistant = agentProfileAssistant(activeAssistant, resolvedName, avatarUri)
     val foregroundStatus by remember(viewModel, assistantId) {
         viewModel.observeForegroundStatus(assistantId)
     }.collectAsStateWithLifecycle(initialValue = AgentForegroundStatus())
 
-    val inProgressTasks = projection?.inProgress.orEmpty()
-    val needsActionTasks = projection?.needsAction.orEmpty()
-    val recentTasks = projection?.recent.orEmpty()
+    val planVisible = chatPreferencesSnapshot?.botPlanVisible == true
+    val pendingApprovals = projection?.pendingApprovals.orEmpty()
+    val approvedTaskIds = remember(pendingApprovals) { pendingApprovals.mapTo(hashSetOf()) { it.taskId } }
+    val hiddenTaskIds = projection?.hiddenConversationTaskIds.orEmpty()
+    fun requiresAttention(task: AgentBotUiState.TaskRow): Boolean =
+        task.taskId in approvedTaskIds || BotTaskStatus.requiresConversationAttention(task.status)
+    fun canShowTask(task: AgentBotUiState.TaskRow): Boolean =
+        task.taskId !in hiddenTaskIds && (planVisible || requiresAttention(task))
+    val inProgressTasks = projection?.inProgress.orEmpty().filter(::canShowTask)
+    val needsActionTasks = projection?.needsAction.orEmpty().filter(::canShowTask)
+    val recentTasks = projection?.recent.orEmpty().filter { task ->
+        task.taskId !in hiddenTaskIds && (planVisible || task.hasVerifiedOutputs)
+    }
     val allTasks = inProgressTasks + needsActionTasks + recentTasks
+    val dismissTaskCard: (AgentBotUiState.TaskRow) -> Unit = { task ->
+        viewModel.dismissConversationTask(assistantId, boundSessionId, task.taskId, task.revision)
+    }
     val openTask = onOpenTask ?: viewModel::openTaskDetails
     val scopedTaskIds = remember(projection, boundSessionId) {
         if (projection?.sessionId == boundSessionId) allTasks.mapTo(hashSetOf()) { it.taskId } else emptySet()
@@ -470,10 +390,10 @@ internal fun AgentBotScreen(
             taskDisplayPreview = viewModel.composerRecipient()?.let { AgentTaskDisplaySelection(display, it) }
         }
     }
-    val pendingApprovals = projection?.pendingApprovals.orEmpty()
     val candidates = projection?.candidates.orEmpty()
     val annotationsByMsg = projection?.annotationsByMessage.orEmpty()
-    val cards = projection?.cards.orEmpty()
+    val hiddenCardIds = projection?.hiddenConversationCardIds.orEmpty()
+    val cards = projection?.cards.orEmpty().filter { it.cardId !in hiddenCardIds }
 
     val missionAnchorByTaskId = remember(cards) {
         cards.filter { it.kind == BotCardKind.MISSION && it.taskId.isNotBlank() && it.anchorMessageId.isNotBlank() }
@@ -503,6 +423,10 @@ internal fun AgentBotScreen(
     val reconnectCards = remember(cards) {
         cards.filter { it.kind == BotCardKind.RECONNECT && it.status == BotCardStatus.ACTIVE }
     }
+    val failedRepliesByAnchor = remember(cards) {
+        cards.filter { it.kind == BotCardKind.REPLY_FAILURE && it.status == BotCardStatus.ACTIVE }
+            .associateBy { it.anchorMessageId }
+    }
     val watcherConfirmCardsByAnchor = remember(cards, transcript) {
         val messageIds = transcript.mapTo(mutableSetOf()) { it.messageId }
         cards
@@ -526,14 +450,18 @@ internal fun AgentBotScreen(
         cards.filter { it.kind == BotCardKind.CHOICE && it.cardId !in anchoredIds }
     }
 
-    val unhandledTasks = remember(tasksByAnchor, needsActionTasks) {
-        val unanchored = tasksByAnchor[null].orEmpty().filter { it.needsConversationAction() }
+    val unhandledTasks = remember(tasksByAnchor, needsActionTasks, approvedTaskIds) {
+        val unanchored = tasksByAnchor[null].orEmpty().filter { it.needsConversationAction() && requiresAttention(it) }
         val seenIds = unanchored.mapTo(mutableSetOf()) { it.taskId }
-        unanchored + needsActionTasks.filter { it.taskId !in seenIds && it.needsConversationAction() }
+        unanchored + needsActionTasks.filter { it.taskId !in seenIds && it.needsConversationAction() && requiresAttention(it) }
     }
     val activeBadgeCount = inProgressTasks.size + unhandledTasks.size + pendingApprovals.size
     val latestRequestId = transcript.lastOrNull { it.role == AgentBotUiState.Role.USER }?.messageId
     val runningTasks = inProgressTasks.filter { it.status in setOf(BotTaskStatus.QUEUED, BotTaskStatus.RUNNING, BotTaskStatus.REVIEWING) }
+    val actionTaskIds = remember(needsActionTasks) { needsActionTasks.mapTo(hashSetOf()) { it.taskId } }
+    val currentTaskIds = remember(inProgressTasks, actionTaskIds) {
+        inProgressTasks.mapTo(actionTaskIds.toMutableSet()) { it.taskId }
+    }
     val showingReply = streaming.active && foregroundMcpApproval == null
     val latestOutputs = remember(allTasks, latestRequestId) {
         allTasks.filter { it.requestMessageId == latestRequestId }
@@ -546,143 +474,359 @@ internal fun AgentBotScreen(
         workingThisRequest = showingReply || runningTasks.any { it.requestMessageId == latestRequestId },
         verifiedFileKeys = latestOutputs.map { (task, output) -> task.verifiedOutputKey(output) },
     )
-    val visibleTranscript = remember(transcript, tasksByAnchor, choiceCardsByAnchor, watcherConfirmCardsByAnchor, showExecutionDetails) {
-        transcript.filter { message ->
-            val tasks = tasksByAnchor[message.messageId].orEmpty()
-            message.hasBotConversationContent() ||
-                tasks.any { it.needsConversationAction() || it.hasVerifiedOutputs || (showExecutionDetails && it.steps.isNotEmpty()) } ||
-                message.messageId in choiceCardsByAnchor || message.messageId in watcherConfirmCardsByAnchor
+    val timeline =
+        remember(transcript, tasksByAnchor, choiceCardsByAnchor, watcherConfirmCardsByAnchor, currentTaskIds, showExecutionDetails) {
+            BotCasualTimeline(transcript) { message ->
+                tasksByAnchor[message.messageId].orEmpty().any { task ->
+                    task.taskId in currentTaskIds || task.needsConversationAction() || task.hasVerifiedOutputs ||
+                        (showExecutionDetails && task.steps.isNotEmpty())
+                } ||
+                    message.messageId in choiceCardsByAnchor || message.messageId in watcherConfirmCardsByAnchor
+            }
         }
-    }
+    val visibleTranscript = timeline.messages
     val transcriptStartIndex = cueCards.size + reconnectCards.size +
         (if (hasOlderTranscript) 1 else 0) + (if (reconnectFeedback.receipt != null) 1 else 0)
-    val unanchoredOutputs = tasksByAnchor[null].orEmpty().filter {
-        it.hasVerifiedOutputs || (showExecutionDetails && it.steps.isNotEmpty())
+    val echoes by viewModel.inputEchoes.collectAsStateWithLifecycle()
+    val pendingInputs = remember(echoes, transcript, assistantId, boundSessionId) {
+        if (echoes.isEmpty()) {
+            emptyList()
+        } else {
+            val committedIds = transcript.mapTo(hashSetOf()) { it.messageId }
+            echoes.filter {
+                it.id !in committedIds && it.botId == assistantId && it.sessionId == boundSessionId &&
+                    viewModel.isCurrentInputEcho(it)
+            }
+        }
     }
-    val foregroundApprovalIndex = transcriptStartIndex + visibleTranscript.size + unanchoredOutputs.size
+    val unanchoredTaskRows = remember(tasksByAnchor, currentTaskIds, showExecutionDetails) {
+        tasksByAnchor[null].orEmpty().filter { task ->
+            task.taskId in currentTaskIds || task.hasVerifiedOutputs || (showExecutionDetails && task.steps.isNotEmpty())
+        }
+    }
+    val foregroundApprovalIndex = transcriptStartIndex + visibleTranscript.size + pendingInputs.size + unanchoredTaskRows.size
     val backgroundApprovalStart = foregroundApprovalIndex +
         (if (foregroundMcpApproval != null) 1 else 0) + (if (approvalFeedback.receipt != null) 1 else 0)
     val isCurrentStatusScope = { viewModel.isCurrentStatusScope(assistantId, boundSessionId) }
+    val openScopedTask: (String) -> Unit = { taskId ->
+        if (isCurrentStatusScope()) openTask(taskId)
+    }
     val openApproval: (Int) -> Unit = { index ->
         if (isCurrentStatusScope()) {
-            shouldFollowTranscript = false
+            transcriptFollow.following = false
             transcriptListState.requestScrollToItem(index)
         }
     }
     val statusTurn = viewModel.currentStatusTurn(assistantId, boundSessionId)
+    val replyKey = statusTurn?.let { "${it.requestId}:${it.requestRevision}" }
+    val stopForegroundReply = if (streaming.active) viewModel.foregroundReplyStopAction(assistantId, boundSessionId) else null
     val scopedStatusProjection = isCurrentStatusScope() &&
         projection?.let { it.sessionId == boundSessionId && it.assistantId == assistantId } == true
     val statusConversationKey = "$assistantId:$boundSessionId"
+    val conversationPlanRevision = projection?.contextRestartSequence ?: 0L
+    val conversationPlans = remember(projection?.cards, projection?.hiddenConversationCardIds, conversationPlanRevision, scopedStatusProjection) {
+        projection?.takeIf { scopedStatusProjection }?.taskPlans(includeHistory = true).orEmpty()
+    }
+    val planBarGeneration = io.zer0.common.ProcessWriteGate.generation
+    val contextRestartSequence = projection?.contextRestartSequence ?: 0L
+    val planBarNavigation = remember(statusConversationKey, planBarGeneration, contextRestartSequence) {
+        BotPlanBarNavigation()
+    }
+    LaunchedEffect(profileOpen) {
+        if (profileOpen) {
+            planBarNavigation.request = null
+            planBarNavigation.closeInlinePlan()
+        }
+    }
+    val updateConversationPlan: (BotTaskPlanUi, Boolean) -> Unit = { plan, open ->
+        planBarNavigation.changePlanVisibility(plan.dockKey, open) { result ->
+            viewModel.setConversationTaskPlanOpen(assistantId, boundSessionId, plan, conversationPlanRevision, open, result)
+        }
+    }
+    val assistantReplyReveal = io.zer0.muse.ui.chat.rememberAssistantReplyReveal(
+        conversation = statusConversationKey.takeIf { boundSessionId.isNotBlank() && isCurrentStatusScope() },
+        enabled = chatPreferences.showAssistantReplyBubbles,
+        running = streaming.active || busy.sending,
+        latestReplyId = transcript.lastOrNull { it.role == AgentBotUiState.Role.BOT }?.messageId,
+        turnKey = latestRequestId,
+        cancelled = latestRequestId?.let(foregroundTurns::get)?.stopped == true || busy.error != null,
+    )
     val statusSettings: io.zer0.muse.data.SettingsRepository = koinInject()
-    val conversationStatus = key(statusConversationKey) {
-        rememberConversationStatus(
-            conversationId = statusConversationKey,
-            events = buildList {
-                foregroundMcpApproval?.takeIf { statusTurn != null }?.let { request ->
+    val statusCoroutineScope = rememberCoroutineScope()
+    val botStatus = remember(statusConversationKey, contextRestartSequence, planBarGeneration) { Ui106BotStatusState() }
+    val hiddenStatusKinds = chatPreferences.hiddenConversationStatusKinds
+    val goalRuns by remember(viewModel, statusConversationKey, contextRestartSequence, planBarGeneration) {
+        viewModel.observeGoalPlans()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    fun currentGoalForTask(task: AgentBotUiState.TaskRow): BotGoalPlanRun? = goalRuns.firstOrNull {
+        it.task.botId == assistantId && it.task.originSessionId == boundSessionId &&
+            it.task.taskId == task.taskId && it.task.revision == task.revision &&
+            it.dockInContext && it.dockContextSequence == contextRestartSequence
+    }
+
+    val hasPlanDraft = remember(transcript) { transcript.any { it.goalPlanDraft() != null } }
+    val hasConversationPlans = scopedStatusProjection && (conversationPlans.isNotEmpty() || hasPlanDraft ||
+        goalRuns.any { it.task.botId == assistantId && it.task.originSessionId == boundSessionId && it.steps.isNotEmpty() })
+    val closeBottomBotPlan: () -> Unit = {
+        planBarNavigation.request = null
+        planBarNavigation.closeInlinePlan()
+    }
+    val canOpenBotStatus = {
+        isCurrentStatusScope() && !ProcessWriteGate.restoring && ProcessWriteGate.generation == planBarGeneration
+    }
+    val openAllBotStatus: () -> Unit = {
+        if (canOpenBotStatus()) {
+            closeBottomBotPlan()
+            botStatus.openAll()
+        }
+    }
+    val openBotStatusItem: (Ui106BotStatusItem) -> Unit = { item ->
+        if (canOpenBotStatus()) {
+            closeBottomBotPlan()
+            botStatus.close()
+            item.action?.invoke()
+        }
+    }
+    val visiblePlanTarget = planBarNavigation.visiblePlanTarget
+    val matchingBottomPlan: (AgentBotUiState.TaskRow) -> Boolean = { task ->
+        visiblePlanTarget?.let { it.taskId == task.taskId && it.revision == task.revision } == true
+    }
+    val openStatusTask: (String, Int) -> Unit = { taskId, revision ->
+        val target = sequenceOf(planBarNavigation.visiblePlanTarget, planBarNavigation.action?.target)
+            .filterNotNull().firstOrNull { it.taskId == taskId && it.revision == revision }
+        if (target != null) {
+            planBarNavigation.request = target
+        } else {
+            openScopedTask(taskId)
+        }
+    }
+    val scrollToStatusMessage: (String) -> Unit = { messageId ->
+        val index = visibleTranscript.indexOfFirst { it.messageId == messageId }
+        if (index >= 0) openApproval(transcriptStartIndex + index)
+    }
+    val statusScopeValid = canOpenBotStatus()
+    val botStatusItems = buildList {
+        if (statusScopeValid) {
+            val approvalNote = stringResource(R.string.ui106_botstatus_confirmation)
+            val verifyNote = stringResource(R.string.ui106_botstatus_verify)
+            val approvalAction = stringResource(R.string.agent_status_open_approval)
+            val openTaskLabel = stringResource(R.string.agent_screen_open_task)
+            val taskTitle = stringResource(R.string.chat_status_collaboration)
+            foregroundMcpApproval?.takeIf { statusTurn != null }?.let { request ->
+                add(
+                    Ui106BotStatusItem(
+                        id = "foreground:${request.requestId}",
+                        kind = ConversationStatusKind.ACTION,
+                        title = safeBotApprovalValue(request.purpose).ifBlank { agentApprovalToolLabel(request.toolName) },
+                        note = approvalNote,
+                        actionLabel = approvalAction,
+                        action = {
+                            if (viewModel.foregroundMcpApproval.value?.requestId == request.requestId) {
+                                openApproval(foregroundApprovalIndex)
+                            }
+                        },
+                    ),
+                )
+            }
+            if (scopedStatusProjection) {
+                pendingApprovals.forEachIndexed { index, approval ->
                     add(
-                        ConversationStatusEvent(
-                            id = "foreground:${request.requestId}",
+                        Ui106BotStatusItem(
+                            id = "approval:${approval.approvalId}",
                             kind = ConversationStatusKind.ACTION,
-                            detail = safeBotApprovalValue(request.purpose).ifBlank { agentApprovalToolLabel(request.toolName) },
-                            actionLabel = stringResource(R.string.agent_status_open_approval),
-                            action = {
-                                if (viewModel.foregroundMcpApproval.value?.requestId == request.requestId) {
-                                    openApproval(foregroundApprovalIndex)
-                                }
-                            },
-                            statusNote = stringResource(R.string.agent_bot_approvals_title),
+                            title = agentApprovalToolLabel(approval.toolName),
+                            note = approvalNote,
+                            actionLabel = approvalAction,
+                            action = { openApproval(backgroundApprovalStart + index) },
                         ),
                     )
                 }
-                if (scopedStatusProjection) {
-                    pendingApprovals.forEachIndexed { index, approval ->
-                        add(
-                            ConversationStatusEvent(
-                                id = "approval:${approval.approvalId}",
-                                kind = ConversationStatusKind.ACTION,
-                                detail = agentApprovalToolLabel(approval.toolName),
-                                actionLabel = stringResource(R.string.agent_status_open_approval),
-                                action = { openApproval(backgroundApprovalStart + index) },
-                                statusNote = stringResource(R.string.agent_bot_approvals_title),
-                            ),
-                        )
-                    }
-                    unhandledTasks.forEach { task ->
-                        add(
-                            ConversationStatusEvent(
-                                id = "unhandled-task:${task.taskId}:${task.revision}",
-                                kind = ConversationStatusKind.ACTION,
-                                detail = task.goal.ifBlank { stringResource(R.string.chat_status_action) },
-                                actionLabel = stringResource(R.string.agent_screen_open_task),
-                                action = { if (isCurrentStatusScope()) openTask(task.taskId) },
-                                statusNote = agentStatusLabel(task.status),
-                            ),
-                        )
-                    }
+                val rawTasks = projection?.taskRows.orEmpty().distinctBy { it.taskId }
+                val attentionTasks = rawTasks.filter { task ->
+                    task.taskId !in approvedTaskIds &&
+                        (task.status == BotTaskStatus.WAITING_APPROVAL || task.status == BotTaskStatus.NEEDS_USER ||
+                            AgentBotUiState.TaskAction.VERIFY in task.actions)
                 }
-                if (showingReply && statusTurn != null) {
+                attentionTasks.forEach { task ->
                     add(
-                        ConversationStatusEvent(
-                            id = "thinking:${statusTurn.requestId}:${statusTurn.requestRevision}",
-                            kind = ConversationStatusKind.THINKING,
-                            detail = stringResource(
-                                if (streaming.isThinkingActive || streaming.text.isBlank()) R.string.chat_status_thinking
-                                else R.string.agent_status_replying,
-                            ),
-                            actionLabel = stringResource(R.string.chat_status_stop_reply),
-                            action = { viewModel.stopReplyFromStatus(statusTurn) },
+                        Ui106BotStatusItem(
+                            id = "attention:${task.taskId}:${task.revision}",
+                            kind = ConversationStatusKind.ACTION,
+                            title = safeBotApprovalValue(task.goal).ifBlank { stringResource(R.string.chat_status_action) },
+                            note = when {
+                                task.status == BotTaskStatus.WAITING_APPROVAL -> approvalNote
+                                AgentBotUiState.TaskAction.VERIFY in task.actions -> verifyNote
+                                else -> agentStatusLabel(task.status)
+                            },
+                            actionLabel = openTaskLabel,
+                            action = { openScopedTask(task.taskId) },
+                            showInHeader = task.status == BotTaskStatus.WAITING_APPROVAL ||
+                                task.status == BotTaskStatus.NEEDS_USER,
                         ),
                     )
                 }
-                if (scopedStatusProjection) {
-                    runningTasks.forEach { task ->
+                watcherConfirmCardsByAnchor.forEach { (anchor, watcherCards) ->
+                    watcherCards.forEach { card ->
                         add(
-                            ConversationStatusEvent(
-                                id = "task:${task.taskId}",
-                                kind = ConversationStatusKind.COLLABORATION,
-                                detail = task.goal.ifBlank { stringResource(R.string.chat_status_collaboration) },
-                                actionLabel = stringResource(R.string.agent_screen_open_task),
-                                action = { if (isCurrentStatusScope()) openTask(task.taskId) },
-                                statusNote = agentStatusLabel(task.status),
-                            ),
-                        )
-                    }
-                    scopedDisplays.forEach { display ->
-                        add(
-                            ConversationStatusEvent(
-                                id = "display:${display.displayId}",
-                                kind = ConversationStatusKind.BROWSER,
-                                detail = stringResource(R.string.chat_status_browser),
-                                actionLabel = stringResource(R.string.chat_status_open_activity),
-                                action = { if (isCurrentStatusScope()) openLiveDisplay(display) },
+                            Ui106BotStatusItem(
+                                id = "watcher:${card.cardId}",
+                                kind = ConversationStatusKind.ACTION,
+                                title = safeBotApprovalValue(card.title).ifBlank { stringResource(R.string.chat_status_action) },
+                                note = approvalNote,
+                                actionLabel = approvalAction,
+                                action = { scrollToStatusMessage(anchor) },
                             ),
                         )
                     }
                 }
-            },
-            hiddenKinds = chatPreferences.hiddenConversationStatusKinds,
-            settings = statusSettings,
-        )
+                unanchoredWatcherConfirmCards.forEachIndexed { index, card ->
+                    add(
+                        Ui106BotStatusItem(
+                            id = "watcher:${card.cardId}",
+                            kind = ConversationStatusKind.ACTION,
+                            title = safeBotApprovalValue(card.title).ifBlank { stringResource(R.string.chat_status_action) },
+                            note = approvalNote,
+                            actionLabel = approvalAction,
+                            action = {
+                                openApproval(backgroundApprovalStart + pendingApprovals.size +
+                                    candidates.size + unanchoredChoiceCards.size + index)
+                            },
+                        ),
+                    )
+                }
+                val blockedTaskIds = attentionTasks.mapTo(approvedTaskIds.toMutableSet()) { it.taskId }
+                val activeTaskStates = setOf(
+                    BotTaskStatus.QUEUED, BotTaskStatus.RUNNING, BotTaskStatus.REVIEWING,
+                    BotTaskStatus.WAITING_RESOURCE, BotTaskStatus.CANCEL_REQUESTED,
+                )
+                val scopedGoals = goalRuns.filter { it.task.botId == assistantId && it.task.originSessionId == boundSessionId }
+                    .distinctBy { it.task.taskId }
+                val allGoalTaskIds = scopedGoals.mapTo(hashSetOf()) { it.task.taskId }
+                val foregroundAction = planBarNavigation.action
+                val runningHeaderLabel = stringResource(R.string.chat_list_status_in_progress)
+                fun isVisibleWork(taskId: String) = planVisible && taskId !in blockedTaskIds && taskId !in hiddenTaskIds
+                scopedGoals.filter { run ->
+                    isVisibleWork(run.task.taskId) && run.dockInContext && run.dockContextSequence == contextRestartSequence &&
+                        planBarNavigation.planIsOpen(run.dockKey(), !run.dockHidden) &&
+                        run.task.status in activeTaskStates && run.control == io.zer0.muse.data.agentbot.BotGoalControlState.RUNNING
+                }.forEach { run ->
+                    val verified = run.steps.count { it.state == io.zer0.muse.data.agentbot.BotGoalStepState.VERIFIED }
+                    val currentStep = run.steps.firstOrNull {
+                        it.state == io.zer0.muse.data.agentbot.BotGoalStepState.RUNNING ||
+                            it.state == io.zer0.muse.data.agentbot.BotGoalStepState.REVIEWING
+                    }
+                    add(
+                        Ui106BotStatusItem(
+                            id = "task:${run.task.taskId}:${run.task.revision}",
+                            kind = ConversationStatusKind.COLLABORATION,
+                            title = safeBotApprovalValue(run.plan.title).ifBlank { taskTitle },
+                            note = agentStatusLabel(run.task.status),
+                            headerLabel = runningHeaderLabel.takeIf { run.task.status == BotTaskStatus.RUNNING },
+                            actionLabel = openTaskLabel,
+                            action = { openStatusTask(run.task.taskId, run.task.revision) },
+                            progress = run.steps.takeIf { it.isNotEmpty() }?.let { Ui106BotStatusProgress(verified, it.size) },
+                            evidence = currentStep?.title?.let(::safeBotApprovalValue)?.takeIf(String::isNotBlank),
+                        ),
+                    )
+                }
+                rawTasks.filter { it.status in activeTaskStates && it.taskId !in allGoalTaskIds && isVisibleWork(it.taskId) }
+                    .forEach { task ->
+                        val feedback = foregroundAction?.takeIf {
+                            it.target.taskId == task.taskId && it.target.revision == task.revision
+                        }
+                        add(
+                            Ui106BotStatusItem(
+                                id = "task:${task.taskId}:${task.revision}",
+                                kind = ConversationStatusKind.COLLABORATION,
+                                title = safeBotApprovalValue(task.goal).ifBlank { taskTitle },
+                                note = agentStatusLabel(task.status),
+                                headerLabel = runningHeaderLabel.takeIf { task.status == BotTaskStatus.RUNNING },
+                                actionLabel = openTaskLabel,
+                                action = { openStatusTask(task.taskId, task.revision) },
+                                evidence = feedback?.stepTitle?.let(::safeBotApprovalValue)?.takeIf(String::isNotBlank)
+                                    ?: feedback?.let { stringResource(it.label) }
+                                    ?: safeBotApprovalValue(task.note).takeIf(String::isNotBlank),
+                            ),
+                        )
+                    }
+                scopedDisplays.forEach { display ->
+                    add(
+                        Ui106BotStatusItem(
+                            id = "display:${display.displayId}",
+                            kind = ConversationStatusKind.BROWSER,
+                            title = stringResource(R.string.chat_status_browser),
+                            actionLabel = stringResource(R.string.chat_status_open_activity),
+                            action = { openLiveDisplay(display) },
+                            evidence = safeBotApprovalValue(display.action).takeIf(String::isNotBlank),
+                        ),
+                    )
+                }
+            }
+            val replyNeedsVerification = latestRequestId != null && foregroundTurns[latestRequestId]?.let {
+                it.needsVerification && (it.stopped || it.endedAtElapsedMs != null)
+            } == true
+            if (replyNeedsVerification && latestRequestId != null && visibleTranscript.any { it.messageId == latestRequestId }) {
+                add(
+                    Ui106BotStatusItem(
+                        id = "verify-reply:$latestRequestId",
+                        kind = ConversationStatusKind.ACTION,
+                        title = stringResource(R.string.bot_reply_stopped),
+                        note = verifyNote,
+                        actionLabel = stringResource(R.string.chat_status_open_activity),
+                        action = { scrollToStatusMessage(latestRequestId) },
+                        showInHeader = false,
+                    ),
+                )
+            }
+            if (statusTurn != null && (showingReply || busy.sending && foregroundMcpApproval == null)) {
+                val thinking = streaming.isThinkingActive && chatPreferences.agentShowThinking
+                val runningStep = foregroundTurns[statusTurn.requestId]?.runningStep
+                add(
+                    Ui106BotStatusItem(
+                        id = "reply:$replyKey",
+                        kind = ConversationStatusKind.THINKING,
+                        title = stringResource(if (thinking) R.string.chat_status_thinking else R.string.agent_status_replying),
+                        actionLabel = stringResource(R.string.chat_status_open_activity),
+                        action = { scrollToStatusMessage(statusTurn.requestId) },
+                        evidence = runningStep?.let { BotForegroundStepLabel(it) },
+                    ),
+                )
+            }
+        }
+    }
+    val statusSheetItems = botStatus.visible(botStatusItems, hiddenStatusKinds)
+    val visibleBotStatusItems = statusSheetItems.filter { it.showInHeader }
+    val currentBotStatus = botStatus.current(visibleBotStatusItems)
+    SideEffect { botStatus.retainWorkingSelection(visibleBotStatusItems) }
+    val openCurrentBotStatus: (Ui106BotStatusItem) -> Unit = { item ->
+        if (canOpenBotStatus()) {
+            if (item.requiresAttention) {
+                openBotStatusItem(item)
+            } else {
+                closeBottomBotPlan()
+                botStatus.openCurrent(item)
+            }
+        }
     }
     val transcriptAnchors by remember(visibleTranscript, transcriptStartIndex, retrySources) {
         derivedStateOf {
-            JumpRailAnchors(visibleTranscript.mapIndexed { index, message ->
-                JumpRailAnchor(
-                    index = transcriptStartIndex + index,
-                    key = message.messageId,
-                    replacementKey = retrySources[message.messageId]?.messageId ?: message.messageId,
-                )
-            })
+            JumpRailAnchors(
+                visibleTranscript.mapIndexed { index, message ->
+                    JumpRailAnchor(
+                        index = transcriptStartIndex + index,
+                        key = message.messageId,
+                        replacementKey = retrySources[message.messageId]?.messageId ?: message.messageId,
+                    )
+                },
+            )
         }
     }
 
-    val isWelcomeEmpty = transcript.isEmpty() && allTasks.isEmpty() && cueCards.isEmpty() &&
+    val isWelcomeEmpty = transcript.isEmpty() && pendingInputs.isEmpty() && allTasks.isEmpty() && cueCards.isEmpty() &&
         !streaming.active && foregroundMcpApproval == null && pendingApprovals.isEmpty()
     val density = LocalDensity.current
     var topOverlayHeightPx by remember { mutableIntStateOf(0) }
     val topOverlayPadding = with(density) { topOverlayHeightPx.toDp() }
-    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
-    val bottomOverlayPadding = with(density) { bottomOverlayHeightPx.toDp() }
     val savedRoutineToastText = stringResource(R.string.agent_hub_mission_saved_routine)
 
     // 接入外观设置中的三层聊天背景与液态玻璃效果（背景层与内容层作为兄弟节点，防止采样递归）
@@ -692,68 +836,83 @@ internal fun AgentBotScreen(
                 ?.getOrNull<io.zer0.muse.data.SettingsRepository>()
         }.getOrNull()
     }
-    val globalChatBackground by (settingsRepo?.chatBackgroundFlow ?: flowOf(null))
-        .collectAsStateWithLifecycle(initialValue = null)
-    val darkChatBackground by (settingsRepo?.chatBackgroundDarkFlow ?: flowOf(null))
-        .collectAsStateWithLifecycle(initialValue = null)
-    val assistantBackgrounds by (settingsRepo?.assistantChatBackgroundFlow ?: flowOf(emptyMap()))
-        .collectAsStateWithLifecycle(initialValue = emptyMap())
-    val sessionBackgrounds by (settingsRepo?.sessionChatBackgroundFlow ?: flowOf(emptyMap()))
-        .collectAsStateWithLifecycle(initialValue = emptyMap())
-    val chatGradient by (settingsRepo?.chatGradientFlow ?: flowOf(null))
-        .collectAsStateWithLifecycle(initialValue = null)
+    val museClassic = io.zer0.muse.ui.chat.useMuseClassicHeader(settingsRepo)
+    val acquaintance = if (museClassic && activeAssistant != null) {
+        io.zer0.muse.ui.chat.classicAcquaintanceHeader(
+            io.zer0.muse.data.AcquaintanceOwner(io.zer0.muse.data.AcquaintanceOwner.Kind.ASSISTANT, activeAssistant.id),
+            activeAssistant.createdAt,
+        )
+    } else {
+        null
+    }
+    val backdrop = rememberBotChatBackdrop(settingsRepo, boundSessionId, assistantId)
     var confirmRestart by remember(composer.botId, boundSessionId) { mutableStateOf(false) }
-    if (confirmRestart) {
+    var confirmClearHistory by remember(composer.botId, boundSessionId) { mutableStateOf(false) }
+    var openChatHistory by remember(assistantId, boundSessionId) { mutableStateOf(false) }
+    if (openChatHistory) {
+        AgentChatHistoryDialog(assistantId, boundSessionId, onDismiss = { openChatHistory = false }, openCurrent = true)
+    }
+    if (confirmRestart || confirmClearHistory) {
+        val clear = confirmClearHistory
+        val dismiss = {
+            confirmRestart = false
+            confirmClearHistory = false
+        }
         MuseDialog(
-            title = stringResource(R.string.slash_command_reset_confirm_title),
-            confirmText = stringResource(R.string.common_clear),
-            content = { Text(stringResource(R.string.slash_command_reset_confirm_body)) },
-            destructive = true,
-            onDismissRequest = { confirmRestart = false },
+            title = stringResource(if (clear) R.string.ui107_bot_clear_history else R.string.chat_tool_restart_context),
+            confirmText = stringResource(if (clear) R.string.common_clear else R.string.ui107_bot_restart),
+            content = {
+                Column {
+                    Text(stringResource(if (clear) R.string.ui107_bot_clear_history_body else R.string.ui107_bot_restart_body))
+                    if (!clear) {
+                        androidx.compose.material3.TextButton(onClick = {
+                            confirmRestart = false
+                            openChatHistory = true
+                        }) { Text(stringResource(R.string.agent_chat_history_title)) }
+                        androidx.compose.material3.TextButton(onClick = {
+                            confirmRestart = false
+                            confirmClearHistory = true
+                        }) { Text(stringResource(R.string.ui107_bot_clear_history), color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            },
+            destructive = clear,
+            onDismissRequest = dismiss,
             onConfirm = {
-                confirmRestart = false
-                viewModel.restartConversationContext(composer.botId, boundSessionId)
+                dismiss()
+                viewModel.restartConversationContext(composer.botId, boundSessionId, clearHistory = clear)
             },
         )
     }
     var deleteTarget by remember(composer.botId, boundSessionId) { mutableStateOf<AgentBotUiState.PublishedMessage?>(null) }
-    val backgroundEditor = settingsRepo?.let { io.zer0.muse.ui.settings.rememberChatBackgroundEditor(it, key = "agent") }
     var showBackground by remember(boundSessionId) { mutableStateOf(false) }
-    if (showBackground && backgroundEditor != null && boundSessionId.isNotBlank()) {
-        MuseDialog(
-            title = stringResource(R.string.chat_conversation_background),
-            onDismissRequest = { showBackground = false },
-            content = {
-                io.zer0.muse.ui.settings.ChatBackgroundButtons(
-                    backgroundEditor,
-                    io.zer0.muse.data.ChatBackgroundTarget.Conversation(boundSessionId),
-                    sessionBackgrounds[boundSessionId],
-                )
-            },
-            dismissText = stringResource(R.string.common_close),
-        )
-    }
+    BotChatBackdropDialog(settingsRepo, boundSessionId, backdrop.selectedPath, showBackground) { showBackground = false }
     var acpNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     var acpBotId by rememberSaveable { mutableStateOf("") }
     var acpOriginSession by rememberSaveable { mutableStateOf("") }
     var a2aDispatchOrigin by rememberSaveable { mutableStateOf<String?>(null) }
     var a2aDispatchBot by rememberSaveable { mutableStateOf("") }
     var showWorkspaceScope by remember(boundSessionId, composer.botId) { mutableStateOf(false) }
-    val isDarkTheme = io.zer0.muse.ui.theme.LocalIsDarkTheme.current
-    val effectiveGlobalBackground = if (isDarkTheme && !darkChatBackground.isNullOrBlank()) {
-        darkChatBackground
-    } else {
-        globalChatBackground
-    }
-    val chatBackground: String? = io.zer0.muse.data.resolveChatBackground(
-        sessionId = boundSessionId.takeIf { it.isNotBlank() },
-        assistantId = composer.botId.ifBlank { "default" },
-        sessionBackgrounds = sessionBackgrounds,
-        assistantBackgrounds = assistantBackgrounds,
-        globalBackground = effectiveGlobalBackground,
-    )
     val glassConfig = io.zer0.muse.ui.theme.LocalLiquidGlass.current
     val pageLayerBackdrop = sharedPageBackdrop ?: rememberGlassBackdrop(glassConfig)
+    val liveTaskStatuses = rememberBotCasualLiveStatuses(viewModel, assistantId, boundSessionId, settingsRepo)
+    val isTranscriptVisible = !profileOpen && workbenchTab == null && taskDetails == null && candidatePreview == null &&
+        viewerMedia == null && pendingImagePreviewIndex == null && deleteTarget == null && !confirmRestart &&
+        !confirmClearHistory && !openChatHistory &&
+        !showKnowledgePicker && !showWorkspaceScope && !showBackground && taskVoiceDraft == null && taskSteeringSelection == null &&
+        taskDisplayPreview == null && !showComputeNodeSetup && acpNodeId == null && a2aDispatchOrigin == null
+    val photoHandoff = rememberPhotoSendHandoff(
+        conversation = "$assistantId:$boundSessionId:${composer.botId}",
+        enabled = isTranscriptVisible && boundSessionId.isNotBlank(),
+    )
+    val unreadTranscript = rememberBotCasualUnread(
+        conversationId = "$statusConversationKey:${io.zer0.common.ProcessWriteGate.generation}",
+        timeline = timeline,
+        list = transcriptListState,
+        ready = projection != null && !isLoading,
+        isConversationVisible = isTranscriptVisible,
+        isCurrentConversation = isCurrentStatusScope,
+    )
 
     if (profileOpen) {
         val runtime by RuntimeInstallStatus.state.collectAsStateWithLifecycle()
@@ -770,7 +929,12 @@ internal fun AgentBotScreen(
             ?: computeNodes.firstOrNull()
         val nodeStatus = node?.let { computeNodeSnapshots[it.nodeId]?.status ?: ComputeNodeStatus.fromWire(it.status) }
         val profileEnvironment = agentProfileEnvironment(
-            runtime.takeIf { runtimeChecked }, installing, node?.name.orEmpty(), nodeStatus, activeVirtualDisplay, node != null,
+            runtime.takeIf { runtimeChecked },
+            installing,
+            node?.name.orEmpty(),
+            nodeStatus,
+            activeVirtualDisplay,
+            node != null,
         )
         AgentProfileDetailScreen(
             assistant = profileAssistant,
@@ -795,589 +959,745 @@ internal fun AgentBotScreen(
                 workbenchTab = AgentWorkbenchTab.FOLLOW_UP
             },
             pendingTaskCount = activeBadgeCount,
-            onOpenStatus = conversationStatus.open,
+            onOpenStatus = openAllBotStatus,
             onNavigate = { onOpenProfileDestination(it, assistantId) },
             modifier = modifier,
         )
-    } else Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .recordGlassBackdrop(pageLayerBackdrop).background(MaterialTheme.colorScheme.background),
-                ) {
-                    // 内容层内部隔离 backdrop 采样源，避免滚动流内的流内玻璃胶囊（如 AgentInlineIdentityBar）
-                    // 反向采样自身所属的 backdrop 导致 HWUI RenderThread 递归崩溃。
-                    androidx.compose.runtime.CompositionLocalProvider(
-                        io.zer0.muse.ui.theme.LocalLayerBackdrop provides null,
-                        io.zer0.muse.ui.theme.LocalInsideBackdropRecorder provides
-                            (
-                                pageLayerBackdrop != null ||
-                                    io.zer0.muse.ui.theme.LocalInsideBackdropRecorder.current
-                                ),
+    } else CompositionLocalProvider(LocalUi106BotPlanNavigation provides planBarNavigation) {
+        AgentConversationViewport(modifier) {
+            val compact = LocalAgentCompactConversation.current
+            val compactHeader = LocalAgentCompactHeader.current
+            val dockedInput = pendingInputs.lastOrNull { !it.retry }.takeUnless { compact }
+            val pendingForScroll = pendingInputs.lastOrNull()?.takeIf { it.id != dockedInput?.id }
+            FollowPendingAgentInput(
+                transcriptFollow,
+                pendingForScroll?.id,
+                transcriptStartIndex + visibleTranscript.size + pendingInputs.lastIndex,
+                chatPreferences.autoScrollToBottom,
+            )
+            PhotoSendHandoffHost(photoHandoff, Modifier.fillMaxSize()) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .recordGlassBackdrop(pageLayerBackdrop).background(MaterialTheme.colorScheme.background),
                     ) {
-                        if (!chatBackground.isNullOrBlank()) {
-                            AsyncImage(
-                                model = chatBackground,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            chatGradient?.let { gradient -> Box(Modifier.fillMaxSize().background(gradient.brush())) }
-                        }
+                        // 内容层内部隔离 backdrop 采样源，避免滚动流内的流内玻璃胶囊（如 AgentInlineIdentityBar）
+                        // 反向采样自身所属的 backdrop 导致 HWUI RenderThread 递归崩溃。
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            LocalChatWallpaperIsDark provides backdrop.dark,
+                            LocalChatLinkConsent provides rememberChatLinkConsent(boundSessionId.takeIf { it.isNotBlank() }?.let { "$assistantId:$it" }),
+                            LocalChatMessageCanvas provides MaterialTheme.colorScheme.background.takeIf {
+                                !backdrop.custom
+                            },
+                            io.zer0.muse.ui.common.chat.LocalMoodCardHasCustomBackdrop provides
+                                backdrop.custom,
+                            io.zer0.muse.ui.theme.LocalLayerBackdrop provides null,
+                            io.zer0.muse.ui.theme.LocalInsideBackdropRecorder provides
+                                (
+                                    pageLayerBackdrop != null ||
+                                        io.zer0.muse.ui.theme.LocalInsideBackdropRecorder.current
+                                    ),
+                        ) {
+                            if (backdrop.wallpaper != null) {
+                                ChatWallpaperImage(
+                                    wallpaper = backdrop.wallpaper,
+                                    contentDescription = null,
+                                    modifier = Modifier.fillMaxSize(),
+                                    showPlaceholder = false,
+                                )
+                            } else {
+                                backdrop.gradient?.let { gradient -> Box(Modifier.fillMaxSize().background(gradient.brush())) }
+                            }
 
-                        if (isWelcomeEmpty) {
-                            if (!isLoading && !scopeError) AgentWelcomeCanvas(
-                                assistantName = resolvedName,
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(top = topOverlayPadding, bottom = bottomOverlayPadding),
-                            )
-                        } else {
-                            val transcriptMargin = if (chatPreferences.bubbleFullWidth) MuseSpacing.sm else MusePaddings.screen
-                            val transcriptViewportPadding = PaddingValues(
-                                start = transcriptMargin,
-                                end = transcriptMargin,
-                                top = topOverlayPadding + MusePaddings.contentGap,
-                                bottom = bottomOverlayPadding + MusePaddings.contentGap,
-                            )
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize()
-                                    .onSizeChanged {
-                                        val last = transcriptListState.layoutInfo.totalItemsCount - 1
-                                        if (last >= 0 && !jumpRailActive && shouldFollowTranscript && chatPreferences.autoScrollToBottom &&
-                                            !transcriptListState.isScrollInProgress
-                                        ) {
-                                            transcriptListState.requestScrollToItem(last)
-                                        }
-                                    }
-                                    .museJumpRail(
-                                        listState = transcriptListState,
-                                        sessionId = boundSessionId.takeUnless {
-                                            isLoading || loadingOlderTranscript || visibleTranscript.isEmpty()
-                                        },
-                                        contentPadding = transcriptViewportPadding,
-                                        edgeWidth = MuseSpacing.sm,
-                                        anchors = { transcriptAnchors },
-                                        isCurrentSession = { viewModel.boundSessionId.value == boundSessionId },
-                                        onNavigationChanged = { active ->
-                                            jumpRailActive = active
-                                            shouldFollowTranscript = !active && !transcriptListState.canScrollForward
-                                        },
-                                    )
-                                    .agentTranscriptFade(topOverlayHeightPx),
-                                state = transcriptListState,
-                                contentPadding = transcriptViewportPadding,
-                                verticalArrangement = Arrangement.spacedBy(MusePaddings.auxGap),
-                            ) {
-                                if (hasOlderTranscript) {
-                                    item(key = "load-older") {
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            MuseCapsuleButton(
-                                                text = stringResource(R.string.agent_screen_load_older),
-                                                onClick = viewModel::loadOlderTranscript,
-                                                loading = loadingOlderTranscript,
-                                                variant = IosCapsuleButtonVariant.Text,
-                                                fillWidth = false,
-                                                size = MuseButtonSize.Compact,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // 主动简报 / 建议行动卡
-                                items(cueCards, key = { "cue:${it.cardId}" }) { cue ->
-                                    AgentCueBriefingCard(
-                                        card = cue,
-                                        onSelectAction = viewModel::selectChoiceOption,
-                                        onDismiss = viewModel::dismissCard,
-                                    )
-                                }
-
-                                reconnectFeedback.receipt?.let { receipt ->
-                                    item(key = "reconnect-receipt") {
-                                        AgentReconnectReceipt(receipt, onOpenTask ?: viewModel::openTaskDetails) {
-                                            viewModel.dismissReconnectReceipt(receipt)
-                                        }
-                                    }
-                                }
-                                items(reconnectCards, key = { "reconnect:${it.cardId}" }) { card ->
-                                    AgentReconnectCard(
-                                        card = card,
-                                        fixActions = reconnectFixActions,
-                                        feedback = reconnectFeedback.cards[card.cardId],
-                                        onRetry = { viewModel.retryReconnect(card) },
-                                        onDismiss = { viewModel.dismissReconnect(card) },
-                                    )
-                                }
-
-                                items(visibleTranscript, key = { it.messageId }) { message ->
-                                    val tasks = tasksByAnchor[message.messageId].orEmpty()
-                                    val turn = foregroundTurns[message.messageId]
-                                    val requestId = retrySources[message.messageId]?.messageId
-                                    val canRetry = requestId != null && !busy.sending && !streaming.active &&
-                                        foregroundTurns[requestId]?.needsVerification != true &&
-                                        tasksByAnchor[requestId].orEmpty().none { it.status == BotTaskStatus.UNKNOWN }
-                                    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-                                        val nativeLinkSource = if (message.role == AgentBotUiState.Role.BOT) {
-                                            NativeChatLinkSource(
-                                                message.messageId,
-                                                taskCardSessionId = boundSessionId.takeIf(String::isNotBlank),
-                                            ) { taskId, sessionId ->
-                                                val sameSession = viewModel.boundSessionId.value == sessionId
-                                                if (sameSession) (onOpenTask ?: viewModel::openTaskDetails)(taskId)
-                                                sameSession
-                                            }
-                                        } else {
-                                            null
-                                        }
-                                        if (message.hasBotConversationContent()) CompositionLocalProvider(LocalNativeChatLinkSource provides nativeLinkSource) {
-                                            AgentMessageBubble(
-                                                message = message,
-                                                reactions = annotationsByMsg[message.messageId].orEmpty(),
-                                                chatPreferences = chatPreferences,
-                                                showPublishedSources = true,
-                                                onRetry = if (canRetry) {
-                                                    { viewModel.retryMessage(message.messageId) }
-                                                } else null,
-                                                onDelete = { deleteTarget = message },
-                                                onReact = { emoji -> viewModel.reactToMessage(message.messageId, emoji) },
-                                                onRemoveReaction = viewModel::removeAnnotation,
-                                                onQuote = if (composer.editingMessageId == null) ({ viewModel.setQuotedMessage(message) }) else null,
-                                                onEdit = if (message.hasAgentUserInput() && !busy.sending) ({ viewModel.startEditingMessage(message) }) else null,
-                                                onSavePreference = { viewModel.beginExplicitPreferenceFromMessage(message.messageId) },
-                                                onSaveSkill = { viewModel.beginChatSkill(message.messageId) },
-                                                onSaveAsRoutine = { body ->
-                                                    val title = body.lineSequence().firstOrNull(String::isNotBlank).orEmpty().trim().take(24)
-                                                        .ifBlank { resolvedName }
-                                                    coroutineScope.launch {
-                                                        if (viewModel.createRoutine(title = title, goalPrompt = body)) {
-                                                            MuseToast.show(savedRoutineToastText)
-                                                        } else {
-                                                            MuseToast.show(localizedResources.getString(R.string.common_save_failed))
-                                                        }
-                                                    }
-                                                },
-                                                onOpenMediaViewer = { images, index ->
-                                                    viewerMedia = images to index
-                                                },
-                                            )
-                                        }
-
-                                        delegationApprovals.ForMessage(message.messageId)
-                                        tasks.forEach { task ->
-                                            BotConversationTaskAction(
-                                                task, openTask, viewModel::continueTask, viewModel::retryTask, viewModel::cancelTask,
-                                                showVerifiedOutputs = task.requestMessageId != latestRequestId,
-                                            )
-                                            TeamMemberReceiptsForTask(task.taskId, boundSessionId)
-                                        }
-                                        if (turn?.stopped == true) {
-                                            BotConversationStatus(
-                                                text = stringResource(
-                                                    if (turn.needsVerification) R.string.bot_reply_stopped_verify else R.string.bot_reply_stopped,
-                                                ),
-                                                actionLabel = if (canRetry) stringResource(R.string.common_retry) else null,
-                                                onAction = { viewModel.retryMessage(message.messageId) },
-                                            )
-                                        }
-                                        if (showExecutionDetails) {
-                                            BotExecutionDetails(turn?.steps.orEmpty() + tasks.flatMap { it.botExecutionSteps() })
-                                        }
-
-                                        choiceCardsByAnchor[message.messageId].orEmpty().forEach { choice ->
-                                            AgentChoiceCard(
-                                                card = choice,
-                                                onSelectOption = viewModel::selectChoiceOption,
-                                            )
-                                        }
-
-                                        watcherConfirmCardsByAnchor[message.messageId].orEmpty().forEach { card ->
-                                            AgentWatcherConfirmCard(
-                                                card = card,
-                                                onSelectOption = viewModel::selectChoiceOption,
-                                                onDismiss = viewModel::dismissCard,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // 未锚定历史待处理任务已收拢到顶栏对话状态与助手详情页，流内仅保留已验证产物和执行明细。
-                                items(unanchoredOutputs, key = { "task-outcome:${it.taskId}" }) { task ->
-                                    Column {
-                                        task.verifiedOutputs.forEach { output ->
-                                            BotVerifiedOutputAction(task, output, openTask)
-                                        }
-                                        if (showExecutionDetails) BotExecutionDetails(task.botExecutionSteps())
-                                    }
-                                }
-
-                                // 流内原生审批拍板卡
-                                foregroundMcpApproval?.let { request ->
-                                    item(key = "foreground-mcp-approval:${request.requestId}") {
-                                        AgentForegroundMcpApprovalCard(
-                                            request = request,
-                                            onApprove = { viewModel.decideForegroundMcpApproval(request.requestId, true) },
-                                            onDeny = { viewModel.decideForegroundMcpApproval(request.requestId, false) },
-                                            showExecutionDetails = showExecutionDetails,
-                                        )
-                                    }
-                                }
-                                approvalFeedback.receipt?.let { receipt ->
-                                    item(key = "approval-receipt") {
-                                        AgentApprovalReceipt(receipt) { viewModel.dismissApprovalReceipt(receipt) }
-                                    }
-                                }
-                                items(pendingApprovals, key = { "approval:${it.approvalId}" }) { approval ->
-                                    AgentInlineApprovalCard(
-                                        row = approval,
-                                        onDecide = viewModel::decideBackgroundApproval,
-                                        submission = approvalFeedback.submissions[approval.approvalId],
-                                        onOpenTask = onOpenTask ?: viewModel::openTaskDetails,
-                                    )
-                                }
-
-                                // 流内待审阅工作区变更交付卡
-                                items(candidates, key = { "candidate:${it.stagedId}" }) { candidate ->
-                                    AgentArtifactDeliveryCard(
-                                        candidate = candidate,
-                                        onOpen = onOpenArtifact ?: viewModel::openCandidatePreview,
-                                        onDiscard = viewModel::discardCandidate,
-                                    )
-                                }
-
-                                // 未锚定的后续建议卡
-                                items(unanchoredChoiceCards, key = { "choice:${it.cardId}" }) { choice ->
-                                    AgentChoiceCard(
-                                        card = choice,
-                                        onSelectOption = viewModel::selectChoiceOption,
-                                    )
-                                }
-
-                                // 未锚定的新跟进确认卡
-                                items(unanchoredWatcherConfirmCards, key = { "watcher-confirm:${it.cardId}" }) { card ->
-                                    AgentWatcherConfirmCard(
-                                        card = card,
-                                        onSelectOption = viewModel::selectChoiceOption,
-                                        onDismiss = viewModel::dismissCard,
-                                    )
-                                }
-
-                                val replyHasContent = streaming.text.isNotBlank() ||
-                                    (chatPreferences.agentShowThinking && streaming.reasoning.isNotBlank()) ||
-                                    (chatPreferences.agentShowMood && streaming.mood.isNotBlank())
-                                if (showingReply || (streaming.active && replyHasContent)) {
-                                    item(key = "streaming-bubble") {
-                                        AgentStreamingBubble(
-                                            streaming = streaming,
-                                            chatPreferences = chatPreferences,
-                                            awaitingApproval = foregroundMcpApproval != null,
-                                            replyKey = latestRequestId,
-                                        )
-                                    }
-                                }
-                                items(latestOutputs, key = { (task, output) -> "verified-output:${task.verifiedOutputKey(output)}" }) { (task, output) ->
-                                    BotVerifiedOutputAction(task, output, openTask, animateFromWorking = task.verifiedOutputKey(output) == animatedOutputKey)
-                                }
-                                if (streaming.active && (composer.text.isNotBlank() || composer.pendingImages.isNotEmpty())) {
-                                    item(key = "stop-reply") {
-                                        io.zer0.muse.ui.common.form.MuseTextAction(
-                                            text = stringResource(R.string.agent_bot_stop_reply),
-                                            onClick = viewModel::stopReply,
-                                        )
-                                    }
-                                }
-                                if (latestRequestId != null && latestRequestId in retrySources &&
-                                    !busy.sending && !streaming.active &&
-                                    busy.error in setOf(AgentBotError.PROVIDER_FAILED, AgentBotError.RATE_LIMITED, AgentBotError.MISSING_BOT_SAY) &&
-                                    foregroundTurns[latestRequestId]?.needsVerification != true &&
-                                    tasksByAnchor[latestRequestId].orEmpty().none { it.status == BotTaskStatus.UNKNOWN }
+                            if (!isWelcomeEmpty || io.zer0.muse.data.agentbot.BotLiveFeatures.enabled(assistantId)) {
+                                val transcriptMargin = if (chatPreferences.bubbleFullWidth) MuseSpacing.sm else MusePaddings.screen
+                                val transcriptViewportPadding = agentConversationTranscriptPadding(
+                                    margin = transcriptMargin,
+                                    follow = transcriptFollow,
+                                )
+                                LazyColumn(
+                                    modifier = agentConversationTranscriptBounds(topOverlayPadding, transcriptFollow)
+                                        .then(transcriptFollow.transcriptModifier)
+                                        .museJumpRail(
+                                            listState = transcriptListState,
+                                            sessionId = boundSessionId.takeUnless {
+                                                isLoading || loadingOlderTranscript || visibleTranscript.isEmpty()
+                                            },
+                                            contentPadding = transcriptViewportPadding,
+                                            edgeWidth = MuseSpacing.sm,
+                                            anchors = { transcriptAnchors },
+                                            isCurrentSession = { viewModel.boundSessionId.value == boundSessionId },
+                                            onNavigationChanged = transcriptFollow::onJumpRailChanged,
+                                        ),
+                                    state = transcriptListState,
+                                    userScrollEnabled = !isWelcomeEmpty,
+                                    contentPadding = transcriptViewportPadding,
+                                    verticalArrangement = Arrangement.spacedBy(MusePaddings.auxGap),
                                 ) {
-                                    item(key = "retry-reply") {
-                                        io.zer0.muse.ui.common.form.MuseTextAction(
-                                            text = stringResource(R.string.common_retry),
-                                            onClick = { viewModel.retryMessage(latestRequestId) },
+                                    if (hasOlderTranscript) {
+                                        item(key = "load-older") {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                MuseCapsuleButton(
+                                                    text = stringResource(R.string.agent_screen_load_older),
+                                                    onClick = viewModel::loadOlderTranscript,
+                                                    loading = loadingOlderTranscript,
+                                                    variant = IosCapsuleButtonVariant.Text,
+                                                    fillWidth = false,
+                                                    size = MuseButtonSize.Compact,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // 主动简报 / 建议行动卡
+                                    items(cueCards, key = { "cue:${it.cardId}" }) { cue ->
+                                        AgentCueBriefingCard(
+                                            card = cue,
+                                            onSelectAction = viewModel::selectChoiceOption,
+                                            onDismiss = viewModel::dismissCard,
                                         )
                                     }
+
+                                    reconnectFeedback.receipt?.let { receipt ->
+                                        item(key = "reconnect-receipt") {
+                                            AgentReconnectReceipt(receipt, onOpenTask ?: viewModel::openTaskDetails) {
+                                                viewModel.dismissReconnectReceipt(receipt)
+                                            }
+                                        }
+                                    }
+                                    items(reconnectCards, key = { "reconnect:${it.cardId}" }) { card ->
+                                        AgentReconnectCard(
+                                            card = card,
+                                            fixActions = reconnectFixActions,
+                                            feedback = reconnectFeedback.cards[card.cardId],
+                                            onRetry = { viewModel.retryReconnect(card) },
+                                            onDismiss = { viewModel.dismissReconnect(card) },
+                                        )
+                                    }
+
+                                    items(visibleTranscript, key = { it.messageId }) { message ->
+                                        val tasks = tasksByAnchor[message.messageId].orEmpty()
+                                        val turn = foregroundTurns[message.messageId]
+                                        val requestId = retrySources[message.messageId]?.messageId
+                                        val replyFailureCard = failedRepliesByAnchor[message.messageId]
+                                        val replyFailure = replyFailureCard?.let { agentReplyFailure(it.title) } ?: turn?.replyFailure
+                                        val canRetry = requestId != null && !busy.sending && !streaming.active &&
+                                            foregroundTurns[requestId]?.needsVerification != true &&
+                                            tasksByAnchor[requestId].orEmpty().none { it.status == BotTaskStatus.UNKNOWN }
+                                        val hasReplyFailure = requestId?.let {
+                                            it in failedRepliesByAnchor || foregroundTurns[it]?.replyFailure != null
+                                        } == true
+                                        Column(
+                                            modifier = Modifier.then(
+                                                if (message.role == AgentBotUiState.Role.USER) {
+                                                    Modifier.testTag("bot_input_row:${message.messageId}")
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ).then(agentTranscriptItemSemantics(transcriptFollow, message.messageId)),
+                                            verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
+                                        ) {
+                                            timeline.gapTimestamps[message.messageId]?.let { BotCasualTimeDivider(it) }
+                                            val nativeLinkSource = if (message.role == AgentBotUiState.Role.BOT) {
+                                                NativeChatLinkSource(
+                                                    message.messageId,
+                                                    taskCardSessionId = boundSessionId.takeIf(String::isNotBlank),
+                                                ) { taskId, sessionId ->
+                                                    val sameSession = viewModel.boundSessionId.value == sessionId
+                                                    if (sameSession) (onOpenTask ?: viewModel::openTaskDetails)(taskId)
+                                                    sameSession
+                                                }
+                                            } else {
+                                                null
+                                            }
+                                            if (message.hasBotConversationContent()) {
+                                                CompositionLocalProvider(LocalNativeChatLinkSource provides nativeLinkSource) {
+                                                    AgentMessageBubble(
+                                                        message = message,
+                                                        assistantReplyReveal = assistantReplyReveal?.takeIf { it.messageId == message.messageId },
+                                                        onAssistantBubbleRevealed = {
+                                                            if (isCurrentStatusScope() && transcriptFollow.following && !transcriptFollow.jumpRailActive &&
+                                                                chatPreferences.autoScrollToBottom && !transcriptListState.isScrollInProgress
+                                                            ) {
+                                                                val last = transcriptListState.layoutInfo.totalItemsCount - 1
+                                                                if (last >= 0) {
+                                                                    transcriptListState.requestScrollToItem(
+                                                                        last,
+                                                                        Int.MAX_VALUE / 2,
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        reactions = annotationsByMsg[message.messageId].orEmpty(),
+                                                        chatPreferences = chatPreferences,
+                                                        showPublishedSources = true,
+                                                        onRetry = if (canRetry && !hasReplyFailure) {
+                                                            { viewModel.retryMessage(message.messageId) }
+                                                        } else {
+                                                            null
+                                                        },
+                                                        onDelete = { deleteTarget = message },
+                                                        onReact = { emoji -> viewModel.reactToMessage(message.messageId, emoji) },
+                                                        onRemoveReaction = viewModel::removeAnnotation,
+                                                        onQuote = if (composer.editingMessageId == null) {
+                                                            (
+                                                                {
+                                                                    viewModel.setQuotedMessage(
+                                                                        message,
+                                                                    )
+                                                                }
+                                                                )
+                                                        } else {
+                                                            null
+                                                        },
+                                                        onEdit = if (message.hasAgentUserInput() && !busy.sending) {
+                                                            (
+                                                                {
+                                                                    viewModel.startEditingMessage(
+                                                                        message,
+                                                                    )
+                                                                }
+                                                                )
+                                                        } else {
+                                                            null
+                                                        },
+                                                        onSavePreference = {
+                                                            viewModel.beginExplicitPreferenceFromMessage(
+                                                                message.messageId,
+                                                            )
+                                                        },
+                                                        onSaveSkill = { viewModel.beginChatSkill(message.messageId) },
+                                                        onOpenGoalPlan = if (planVisible) {
+                                                            { selectGoalPlan(it.plan) }
+                                                        } else null,
+                                                        onSaveAsRoutine = { body ->
+                                                            val title = body.lineSequence().firstOrNull(
+                                                                String::isNotBlank,
+                                                            ).orEmpty().trim().take(24)
+                                                                .ifBlank { resolvedName }
+                                                            coroutineScope.launch {
+                                                                if (viewModel.createRoutine(title = title, goalPrompt = body)) {
+                                                                    MuseToast.show(savedRoutineToastText)
+                                                                } else {
+                                                                    MuseToast.show(
+                                                                        localizedResources.getString(R.string.common_save_failed),
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        onOpenMediaViewer = { images, index ->
+                                                            viewerMedia = images to index
+                                                        },
+                                                    )
+                                                }
+                                            }
+
+                                            delegationApprovals.ForMessage(message.messageId)
+                                            tasks.forEach { task ->
+                                                BotCasualTaskStatus(
+                                                    task, planVisible && task.taskId in currentTaskIds && !matchingBottomPlan(task),
+                                                    liveTaskStatuses, openScopedTask,
+                                                    anchoredToSource = true,
+                                                )
+                                                BotConversationTaskAction(
+                                                    task,
+                                                    openTask,
+                                                    viewModel::continueTask,
+                                                    viewModel::retryTask,
+                                                    showVerifiedOutputs = task.requestMessageId != latestRequestId,
+                                                    onDismissCard = if (requiresAttention(task)) null else { _ -> dismissTaskCard(task) },
+                                                )
+                                                TeamMemberReceiptsForTask(
+                                                    task.taskId,
+                                                    boundSessionId,
+                                                    onOpenRetry = viewModel::openTeamMemberRetryDetails,
+                                                )
+                                            }
+                                            if (replyFailure != null) {
+                                                AgentReplyFailureStatus(
+                                                    failure = replyFailure,
+                                                    canRetry = canRetry && replyFailureCard != null && replyFailureCard.payloadJson != "{}",
+                                                    onRetry = { replyFailureCard?.let(viewModel::retryReplyFailure) },
+                                                )
+                                            } else if (turn?.stopped == true) {
+                                                BotConversationStatus(
+                                                    text = stringResource(
+                                                        if (turn.needsVerification) R.string.bot_reply_stopped_verify else R.string.bot_reply_stopped,
+                                                    ),
+                                                    actionLabel = if (canRetry) stringResource(R.string.common_retry) else null,
+                                                    onAction = { viewModel.retryMessage(message.messageId) },
+                                                )
+                                            }
+                                            if (showExecutionDetails) {
+                                                if (turn != null) {
+                                                    BotForegroundExecutionDetails(
+                                                        turn = turn,
+                                                        awaitingApproval = foregroundMcpApproval != null &&
+                                                            statusTurn?.requestId == message.messageId,
+                                                    )
+                                                }
+                                                BotExecutionDetails(tasks.flatMap { it.botExecutionSteps() })
+                                            }
+
+                                            choiceCardsByAnchor[message.messageId].orEmpty().forEach { choice ->
+                                                AgentChoiceCard(
+                                                    card = choice,
+                                                    onSelectOption = viewModel::selectChoiceOption,
+                                                )
+                                            }
+
+                                            watcherConfirmCardsByAnchor[message.messageId].orEmpty().forEach { card ->
+                                                AgentWatcherConfirmCard(
+                                                    card = card,
+                                                    onSelectOption = viewModel::selectChoiceOption,
+                                                    onDismiss = viewModel::dismissCard,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    items(pendingInputs, key = { it.id }) { input ->
+                                        if (input.id != dockedInput?.id) {
+                                            AgentInputEchoBubble(input, chatPreferences) { viewModel.retryInputEcho(input.id) }
+                                        }
+                                    }
+                                    items(unanchoredTaskRows, key = { "task-outcome:${it.taskId}" }) { task ->
+                                        Column {
+                                            BotCasualTaskStatus(
+                                                task, planVisible && task.taskId in currentTaskIds && !matchingBottomPlan(task),
+                                                liveTaskStatuses, openScopedTask,
+                                            )
+                                            if (task.taskId in actionTaskIds || task.hasVerifiedOutputs) {
+                                                BotConversationTaskAction(
+                                                    task,
+                                                    openScopedTask,
+                                                    viewModel::continueTask,
+                                                    viewModel::retryTask,
+                                                    onDismissCard = if (requiresAttention(task)) null else { _ -> dismissTaskCard(task) },
+                                                )
+                                            }
+                                            if (showExecutionDetails) BotExecutionDetails(task.botExecutionSteps())
+                                        }
+                                    }
+
+                                    // 流内原生审批拍板卡
+                                    foregroundMcpApproval?.let { request ->
+                                        item(key = "foreground-mcp-approval:${request.requestId}") {
+                                            AgentForegroundMcpApprovalCard(
+                                                request = request,
+                                                onApprove = { viewModel.decideForegroundMcpApproval(request.requestId, true) },
+                                                onDeny = { viewModel.decideForegroundMcpApproval(request.requestId, false) },
+                                                showExecutionDetails = showExecutionDetails,
+                                            )
+                                        }
+                                    }
+                                    approvalFeedback.receipt?.let { receipt ->
+                                        item(key = "approval-receipt") {
+                                            AgentApprovalReceipt(receipt, receiptEmphasis) { viewModel.dismissApprovalReceipt(receipt) }
+                                        }
+                                    }
+                                    items(pendingApprovals, key = { "approval:${it.approvalId}" }) { approval ->
+                                        AgentInlineApprovalCard(
+                                            row = approval,
+                                            onDecide = viewModel::decideBackgroundApproval,
+                                            submission = approvalFeedback.submissions[approval.approvalId],
+                                            onOpenTask = onOpenTask ?: viewModel::openTaskDetails,
+                                        )
+                                    }
+
+                                    // 流内待审阅工作区变更交付卡
+                                    items(candidates, key = { "candidate:${it.stagedId}" }) { candidate ->
+                                        AgentArtifactDeliveryCard(
+                                            candidate = candidate,
+                                            onOpen = onOpenArtifact ?: viewModel::openCandidatePreview,
+                                            onDiscard = viewModel::discardCandidate,
+                                        )
+                                    }
+
+                                    // 未锚定的后续建议卡
+                                    items(unanchoredChoiceCards, key = { "choice:${it.cardId}" }) { choice ->
+                                        AgentChoiceCard(
+                                            card = choice,
+                                            onSelectOption = viewModel::selectChoiceOption,
+                                        )
+                                    }
+
+                                    // 未锚定的新跟进确认卡
+                                    items(unanchoredWatcherConfirmCards, key = { "watcher-confirm:${it.cardId}" }) { card ->
+                                        AgentWatcherConfirmCard(
+                                            card = card,
+                                            onSelectOption = viewModel::selectChoiceOption,
+                                            onDismiss = viewModel::dismissCard,
+                                        )
+                                    }
+
+                                    val publishedTail = assistantReplyReveal?.let { it.messageId == transcript.lastOrNull()?.messageId } == true
+                                    if (streaming.hasVisibleAgentContent(chatPreferences) && !publishedTail) {
+                                        item(key = "streaming-bubble:$replyKey") {
+                                            AgentStreamingBubble(
+                                                streaming = streaming,
+                                                chatPreferences = chatPreferences,
+                                                awaitingApproval = foregroundMcpApproval != null,
+                                                replyKey = replyKey,
+                                            )
+                                        }
+                                    }
+                                    items(
+                                        latestOutputs,
+                                        key = { (task, output) -> "verified-output:${task.verifiedOutputKey(output)}" },
+                                    ) { (task, output) ->
+                                        BotVerifiedOutputAction(
+                                            task,
+                                            output,
+                                            openTask,
+                                            animateFromWorking = task.verifiedOutputKey(output) == animatedOutputKey,
+                                        )
+                                    }
+                                    if (latestRequestId != null && latestRequestId in retrySources &&
+                                        !busy.sending && !streaming.active &&
+                                        latestRequestId !in failedRepliesByAnchor && foregroundTurns[latestRequestId]?.replyFailure == null &&
+                                        busy.error in setOf(AgentBotError.PROVIDER_FAILED, AgentBotError.RATE_LIMITED, AgentBotError.MISSING_BOT_SAY) &&
+                                        foregroundTurns[latestRequestId]?.needsVerification != true &&
+                                        tasksByAnchor[latestRequestId].orEmpty().none { it.status == BotTaskStatus.UNKNOWN }
+                                    ) {
+                                        item(key = "retry-reply") {
+                                            io.zer0.muse.ui.common.form.MuseTextAction(
+                                                text = stringResource(R.string.common_retry),
+                                                onClick = { viewModel.retryMessage(latestRequestId) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (isWelcomeEmpty && !isLoading && !scopeError) {
+                                AgentWelcomeCanvas(
+                                    assistantName = resolvedName,
+                                    modifier = agentConversationWelcomeBounds(topOverlayPadding, transcriptFollow),
+                                )
+                            }
+                        }
+                    }
+
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        io.zer0.muse.ui.theme.LocalLayerBackdrop provides
+                            (pageLayerBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AgentConversationTopOverlay(onHeightChanged = { topOverlayHeightPx = it }) {
+                                val workbenchLabel = stringResource(R.string.agent_hub_open_workbench)
+                                val header: @Composable () -> Unit = {
+                                    AgentFloatingHeader(
+                                        assistant = profileAssistant,
+                                        leadingIcon = leadingIcon,
+                                        leadingLabel = leadingLabel,
+                                        leadingUnread = leadingUnread,
+                                        onLeadingClick = onLeadingClick,
+                                        onOpenProfile = { onProfileOpenChange(true) },
+                                        onOpenSearch = onOpenSearch,
+                                        quickActions = listOf(
+                                            ChatQuickAction("workbench", MuseIcons.computer, workbenchLabel) {
+                                                workbenchTab = AgentWorkbenchTab.FOLLOW_UP
+                                            },
+                                        ) + headerQuickActions + ChatQuickAction(
+                                            key = "restart_context",
+                                            icon = MuseIcons.refresh,
+                                            label = stringResource(R.string.chat_tool_restart_context),
+                                            enabled = boundSessionId.isNotBlank() && !busy.sending,
+                                            onClick = { confirmRestart = true },
+                                        ),
+                                        sessionRows = headerRows + listOfNotNull(
+                                            acquaintance?.editAction,
+                                            stopForegroundReply?.let { stop ->
+                                                ChatMoreRow.Action(
+                                                    key = "stop_foreground_reply",
+                                                    icon = MuseIcons.stop,
+                                                    label = stringResource(R.string.bot98_think_stop_reply),
+                                                    onClick = stop,
+                                                )
+                                            },
+                                            sessionMemoryEnabled?.let { enabled ->
+                                                ChatMoreRow.Toggle(
+                                                    "memory",
+                                                    MuseIcons.brain,
+                                                    stringResource(R.string.chat_more_use_memory),
+                                                    checked = enabled,
+                                                ) { viewModel.setSessionMemoryEnabled(boundSessionId, it) }
+                                            },
+                                        ) + BotLiveSettingsMenuRows(
+                                            viewModel, assistantId, boundSessionId, planVisible,
+                                        ),
+                                        toolRows = listOf(
+                                            ChatMoreRow.Action("conversation_status", MuseIcons.activity, stringResource(R.string.chat_status_title), onClick = openAllBotStatus),
+                                        ) + listOfNotNull(
+                                            if (hasConversationPlans) {
+                                                ChatMoreRow.Action(
+                                                    "conversation_plans", MuseIcons.activity,
+                                                    stringResource(R.string.mu317_newplan_view),
+                                                    onClick = {
+                                                        botStatus.close()
+                                                        planBarNavigation.openPlanList = true
+                                                    },
+                                                )
+                                            } else {
+                                                null
+                                            },
+                                        ) + headerToolRows,
+                                        hasActivity = activeBadgeCount > 0 || pendingApprovals.isNotEmpty(),
+                                        museClassic = museClassic,
+                                        compactIdentity = compactHeader,
+                                        duration = acquaintance?.duration,
+                                    )
+                                }
+                                AgentConversationHeader(headerHost, museClassic, header) {
+                                    key(botStatus, statusScopeValid) {
+                                        AgentStatusCapsule(
+                                            item = currentBotStatus,
+                                            count = visibleBotStatusItems.size,
+                                            onOpen = openCurrentBotStatus,
+                                            onOpenAll = openAllBotStatus,
+                                        )
+                                    }
+                                }
+                                if (isLoading) {
+                                    MuseIndeterminateProgressBar(modifier = Modifier.fillMaxWidth())
+                                }
+                                if (scopeError) {
+                                    ScopeErrorRow(onRetry = viewModel::retryScope)
                                 }
                             }
                         }
                     }
                 }
-
                 androidx.compose.runtime.CompositionLocalProvider(
                     io.zer0.muse.ui.theme.LocalLayerBackdrop provides
                         (pageLayerBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
+                    LocalAgentTranscriptVisible provides isTranscriptVisible,
+                    LocalComposerWidthObserver provides planBarNavigation::observeComposerWidth,
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // 上滑历史时浮现的回到底部悬浮圆按钮（与普通对话一致居中对齐，避让底部悬浮输入岛）
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !shouldFollowTranscript && transcript.isNotEmpty(),
-                            enter = if (reducedTranscriptMotion) androidx.compose.animation.EnterTransition.None else fadeIn() + scaleIn(),
-                            exit = if (reducedTranscriptMotion) androidx.compose.animation.ExitTransition.None else fadeOut() + scaleOut(),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(
-                                    bottom = MusePaddings.contentGap,
-                                ),
-                        ) {
-                            Surface(
-                                onClick = {
-                                    shouldFollowTranscript = true
-                                    coroutineScope.launch {
-                                        val last = transcriptListState.layoutInfo.totalItemsCount - 1
-                                        if (last >= 0) {
-                                            if (reducedTranscriptMotion) transcriptListState.scrollToItem(last)
-                                            else transcriptListState.animateScrollToItem(last)
-                                        }
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface,
-                                shadowElevation = MuseElevation.high,
-                                border = BorderStroke(
-                                    width = MuseBorderWidth.hairline,
-                                    color = MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                                modifier = Modifier.size(MuseIconSizes.topBarSolid),
+                    AgentConversationBottomOverlay(
+                        top = topOverlayPadding,
+                        follow = transcriptFollow,
+                        jump = {
+                            BotCasualTranscriptJump(
+                                unreadState = unreadTranscript,
+                                timeline = timeline,
+                                firstMessageIndex = transcriptStartIndex,
+                                follow = transcriptFollow,
+                                isConversationVisible = isTranscriptVisible,
+                                autoScroll = chatPreferences.autoScrollToBottom,
+                                reducedMotion = reducedTranscriptMotion,
+                                isCurrentConversation = isCurrentStatusScope,
+                            )
+                        },
+                        suggestions = { AgentPendingInputDock(dockedInput, chatPreferences) },
+                        task = {
+                            Ui106BotPlanHost(
+                                plans = conversationPlans,
+                                onChange = updateConversationPlan,
+                                onOpenInline = botStatus::close,
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = MuseIcons.arrowDown,
-                                        contentDescription = stringResource(R.string.agent_hub_scroll_bottom_cd),
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(MuseIconSizes.iconSmall),
-                                    )
-                                }
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                                .onSizeChanged { topOverlayHeightPx = it.height }
-                                .statusBarsPadding()
-                                .padding(top = MuseSpacing.xs),
-                        ) {
-                            val workbenchLabel = stringResource(R.string.agent_hub_open_workbench)
-                            val header: @Composable () -> Unit = {
-                                AgentFloatingHeader(
-                                    assistant = profileAssistant,
-                                    leadingIcon = leadingIcon,
-                                    leadingLabel = leadingLabel,
-                                    leadingUnread = leadingUnread,
-                                    onLeadingClick = onLeadingClick,
-                                    onOpenProfile = { onProfileOpenChange(true) },
-                                    onOpenSearch = onOpenSearch,
-                                    quickActions = listOf(
-                                        ChatQuickAction("workbench", MuseIcons.computer, workbenchLabel) {
-                                            workbenchTab = AgentWorkbenchTab.FOLLOW_UP
-                                        },
-                                    ) + headerQuickActions + ChatQuickAction(
-                                        key = "restart_context",
-                                        icon = MuseIcons.refresh,
-                                        label = stringResource(R.string.chat_tool_restart_context),
-                                        enabled = boundSessionId.isNotBlank() && !busy.sending,
-                                        onClick = { confirmRestart = true },
-                                    ),
-                                    sessionRows = headerRows + listOfNotNull(
-                                        sessionMemoryEnabled?.let { enabled ->
-                                            ChatMoreRow.Toggle(
-                                                "memory",
-                                                MuseIcons.brain,
-                                                stringResource(R.string.chat_more_use_memory),
-                                                checked = enabled,
-                                            ) { viewModel.setSessionMemoryEnabled(boundSessionId, it) }
-                                        },
-                                    ),
-                                    toolRows = listOf(
-                                        ChatMoreRow.Action("conversation_status", MuseIcons.activity, stringResource(R.string.chat_status_title), onClick = conversationStatus.open),
-                                    ) + headerToolRows,
-                                    hasActivity = activeBadgeCount > 0 || pendingApprovals.isNotEmpty(),
+                                BotLiveConversationFooter(
+                                    viewModel,
+                                    assistantId,
+                                    boundSessionId,
+                                    settingsRepo,
+                                    workbenchTab,
+                                    transcriptListState,
+                                    visibleTranscript.lastOrNull()?.messageId,
+                                    assistantName = activeAssistant?.takeIf { it.id == assistantId }?.name?.takeIf(String::isNotBlank),
+                                    projection = projection,
+                                    navigation = planBarNavigation,
+                                    onOpenTask = openScopedTask,
+                                    onViewPlan = { selectGoalPlan(it) },
+                                    planVisible = planVisible,
+                                    messages = transcript,
                                 )
                             }
-                            if (headerHost == null) {
-                                header()
-                            } else {
-                                val latestHeader = androidx.compose.runtime.rememberUpdatedState(header)
-                                androidx.compose.runtime.DisposableEffect(headerHost) {
-                                    headerHost.content = { latestHeader.value() }
-                                    onDispose { headerHost.content = null }
-                                }
-                                androidx.compose.foundation.layout.Spacer(Modifier.height(headerHost.height))
+                        },
+                        pendingAction = {
+                            Column {
+                                TeachRecordingFinishDock(teachState, onFinish = viewModel::finishTeachRecording)
+                                AgentBotPendingAction(viewModel, assistantId, boundSessionId)
                             }
-
-                            AgentConversationStatusStack(
-                                conversationKey = statusConversationKey,
-                                events = conversationStatus.visible,
-                                onHideEvent = conversationStatus.hideEvent,
-                                hiddenKinds = conversationStatus.hiddenKinds,
-                                onToggleKind = conversationStatus.toggleKind,
-                                modifier = Modifier.padding(horizontal = MusePaddings.screen),
+                        },
+                        hasDraftPhotos = composer.pendingImages.isNotEmpty(),
+                    ) {
+                        key(boundSessionId, composer.botId) {
+                            val savedText = agentTextDrafts?.takeIf { it.first == boundSessionId }?.second.orEmpty()
+                            val savedTextControls = io.zer0.muse.ui.chat.SavedTextQueueControls(
+                                sessionId = boundSessionId,
+                                items = savedText,
+                                canSend = !busy.sending && !streaming.active,
+                                saving = agentTextDraftSaving || busy.sending,
+                                onSend = { viewModel.sendAgentDrafts(composer.botId, boundSessionId, it) },
+                                onEdit = { id, text -> viewModel.editAgentDrafts(composer.botId, boundSessionId, listOf(id), text) },
+                                onRemove = { id ->
+                                    coroutineScope.launch { viewModel.editAgentDrafts(composer.botId, boundSessionId, listOf(id)) }
+                                },
+                                onClear = {
+                                    coroutineScope.launch {
+                                        viewModel.editAgentDrafts(composer.botId, boundSessionId, savedText.map { it.id })
+                                    }
+                                },
                             )
-                            if (isLoading) {
-                                MuseIndeterminateProgressBar(modifier = Modifier.fillMaxWidth())
+                            val voiceActive = composerVoice.recording ||
+                                composerVoice.status == io.zer0.muse.asr.ASRStatus.Stopping ||
+                                composerVoice.status == io.zer0.muse.asr.ASRStatus.Connecting ||
+                                composerVoice.status == io.zer0.muse.asr.ASRStatus.Reconnecting
+                            LaunchedEffect(viewModel, composer.botId, boundSessionId, voiceActive) {
+                                viewModel.updateComposerPredictionVoice(composer.botId, boundSessionId, voiceActive)
                             }
-                            if (scopeError) {
-                                ScopeErrorRow(onRetry = viewModel::retryScope)
+                            val prediction = composerPrediction?.takeIf {
+                                it.turn.botId == composer.botId && it.turn.sessionId == boundSessionId &&
+                                    it.turn.replyId == visibleTranscript.lastOrNull()?.messageId
                             }
+                            AgentFloatingComposer(
+                                composer = composer,
+                                prediction = prediction?.text,
+                                onAcceptPrediction = { prediction?.let(viewModel::acceptComposerPrediction) == true },
+                                requestInputFocus = requestComposerFocus,
+                                onInputFocusConsumed = onComposerFocusConsumed,
+                                busy = busy,
+                                draftActions = viewModel.agentDraftActions(composer.botId, boundSessionId),
+                                savedTextControls = savedTextControls,
+                                savingTextDrafts = agentTextDraftSaving,
+                                isStreaming = streaming.active,
+                                errorText = busy.error?.let { error ->
+                                    if (latestRequestId?.let(foregroundTurns::get)?.needsVerification == true) {
+                                        agentErrorLabel(error) + "\n" + stringResource(R.string.agent_bot_prompt_verify_result)
+                                    } else {
+                                        agentErrorLabel(error)
+                                    }
+                                },
+                                enterToSend = chatPreferences.enterToSend,
+                                showExpandButton = chatPreferences.showExpandButton,
+                                isWebSearchEnabled = webSearchConfig.enabled,
+                                isRecording = composerVoice.recording,
+                                asrStatus = composerVoice.status,
+                                asrErrorMessage = composerVoice.error,
+                                recordingAmplitudes = composerVoice.amplitudes,
+                                onTextChange = viewModel::onComposerTextChange,
+                                onClearQuote = { viewModel.setQuotedMessage(null) },
+                                onCancelEdit = viewModel::cancelEditingMessage,
+                                onToggleWebSearch = viewModel::toggleWebSearch,
+                                onOpenKnowledgePicker = {
+                                    viewModel.suppressComposerPrediction()
+                                    showKnowledgePicker = true
+                                },
+                                replyPreference = replyPreference?.value,
+                                onOpenReplyPreference = viewModel::openReplyPreferenceEditor,
+                                onClearReplyPreference = viewModel::clearReplyPreference,
+                                selectedSkillName = selectedChatSkill?.value?.name,
+                                onClearSelectedSkill = viewModel::clearSelectedChatSkill,
+                                onOpenWorkspaceScope = if (boundSessionId.isNotBlank()) ({ showWorkspaceScope = true }) else null,
+                                onOpenConversationBackground = if (settingsRepo != null && boundSessionId.isNotBlank()) {
+                                    { showBackground = true }
+                                } else {
+                                    null
+                                },
+                                onPreviewPendingImage = { pendingImagePreviewIndex = it },
+                                onSend = {
+                                    val draft = viewModel.composer.value
+                                    val photoAdmission = if (draft.editingMessageId == null) {
+                                        photoHandoff?.capture(draft.pendingImages)
+                                    } else {
+                                        null
+                                    }
+                                    if (photoAdmission == null) {
+                                        viewModel.send()
+                                    } else {
+                                        viewModel.sendWithPhotoHandoff { id -> photoAdmission(id, null) }
+                                    }
+                                },
+                                onPickImages = {
+                                    viewModel.suppressComposerPrediction()
+                                    pickVisualMedia(false, false)
+                                },
+                                onPickGalleryImages = { uris ->
+                                    viewModel.suppressComposerPrediction()
+                                    viewModel.composerRecipient()?.let { recipient ->
+                                        viewModel.addPendingImages(recipient, uris, context)
+                                    }
+                                },
+                                onCapturePhoto = {
+                                    viewModel.suppressComposerPrediction()
+                                    capturePhoto()
+                                },
+                                onRemoveImage = viewModel::removePendingImage,
+                                onStartRecording = {
+                                    composerVoice.start().also { if (it) viewModel.suppressComposerPrediction() }
+                                },
+                                onStopRecording = composerVoice.stop,
+                                onCancelRecording = composerVoice.cancel,
+                                onOpenWorkbench = { workbenchTab = AgentWorkbenchTab.FOLLOW_UP },
+                                onStartTeach = {
+                                    viewModel.startTeachRecording()
+                                    workbenchTab = AgentWorkbenchTab.ROUTINES
+                                },
+                                onOpenModel = onOpenModel,
+                                onOpenProviderSettings = onOpenProviderSettings,
+                                onOpenRuntimeInstall = onOpenRuntimeInstall,
+                            )
                         }
                     }
                 }
             }
-            androidx.compose.runtime.CompositionLocalProvider(
-                io.zer0.muse.ui.theme.LocalLayerBackdrop provides
-                    (pageLayerBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .onSizeChanged { bottomOverlayHeightPx = it.height },
-                ) {
-                    if (!isWelcomeEmpty && suggestions.isNotEmpty()) {
-                        AgentSuggestionStrip(
-                            suggestions = suggestions,
-                            onSendSuggestion = viewModel::sendQuickPrompt,
-                            onDismissSuggestion = viewModel::dismissSuggestion,
-                        )
-                    }
-                    key(boundSessionId, composer.botId) {
-                        AgentFloatingComposer(
-                            composer = composer,
-                            requestInputFocus = requestComposerFocus,
-                            onInputFocusConsumed = onComposerFocusConsumed,
-                            busy = busy,
-                            isStreaming = streaming.active,
-                            errorText = busy.error?.let { error ->
-                                if (latestRequestId?.let(foregroundTurns::get)?.needsVerification == true) {
-                                    agentErrorLabel(error) + "\n" + stringResource(R.string.agent_bot_prompt_verify_result)
-                                } else agentErrorLabel(error)
-                            },
-                            enterToSend = chatPreferences.enterToSend,
-                            showExpandButton = chatPreferences.showExpandButton,
-                            isWebSearchEnabled = webSearchConfig.enabled,
-                            isRecording = recordedAudio.status == io.zer0.muse.asr.ASRStatus.Listening || systemRecording,
-                            asrStatus = recordedAudio.status,
-                            asrErrorMessage = recordedAudio.errorMessage,
-                            recordingAmplitudes = recordedAudio.amplitudes,
-                            showMic = showMic,
-                            onTextChange = viewModel::onComposerTextChange,
-                            onClearQuote = { viewModel.setQuotedMessage(null) },
-                            onCancelEdit = viewModel::cancelEditingMessage,
-                            onToggleWebSearch = viewModel::toggleWebSearch,
-                            onOpenKnowledgePicker = { showKnowledgePicker = true },
-                            replyPreference = replyPreference?.value,
-                            onOpenReplyPreference = viewModel::openReplyPreferenceEditor,
-                            onClearReplyPreference = viewModel::clearReplyPreference,
-                            selectedSkillName = selectedChatSkill?.value?.name,
-                            onClearSelectedSkill = viewModel::clearSelectedChatSkill,
-                            onOpenWorkspaceScope = if (boundSessionId.isNotBlank()) ({ showWorkspaceScope = true }) else null,
-                            onOpenConversationBackground = if (backgroundEditor != null && boundSessionId.isNotBlank()) {
-                                { showBackground = true }
+            AgentConversationExpandedChrome {
+                SpacesEdgeDock(
+                    cards = spaces,
+                    refreshingIds = refreshingSpaceIds,
+                    onRefresh = viewModel::refreshSpaceNow,
+                    onCardAction = viewModel::handleSpaceCardAction,
+                    onOpenSpacesTab = { workbenchTab = AgentWorkbenchTab.SPACES },
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                )
+            }
+        }
+    }
+
+    key(statusConversationKey, contextRestartSequence, planBarGeneration) {
+        AgentConversationStatusStack(
+            state = botStatus,
+            items = botStatusItems,
+            visibleItems = statusSheetItems,
+            hiddenKinds = hiddenStatusKinds,
+            onToggleKind = { kind, enabled ->
+                statusCoroutineScope.launch {
+                    statusSettings.updateChatPreferences { current ->
+                        current.copy(
+                            hiddenConversationStatusKinds = if (enabled) {
+                                current.hiddenConversationStatusKinds - kind.name
                             } else {
-                                null
+                                current.hiddenConversationStatusKinds + kind.name
                             },
-                            onPreviewPendingImage = { index ->
-                                val images = composer.pendingImages.map { "data:image/jpeg;base64,$it" }
-                                if (images.isNotEmpty()) viewerMedia = images to index
-                            },
-                            onSend = viewModel::send,
-                            onStopReply = viewModel::stopReply,
-                            onPickImages = { pickVisualMedia(false, false) },
-                            onPickGalleryImages = { uris ->
-                                viewModel.composerRecipient()?.let { recipient ->
-                                    viewModel.addPendingImages(recipient, uris, context)
-                                }
-                            },
-                            onCapturePhoto = capturePhoto,
-                            onRemoveImage = viewModel::removePendingImage,
-                            onStartRecording = startRecording@{
-                                if (systemSpeechInFlight) return@startRecording false
-                                if (viewModel.shouldUseApiRecording()) {
-                                    val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
-                                        context,
-                                        android.Manifest.permission.RECORD_AUDIO,
-                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-                                    if (hasMic) {
-                                        val recipient = viewModel.composerRecipient() ?: return@startRecording false
-                                        audioCapture.start(
-                                            asrConfig,
-                                            isCurrent = { viewModel.composerRecipient() == recipient },
-                                            submit = { viewModel.sendComposerSpeech(recipient, it) },
-                                        )
-                                    } else {
-                                        micPermissionLauncher.launchSafely(
-                                            android.Manifest.permission.RECORD_AUDIO,
-                                            context,
-                                        )
-                                        MuseToast.show(localizedResources.getString(R.string.chat_err_mic_permission))
-                                        false
-                                    }
-                                } else if (SpeechInput.isAvailable(context)) {
-                                    systemSpeechTarget = viewModel.composerRecipient() ?: return@startRecording false
-                                    systemRecording = true
-                                    true
-                                } else {
-                                    MuseToast.show(voiceUnavailableText)
-                                    false
-                                }
-                            },
-                            onStopRecording = {
-                                if (!systemRecording) {
-                                    audioCapture.commit()
-                                } else {
-                                    systemRecording = false
-                                    val target = systemSpeechTarget
-                                    if (!systemSpeechInFlight && target != null && target == viewModel.composerRecipient()) {
-                                        systemSpeechInFlight = voiceLauncher.launchSafely(
-                                            SpeechInput.createIntent(voiceRecordingPrompt),
-                                            context,
-                                            voiceUnavailableText,
-                                        )
-                                        if (!systemSpeechInFlight) systemSpeechTarget = null
-                                    } else {
-                                        systemSpeechTarget = null
-                                    }
-                                }
-                            },
-                            onCancelRecording = {
-                                if (!systemRecording) {
-                                    audioCapture.cancel()
-                                } else {
-                                    systemRecording = false
-                                    systemSpeechTarget = null
-                                }
-                            },
-                            onOpenWorkbench = { workbenchTab = AgentWorkbenchTab.FOLLOW_UP },
-                            onStartTeach = {
-                                viewModel.startTeachRecording()
-                                workbenchTab = AgentWorkbenchTab.ROUTINES
-                            },
-                            onOpenModel = onOpenModel,
-                            onOpenProviderSettings = onOpenProviderSettings,
-                            onOpenRuntimeInstall = onOpenRuntimeInstall,
                         )
                     }
                 }
-            }
-        }
-        SpacesEdgeDock(
-            cards = spaces,
-            refreshingIds = refreshingSpaceIds,
-            onRefresh = viewModel::refreshSpaceNow,
-            onCardAction = viewModel::handleSpaceCardAction,
-            onOpenSpacesTab = { workbenchTab = AgentWorkbenchTab.SPACES },
-            modifier = Modifier.align(Alignment.CenterEnd),
+            },
+            onOpenItem = openBotStatusItem,
+        )
+    }
+
+    AgentBotGoalPlanPreviewHost(
+        viewModel = viewModel,
+        assistantId = assistantId,
+        sessionId = boundSessionId,
+        transcript = transcript,
+        selection = goalPlanSelection,
+        onDismiss = { goalPlanSelection = null },
+        onOpenTask = openTask,
+    )
+
+    pendingImagePreviewIndex?.let { index ->
+        io.zer0.muse.ui.common.media.PendingImageOrderPreview(
+            images = composer.pendingImages,
+            initialIndex = index,
+            onDismiss = { pendingImagePreviewIndex = null },
+            onMove = viewModel::movePendingImage,
         )
     }
 
@@ -1389,27 +1709,43 @@ internal fun AgentBotScreen(
         )
     }
 
-    if (profileOpen && showPersona) UserPersonaEditor(assistantId, onDismiss = { showPersona = false })
+    if (profileOpen && showPersona) {
+        UserPersonaEditor(assistantId, resolvedName, onDismiss = { showPersona = false })
+    }
 
     if (showKnowledgePicker) {
-        io.zer0.muse.ui.knowledge.KnowledgeDocumentPicker(
-            assistant = activeAssistant,
-            knowledgeDocs = knowledgeDocs,
-            onPick = { document ->
-                val label = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.label(document) + " "
-                val current = composer.text
-                viewModel.onComposerTextChange(if (current.isBlank()) label else "$current\n$label")
-                showKnowledgePicker = false
-            },
-            onDismiss = { showKnowledgePicker = false },
-        )
+        val botId = composer.botId
+        val sessionId = boundSessionId
+        val editingMessageId = composer.editingMessageId
+        androidx.compose.runtime.key(botId, sessionId, editingMessageId) {
+            io.zer0.muse.ui.knowledge.KnowledgeDocumentPicker(
+                assistant = activeAssistant,
+                knowledgeDocs = knowledgeDocs,
+                initialIds = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection.ids(composer.text),
+                requiredAssistantId = botId.takeIf { it.isNotBlank() && it != AgentBotViewModel.DEFAULT_BOT_ID },
+                onApply = { documents, removed ->
+                    val current = viewModel.composer.value
+                    if (current.botId != botId || viewModel.boundSessionId.value != sessionId ||
+                        current.editingMessageId != editingMessageId
+                    ) {
+                        false
+                    } else {
+                        val updated = io.zer0.muse.knowledge.retrieval.KnowledgeDocumentSelection
+                            .applyToDraft(current.text, documents, removed)
+                        if (updated != current.text) viewModel.onComposerTextChange(updated)
+                        viewModel.composer.value.text == updated
+                    }
+                },
+                onDismiss = { showKnowledgePicker = false },
+            )
+        }
     }
 
     // 四域智能体工作台 BottomSheet
     LaunchedEffect(workbenchTab) {
         if (workbenchTab == null) profilePanel = null
     }
-    workbenchTab?.let { initialTab ->
+    BotWorkbenchHost(workbenchTab) { initialTab ->
         AgentWorkbenchSheet(
             initialTab = initialTab,
             profilePanel = profilePanel,
@@ -1448,7 +1784,7 @@ internal fun AgentBotScreen(
                     ConnectorFixTarget.NOTIFICATION -> openNotificationListenerSettings(context)
                     ConnectorFixTarget.CALENDAR ->
                         calendarPermissionLauncher.launch(android.Manifest.permission.READ_CALENDAR)
-                    ConnectorFixTarget.CHANNEL -> workbenchTab = AgentWorkbenchTab.SQUAD
+                    ConnectorFixTarget.CHANNEL -> openChannelSettings()
                     ConnectorFixTarget.REFRESH -> viewModel.refreshConnectorHealth()
                 }
             },
@@ -1469,6 +1805,7 @@ internal fun AgentBotScreen(
                     sshRepairTarget = node
                     showComputeNodeSetup = true
                 } else {
+                    showComputeNodeSetup = true
                     viewModel.repairComputeNode(nodeId)
                 }
             },
@@ -1512,6 +1849,10 @@ internal fun AgentBotScreen(
             onContinueTask = viewModel::continueTask,
             onRetryTask = viewModel::retryTask,
             onCancelTask = viewModel::cancelTask,
+            onOpenPlanTasks = {
+                workbenchTab = null
+                planBarNavigation.openTaskList = true
+            },
             approvalFeedback = approvalFeedback,
             onDismissApprovalReceipt = viewModel::dismissApprovalReceipt,
             onDecideApproval = viewModel::decideBackgroundApproval,
@@ -1555,70 +1896,13 @@ internal fun AgentBotScreen(
         )
     }
 
-    teachReview?.let { review ->
-        TeachSkillReviewDialog(
-            review = review,
-            onDismiss = viewModel::dismissTeachReview,
-            onSave = viewModel::saveTeachReview,
-        )
-    }
+    BotEditingDialogs(viewModel)
 
-    preferenceDraft?.let { draft ->
-        ExplicitPreferenceDialog(
-            draft = draft,
-            onDismiss = viewModel::dismissExplicitPreference,
-            onSave = viewModel::saveExplicitPreference,
-        )
-    }
-    replyPreferenceEditor?.let { editor ->
-        ReplyPreferenceDialog(
-            editor = editor,
-            onDismiss = viewModel::dismissReplyPreferenceEditor,
-            onAttach = viewModel::attachReplyPreference,
-        )
-    }
-    chatSkillDraft?.let { draft ->
-        ChatSkillEditorDialog(draft, onDismiss = viewModel::dismissChatSkill, onSave = viewModel::saveChatSkill)
-    }
     if (showWorkspaceScope && boundSessionId.isNotBlank()) {
         io.zer0.muse.ui.workspace.SessionWorkspaceScopeDialog(boundSessionId, onDismiss = { showWorkspaceScope = false })
     }
 
-    if (showComputeNodeSetup) {
-        ComputeNodeSetupSheet(
-            state = computeNodeSetup,
-            nodes = computeNodes,
-            onDismiss = {
-                showComputeNodeSetup = false
-                sshRepairTarget = null
-                viewModel.clearComputeNodeSetupState()
-            },
-            onStartSsh = viewModel::startSshBootstrap,
-            onStartPairing = viewModel::startPairing,
-            onDeleteNode = viewModel::deleteComputeNode,
-            repairTarget = sshRepairTarget,
-            onRepairSsh = viewModel::repairComputeNode,
-        )
-    }
-
-    if (computeTerminal.nodeId.isNotBlank()) {
-        ComputeNodeTerminalSheet(
-            state = computeTerminal,
-            onDismiss = viewModel::closeComputeTerminal,
-            onRun = viewModel::runRemoteCommand,
-            onClear = viewModel::clearComputeTerminal,
-        )
-    }
-
-    if (computeFiles.nodeId.isNotBlank()) {
-        ComputeNodeFilesSheet(
-            state = computeFiles,
-            onDismiss = viewModel::closeComputeFiles,
-            onOpenDirectory = viewModel::loadRemoteDirectory,
-            onPreview = viewModel::previewRemoteFile,
-            onClosePreview = viewModel::closeRemoteFilePreview,
-        )
-    }
+    BotComputeSheets(viewModel, computeNodes, setupOpen, repairTarget)
 
     computeNodes.firstOrNull { it.nodeId == acpNodeId }?.let { node ->
         if (acpBotId.isNotBlank() && acpOriginSession.isNotBlank()) {
@@ -1651,24 +1935,7 @@ internal fun AgentBotScreen(
         )
     }
 
-    remoteBrowser?.let { browser ->
-        MuseBottomSheet(
-            onDismissRequest = viewModel::closeRemoteBrowser,
-            maxHeightFraction = 0.92f,
-            securePolicy = SecureFlagPolicy.SecureOn,
-        ) {
-            RemoteBrowserLivePanel(
-                state = browser,
-                onTap = viewModel::tapRemoteBrowser,
-                onType = viewModel::typeRemoteBrowserText,
-                onTakeoverChange = viewModel::setRemoteBrowserTakeover,
-                onOpenPrivate = viewModel::openPrivateRemoteBrowser,
-                onSaveProfile = viewModel::saveRemoteBrowserProfile,
-                onForgetProfile = viewModel::forgetRemoteBrowserProfile,
-                onClose = viewModel::closeRemoteBrowser,
-            )
-        }
-    }
+    BotRemoteBrowser(viewModel)
 
     deleteTarget?.let { message ->
         key(boundSessionId, message.messageId) {
@@ -1680,12 +1947,14 @@ internal fun AgentBotScreen(
                 title = stringResource(R.string.chat_delete_message),
                 content = {
                     Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
-                        if (excerpt.isNotBlank()) Text(
-                            text = excerpt,
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (excerpt.isNotBlank()) {
+                            Text(
+                                text = excerpt,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Text(stringResource(R.string.chat_delete_message_confirm), style = MaterialTheme.typography.bodySmall)
                         ListActionFeedback(deletion, R.string.chat_message_delete_failed)
                     }
@@ -1710,7 +1979,42 @@ internal fun AgentBotScreen(
         TaskSteeringQueueDialog(selection, viewModel)
     }
 
-    taskDetails?.let { AgentTaskDetailsDialog(it, viewModel) }
+    taskDetails?.let { details ->
+        val canOpenPlan = isCurrentStatusScope() && !ProcessWriteGate.restoring &&
+            details.originSessionId == boundSessionId
+        val taskPlan = goalRuns.takeIf { canOpenPlan }?.firstOrNull { run ->
+            run.task.originSessionId == boundSessionId && run.task.botId == assistantId &&
+                run.task.taskId == details.taskId && run.task.revision == details.taskRevision &&
+                (run.runId == null || run.runId == details.decisionRunId)
+        }
+        AgentTaskDetailsDialog(
+            details,
+            viewModel,
+            goalPlan = taskPlan,
+            onResultDraftReady = {
+                workbenchTab = null
+                if (profileOpen) onProfileOpenChange(false)
+            },
+            onHidePlan = allTasks.firstOrNull {
+                planVisible && it.taskId == details.taskId && !requiresAttention(it) && details.originSessionId == boundSessionId
+            }?.let { task ->
+                val run = currentGoalForTask(task)
+                if (run == null) {
+                    {
+                        dismissTaskCard(task)
+                        viewModel.closeTaskDetails()
+                    }
+                } else if (planBarNavigation.planIsOpen(run.dockKey(), !run.dockHidden)) {
+                    {
+                        planBarNavigation.changePlanVisibility(run.dockKey(), false) { result ->
+                            viewModel.setConversationGoalPlanOpen(run, false, result)
+                        }
+                        viewModel.closeTaskDetails()
+                    }
+                } else null
+            },
+        )
+    }
 
     candidatePreview?.let { preview ->
         val context = LocalContext.current
@@ -1723,11 +2027,15 @@ internal fun AgentBotScreen(
                 inferred
             }
         }
-        val stateLine = if (preview.workspaceOutput) stringResource(R.string.agent_history_file_current) else stringResource(
-            R.string.agent_screen_candidate_review_state,
-            preview.taskRevision,
-            candidateStateLabel(preview.verificationState),
-        )
+        val stateLine = if (preview.workspaceOutput) {
+            stringResource(R.string.agent_history_file_current)
+        } else {
+            stringResource(
+                R.string.agent_screen_candidate_review_state,
+                preview.taskRevision,
+                candidateStateLabel(preview.verificationState),
+            )
+        }
         val banner = if (preview.truncated) {
             "$stateLine · ${stringResource(R.string.agent_screen_candidate_preview_truncated)}"
         } else {
@@ -1783,10 +2091,7 @@ internal fun AgentBotScreen(
 }
 
 @Composable
-internal fun AgentWelcomeCanvas(
-    assistantName: String,
-    modifier: Modifier = Modifier,
-) {
+internal fun AgentWelcomeCanvas(assistantName: String, modifier: Modifier = Modifier) {
     Text(
         text = stringResource(R.string.assistant_intro, assistantName),
         modifier = modifier.fillMaxWidth().padding(horizontal = MusePaddings.screen),
@@ -1794,139 +2099,6 @@ internal fun AgentWelcomeCanvas(
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
     )
 }
-
-@Composable
-internal fun AgentSuggestionStrip(
-    suggestions: List<AgentSuggestion>,
-    onSendSuggestion: (String) -> Unit,
-    onDismissSuggestion: (String) -> Unit,
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    val expansionState = stringResource(if (expanded) R.string.bot_details_expanded else R.string.bot_details_collapsed)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = MusePaddings.inputIslandHorizontal, vertical = MusePaddings.tightGap),
-        verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-    ) {
-        Surface(
-            shape = MuseShapes.pill,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier
-                .clip(MuseShapes.pill)
-                .clickable(role = Role.Button) { expanded = !expanded }
-                .semantics { stateDescription = expansionState },
-        ) {
-            Row(
-                modifier = Modifier.padding(
-                    horizontal = MusePaddings.contentGap,
-                    vertical = MusePaddings.contentGap,
-                ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                Icon(
-                    imageVector = MuseIcons.sparkle,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(MuseIconSizes.iconTiny),
-                )
-                Text(
-                    text = stringResource(R.string.agent_suggestion_strip_title),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = suggestions.size.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Icon(
-                    imageVector = if (expanded) MuseIcons.chevronDown else MuseIcons.chevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconTiny),
-                )
-            }
-        }
-        AnimatedVisibility(visible = expanded, enter = fadeIn(), exit = fadeOut()) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
-                contentPadding = PaddingValues(horizontal = MusePaddings.tightGap),
-            ) {
-                items(suggestions, key = { it.id }) { suggestion ->
-                    val prompt = suggestionPrompt(suggestion)
-                    AgentSuggestionPill(
-                        title = suggestionTitle(suggestion),
-                        onClick = { onSendSuggestion(prompt) },
-                        onDismiss = { onDismissSuggestion(suggestion.id) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AgentSuggestionPill(title: String, onClick: () -> Unit, onDismiss: () -> Unit) {
-    val dismissCd = stringResource(R.string.agent_suggestion_dismiss_cd)
-    Surface(
-        shape = MuseShapes.pill,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.clip(MuseShapes.pill).clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.padding(
-                start = MusePaddings.contentGap,
-                end = MusePaddings.contentGap,
-                top = MusePaddings.contentGap,
-                bottom = MusePaddings.contentGap,
-            ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
-            Icon(
-                imageVector = MuseIcons.sparkle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MuseIconSizes.iconTiny),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = MusePaddings.maxInlineWidth),
-            )
-            Box(
-                modifier = Modifier
-                    .size(MuseIconSizes.touchTarget)
-                    .clickable(onClick = onDismiss)
-                    .semantics { contentDescription = dismissCd },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = MuseIcons.x,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(MuseIconSizes.iconTiny),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun suggestionTitle(suggestion: AgentSuggestion): String =
-    suggestion.titleText ?: suggestion.titleCount?.let { stringResource(suggestion.titleRes, it) }
-        ?: stringResource(suggestion.titleRes)
-
-@Composable
-private fun suggestionPrompt(suggestion: AgentSuggestion): String =
-    suggestion.promptText ?: suggestion.promptCount?.let { stringResource(suggestion.promptRes, it) }
-        ?: stringResource(suggestion.promptRes)
 
 @Composable
 private fun ScopeErrorRow(onRetry: () -> Unit) {
@@ -1974,8 +2146,6 @@ private fun agentErrorLabel(error: AgentBotError): String = when (error) {
     AgentBotError.MISSING_BOT_SAY -> stringResource(R.string.agent_bot_error_missing_say)
     AgentBotError.PROVIDER_TOOL_BLIND -> stringResource(R.string.agent_bot_error_tool_blind)
     AgentBotError.ATTACHMENT_FAILED -> stringResource(R.string.agent_screen_attachment_failed)
-    AgentBotError.ATTACHMENT_LIMIT ->
-        stringResource(R.string.agent_screen_attachment_limit, AgentBotUiState.MAX_PENDING_IMAGES)
     AgentBotError.HISTORY_LOAD_FAILED -> stringResource(R.string.agent_screen_history_load_failed)
     AgentBotError.TASK_HISTORY_READ_FAILED -> stringResource(R.string.agent_history_read_failed)
     AgentBotError.TASK_DETAILS_UNAVAILABLE -> stringResource(R.string.agent_task_details_unavailable)
@@ -1993,14 +2163,15 @@ private fun candidateStateLabel(state: String): String = when (state) {
     else -> stringResource(R.string.agent_screen_candidate_verified)
 }
 
-private fun openAccessibilitySettings(context: Context) {
+internal fun openAccessibilitySettings(context: Context) {
     runCatching {
         context.startActivity(
             Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }.onFailure { error ->
-        Logger.w("AgentBotScreen", "无法打开无障碍设置: ${error.message}", error)
+        Logger.w("AgentBotScreen", "无法打开无障碍设置", error)
+        MuseToast.show(context.getString(R.string.automation_guard_settings_failed))
     }
 }
 
@@ -2015,21 +2186,187 @@ private fun openNotificationListenerSettings(context: Context) {
     }
 }
 
-private fun Modifier.agentTranscriptFade(heightPx: Int): Modifier {
-    if (heightPx <= 0) return this
-    return graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithCache {
-            val maxFade = (io.zer0.muse.ui.theme.MuseBotHeaderSizes.centerAvatar + MuseSpacing.lg).toPx()
-            val fadeHeight = minOf(heightPx.toFloat(), maxFade)
-            val fade = Brush.verticalGradient(
-                0f to Color.Transparent,
-                0.45f to Color.Black.copy(alpha = 0.25f),
-                1f to Color.Black,
-                endY = fadeHeight,
+// Keep the workbench's event handlers in a separate Compose function. Inlining them
+// into the screen can exhaust DEX registers shared by the surrounding dialog state.
+@Composable
+private fun BotWorkbenchHost(tab: AgentWorkbenchTab?, content: @Composable (AgentWorkbenchTab) -> Unit) {
+    if (tab != null) content(tab)
+}
+
+private data class BotChatBackdrop(
+    val selectedPath: String?,
+    val wallpaper: io.zer0.muse.ui.theme.ChatWallpaper?,
+    val gradient: io.zer0.muse.data.ChatGradient?,
+    val dark: Boolean?,
+) {
+    val custom: Boolean get() = wallpaper != null || gradient != null
+}
+
+@Composable
+private fun rememberBotChatBackdrop(
+    settingsRepo: io.zer0.muse.data.SettingsRepository?,
+    boundSessionId: String,
+    assistantId: String,
+): BotChatBackdrop {
+    val globalChatBackground by (settingsRepo?.chatBackgroundFlow ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = null)
+    val darkChatBackground by (settingsRepo?.chatBackgroundDarkFlow ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = null)
+    val assistantBackgrounds by (settingsRepo?.assistantChatBackgroundFlow ?: flowOf(emptyMap()))
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
+    val sessionBackgrounds by (settingsRepo?.sessionChatBackgroundFlow ?: flowOf(emptyMap()))
+        .collectAsStateWithLifecycle(initialValue = emptyMap())
+    val chatGradient by (settingsRepo?.chatGradientFlow ?: flowOf(null))
+        .collectAsStateWithLifecycle(initialValue = null)
+    val isDarkTheme = io.zer0.muse.ui.theme.LocalIsDarkTheme.current
+    val effectiveGlobalBackground = if (isDarkTheme && !darkChatBackground.isNullOrBlank()) {
+        darkChatBackground
+    } else {
+        globalChatBackground
+    }
+    val chatBackground: String? = io.zer0.muse.data.resolveChatBackground(
+        sessionId = boundSessionId.takeIf { it.isNotBlank() },
+        assistantId = assistantId,
+        sessionBackgrounds = sessionBackgrounds,
+        assistantBackgrounds = assistantBackgrounds,
+        globalBackground = effectiveGlobalBackground,
+    )
+    val wallpaper = rememberChatWallpaper(chatBackground)
+    val wallpaperIsDark = rememberChatWallpaperIsDark(
+        wallpaper = wallpaper,
+        gradient = chatGradient,
+        conversationId = boundSessionId,
+        assistantId = assistantId,
+    )
+    return BotChatBackdrop(sessionBackgrounds[boundSessionId], wallpaper, chatGradient, wallpaperIsDark)
+}
+
+@Composable
+private fun BotChatBackdropDialog(
+    settingsRepo: io.zer0.muse.data.SettingsRepository?,
+    boundSessionId: String,
+    selectedPath: String?,
+    showBackground: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val backgroundEditor = settingsRepo?.let { io.zer0.muse.ui.settings.rememberChatBackgroundEditor(it, key = "agent") }
+    if (showBackground && backgroundEditor != null && boundSessionId.isNotBlank()) {
+        MuseDialog(
+            title = stringResource(R.string.chat_conversation_background),
+            onDismissRequest = onDismiss,
+            content = {
+                io.zer0.muse.ui.settings.ChatBackgroundButtons(
+                    backgroundEditor,
+                    io.zer0.muse.data.ChatBackgroundTarget.Conversation(boundSessionId),
+                    selectedPath,
+                )
+            },
+            dismissText = stringResource(R.string.common_close),
+        )
+    }
+}
+
+@Composable
+private fun BotEditingDialogs(viewModel: AgentBotViewModel) {
+    val teachReview by viewModel.teachReview.collectAsStateWithLifecycle()
+    val preferenceDraft by viewModel.preferenceDraft.collectAsStateWithLifecycle()
+    val replyPreferenceEditor by viewModel.replyPreferenceEditor.collectAsStateWithLifecycle()
+    val chatSkillDraft by viewModel.chatSkillDraft.collectAsStateWithLifecycle()
+    teachReview?.let { review ->
+        TeachSkillReviewDialog(
+            review = review,
+            onDismiss = viewModel::dismissTeachReview,
+            onSave = viewModel::saveTeachReview,
+        )
+    }
+
+    preferenceDraft?.let { draft ->
+        ExplicitPreferenceDialog(
+            draft = draft,
+            onDismiss = viewModel::dismissExplicitPreference,
+            onSave = viewModel::saveExplicitPreference,
+        )
+    }
+    replyPreferenceEditor?.let { editor ->
+        ReplyPreferenceDialog(
+            editor = editor,
+            onDismiss = viewModel::dismissReplyPreferenceEditor,
+            onAttach = viewModel::attachReplyPreference,
+        )
+    }
+    chatSkillDraft?.let { draft ->
+        ChatSkillEditorDialog(draft, onDismiss = viewModel::dismissChatSkill, onSave = viewModel::saveChatSkill)
+    }
+}
+
+@Composable
+private fun BotComputeSheets(
+    viewModel: AgentBotViewModel,
+    computeNodes: List<RemoteComputeNodeEntity>,
+    setupOpen: androidx.compose.runtime.MutableState<Boolean>,
+    repairTarget: androidx.compose.runtime.MutableState<RemoteComputeNodeEntity?>,
+) {
+    val computeNodeSetup by viewModel.computeNodeSetup.collectAsStateWithLifecycle()
+    val computeTerminal by viewModel.computeTerminal.collectAsStateWithLifecycle()
+    val computeFiles by viewModel.computeFiles.collectAsStateWithLifecycle()
+    var showComputeNodeSetup by setupOpen
+    var sshRepairTarget by repairTarget
+    if (showComputeNodeSetup) {
+        ComputeNodeSetupSheet(
+            state = computeNodeSetup,
+            nodes = computeNodes,
+            onDismiss = {
+                showComputeNodeSetup = false
+                sshRepairTarget = null
+                viewModel.clearComputeNodeSetupState()
+            },
+            onStartSsh = viewModel::startSshBootstrap,
+            onStartPairing = viewModel::startPairing,
+            onDeleteNode = viewModel::deleteComputeNode,
+            repairTarget = sshRepairTarget,
+            onRepairSsh = viewModel::repairComputeNode,
+        )
+    }
+
+    if (computeTerminal.nodeId.isNotBlank()) {
+        ComputeNodeTerminalSheet(
+            state = computeTerminal,
+            onDismiss = viewModel::closeComputeTerminal,
+            onRun = viewModel::runRemoteCommand,
+            onClear = viewModel::clearComputeTerminal,
+        )
+    }
+
+    if (computeFiles.nodeId.isNotBlank()) {
+        ComputeNodeFilesSheet(
+            state = computeFiles,
+            onDismiss = viewModel::closeComputeFiles,
+            onOpenDirectory = viewModel::loadRemoteDirectory,
+            onPreview = viewModel::previewRemoteFile,
+            onClosePreview = viewModel::closeRemoteFilePreview,
+        )
+    }
+}
+
+@Composable
+private fun BotRemoteBrowser(viewModel: AgentBotViewModel) {
+    val remoteBrowser by viewModel.remoteBrowser.collectAsStateWithLifecycle()
+    remoteBrowser?.let { browser ->
+        MuseBottomSheet(
+            onDismissRequest = viewModel::closeRemoteBrowser,
+            maxHeightFraction = 0.92f,
+            securePolicy = SecureFlagPolicy.SecureOn,
+        ) {
+            RemoteBrowserLivePanel(
+                state = browser,
+                onTap = viewModel::tapRemoteBrowser,
+                onType = viewModel::typeRemoteBrowserText,
+                onTakeoverChange = viewModel::setRemoteBrowserTakeover,
+                onOpenPrivate = viewModel::openPrivateRemoteBrowser,
+                onSaveProfile = viewModel::saveRemoteBrowserProfile,
+                onForgetProfile = viewModel::forgetRemoteBrowserProfile,
+                onClose = viewModel::closeRemoteBrowser,
             )
-            onDrawWithContent {
-                drawContent()
-                drawRect(brush = fade, size = androidx.compose.ui.geometry.Size(size.width, fadeHeight), blendMode = BlendMode.DstIn)
-            }
         }
+    }
 }

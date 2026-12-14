@@ -19,23 +19,35 @@ class WorldBookTriggerReasonTest {
     @Test
     fun entriesUseTheirOwnDepthInTheOriginalConversation() = runTest {
         val base = WorldBookEntryEntity(
-            "late", "Late", """["Harbor"]""", "Late world book", priority = 90,
-            injectTarget = "user", injectPosition = "at_depth", insertionDepth = 1,
+            "late",
+            "Late",
+            """["Harbor"]""",
+            "Late world book",
+            priority = 90,
+            injectTarget = "user",
+            injectPosition = "at_depth",
+            insertionDepth = 1,
         )
         val early = base.copy(id = "early", name = "Early", content = "Early world book", priority = 80, insertionDepth = 2)
         val dao = mockk<WorldBookDao>()
         coEvery { dao.getEnabled() } returns listOf(base, early)
         val result = WorldBookHook(WorldBookRepository(dao)).beforeFinalizePrompt(
             PromptFinalizeEvent(
-                listOf(UIMessage(role = MessageRole.USER, content = "Harbor one"), UIMessage(role = MessageRole.USER, content = "Harbor two")),
+                listOf(
+                    UIMessage(role = MessageRole.USER, content = "Harbor one"),
+                    UIMessage(role = MessageRole.USER, content = "Harbor two"),
+                ),
                 assistantId = null,
                 sessionId = null,
                 transformContext = TransformContext(),
             ),
         )
-        assertEquals(listOf("Early world book", "Harbor one", "Late world book", "Harbor two"), result.preparedHistory.map { message ->
-            message.content.lineSequence().firstOrNull { it.endsWith("world book") } ?: message.content
-        })
+        assertEquals(
+            listOf("Early world book", "Harbor one", "Late world book", "Harbor two"),
+            result.preparedHistory.map { message ->
+                message.content.lineSequence().firstOrNull { it.endsWith("world book") } ?: message.content
+            },
+        )
     }
 
     @Test
@@ -48,7 +60,10 @@ class WorldBookTriggerReasonTest {
         val exported = repository.exportSillyTavernJson()
         val imported = repository.previewSillyTavernJson(exported)
         assertEquals(0, imported.skipped)
-        assertEquals(WorldBookRepository.parseKeywords(regex.keywordsJson), WorldBookRepository.parseKeywords(imported.entries.first().keywordsJson))
+        assertEquals(
+            WorldBookRepository.parseKeywords(regex.keywordsJson),
+            WorldBookRepository.parseKeywords(imported.entries.first().keywordsJson),
+        )
         assertTrue(imported.entries.first().wholeWord)
         assertTrue(imported.entries.first().isRegex)
         assertFalse(imported.entries.last().enabled)
@@ -69,8 +84,14 @@ class WorldBookTriggerReasonTest {
     @Test
     fun recordsOnlyReasonsForEntriesAdmittedByTheBudgetAndTheRoleScope() = runTest {
         val allowed = WorldBookEntryEntity(
-            id = "allowed", name = "Harbor", keywordsJson = """["[Hh]arbor"]""",
-            content = "Known reference", isRegex = true, scanDepth = 2, priority = 90, updatedAt = 12,
+            id = "allowed",
+            name = "Harbor",
+            keywordsJson = """["[Hh]arbor"]""",
+            content = "Known reference",
+            isRegex = true,
+            scanDepth = 2,
+            priority = 90,
+            updatedAt = 12,
         )
         val overBudget = allowed.copy(id = "big", content = "a".repeat(6001), priority = 80)
         val otherRole = allowed.copy(id = "other", content = "Another role", assistantId = "someone-else")
@@ -95,14 +116,19 @@ class WorldBookTriggerReasonTest {
         assertFalse(text.contains("Outside range"))
         assertEquals(mapOf("allowed" to WorldBookTriggerReason("[Hh]arbor", 2, true, 12)), repo.recentKeywordHits.value)
     }
+
     @Test
     fun oneFloorKeepsTheRealQuestionAndAllWorldBookRoles() = runTest {
         val settings = mockk<io.zer0.muse.data.SettingsRepository>()
         every { settings.floorLimiterEnabledFlow } returns flowOf(true)
         every { settings.floorLimitFlow } returns flowOf(1)
         val matching = WorldBookEntryEntity(
-            "user", "User facts", """["Harbor"]""", "User context",
-            injectTarget = "user", injectPosition = "append",
+            "user",
+            "User facts",
+            """["Harbor"]""",
+            "User context",
+            injectTarget = "user",
+            injectPosition = "append",
         )
         val dao = mockk<WorldBookDao>()
         coEvery { dao.getEnabled() } returns listOf(
@@ -130,5 +156,4 @@ class WorldBookTriggerReasonTest {
         assertEquals(MessageRole.ASSISTANT, event.preparedHistory.first { it.content.contains("Assistant context") }.role)
         assertEquals(setOf("user", "system", "assistant"), repository.recentKeywordHits.value.keys)
     }
-
 }

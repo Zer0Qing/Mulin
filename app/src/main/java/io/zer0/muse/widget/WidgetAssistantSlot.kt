@@ -26,8 +26,41 @@ internal enum class WidgetAssistantSlot(
     }
 
     fun clear(context: Context, widgetId: Int) {
-        prefs(context).edit().remove("$keyPrefix$widgetId").apply()
+        val edit = prefs(context).edit().remove("$keyPrefix$widgetId")
+        if (this == CHAT) edit.remove(chatPreviewKey(widgetId))
+        edit.apply()
     }
+
+    fun readChatConfig(context: Context, widgetId: Int): WidgetChatConfig {
+        val preferences = prefs(context).all
+        return WidgetChatConfig(
+            assistantId = preferences["$keyPrefix$widgetId"] as? String ?: "default",
+            mode = WidgetChatPreviewMode.fromPreference(preferences[chatPreviewKey(widgetId)] as? String),
+        )
+    }
+
+    fun saveChatConfig(context: Context, widgetId: Int, config: WidgetChatConfig) {
+        prefs(context).edit()
+            .putString("$keyPrefix$widgetId", config.assistantId)
+            .putString(chatPreviewKey(widgetId), config.mode.preferenceValue)
+            .apply()
+    }
+
+    fun observeChatConfig(context: Context, widgetId: Int) = callbackFlow {
+        val preferences = prefs(context)
+        val assistantKey = "$keyPrefix$widgetId"
+        val previewKey = chatPreviewKey(widgetId)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, changedKey ->
+            if (changedKey == assistantKey || changedKey == previewKey || changedKey == null) {
+                trySend(readChatConfig(context, widgetId))
+            }
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        trySend(readChatConfig(context, widgetId))
+        awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }.distinctUntilChanged()
+
+    private fun chatPreviewKey(widgetId: Int) = "chat_widget_preview_$widgetId"
 
     fun observe(context: Context, widgetId: Int) = callbackFlow {
         val preferences = prefs(context)

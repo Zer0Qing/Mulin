@@ -35,6 +35,18 @@ internal object MuseThemePreviewSizes {
     val minColumnWidth = 100.dp
 }
 
+internal object MuseStickerSizes {
+    val gridHeight = 360.dp
+    val thumbnail = 80.dp
+    val checkInset = 3.dp
+}
+
+internal object MusePageWidths {
+    val list = 720.dp
+    val memory = 820.dp
+    val quickCapture = 360.dp
+}
+
 internal object MuseQuickActionSizes {
     val singleRowMinWidth = 360.dp
 }

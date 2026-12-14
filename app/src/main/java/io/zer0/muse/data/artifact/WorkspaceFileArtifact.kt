@@ -36,10 +36,9 @@ internal data class WorkspaceFileArtifact(
     }
 
     companion object {
-        fun decode(encoded: String): WorkspaceFileArtifact? =
-            runCatching { AppJson.decodeFromString(serializer(), encoded) }
-                .onFailure { Logger.w("WorkspaceFileArtifact", "无法读取产物文件引用: ${it.javaClass.simpleName}") }
-                .getOrNull()
+        fun decode(encoded: String): WorkspaceFileArtifact? = runCatching { AppJson.decodeFromString(serializer(), encoded) }
+            .onFailure { Logger.w("WorkspaceFileArtifact", "无法读取产物文件引用: ${it.javaClass.simpleName}") }
+            .getOrNull()
     }
 }
 

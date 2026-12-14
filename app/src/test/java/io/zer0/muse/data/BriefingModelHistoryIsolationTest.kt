@@ -2,11 +2,11 @@ package io.zer0.muse.data
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.mockk.mockk
 import io.zer0.ai.core.MessageRole
 import io.zer0.ai.core.UIMessage
 import io.zer0.muse.data.session.SessionRepository
 import io.zer0.muse.devicecontext.markDeviceContextReply
-import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

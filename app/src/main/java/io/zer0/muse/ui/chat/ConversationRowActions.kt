@@ -46,6 +46,7 @@ internal fun ConversationRowActions(
     folders: List<FolderEntity>,
     actions: ConversationListActions,
     pinnedIds: List<String> = emptyList(),
+    visiblePinnedIds: List<String> = pinnedIds,
     row: @Composable (openMenu: () -> Unit) -> Unit,
 ) {
     // A successful action can remove this row before its completion callback reaches Compose.
@@ -62,10 +63,9 @@ internal fun ConversationRowActions(
             ConversationActionPage.Menu -> {
                 val action = rememberListAction()
                 val enabled = !action.pending
-                val pinnedIndex = pinnedIds.indexOf(session.id)
+                val pinnedIndex = visiblePinnedIds.indexOf(session.id)
                 fun movePinned(to: Int) {
-                    val ids = pinnedIds.toMutableList()
-                    ids.add(to, ids.removeAt(pinnedIndex))
+                    val ids = swapVisiblePins(pinnedIds, session.id, visiblePinnedIds[to])
                     action.submit(close) { actions.reorder(ids) }
                 }
                 MuseAnchoredMenu(
@@ -88,7 +88,7 @@ internal fun ConversationRowActions(
                             onClick = { movePinned(pinnedIndex - 1) },
                         )
                     }
-                    if (pinnedIndex >= 0 && pinnedIndex < pinnedIds.lastIndex) {
+                    if (pinnedIndex >= 0 && pinnedIndex < visiblePinnedIds.lastIndex) {
                         MuseActionSheetRow(
                             icon = MuseIcons.arrowDown,
                             text = stringResource(R.string.assistant_move_down),
@@ -122,7 +122,9 @@ internal fun ConversationRowActions(
                                 requireNotNull(context.getSystemService(ClipboardManager::class.java))
                                     .setPrimaryClip(ClipData.newPlainText("session_id", session.id))
                             }.onError { _, error -> Logger.w("ChatList", "Could not copy conversation ID", error) }.isSuccess
-                            MuseToast.show(localizedResources.getString(if (copied) R.string.quick_notes_copied else R.string.chat_copy_failed))
+                            MuseToast.show(
+                                localizedResources.getString(if (copied) R.string.quick_notes_copied else R.string.chat_copy_failed),
+                            )
                             if (copied) close()
                         },
                     )
@@ -198,5 +200,13 @@ internal fun ConversationRowActions(
                 )
             }
         }
+    }
+}
+
+internal fun swapVisiblePins(all: List<String>, current: String, neighbor: String): List<String> = all.map { id ->
+    when (id) {
+        current -> neighbor
+        neighbor -> current
+        else -> id
     }
 }

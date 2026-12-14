@@ -31,9 +31,11 @@ class BotConversationPresentationTest {
         val task = AgentBotUiState.TaskRow(taskId = "task", goal = "goal", status = BotTaskStatus.SUCCEEDED)
         assertFalse(task.needsConversationAction())
         assertTrue(task.copy(status = BotTaskStatus.FAILED).needsConversationAction())
-        assertTrue(task.copy(
-            status = BotTaskStatus.UNKNOWN,
-            needsUser = io.zer0.muse.data.agentbot.AgentBotPrompt.VERIFY_RESULT,
-        ).needsConversationAction())
+        assertTrue(
+            task.copy(
+                status = BotTaskStatus.UNKNOWN,
+                needsUser = io.zer0.muse.data.agentbot.AgentBotPrompt.VERIFY_RESULT,
+            ).needsConversationAction(),
+        )
     }
 }

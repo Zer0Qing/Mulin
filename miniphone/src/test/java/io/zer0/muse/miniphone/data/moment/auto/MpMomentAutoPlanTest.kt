@@ -1,11 +1,11 @@
 package io.zer0.muse.miniphone.data.moment.auto
 
+import io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings
+import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import io.zer0.muse.miniphone.data.settings.MpMomentAutoSettings
-import io.zer0.muse.miniphone.data.settings.MpMomentQuietHours
 import java.time.LocalDateTime
 import java.time.ZoneId
 

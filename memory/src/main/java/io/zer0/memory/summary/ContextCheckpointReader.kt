@@ -21,8 +21,7 @@ class ContextCheckpointReader(
     private val json = Json { ignoreUnknownKeys = true }
 
     /** 读取某会话**仍可用**的检查点（已失效的返回 null）。 */
-    suspend fun get(sessionId: String?): ContextCheckpointEntity? =
-        getIncludingInvalid(sessionId)?.takeIf { it.invalidatedAt == null }
+    suspend fun get(sessionId: String?): ContextCheckpointEntity? = getIncludingInvalid(sessionId)?.takeIf { it.invalidatedAt == null }
 
     /** 读取原始检查点（含已失效记录，供界面说明失效原因）。 */
     suspend fun getIncludingInvalid(sessionId: String?): ContextCheckpointEntity? =

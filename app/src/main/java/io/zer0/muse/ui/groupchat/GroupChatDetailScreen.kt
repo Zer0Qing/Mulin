@@ -2,23 +2,6 @@
 
 package io.zer0.muse.ui.groupchat
 
-import io.zer0.muse.tools.DelegationOrigin
-import io.zer0.muse.ui.taskcard.ForMessage
-import io.zer0.muse.ui.taskcard.rememberDelegationApprovals
-
-import io.zer0.muse.ui.chat.ChatMoreActionSheet
-import io.zer0.muse.ui.chat.ChatMoreRow
-import io.zer0.muse.ui.chat.ImageGenCoordinator
-import io.zer0.muse.ui.chat.MuseExpandedInputEditor
-import io.zer0.muse.ui.chat.rememberCameraAttachmentCapture
-import io.zer0.muse.ui.chat.rememberDocumentAttachmentPicker
-import io.zer0.muse.ui.chat.rememberVisualAttachmentPicker
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
-import io.zer0.muse.ui.theme.bodyLargeStrong
-import io.zer0.muse.ui.theme.conversationGlassBackdrop
-import io.zer0.muse.ui.theme.recordGlassBackdrop
-import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -59,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,8 +55,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -85,18 +70,34 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
+import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.roleVoiceSettings
+import io.zer0.muse.data.groupchat.GroupParticipation
+import io.zer0.muse.schedule.Ui107GroupScheduledTask
 import io.zer0.muse.data.groupchat.GroupChatMessageEntity
-import io.zer0.muse.schedule.GROUP_TEAM_OUTCOME_SUFFIX
-import io.zer0.muse.ui.agentbot.ActiveTeamMemberReceipts
 import io.zer0.muse.data.groupchat.decodeGroupAttachments
+import io.zer0.muse.data.groupchat.groupMemberLabel
+import io.zer0.muse.data.groupchat.groupMention
+import io.zer0.muse.data.groupchat.isMissingReply
+import io.zer0.muse.schedule.GROUP_TEAM_OUTCOME_SUFFIX
+import io.zer0.muse.schedule.GroupWhisperIssue
+import io.zer0.muse.tools.DelegationOrigin
+import io.zer0.muse.ui.agentbot.ActiveTeamMemberReceipts
+import io.zer0.muse.ui.chat.ChatMoreActionSheet
+import io.zer0.muse.ui.chat.ChatMoreRow
 import io.zer0.muse.ui.chat.ChatSelectionBar
 import io.zer0.muse.ui.chat.DateSeparator
-import io.zer0.muse.ui.chat.SmartImage
+import io.zer0.muse.ui.chat.MuseExpandedInputEditor
 import io.zer0.muse.ui.chat.TextSelectionPanel
 import io.zer0.muse.ui.chat.copyChatText
 import io.zer0.muse.ui.chat.isSameDay
+import io.zer0.muse.ui.chat.rememberCameraAttachmentCapture
+import io.zer0.muse.ui.chat.rememberChatMessageLocationCue
+import io.zer0.muse.ui.chat.rememberDocumentAttachmentPicker
+import io.zer0.muse.ui.chat.rememberSingleMessageShare
+import io.zer0.muse.ui.chat.rememberVisualAttachmentPicker
 import io.zer0.muse.ui.chat.shareChatMessageText
+import io.zer0.muse.ui.common.chat.LocalChatMessageCanvas
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
@@ -107,27 +108,45 @@ import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MusePageScaffold
+import io.zer0.muse.ui.common.media.PhotoSendHandoffHost
+import io.zer0.muse.ui.common.media.rememberPhotoSendHandoff
 import io.zer0.muse.ui.common.surface.museBottomBarInsets
+import io.zer0.muse.ui.markdown.LocalChatLinkConsent
+import io.zer0.muse.ui.markdown.rememberChatLinkConsent
 import io.zer0.muse.ui.speech.TtsManager
-import io.zer0.muse.ui.theme.brush
+import io.zer0.muse.ui.taskcard.ForMessage
+import io.zer0.muse.ui.taskcard.rememberDelegationApprovals
+import io.zer0.muse.ui.theme.ChatWallpaperImage
+import io.zer0.muse.ui.theme.LocalChatWallpaperIsDark
 import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseCornerRadius
 import io.zer0.muse.ui.theme.MuseHaptics
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
+import io.zer0.muse.ui.theme.bodyLargeStrong
+import io.zer0.muse.ui.theme.brush
+import io.zer0.muse.ui.theme.conversationGlassBackdrop
+import io.zer0.muse.ui.theme.recordGlassBackdrop
+import io.zer0.muse.ui.theme.rememberChatWallpaper
+import io.zer0.muse.ui.theme.rememberChatWallpaperIsDark
+import io.zer0.muse.ui.theme.rememberGlassBackdrop
 import io.zer0.muse.ui.theme.semiLarge
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.sample
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import java.util.UUID
 
 private data class GroupReadAloudRequest(val messageId: String, val utteranceId: String)
+private data class GroupReplySourcePreview(val source: GroupChatMessageEntity, val replyingSender: String?)
 
 /**
  * 群聊详情页 — 消息流 + 输入栏 + Agent 轮转回复。
@@ -160,8 +179,12 @@ fun GroupChatDetailScreen(
     onOpenKnowledgeDocument: (String) -> Unit = {},
     onOpenKnowledgeLibrary: () -> Unit = {},
     onOpenSkills: (() -> Unit)? = null,
+    initialMessageId: String? = null,
+    initialSearchQuery: String? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val messageActions = key(chatId) { rememberGroupMessageActions(chatId) }
+    var exportWhispers by remember(chatId, state.selectedMessageIds) { mutableStateOf(false) }
     val delegationApprovals = rememberDelegationApprovals(DelegationOrigin.Surface.GROUP, chatId)
     val listState = key(chatId) { rememberLazyListState() }
     var positioned by remember(chatId) { mutableStateOf(false) }
@@ -169,7 +192,17 @@ fun GroupChatDetailScreen(
     var olderAnchor by remember(chatId) { mutableStateOf<GroupReadingPosition?>(null) }
     val messageJump by viewModel.messageJump.collectAsStateWithLifecycle()
     var highlightedJumpMessage by remember(chatId) { mutableStateOf<String?>(null) }
+    val jumpCue = rememberChatMessageLocationCue(highlightedJumpMessage)
+    LaunchedEffect(highlightedJumpMessage) {
+        if (highlightedJumpMessage != null) {
+            kotlinx.coroutines.delay(2500L)
+            highlightedJumpMessage = null
+        }
+    }
     var showMembersDialog by rememberSaveable(chatId) { mutableStateOf(false) }
+    var showGroupTasks by rememberSaveable(chatId) { mutableStateOf(false) }
+    var changingMute by remember(chatId) { mutableStateOf(false) }
+    var handledInitialMessage by rememberSaveable(chatId, initialMessageId, initialSearchQuery) { mutableStateOf(false) }
     var showToolSheet by rememberSaveable(chatId) { mutableStateOf(false) }
     var showExpandedInput by rememberSaveable(chatId) { mutableStateOf(false) }
     // v1.97: 群聊编辑对话框
@@ -194,9 +227,12 @@ fun GroupChatDetailScreen(
     var replyText by rememberSaveable(chatId) { mutableStateOf("") }
     var replySubmitting by remember(chatId) { mutableStateOf(false) }
     var replyError by remember(chatId) { mutableStateOf<Int?>(null) }
-    var replySourcePreview by remember(chatId) { mutableStateOf<GroupChatMessageEntity?>(null) }
-    var whisperRecipientId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
-    var showWhisperPicker by rememberSaveable(chatId) { mutableStateOf(false) }
+    var replySourcePreview by remember(chatId) { mutableStateOf<GroupReplySourcePreview?>(null) }
+    var replyLookup by remember(chatId) { mutableStateOf<Job?>(null) }
+    var replyContextId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
+    var showMoreMeetingSheet by rememberSaveable(chatId) { mutableStateOf(false) }
+    var whisperDraft by rememberGroupWhisperDraft(chatId)
+    var showWhisperPicker by key(chatId) { rememberSaveable { mutableStateOf(false) } }
     var showVoteDialog by rememberSaveable(chatId) { mutableStateOf(false) }
     var showSummaryDialog by rememberSaveable(chatId) { mutableStateOf(false) }
     var showMentionDialog by rememberSaveable(chatId) { mutableStateOf(false) }
@@ -223,6 +259,16 @@ fun GroupChatDetailScreen(
     val tailIndex = visibleMessages.size + (if (hasOlderRow) 1 else 0) + (if (liveReply != null) 1 else 0)
     val latestTailIndex by rememberUpdatedState(tailIndex)
     val ownsHistory = state.historyChatId == chatId
+    val assistantReplyReveal = io.zer0.muse.ui.chat.rememberAssistantReplyReveal(
+        conversation = chatId.takeIf { ownsHistory },
+        enabled = state.chatPreferences.showAssistantReplyBubbles,
+        running = liveReply != null,
+        turnKey = liveReply?.let { "${it.turnStartedAt}:${it.speakerId}" },
+        latestReplyId = visibleMessages.lastOrNull {
+            it.value.senderType == "assistant" && it.value.messageType == "normal"
+        }?.value?.id,
+        cancelled = state.stoppingGeneration,
+    )
     val groupMessagesById = remember(chatId, state.currentMessages) {
         state.currentMessages.filter { it.chatId == chatId }.associateBy(GroupChatMessageEntity::id)
     }
@@ -260,8 +306,8 @@ fun GroupChatDetailScreen(
         }.collect { viewModel.rememberReadingPosition(chatId, it) }
     }
     LaunchedEffect(chatId, positioned, messageJump) {
-        highlightedJumpMessage = null
         val jump = messageJump ?: return@LaunchedEffect
+        highlightedJumpMessage = null
         val targetId = jump.messageId
         if (!positioned || viewModel.messageJump.value != jump) return@LaunchedEffect
         if (targetId !in groupMessagesById) return@LaunchedEffect
@@ -271,7 +317,10 @@ fun GroupChatDetailScreen(
         val row = snapshotFlow { latestRowIndex[targetId] }.filterNotNull().first()
         if (viewModel.messageJump.value != jump) return@LaunchedEffect
         listState.scrollToItem(row)
-        highlightedJumpMessage = targetId
+        if (viewModel.messageJump.value == jump) {
+            highlightedJumpMessage = targetId
+            viewModel.cancelMessageJump(chatId)
+        }
     }
     val selectionMode = state.selectedMessageIds.isNotEmpty()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -301,7 +350,11 @@ fun GroupChatDetailScreen(
         val request = GroupReadAloudRequest(message.id, UUID.randomUUID().toString())
         val voice = state.assistants.firstOrNull { message.senderType == "assistant" && it.id == message.senderId }
             ?.roleVoiceSettings()?.speech?.takeIf { it.valid }
-        val started = if (voice == null) {
+        val previous = reading?.takeIf { it.messageId == message.id }
+        val resumed = previous != null && ttsManager.retryReading(
+            previous.utteranceId, text, request.utteranceId, voice?.voiceId, voice?.engine,
+        )
+        val started = resumed || if (voice == null) {
             ttsManager.speak(text, request.utteranceId)
         } else {
             ttsManager.speakWithClonedVoice(text, request.utteranceId, voice.voiceId, voice.engine)
@@ -318,7 +371,6 @@ fun GroupChatDetailScreen(
         }
     }
     val archiveActions = rememberGroupArchiveActions(viewModel::setArchived)
-    val shareMessageLabel = stringResource(R.string.chat_share_message_text)
     val shareSelectionLabel = stringResource(R.string.chat_share_selection_text)
     fun copyText(text: String) {
         scope.launch { copyChatText(context, text) }
@@ -326,13 +378,15 @@ fun GroupChatDetailScreen(
     fun shareText(text: String, label: String) {
         scope.launch { shareChatMessageText(context, text, label) }
     }
-    fun openReplySource(sourceId: String) {
-        scope.launch {
+    fun openReplySource(sourceId: String, replyingSender: String?) {
+        replyLookup?.cancel()
+        replyLookup = scope.launch {
             val source = viewModel.readGroupReplySource(chatId, sourceId)
-            when {
-                source == null -> MuseToast.show(context.getString(R.string.quote_source_unavailable))
-                source.id in groupMessagesById -> viewModel.jumpToMessage(source.id)
-                else -> replySourcePreview = source
+            if (!isActive) return@launch
+            if (source == null) {
+                MuseToast.show(localizedResources.getString(R.string.quote_source_unavailable))
+            } else {
+                replySourcePreview = GroupReplySourcePreview(source, replyingSender)
             }
         }
     }
@@ -354,7 +408,6 @@ fun GroupChatDetailScreen(
 
     val currentVisualRecipient = { viewModel.visualAttachmentRecipient(chatId) }
     val pickVisualMedia = rememberVisualAttachmentPicker(
-        maxItems = ImageGenCoordinator.MAX_PENDING_IMAGES,
         currentRecipient = currentVisualRecipient,
         onSelected = { request, uris -> viewModel.addSelectedMedia(request.recipient, uris) },
     )
@@ -376,6 +429,8 @@ fun GroupChatDetailScreen(
     var showPromptTemplateSheet by rememberSaveable(chatId) { mutableStateOf(false) }
     var selectedTemplateId by rememberSaveable(chatId) { mutableStateOf<String?>(null) }
     val settings: io.zer0.muse.data.SettingsRepository = org.koin.compose.koinInject()
+    val composerAsrConfig by remember(viewModel) { viewModel.observeComposerAsrConfig() }
+        .collectAsStateWithLifecycle(initialValue = io.zer0.muse.asr.AsrConfig())
     val account by settings.accountStateFlow.collectAsStateWithLifecycle(initialValue = io.zer0.muse.data.AccountState())
     val promptTemplates by settings.promptTemplatesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -432,9 +487,13 @@ fun GroupChatDetailScreen(
     LaunchedEffect(chatId, positioned, followLatest, visibleMessages.lastOrNull()?.value?.id, tailIndex, liveReply?.phase, messageJump) {
         if (positioned && followLatest && messageJump == null) listState.requestScrollToItem(tailIndex)
     }
-    LaunchedEffect(chatId, positioned, followLatest) {
+    LaunchedEffect(chatId, positioned, followLatest, state.chatPreferences.showAssistantReplyBubbles) {
         if (!positioned || !followLatest) return@LaunchedEffect
-        snapshotFlow { (latestLiveReply?.content?.length ?: 0) to (latestLiveReply?.reasoning?.text?.length ?: 0) }
+        snapshotFlow {
+            val live = latestLiveReply
+            val holdText = state.chatPreferences.showAssistantReplyBubbles && live?.meetingAction == null
+            (if (holdText) 0 else live?.content?.length ?: 0) to (live?.reasoning?.text?.length ?: 0)
+        }
             .sample(200L)
             .collect { (contentLength, reasoningLength) ->
                 if (followLatest && !listState.isScrollInProgress && contentLength + reasoningLength > 0 && messageJump == null) {
@@ -458,6 +517,41 @@ fun GroupChatDetailScreen(
     }
 
     val currentGroup = state.currentChat?.takeIf { it.id == chatId }
+    val participationFlow = remember(currentGroup?.id, currentGroup?.createdAt, viewModel) {
+        val policy: kotlinx.coroutines.flow.Flow<GroupParticipation?> =
+            currentGroup?.let(viewModel::observeParticipation) ?: kotlinx.coroutines.flow.flowOf(null)
+        policy.catch { error ->
+            io.zer0.common.Logger.w("GroupChatDetail", "Could not load group participation", error)
+            emit(null)
+        }
+    }
+    val groupParticipation by participationFlow.collectAsStateWithLifecycle(initialValue = null)
+    val participation = groupParticipation ?: GroupParticipation()
+    suspend fun openPublicMessage(messageId: String) {
+        val source = viewModel.readGroupReplySource(chatId, messageId)
+        when {
+            source == null -> MuseToast.show(localizedResources.getString(R.string.quote_source_unavailable))
+            source.id in groupMessagesById -> viewModel.jumpToMessage(source.id)
+            else -> replyContextId = source.id
+        }
+    }
+    LaunchedEffect(chatId, initialMessageId, initialSearchQuery, positioned, state.historyReady, currentGroup?.id, visibleMessages.isEmpty()) {
+        if (handledInitialMessage || (!positioned && visibleMessages.isNotEmpty()) ||
+            !ownsHistory || !state.historyReady || currentGroup == null
+        ) return@LaunchedEffect
+        val messageId = initialMessageId ?: return@LaunchedEffect
+        openPublicMessage(messageId)
+        handledInitialMessage = true
+    }
+    val museClassic = io.zer0.muse.ui.chat.useMuseClassicHeader(settings)
+    val acquaintance = if (museClassic && currentGroup != null) {
+        io.zer0.muse.ui.chat.classicAcquaintanceHeader(
+            io.zer0.muse.data.AcquaintanceOwner(io.zer0.muse.data.AcquaintanceOwner.Kind.GROUP, currentGroup.id),
+            currentGroup.createdAt,
+        )
+    } else {
+        null
+    }
     val assistantReactions = if (currentGroup != null) {
         key(viewModel, chatId) {
             val rows by remember { viewModel.observeAssistantReactions(chatId) }
@@ -468,12 +562,25 @@ fun GroupChatDetailScreen(
         emptyMap()
     }
     val canEditGroupDraft = ownsHistory && state.composerReady && !state.isAgentResponding
+    val canWriteWhileWaiting = ownsHistory && state.composerReady && currentGroup != null &&
+        state.meetingAction == null && !state.isWhispering &&
+        state.teams.none { it.id == currentGroup.teamId && it.workflow != null }
     val pendingFileCount = state.pendingFileAttachments.groupFileExcerptCount()
     val canSendGroupDraft = canEditGroupDraft && !state.sendingMessage && !state.readingAttachment &&
         pendingFileCount <= GROUP_FILE_EXCERPT_LIMIT &&
         (state.inputText.isNotBlank() || state.pendingImages.isNotEmpty() || state.pendingFileAttachments.isNotEmpty())
+    val photoHandoff = rememberPhotoSendHandoff(chatId, enabled = ownsHistory)
     val sendGroupDraft: () -> Unit = {
-        if (viewModel.sendMessage(chatId)) keyboard?.hide()
+        val photos = viewModel.state.value.pendingImages
+        val photoAdmission = photoHandoff?.capture(photos)
+        val queued = if (photoAdmission == null) {
+            viewModel.sendMessage(chatId)
+        } else {
+            viewModel.sendWithPhotoHandoff(chatId) { id, sentPhotos ->
+                if (photos === sentPhotos) photoAdmission(id, null) else photoHandoff.cancel()
+            }
+        }
+        if (queued) keyboard?.hide() else photoHandoff?.cancel()
     }
     val chatName = currentGroup?.name ?: stringResource(R.string.groupchat_default_name)
     val memberIds = remember(currentGroup?.memberIdsJson) {
@@ -490,9 +597,17 @@ fun GroupChatDetailScreen(
     val publicSpeakers = remember(meetingMembers, observerIds) {
         meetingMembers.filterNot { it.id in observerIds }
     }
+    val mentionableMembers = remember(publicSpeakers) { publicSpeakers.mapTo(mutableSetOf()) { it.id } }
+    fun mentionMember(member: AssistantEntity) {
+        val current = state.inputText
+        val separator = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
+        viewModel.updateInput(chatId, "$current$separator${groupMention(member, publicSpeakers)} ")
+    }
     val teamId = currentGroup?.teamId
+    val usesTeamWorkflow = teamId != null && state.teams.any { it.id == teamId && it.workflow != null }
+    val discussionModeLabel = currentGroup?.discussionMode?.takeIf { teamId == null || (state.teamsLoaded && !usesTeamWorkflow) }
     val noPublicSpeakers = currentGroup != null && state.assistantsLoaded && publicSpeakers.isEmpty() &&
-        (teamId == null || (state.teamsLoaded && state.teams.none { it.id == teamId && it.workflow != null }))
+        (teamId == null || (state.teamsLoaded && !usesTeamWorkflow))
 
     val backgroundSettings = org.koin.compose.koinInject<io.zer0.muse.data.SettingsRepository>()
     val defaultBackground by backgroundSettings.chatBackgroundFlow.collectAsStateWithLifecycle(initialValue = null)
@@ -503,8 +618,10 @@ fun GroupChatDetailScreen(
     } else {
         defaultBackground
     }
+    val wallpaper = rememberChatWallpaper(chatBackground)
+    val wallpaperIsDark = rememberChatWallpaperIsDark(wallpaper, chatGradient, chatId)
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    PhotoSendHandoffHost(photoHandoff, Modifier.fillMaxSize()) {
         // v2.6: 页面级玻璃背景层 —— 与单聊同构。
         // 关键:backdrop 层只包背景本身,内容作兄弟节点,避免
         // “玻璃取 backdrop → backdrop 含玻璃”的渲染递归(会导致 RenderThread 栈溢出)。
@@ -519,11 +636,10 @@ fun GroupChatDetailScreen(
                 .recordGlassBackdrop(pageLayerBackdrop)
                 .background(MaterialTheme.colorScheme.background),
         ) {
-            if (!chatBackground.isNullOrBlank()) {
-                SmartImage(
-                    model = chatBackground,
+            if (wallpaper != null) {
+                ChatWallpaperImage(
+                    wallpaper = wallpaper,
                     contentDescription = stringResource(R.string.groupchat_bg_cd), // 前端修复 (i18n-1)
-                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
             } else {
@@ -531,6 +647,13 @@ fun GroupChatDetailScreen(
             }
         }
         androidx.compose.runtime.CompositionLocalProvider(
+            LocalChatWallpaperIsDark provides wallpaperIsDark,
+            LocalChatLinkConsent provides rememberChatLinkConsent(chatId),
+            LocalChatMessageCanvas provides MaterialTheme.colorScheme.background.takeIf {
+                chatBackground.isNullOrBlank() && chatGradient == null
+            },
+            io.zer0.muse.ui.common.chat.LocalMoodCardHasCustomBackdrop provides
+                (!chatBackground.isNullOrBlank() || chatGradient != null),
             io.zer0.muse.ui.theme.LocalLayerBackdrop provides
                 (chromeBackdrop ?: io.zer0.muse.ui.theme.LocalLayerBackdrop.current),
         ) {
@@ -562,12 +685,16 @@ fun GroupChatDetailScreen(
                         menuOpen = showTopMenu,
                         onOpenMenu = { showTopMenu = true },
                         onStopReading = if (readingMessageId != null) ::stopGroupReading else null,
+                        museClassic = museClassic,
+                        duration = acquaintance?.duration,
+                        discussionMode = discussionModeLabel,
                     )
                     if (showTopMenu) {
                         ChatMoreActionSheet(
                             quickActions = emptyList(),
-                            toolRows = emptyList(),
-                            sessionRows = listOf(
+                            sessionTitle = stringResource(R.string.home_tab_group_chat),
+                            toolTitle = stringResource(R.string.groupchat_tools),
+                            sessionRows = listOfNotNull(
                                 ChatMoreRow.Action(
                                     key = "search",
                                     icon = MuseIcons.search,
@@ -576,16 +703,6 @@ fun GroupChatDetailScreen(
                                     onClick = {
                                         showTopMenu = false
                                         showSearchDialog = true
-                                    },
-                                ),
-                                ChatMoreRow.Action(
-                                    key = "edit",
-                                    icon = MuseIcons.edit,
-                                    label = stringResource(R.string.groupchat_edit_cd),
-                                    enabled = currentGroup != null,
-                                    onClick = {
-                                        showTopMenu = false
-                                        showEditDialog = true
                                     },
                                 ),
                                 ChatMoreRow.Action(
@@ -599,15 +716,61 @@ fun GroupChatDetailScreen(
                                     },
                                 ),
                                 ChatMoreRow.Action(
-                                    key = "provider",
-                                    icon = MuseIcons.memoryChip,
-                                    label = stringResource(R.string.groupchat_edit_provider),
+                                    key = "members",
+                                    icon = MuseIcons.users,
+                                    label = stringResource(R.string.groupchat_tool_members),
                                     enabled = currentGroup != null,
                                     onClick = {
                                         showTopMenu = false
-                                        showProviderDialog = true
+                                        showMembersDialog = true
                                     },
                                 ),
+                                ChatMoreRow.Toggle(
+                                    key = "mute",
+                                    icon = MuseIcons.bell,
+                                    label = stringResource(R.string.ui107_group_mute),
+                                    checked = participation.muted,
+                                    enabled = currentGroup != null && groupParticipation != null && !changingMute,
+                                    onToggle = { muted ->
+                                        if (!changingMute) {
+                                            changingMute = true
+                                            scope.launch {
+                                                try {
+                                                    if (!viewModel.setMessageMute(chatId, muted)) {
+                                                        MuseToast.show(localizedResources.getString(R.string.common_save_failed))
+                                                    }
+                                                } catch (error: Exception) {
+                                                    if (error is kotlinx.coroutines.CancellationException) throw error
+                                                    io.zer0.common.Logger.w("GroupChatDetail", "Could not save group mute", error)
+                                                    MuseToast.show(localizedResources.getString(R.string.common_save_failed))
+                                                } finally {
+                                                    changingMute = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                ),
+                                ChatMoreRow.Action(
+                                    key = "schedule",
+                                    icon = MuseIcons.clock,
+                                    label = stringResource(R.string.ui107_group_tasks),
+                                    enabled = currentGroup != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showGroupTasks = true
+                                    },
+                                ),
+                                ChatMoreRow.Action(
+                                    key = "edit",
+                                    icon = MuseIcons.edit,
+                                    label = stringResource(R.string.groupchat_edit_cd),
+                                    enabled = currentGroup != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showEditDialog = true
+                                    },
+                                ),
+                                acquaintance?.editAction,
                                 ChatMoreRow.Action(
                                     key = "archive",
                                     icon = if (currentGroup?.isArchived == true) MuseIcons.reply else MuseIcons.archive,
@@ -626,6 +789,28 @@ fun GroupChatDetailScreen(
                                     },
                                 ),
                             ),
+                            toolRows = listOf(
+                                ChatMoreRow.Action(
+                                    key = "meeting",
+                                    icon = MuseIcons.chat,
+                                    label = stringResource(R.string.groupchat_meeting),
+                                    enabled = currentGroup != null && !state.isAgentResponding && !state.sendingMessage,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showMoreMeetingSheet = true
+                                    },
+                                ),
+                                ChatMoreRow.Action(
+                                    key = "provider",
+                                    icon = MuseIcons.memoryChip,
+                                    label = stringResource(R.string.groupchat_edit_provider),
+                                    enabled = currentGroup != null,
+                                    onClick = {
+                                        showTopMenu = false
+                                        showProviderDialog = true
+                                    },
+                                ),
+                            ),
                             onDismiss = { showTopMenu = false },
                         )
                     }
@@ -641,8 +826,25 @@ fun GroupChatDetailScreen(
                     ) {
                         // A4: 多选批量操作栏 — 与单聊共用 ChatSelectionBar 统一组件
                         if (selectionMode) {
-                            val selectedText = remember(state.currentMessages, state.selectedMessageIds) {
-                                selectedGroupMessageText(state.currentMessages, state.selectedMessageIds)
+                            val whisper = stringResource(R.string.groupchat_whisper)
+                            val selected = state.currentMessages.filter { it.id in state.selectedMessageIds }
+                            val selectedText = remember(selected, whisper) {
+                                selectedGroupMessageText(selected, state.selectedMessageIds, whisper)
+                            }
+                            val containsWhispers = selected.any { it.whisperTargetId != null }
+                            if (exportWhispers) {
+                                MuseDialog(
+                                    title = stringResource(R.string.groupchat_share_whisper_title),
+                                    content = { Text(stringResource(R.string.groupchat_share_whisper_body)) },
+                                    confirmText = stringResource(R.string.common_share),
+                                    dismissText = stringResource(R.string.common_cancel),
+                                    onDismissRequest = { exportWhispers = false },
+                                    onDismiss = { exportWhispers = false },
+                                    onConfirm = {
+                                        exportWhispers = false
+                                        if (selectedText.isNotBlank()) shareText(selectedText, shareSelectionLabel)
+                                    },
+                                )
                             }
                             ChatSelectionBar(
                                 count = state.selectedMessageIds.size,
@@ -652,7 +854,10 @@ fun GroupChatDetailScreen(
                                 onCopy = { copyText(selectedText) },
                                 canCopyText = selectedText.isNotBlank(),
                                 onDelete = { pendingDeletion = state.selectedMessageIds.toList() },
-                                onExport = { shareText(selectedText, shareSelectionLabel) },
+                                onExport = {
+                                    if (containsWhispers) exportWhispers = true else shareText(selectedText, shareSelectionLabel)
+                                },
+                                onFavorite = { messageActions.favorite(selected) },
                                 onExit = { viewModel.clearSelection() },
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -670,15 +875,24 @@ fun GroupChatDetailScreen(
                                 onSkip = { viewModel.skipRoundRemaining(chatId, roundId) },
                             )
                         }
-                        // 待发送图片预览行
-                        if (ownsHistory && state.pendingImages.isNotEmpty()) {
-                            PendingImagesRow(
-                                images = state.pendingImages,
-                                onRemove = if (state.sendingMessage) null else { image -> viewModel.removePendingImage(chatId, image) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
-                            )
+                        val draftPhotosPublished = state.pendingImageMessageId?.let(groupMessagesById::containsKey) == true
+                        if (ownsHistory && state.pendingImages.isNotEmpty() && !draftPhotosPublished) {
+                            key(chatId) {
+                                PendingImagesRow(
+                                    images = state.pendingImages,
+                                    onRemove = if (state.sendingMessage) null else { image -> viewModel.removePendingImage(chatId, image) },
+                                    onMove = if (canEditGroupDraft && !state.sendingMessage) {
+                                        { expected, from, to ->
+                                            viewModel.movePendingImage(chatId, expected, from, to)
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
+                                )
+                            }
                         }
                         if (ownsHistory && state.readingAttachment) {
                             Text(
@@ -690,7 +904,16 @@ fun GroupChatDetailScreen(
                         if (ownsHistory && state.pendingFileAttachments.isNotEmpty()) {
                             PendingAttachmentsRow(
                                 attachments = state.pendingFileAttachments,
-                                onRemove = if (state.sendingMessage) null else { index -> viewModel.removePendingFileAttachment(chatId, index) },
+                                onRemove = if (state.sendingMessage) {
+                                    null
+                                } else {
+                                    { index ->
+                                        viewModel.removePendingFileAttachment(
+                                            chatId,
+                                            index,
+                                        )
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = MusePaddings.screen, vertical = MusePaddings.contentGap),
@@ -719,9 +942,13 @@ fun GroupChatDetailScreen(
                                 )
                             }
                         }
-                        if (ownsHistory && state.sendFailed) {
+                        val workflowAttachments = teamId != null && state.teams.any { it.id == teamId && it.workflow != null } &&
+                            (state.pendingImages.isNotEmpty() || state.pendingFileAttachments.isNotEmpty())
+                        if (ownsHistory && (state.sendFailed || workflowAttachments)) {
                             Text(
-                                text = stringResource(R.string.groupchat_send_failed),
+                                text = stringResource(
+                                    if (workflowAttachments) R.string.groupchat_workflow_text_only else R.string.groupchat_send_failed,
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier
@@ -729,23 +956,48 @@ fun GroupChatDetailScreen(
                                     .semantics { liveRegion = LiveRegionMode.Polite },
                             )
                         }
+                        if (ownsHistory && state.composerReady) {
+                            key(chatId) {
+                                io.zer0.muse.ui.chat.SavedTextQueue(
+                                    io.zer0.muse.ui.chat.SavedTextQueueControls(
+                                        sessionId = chatId,
+                                        items = state.savedText,
+                                        canSend = !state.isAgentResponding && !state.stoppingGeneration && !state.readingAttachment,
+                                        saving = state.sendingMessage,
+                                        onSend = { viewModel.sendGroupTextDrafts(chatId, it) },
+                                        onEdit = { id, text -> viewModel.editGroupTextDrafts(chatId, listOf(id), text) },
+                                        onRemove = { id -> scope.launch { viewModel.editGroupTextDrafts(chatId, listOf(id)) } },
+                                        onClear = { scope.launch { viewModel.editGroupTextDrafts(chatId, state.savedText.map { it.id }) } },
+                                    ),
+                                )
+                            }
+                        }
+                        val voice = key(chatId) {
+                            io.zer0.muse.ui.chat.rememberComposerVoiceInput(
+                                config = composerAsrConfig,
+                                currentRecipient = { viewModel.composerSpeechRecipient(chatId) },
+                                submit = { recipient, transcript -> viewModel.sendComposerSpeech(chatId, recipient, transcript) },
+                            )
+                        }
                         GroupChatInputBar(
                             chatId = chatId,
                             text = if (ownsHistory) state.inputText else "",
-                            enabled = canEditGroupDraft,
+                            enabled = canEditGroupDraft || canWriteWhileWaiting,
                             sending = ownsHistory && state.sendingMessage,
                             generating = ownsHistory && state.isAgentResponding,
                             stopping = ownsHistory && state.stoppingGeneration,
                             canSend = canSendGroupDraft,
+                            voice = voice,
                             hasAttachments = ownsHistory &&
                                 (state.pendingImages.isNotEmpty() || state.pendingFileAttachments.isNotEmpty()),
-                            canOpenTools = currentGroup != null && !state.readingAttachment,
-                            meetingAvailable = currentGroup != null,
+                            canOpenTools = currentGroup != null && canEditGroupDraft,
+                            meetingAvailable = currentGroup != null && !state.isAgentResponding,
                             members = publicSpeakers,
                             onTextChange = { viewModel.updateInput(chatId, it) },
                             onSend = sendGroupDraft,
                             onStop = { viewModel.stopGeneration(chatId, state.activeGenerationIds) },
                             onOpenTools = { showToolSheet = true },
+                            draftActions = if (canEditGroupDraft || canWriteWhileWaiting) viewModel.groupDraftActions(chatId) else null,
                             meetingSheet = { dismiss ->
                                 GroupChatMeetingSheet(
                                     onOpenMembers = { showMembersDialog = true },
@@ -872,13 +1124,42 @@ fun GroupChatDetailScreen(
                             val expandedState = state.messageExpandedStates[message.id]
                             val selected = message.id in state.selectedMessageIds
                             // v2.x: 总结消息专属卡片 — 复制/分享/存为共享文档(讨论结晶)
-                            if (message.messageType == "summary" && message.whisperTargetId == null) {
+                            if (message.isMissingReply()) {
+                                val process =
+                                    remember(message, state.chatPreferences.showReasoning, state.chatPreferences.showToolCallDetails) {
+                                        groupReplyProcess(
+                                            data = GroupReplyProcessMetadata.decode(message.reasoningReceiptJson).process,
+                                            reasoning = message.reasoning.takeIf { state.chatPreferences.showReasoning },
+                                            showOperations = state.chatPreferences.showToolCallDetails,
+                                            reasoningDurationMs = message.reasoningDurationMs,
+                                        )
+                                    }
+                                io.zer0.muse.ui.common.chat.ConversationReplyProcess(
+                                    process = process,
+                                    combineThinkingAndOperations = state.chatPreferences.combineThinkingAndOperations,
+                                    expanded = expandedState?.isReasoningExpanded ?: state.chatPreferences.reasoningExpandedByDefault,
+                                    onToggle = { viewModel.toggleMessageReasoningExpanded(message.id) },
+                                    translucentBackground = state.chatPreferences.translucentMoodBackground,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                GroupMissingReplyCard(
+                                    memberName = message.senderName,
+                                    whisper = message.whisperTargetId != null,
+                                    recoverable = message.body.isNotBlank(),
+                                    onRetry = {
+                                        viewModel.retryMissingReply(chatId, message.id, message.whisperTargetId != null) { scope.isActive }
+                                    },
+                                    canRetry = !state.isAgentResponding && !state.sendingMessage && !selectionMode,
+                                    modifier = groupCardSelection(selectionMode, selected) { viewModel.toggleMessageSelection(message.id) },
+                                )
+                            } else if (message.messageType == "summary" && message.whisperTargetId == null) {
                                 val body = remember(message) { groupMessageText(message) }
+                                val shareMessage = rememberSingleMessageShare(message.id, if (selectionMode) "" else body)
                                 GroupSummaryCard(
                                     message = message,
                                     body = body,
                                     onCopy = { copyText(body) },
-                                    onShare = { shareText(body, shareMessageLabel) },
+                                    onShare = shareMessage,
                                     onSaveAsSharedDoc = {
                                         scope.launch {
                                             val saved = viewModel.saveSummaryAsSharedDoc(chatId, message.id)
@@ -904,38 +1185,53 @@ fun GroupChatDetailScreen(
                             } else {
                                 val replySource = message.replyToId?.let(groupMessagesById::get)
                                     ?.takeIf { it.whisperTargetId == null }
-                                val excerpt = replySource?.let { source ->
-                                    val sourceText = remember(source) { groupMessageText(source) }
-                                    stringResource(R.string.groupchat_reply_quote, source.senderName, sourceText.take(120))
+                                val excerpt = remember(replySource) {
+                                    replySource?.let { groupMessageText(it).take(120) }
                                 }
+                                val sourceSender = replySource?.let { ui106GroupSender(it) }
+                                val replyingSender = ui106GroupSender(message)
                                 GroupChatMessageBubble(
                                     message = message,
+                                    assistantReplyReveal = assistantReplyReveal?.takeIf { it.messageId == message.id },
+                                    onAssistantBubbleRevealed = {
+                                        if (positioned && followLatest && !listState.isScrollInProgress && messageJump == null) {
+                                            listState.requestScrollToItem(latestTailIndex, Int.MAX_VALUE / 2)
+                                        }
+                                    },
                                     assistantReactions = assistantReactions[message.id].orEmpty(),
                                     reactionNames = reactionNames,
                                     assistants = state.assistants,
+                                    whisperMembers = meetingMembers,
                                     chatPrefs = state.chatPreferences,
                                     userAvatarUri = account.avatarUri,
-                                    userInitial = account.userName.take(1).ifBlank { "U" },
+                                    userInitial = account.userName.ifBlank { "U" },
                                     bubbleSkin = bubbleSkin,
                                     replyExcerpt = excerpt,
+                                    replySender = sourceSender,
                                     onOpenReplySource = message.replyToId?.takeUnless { selectionMode }?.let { sourceId ->
-                                        { openReplySource(sourceId) }
+                                        { openReplySource(sourceId, replyingSender) }
                                     },
                                     onOpenAttachment = { index ->
-                                        val documentId = decodeGroupAttachments(message.fileAttachmentsJson).getOrNull(index)?.knowledgeDocumentId
+                                        val documentId = decodeGroupAttachments(
+                                            message.fileAttachmentsJson,
+                                        ).getOrNull(index)?.knowledgeDocumentId
                                         if (documentId == null) {
                                             attachmentMessageId = message.id
                                             attachmentIndex = index
                                             attachmentGeneration = ProcessWriteGate.generation
                                         } else {
                                             scope.launch {
-                                                if (viewModel.canOpenKnowledgeDocument(chatId, documentId)) onOpenKnowledgeDocument(documentId)
-                                                else MuseToast.show(localizedResources.getString(R.string.groupchat_knowledge_reference_failed))
+                                                if (viewModel.canOpenKnowledgeDocument(chatId, documentId)) {
+                                                    onOpenKnowledgeDocument(documentId)
+                                                } else {
+                                                    MuseToast.show(
+                                                        localizedResources.getString(R.string.groupchat_knowledge_reference_failed),
+                                                    )
+                                                }
                                             }
                                         }
                                     },
-                                    // v1.0.74 fix (前端审计 1.4): 搜索跳转高亮
-                                    highlighted = message.id == highlightedJumpMessage,
+                                    locationCue = if (message.id == highlightedJumpMessage) jumpCue else Modifier,
                                     isMoodExpanded = expandedState?.isMoodExpanded,
                                     isReasoningExpanded = expandedState?.isReasoningExpanded,
                                     onToggleMoodExpanded = { viewModel.toggleMessageMoodExpanded(message.id) },
@@ -949,8 +1245,6 @@ fun GroupChatDetailScreen(
                                     selected = selected,
                                     onSelectToggle = { viewModel.toggleMessageSelection(message.id) },
                                     onHtmlPreview = onHtmlPreview,
-                                    // 卡片回传落到**当前群聊**：群聊里的卡片自然属于这个群聊，
-                                    // 不该跳去单聊。Save 在群聊里暂无工件展示位置，落成一个可读提示。
                                     onCardAction = { action ->
                                         when (action) {
                                             is io.zer0.muse.ui.markdown.CardAction.Send -> {
@@ -963,11 +1257,15 @@ fun GroupChatDetailScreen(
                                                         data = action.data,
                                                     )
                                                 }
-                                                viewModel.sendCardMessage(chatId, body)
+                                                if (!viewModel.sendCardMessage(chatId, body)) {
+                                                    MuseToast.show(localizedResources.getString(R.string.groupchat_send_failed))
+                                                }
                                             }
-                                            // 卡片回传的收藏 / 保存需要宿主的工件与收藏体系；
-                                            // 群聊侧先不接，避免做出“点了没反应”的假入口。
-                                            else -> Unit
+                                            is io.zer0.muse.ui.markdown.CardAction.Favorite -> messageActions.favoriteCard(
+                                                message.id,
+                                                action,
+                                            )
+                                            is io.zer0.muse.ui.markdown.CardAction.Save -> messageActions.saveCard(action)
                                         }
                                     },
                                 )
@@ -989,7 +1287,16 @@ fun GroupChatDetailScreen(
                         }
                         if (liveReply != null) {
                             item(key = "group_chat_live_reply") {
-                                GroupChatLiveReply(reply = liveReply, chatPrefs = state.chatPreferences)
+                                val processReplyId = liveReply.process?.replyId
+                                GroupChatLiveReply(
+                                    reply = liveReply,
+                                    chatPrefs = state.chatPreferences,
+                                    isProcessExpanded = processReplyId?.let { state.messageExpandedStates[it]?.isReasoningExpanded }
+                                        ?: state.chatPreferences.reasoningExpandedByDefault.takeIf { processReplyId != null },
+                                    onToggleProcessExpanded = processReplyId?.let { id ->
+                                        { viewModel.toggleMessageReasoningExpanded(id) }
+                                    },
+                                )
                             }
                         }
                         item(key = GROUP_CHAT_TAIL) {
@@ -1001,11 +1308,41 @@ fun GroupChatDetailScreen(
 
             // 成员列表对话框
             if (showMembersDialog && currentGroup != null) {
+                val recentByMember = remember(memberIds, groupMessagesById) {
+                    val roster = memberIds.toSet()
+                    groupMessagesById.values.asSequence()
+                        .filter {
+                            it.senderType == "assistant" && it.senderId in roster &&
+                                it.messageType == "normal" && it.whisperTargetId == null && groupMessageText(it).isNotBlank()
+                        }
+                        .sortedBy { it.timestamp }
+                        .associateBy { it.senderId }
+                }
                 MembersDialog(
                     memberIds = memberIds,
                     assistantsById = membersById,
                     observerIds = observerIds,
                     hostId = currentGroup.hostId.takeIf { currentGroup.discussionMode == "host" },
+                    chatName = chatName,
+                    discussionMode = discussionModeLabel,
+                    recentByMember = recentByMember,
+                    mentionableMembers = mentionableMembers,
+                    participation = participation,
+                    onSaveParticipation = if (currentGroup.isArchived || groupParticipation == null) null else { member, assignment, paused ->
+                        viewModel.setMemberParticipation(chatId, member, assignment, paused)
+                    },
+                    onMention = if ((canEditGroupDraft || canWriteWhileWaiting) && !state.sendingMessage) {
+                        { member ->
+                            mentionMember(member)
+                            showMembersDialog = false
+                        }
+                    } else {
+                        null
+                    },
+                    onOpenRecent = { messageId ->
+                        showMembersDialog = false
+                        viewModel.jumpToMessage(messageId)
+                    },
                     onDismiss = { showMembersDialog = false },
                     onEdit = {
                         showMembersDialog = false
@@ -1014,7 +1351,32 @@ fun GroupChatDetailScreen(
                 )
             }
 
-            if (showToolSheet && currentGroup != null && canEditGroupDraft && !state.sendingMessage && !state.readingAttachment) {
+            if (showGroupTasks && currentGroup != null) {
+                Ui107GroupTasks(
+                    chat = currentGroup,
+                    members = meetingMembers,
+                    onOpenResult = { executionId ->
+                        showGroupTasks = false
+                        scope.launch { openPublicMessage(Ui107GroupScheduledTask.resultMessageId(executionId)) }
+                    },
+                    onDismiss = { showGroupTasks = false },
+                )
+            }
+
+            if (showMoreMeetingSheet && currentGroup != null) {
+                GroupChatMeetingSheet(
+                    onOpenMembers = { showMembersDialog = true },
+                    onLaunchVote = { showVoteDialog = true },
+                    onLaunchSummary = { showSummaryDialog = true },
+                    onOpenContext = { showContextSheet = true },
+                    onMentionMember = { showMentionDialog = true },
+                    onWhisper = { showWhisperPicker = true },
+                    onEditGroup = { showEditDialog = true },
+                    onDismiss = { showMoreMeetingSheet = false },
+                )
+            }
+
+            if (showToolSheet && currentGroup != null && canEditGroupDraft && !state.sendingMessage) {
                 GroupChatComposerToolSheet(
                     fileCount = pendingFileCount,
                     canEditMemberModels = meetingMembers.isNotEmpty(),
@@ -1041,7 +1403,8 @@ fun GroupChatDetailScreen(
             if (showKnowledgePicker) {
                 GroupChatKnowledgePicker(
                     chatId = chatId,
-                    onSelect = { id -> viewModel.addKnowledgeDocument(chatId, id) },
+                    initialIds = state.pendingFileAttachments.mapNotNull { it.knowledgeDocumentId },
+                    onSelect = { ids, removed -> viewModel.applyKnowledgeDocuments(chatId, ids, removed) },
                     onOpenLibrary = {
                         showKnowledgePicker = false
                         onOpenKnowledgeLibrary()
@@ -1143,6 +1506,7 @@ fun GroupChatDetailScreen(
                     initialHostId = chat.hostId,
                     initialReplyLengthMode = chat.replyLengthMode,
                     initialObserverIds = viewModel.parseObserverIds(chat),
+                    notedMembers = viewModel.parseMemberPrivateContext(chat).keys,
                     onDismiss = { showEditDialog = false },
                     onConfirm = { newName, newMemberIds, newMode, newMaxRounds, newHostId, newReplyLengthMode, newObserverIds ->
                         viewModel.updateChat(
@@ -1215,7 +1579,11 @@ fun GroupChatDetailScreen(
                 val providers by settings.providersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                 val activeProviderId by settings.activeProviderIdFlow.collectAsStateWithLifecycle(initialValue = null)
                 val selectedModelId by settings.selectedModelIdFlow.collectAsStateWithLifecycle(initialValue = null)
+                val strictDefault by remember(settings) {
+                    settings.defaultChatBindingFlow.map { it != null }
+                }.collectAsStateWithLifecycle(initialValue = true)
                 GroupMemberModelsDialog(
+                    strictDefault = strictDefault,
                     chatId = chatId,
                     members = meetingMembers,
                     providers = providers,
@@ -1227,57 +1595,81 @@ fun GroupChatDetailScreen(
             }
 
             messageMenuTarget?.let { msg ->
+                val replyAuthor = ui106GroupSender(msg)
                 val copyBody = remember(msg) { groupMessageText(msg) }
                 val common = buildList {
                     if (copyBody.isNotBlank()) {
-                        add(ChatMoreRow.Action("copy", MuseIcons.copy, stringResource(R.string.common_copy)) {
-                            messageMenuTarget = null
-                            copyText(copyBody)
-                        })
-                        add(ChatMoreRow.Action("select_text", MuseIcons.square, stringResource(R.string.action_select_text)) {
-                            messageMenuTarget = null
-                            textSelection = copyBody
-                        })
+                        add(
+                            ChatMoreRow.Action("copy", MuseIcons.copy, stringResource(R.string.common_copy)) {
+                                messageMenuTarget = null
+                                copyText(copyBody)
+                            },
+                        )
+                        add(
+                            ChatMoreRow.Action("select_text", MuseIcons.square, stringResource(R.string.action_select_text)) {
+                                messageMenuTarget = null
+                                textSelection = copyBody
+                            },
+                        )
                     }
                     if (msg.whisperTargetId == null) {
-                        add(ChatMoreRow.Action("reply", MuseIcons.reply, stringResource(R.string.groupchat_reply)) {
+                        add(
+                            ChatMoreRow.Action("reply", MuseIcons.reply, stringResource(R.string.groupchat_reply)) {
+                                messageMenuTarget = null
+                                replyError = null
+                                replyToId = msg.id
+                            },
+                        )
+                    }
+                    msg.replyToId?.let { sourceId ->
+                        add(ChatMoreRow.Action("reply_source", MuseIcons.search, stringResource(R.string.quote_open_source)) {
                             messageMenuTarget = null
-                            replyError = null
-                            replyToId = msg.id
+                            openReplySource(sourceId, replyAuthor)
                         })
                     }
-                    add(ChatMoreRow.Action("select_messages", MuseIcons.square, stringResource(R.string.groupchat_select)) {
-                        messageMenuTarget = null
-                        viewModel.startSelection(msg.id)
-                    })
+                    add(
+                        ChatMoreRow.Action("select_messages", MuseIcons.square, stringResource(R.string.groupchat_select)) {
+                            messageMenuTarget = null
+                            viewModel.startSelection(msg.id)
+                        },
+                    )
                 }
                 val content = buildList {
                     if (TtsManager.stripMarkdown(copyBody).isNotBlank()) {
                         val reading = readingMessageId == msg.id
-                        add(ChatMoreRow.Action(
-                            "read", if (reading) MuseIcons.stop else MuseIcons.volume,
-                            stringResource(if (reading) R.string.chat_tts_stop else R.string.chat_tts_play),
-                        ) {
-                            messageMenuTarget = null
-                            toggleGroupReading(msg, copyBody)
-                        })
+                        add(
+                            ChatMoreRow.Action(
+                                "read",
+                                if (reading) MuseIcons.stop else MuseIcons.volume,
+                                stringResource(if (reading) R.string.chat_tts_stop else R.string.chat_tts_play),
+                            ) {
+                                messageMenuTarget = null
+                                toggleGroupReading(msg, copyBody)
+                            },
+                        )
                     }
                     if (msg.senderType == "assistant" && meetingMembers.any { it.id == msg.senderId }) {
                         if (msg.messageType == "normal" && msg.whisperTargetId == null && copyBody.isNotBlank()) {
-                            add(ChatMoreRow.Action("retry", MuseIcons.refresh, stringResource(R.string.groupchat_regenerate)) {
-                                messageMenuTarget = null
-                                viewModel.reviseReply(chatId, msg.id)
-                            })
+                            add(
+                                ChatMoreRow.Action("retry", MuseIcons.refresh, stringResource(R.string.groupchat_regenerate)) {
+                                    messageMenuTarget = null
+                                    viewModel.reviseReply(chatId, msg.id)
+                                },
+                            )
                         }
-                        add(ChatMoreRow.Action("whisper", MuseIcons.lock, stringResource(R.string.groupchat_whisper)) {
-                            messageMenuTarget = null
-                            whisperRecipientId = msg.senderId
-                        })
+                        add(
+                            ChatMoreRow.Action("whisper", MuseIcons.chat, stringResource(R.string.groupchat_whisper)) {
+                                messageMenuTarget = null
+                                whisperDraft = GroupWhisperDraft(chatId, msg.senderId)
+                            },
+                        )
                     }
-                    add(ChatMoreRow.Action("delete", MuseIcons.trash, stringResource(R.string.common_delete), destructive = true) {
-                        messageMenuTarget = null
-                        pendingDeletion = listOf(msg.id)
-                    })
+                    add(
+                        ChatMoreRow.Action("delete", MuseIcons.trash, stringResource(R.string.common_delete), destructive = true) {
+                            messageMenuTarget = null
+                            pendingDeletion = listOf(msg.id)
+                        },
+                    )
                 }
                 ChatMoreActionSheet(
                     quickActions = emptyList(),
@@ -1306,8 +1698,11 @@ fun GroupChatDetailScreen(
                 val ids = pendingDeletion.toSet()
                 val singleMessage = ids.size == 1
                 GroupChatRemovalDialog(
-                    title = if (singleMessage) stringResource(R.string.groupchat_delete_message_title)
-                    else stringResource(R.string.groupchat_delete_selected_title, ids.size),
+                    title = if (singleMessage) {
+                        stringResource(R.string.groupchat_delete_message_title)
+                    } else {
+                        stringResource(R.string.groupchat_delete_selected_title, ids.size)
+                    },
                     body = stringResource(
                         if (singleMessage) R.string.groupchat_delete_message_confirm else R.string.groupchat_delete_selected_confirm,
                     ),
@@ -1331,13 +1726,10 @@ fun GroupChatDetailScreen(
                     content = {
                         Column {
                             if (sourceMessage != null) {
-                                Text(
-                                    text = stringResource(
-                                        R.string.groupchat_reply_quote, sourceMessage.senderName, groupMessageText(sourceMessage).take(120),
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = MusePaddings.contentGap),
+                                Ui106GroupQuote(
+                                    excerpt = groupMessageText(sourceMessage).take(180),
+                                    sender = ui106GroupSender(sourceMessage),
+                                    onOpenSource = null,
                                 )
                             }
                             MuseTextField(
@@ -1381,19 +1773,31 @@ fun GroupChatDetailScreen(
                 )
             }
 
-            replySourcePreview?.let { source ->
-                MuseDialog(
-                    onDismissRequest = { replySourcePreview = null },
-                    title = stringResource(R.string.quote_source_title),
-                    content = {
-                        Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-                            Text(source.senderName, style = MaterialTheme.typography.labelMedium)
-                            Text(groupMessageText(source).ifBlank { stringResource(R.string.quote_no_text) })
+            replySourcePreview?.let { preview ->
+                Ui106GroupQuoteDialog(
+                    source = preview.source,
+                    replyingSender = preview.replyingSender,
+                    onLocate = {
+                        replySourcePreview = null
+                        scope.launch {
+                            val source = viewModel.readGroupReplySource(chatId, preview.source.id)
+                            when {
+                                source == null -> MuseToast.show(localizedResources.getString(R.string.quote_source_unavailable))
+                                source.id in groupMessagesById -> viewModel.jumpToMessage(source.id)
+                                else -> replyContextId = source.id
+                            }
                         }
                     },
-                    confirmText = stringResource(R.string.common_close),
-                    onConfirm = { replySourcePreview = null },
-                    dismissText = null,
+                    onDismiss = { replySourcePreview = null },
+                )
+            }
+            replyContextId?.let { messageId ->
+                GroupChatSearchContextDialog(
+                    chatId = chatId,
+                    messageId = messageId,
+                    viewModel = viewModel,
+                    onDismiss = { replyContextId = null },
+                    publicOnly = true,
                 )
             }
 
@@ -1402,19 +1806,38 @@ fun GroupChatDetailScreen(
                     title = R.string.groupchat_whisper,
                     members = meetingMembers,
                     onDismiss = { showWhisperPicker = false },
-                    onPick = { whisperRecipientId = it.id },
+                    showMentionAvatars = true,
+                    onPick = { whisperDraft = GroupWhisperDraft(chatId, it.id) },
                 )
             }
 
-            whisperRecipientId?.takeIf { currentGroup != null }?.let { id ->
-                GroupWhisperDialog(
-                    chatId = chatId,
-                    recipientId = id,
-                    recipientName = membersById[id]?.name ?: stringResource(R.string.groupchat_member_missing),
-                    recipientAvailable = meetingMembers.any { it.id == id },
-                    onDismiss = { whisperRecipientId = null },
-                    onSend = { text, messageId -> viewModel.sendWhisper(chatId, id, text, messageId) },
-                )
+            whisperDraft?.takeIf { it.chatId == currentGroup?.id }?.let { draft ->
+                val recipientId = draft.recipientId
+                val recipientAvailable = meetingMembers.any { it.id == recipientId }
+                key(draft.chatId, recipientId) {
+                    GroupWhisperDialog(
+                        draft = draft,
+                        recipientName = membersById[recipientId]?.let { groupMemberLabel(it, meetingMembers) }
+                            ?: stringResource(R.string.groupchat_member_missing),
+                        recipientAvailable = recipientAvailable,
+                        onDismiss = {
+                            if (whisperDraft?.recipientId == recipientId) whisperDraft = null
+                        },
+                        onTextChange = { text ->
+                            whisperDraft?.takeIf { it.recipientId == recipientId }?.let {
+                                whisperDraft = it.edit(text)
+                            }
+                        },
+                        onSend = send@{
+                            val pending = whisperDraft?.takeIf { it.recipientId == recipientId && recipientAvailable }
+                                ?: return@send GroupWhisperIssue.RECIPIENT_UNAVAILABLE
+                            if (!pending.canSend(recipientAvailable)) return@send GroupWhisperIssue.SEND_FAILED
+                            val messageId = pending.messageIdForSend()
+                            whisperDraft = pending.copy(messageId = messageId)
+                            viewModel.sendWhisper(pending.chatId, pending.recipientId, pending.text.trim(), messageId)
+                        },
+                    )
+                }
             }
 
             if (showVoteDialog && currentGroup != null) {
@@ -1441,11 +1864,7 @@ fun GroupChatDetailScreen(
                     members = publicSpeakers,
                     onDismiss = { showMentionDialog = false },
                     showMentionAvatars = true,
-                    onPick = { member ->
-                        val current = state.inputText
-                        val separator = if (current.isEmpty() || current.last().isWhitespace()) "" else " "
-                        viewModel.updateInput(chatId, "$current$separator@${member.name} ")
-                    },
+                    onPick = ::mentionMember,
                 )
             }
 
@@ -1453,6 +1872,7 @@ fun GroupChatDetailScreen(
                 GroupChatContextSheet(
                     chat = currentGroup,
                     members = memberIds.mapNotNull(membersById::get),
+                    knownMembers = membersById,
                     viewModel = viewModel,
                     onDismiss = { showContextSheet = false },
                 )

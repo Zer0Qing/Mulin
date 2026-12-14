@@ -1,0 +1,172 @@
+package io.zer0.muse.ui.chat
+
+import io.zer0.ai.core.MessageRole
+import io.zer0.ai.core.ToolCallInfo
+import io.zer0.ai.core.ToolProcessEvidence
+import io.zer0.ai.core.UIMessage
+import io.zer0.muse.tools.APPROVAL_WAIT_LABEL
+import io.zer0.muse.ui.common.chat.ReplyOperationStatus
+import io.zer0.muse.ui.common.chat.ReplyProcessEntry
+import io.zer0.muse.ui.taskcard.TaskStep
+import io.zer0.muse.ui.taskcard.TaskStepStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatReplyTraceTest {
+    private val reply = UIMessage(role = MessageRole.ASSISTANT, content = "The file is ready.")
+    private val parentId = reply.id.toString()
+
+    @Test
+    fun repeatedReceiptsDeduplicateButDifferentCallsToTheSameToolCount() {
+        val first = receipt("one", start = 1_000, finish = 6_000)
+        val repeat = receipt("one", start = 1_000, finish = 6_000)
+        val second = receipt("two", start = 2_000, finish = 8_000)
+        val other = receipt("one", generation = "next", start = 8_000, finish = 9_000)
+
+        val stale = receipt("one", status = "APPROVAL_PENDING")
+        val trace = project(reply, listOf(first, repeat, stale, second)).process
+        assertEquals(2, trace.operations.count { it.countable })
+        assertEquals(listOf(5_000L, 6_000L), trace.operations.map { it.durationMs })
+        assertEquals(7_000L, trace.toolSpanMs)
+        assertNull(trace.roundDurationMs)
+        assertEquals(3, project(reply, listOf(first, repeat, second, other)).process.operations.size)
+        assertNull(project(reply, listOf(first, second, other)).process.toolSpanMs)
+    }
+
+    @Test
+    fun operationVisibilityUsesParentOwnershipAndPreservesNativeContent() {
+        val tool = receipt("own")
+        val outsider = receipt("foreign").copy(parentMessageId = "another-reply")
+        val deliverable = receipt("card", name = "show_card")
+        val plan = receipt("plan", name = "update_plan_step")
+        assertEquals(listOf(tool, deliverable, plan), toolReceiptParents(listOf(outsider, tool, reply, deliverable, plan))[parentId])
+        assertTrue(isReplyTraceOnlyReceipt(tool))
+        assertFalse(isReplyTraceOnlyReceipt(deliverable))
+        assertFalse(isReplyTraceOnlyReceipt(plan))
+        assertFalse(isReplyTraceOnlyReceipt(tool.copy(imageUrls = listOf("sample.png"))))
+        assertEquals(2, project(reply, listOf(tool, deliverable, plan)).process.operations.size)
+    }
+
+    @Test
+    fun pendingApprovalAndUndispatchedStepsHaveNoMadeUpDurationOrCount() {
+        val waiting = step("one", TaskStepStatus.RUNNING).copy(progressText = APPROVAL_WAIT_LABEL, startedAt = 1_000)
+        val queued = step("two", TaskStepStatus.PENDING)
+        val preparing = step("three", TaskStepStatus.RUNNING).copy(startedAt = 2_000)
+        val live = project(reply, emptyList(), listOf(waiting, queued, preparing), active = true).process
+
+        assertEquals(listOf(ReplyOperationStatus.WAITING, ReplyOperationStatus.PREPARING), live.operations.map { it.status })
+        assertEquals(0, live.operations.count { it.countable })
+        assertNull(live.toolSpanMs)
+        val onlyQueued = project(reply, emptyList(), listOf(queued), active = true).process.operations.single()
+        assertEquals(ReplyOperationStatus.PREPARING, onlyQueued.status)
+        assertFalse(onlyQueued.countable)
+    }
+
+    @Test
+    fun explicitRetryUpdatesTheLogicalStepAndPreservesTheOriginalStepCount() {
+        val failed = receipt("one", status = "FAILED", start = 1_000, finish = 1_200)
+        val retry = step("retry-token", TaskStepStatus.SUCCESS).copy(
+            traceCallId = "one",
+            traceAttempts = 2,
+            traceDispatchedAt = 4_000,
+            traceFinishedAt = 4_500,
+        )
+        val operations = project(reply, listOf(failed), listOf(retry)).process.operations
+        assertEquals(1, operations.size)
+        assertEquals(ReplyOperationStatus.SUCCEEDED, operations.single().status)
+        assertEquals(2, operations.single().attempts)
+        assertEquals(500L, operations.single().durationMs)
+    }
+
+    @Test
+    fun hidesReasoningButKeepsOperationsAndNeverUsesPayloadAsAProcessSummary() {
+        val finished = receipt("one", reasoning = "A public summary")
+        val visible = project(reply.copy(reasoning = "Check the final file"), listOf(finished)).process.entries
+        val hidden = project(reply.copy(reasoning = "Check the final file"), listOf(finished), showReasoning = false).process.entries
+        assertEquals(2, visible.filterIsInstance<ReplyProcessEntry.Reasoning>().size)
+        assertEquals(1, hidden.filterIsInstance<ReplyProcessEntry.Operation>().size)
+        val reasoningOnly = projectChatReplyTrace(
+            reply,
+            ChatReplyTrace(listOf(finished), false, false, null, showOperations = false),
+            emptyList(),
+            showReasoning = true,
+            currentReasoningMs = null,
+            thinkingActive = false,
+        ).process.entries
+        assertEquals(1, reasoningOnly.size)
+        assertTrue(reasoningOnly.single() is ReplyProcessEntry.Reasoning)
+        assertFalse(visible.toString().contains("generated-private-output"))
+        assertFalse(visible.toString().contains("generated-private-argument"))
+    }
+
+    @Test
+    fun backgroundSubmissionDoesNotClaimExecutionCompletionAndPollingDoesNotCount() {
+        val submitted = receipt("queued", name = "terminal_job_start", start = 1_000, finish = 1_020)
+        val lookup = receipt("lookup", name = "terminal_job_status", start = 2_000, finish = 2_010)
+        val operation = project(reply, listOf(submitted, lookup)).process.operations.single()
+        assertEquals(ReplyOperationStatus.SUBMITTED, operation.status)
+        assertTrue(operation.countable)
+    }
+
+    @Test
+    fun historicalUnknownAndTurnDurationUseIndependentEvidence() {
+        val stale = receipt("one", status = "APPROVAL_PENDING")
+        val legacy = receipt("old").copy(toolCallInfo = ToolCallInfo("terminal_exec", "{}", "", false))
+        val trace = project(reply.copy(durationMs = 9_000), listOf(stale, legacy)).process
+        assertTrue(trace.operations.all { it.status == ReplyOperationStatus.UNKNOWN && !it.countable })
+        assertNull(trace.roundDurationMs)
+        val modelReceipt = """{"selection":{},"request":{}}"""
+        val elapsed = recordChatReplyElapsed(modelReceipt, 12_000)
+        assertEquals(12_000L, recordedChatReplyElapsed(elapsed))
+        assertEquals(modelReceipt, chatReasoningReceipt(elapsed))
+        assertNull(recordedChatReplyElapsed(recordChatReplyElapsed(elapsed, null)))
+    }
+
+    private fun project(
+        owner: UIMessage,
+        receipts: List<UIMessage>,
+        steps: List<TaskStep> = emptyList(),
+        showReasoning: Boolean = true,
+        active: Boolean = false,
+    ) = projectChatReplyTrace(
+        owner,
+        ChatReplyTrace(receipts, active, active, null, "gen"),
+        steps,
+        showReasoning,
+        currentReasoningMs = null,
+        thinkingActive = false,
+    )
+
+    private fun step(call: String, status: TaskStepStatus) = TaskStep(
+        id = "step-$call",
+        title = "Operation",
+        status = status,
+        toolName = "terminal_exec",
+        toolCallId = call,
+        traceGenerationId = "gen",
+    )
+
+    private fun receipt(
+        id: String,
+        generation: String = "gen",
+        name: String = "terminal_exec",
+        status: String = "SUCCESS",
+        start: Long? = null,
+        finish: Long? = null,
+        reasoning: String? = null,
+    ) = UIMessage(
+        role = MessageRole.ASSISTANT,
+        content = "",
+        parentMessageId = parentId,
+        toolCallInfo = ToolCallInfo(
+            toolName = name,
+            arguments = "generated-private-argument",
+            result = "generated-private-output",
+            isSuccess = status == "SUCCESS",
+            processEvidence = ToolProcessEvidence(id, generation, status, start, finish, reasoning),
+        ),
+    )
+}

@@ -3,6 +3,7 @@ package io.zer0.muse.miniphone.data.misc
 import io.zer0.muse.miniphone.data.db.MiniPhoneDb
 import io.zer0.muse.miniphone.newInMemoryMiniPhoneDb
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,6 +40,15 @@ class MpWardrobeStoreTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun simultaneousChangesLeaveExactlyOneEquippedTop() = runBlocking {
+        val tops = listOf("甲", "乙").map { checkNotNull(store.addItem("c1", it, MpWardrobeStore.KIND_TOP, it)) }
+        kotlinx.coroutines.coroutineScope {
+            tops.forEach { id -> launch(kotlinx.coroutines.Dispatchers.Default) { store.equip("c1", id) } }
+        }
+        assertEquals(1, store.observeEquipped("c1").first().size)
     }
 
     @Test

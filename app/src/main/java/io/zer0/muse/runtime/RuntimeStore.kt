@@ -61,17 +61,14 @@ class RuntimeStore internal constructor(
     fun operationFile(id: RuntimeId = RuntimeId.UBUNTU_NODE): File = File(dirFor(id), "operation.json")
 
     fun state(id: RuntimeId): RuntimeState {
-        val file = pointerFile(id)
-        if (!file.isFile) return RuntimeState.NotInstalled
-        val pointer = runCatching { AppJson.decodeFromString<Pointer>(file.readText()) }
-            .onFailure { Logger.w(TAG, "运行环境指针解析失败", it) }
-            .getOrNull()
-            ?: return RuntimeState.Broken("指针文件损坏")
-        if (!isSafeRevision(pointer.revision) || !isSafeRevision(pointer.directoryRevision)) {
-            return RuntimeState.Broken("指针版本非法")
-        }
+        if (!pointerFile(id).isFile) return RuntimeState.NotInstalled
+        val pointer = readPointer(id) ?: return RuntimeState.Broken("指针文件损坏")
         return when (val health = healthAt(id, pointer.directoryRevision, pointer.revision)) {
-            is RuntimeHealth.Ready -> RuntimeState.Ready(pointer.revision, pointer.installedBytes)
+            is RuntimeHealth.Ready -> RuntimeState.Ready(
+                pointer.revision,
+                pointer.installedBytes,
+                PythonRuntime.hasPythonEntrypoint(File(dirFor(id), pointer.directoryRevision)),
+            )
             is RuntimeHealth.Broken -> RuntimeState.Broken(health.reason)
         }
     }
@@ -99,17 +96,11 @@ class RuntimeStore internal constructor(
         publish(id, revision, installedBytes, directoryRevision, null)
     }
 
-    internal fun publish(
-        id: RuntimeId,
-        revision: String,
-        installedBytes: Long,
-        directoryRevision: String,
-        origin: RuntimeInstallOrigin?,
-    ) {
+    internal fun publish(id: RuntimeId, revision: String, installedBytes: Long, directoryRevision: String, origin: RuntimeInstallOrigin?) {
         require(isSafeRevision(revision) && isSafeRevision(directoryRevision)) { "运行环境版本目录名非法" }
         val old = readPointer(id)
         val retainOld = old != null && old.directoryRevision != directoryRevision &&
-            (old.revision != revision || healthAt(id, old.directoryRevision, old.revision) is RuntimeHealth.Ready)
+            healthAt(id, old.directoryRevision, old.revision) is RuntimeHealth.Ready
         val previousRevision = if (retainOld) old.revision else old?.previousRevision
         val previousDirectory = if (retainOld) old.directoryRevision else old?.previousDirectoryRevision
         val previousBytes = if (retainOld) old.installedBytes else old?.previousInstalledBytes
@@ -131,7 +122,11 @@ class RuntimeStore internal constructor(
         AtomicFileStore.writeText(pointerFile(id), AppJson.encodeToString(pointer))
     }
 
-    suspend fun rollback(id: RuntimeId, revision: String? = null): Result<Unit> {
+    suspend fun rollback(
+        id: RuntimeId,
+        revision: String? = null,
+        probe: suspend (File, String) -> Boolean = { _, _ -> true },
+    ): Result<Unit> {
         val current = readPointer(id)
             ?: return Result.failure(IllegalStateException("没有可回滚的运行环境指针"))
         val targetRevision = revision ?: current.previousRevision
@@ -148,6 +143,10 @@ class RuntimeStore internal constructor(
         return when (val health = healthAt(id, targetDirectoryRevision, targetRevision)) {
             is RuntimeHealth.Broken -> Result.failure(IllegalStateException("旧版本不可回滚：${health.reason}"))
             is RuntimeHealth.Ready -> {
+                val target = File(dirFor(id), targetDirectoryRevision)
+                if (!probe(target, targetRevision) || current != readPointer(id)) {
+                    return Result.failure(IllegalStateException("旧版本自检失败或当前版本已更改"))
+                }
                 val bytes = if (targetRevision == current.previousRevision) {
                     current.previousInstalledBytes ?: directoryBytes(File(dirFor(id), targetDirectoryRevision))
                 } else {
@@ -172,7 +171,7 @@ class RuntimeStore internal constructor(
     }
 
     internal fun hasInstallFiles(id: RuntimeId): Boolean =
-        Files.exists(dirFor(id).toPath(), LinkOption.NOFOLLOW_LINKS) || installArchives(id).isNotEmpty()
+        Files.exists(dirFor(id).toPath(), LinkOption.NOFOLLOW_LINKS) || installArchives(id).isNotEmpty() || imports().isNotEmpty()
 
     suspend fun uninstall(id: RuntimeId) = withContext(Dispatchers.IO) {
         val directory = dirFor(id).toPath()
@@ -181,7 +180,29 @@ class RuntimeStore internal constructor(
             if (!Files.isSymbolicLink(directory)) Files.deleteIfExists(pointerFile(id).toPath())
             deleteTree(directory)
         }
-        installArchives(id).forEach { Files.deleteIfExists(it.toPath()) }
+        (installArchives(id) + imports()).forEach { Files.deleteIfExists(it.toPath()) }
+    }
+
+    private fun imports(): List<File> {
+        val directory = File(root, "imports")
+        if (!Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptyList()
+        return directory.listFiles().orEmpty().filter {
+            IMPORT_PATTERN.matches(it.name) && Files.isRegularFile(it.toPath(), LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
+    internal fun releaseImport(path: String, pending: RuntimeInstallOperation?) {
+        if (pending?.isLocalArchive == true && pending.phase.canResume && pending.archivePath == path) return
+        runCatching {
+            imports().firstOrNull { it.absolutePath == path }?.let { Files.deleteIfExists(it.toPath()) }
+        }.onFailure { Logger.w(TAG, "无法清理本地归档副本", it) }
+    }
+
+    internal fun retainedBytes(id: RuntimeId): Long {
+        val pointer = readPointer(id) ?: return 0L
+        val retained = pointer.publishedDirectories + listOfNotNull(pointer.previousDirectoryRevision, pointer.homeDirectoryRevision)
+        return retained.filter { it != pointer.directoryRevision && isSafeRevision(it) }
+            .sumOf { directoryBytes(File(dirFor(id), it)) }
     }
 
     internal fun updateArchive(id: RuntimeId, operationId: String): File {
@@ -215,8 +236,10 @@ class RuntimeStore internal constructor(
         val pointer = readPointer(id)
         if (pointer == null && pointerFile(id).exists()) return
         if (directoryRevision == pointer?.directoryRevision || directoryRevision == pointer?.previousDirectoryRevision ||
-            directoryRevision in pointer?.publishedDirectories.orEmpty()
-        ) return
+            directoryRevision == pointer?.homeDirectoryRevision || directoryRevision in pointer?.publishedDirectories.orEmpty()
+        ) {
+            return
+        }
         removeInstallTree(File(dirFor(id), directoryRevision))
     }
 
@@ -228,18 +251,21 @@ class RuntimeStore internal constructor(
     }
 
     private fun deleteTree(path: Path) {
-        Files.walkFileTree(path, object : SimpleFileVisitor<Path>() {
-            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                Files.delete(file)
-                return FileVisitResult.CONTINUE
-            }
+        Files.walkFileTree(
+            path,
+            object : SimpleFileVisitor<Path>() {
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    Files.delete(file)
+                    return FileVisitResult.CONTINUE
+                }
 
-            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
-                if (exc != null) throw exc
-                Files.delete(dir)
-                return FileVisitResult.CONTINUE
-            }
-        })
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                    if (exc != null) throw exc
+                    Files.delete(dir)
+                    return FileVisitResult.CONTINUE
+                }
+            },
+        )
     }
 
     private fun readPointer(id: RuntimeId): Pointer? {
@@ -256,7 +282,20 @@ class RuntimeStore internal constructor(
             }
     }
 
-    private fun directoryBytes(directory: File): Long = directory.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+    private fun directoryBytes(directory: File): Long {
+        if (!Files.isDirectory(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) return 0L
+        var bytes = 0L
+        Files.walkFileTree(
+            directory.toPath(),
+            object : SimpleFileVisitor<Path>() {
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (attrs.isRegularFile) bytes += attrs.size()
+                    return FileVisitResult.CONTINUE
+                }
+            },
+        )
+        return bytes
+    }
 
     @Serializable
     private data class Pointer(
@@ -275,6 +314,7 @@ class RuntimeStore internal constructor(
     companion object {
         private const val TAG = "RuntimeStore"
         private val REVISION_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
+        private val IMPORT_PATTERN = Regex("""import-[A-Za-z0-9._-]+-[0-9]+\.tar\.gz""")
         private val GENERATION_PATTERN = Regex("generation-[0-9a-f-]{36}")
         private val ROOTFS_PATHS = listOf(
             "usr/local/bin/node",
@@ -291,16 +331,21 @@ class RuntimeStore internal constructor(
 
         fun isSafeRevision(revision: String): Boolean = REVISION_PATTERN.matches(revision) && ".." !in revision
 
-        internal fun missingNativeFiles(nativeLibraryDir: File): List<String> =
-            NATIVE_PATHS.filterNot { File(nativeLibraryDir, it).isFile }
+        internal fun missingNativeFiles(nativeLibraryDir: File): List<String> = NATIVE_PATHS.filterNot { File(nativeLibraryDir, it).isFile }
 
         fun inspectHealth(rootfs: File, nativeLibraryDir: File, revision: String): RuntimeHealth {
-            if (!rootfs.isDirectory) {
+            if (!Files.isDirectory(rootfs.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 return RuntimeHealth.Broken(revision, "安装目录缺失：$revision", listOf(rootfs.path))
             }
             val missingRootfs = ROOTFS_PATHS
                 .map { File(rootfs, it) }
-                .filterNot(File::exists)
+                .filterNot { file ->
+                    if (file.name == "node" || file.name == "npm-cli.js") {
+                        file.isFile && file.length() > 0
+                    } else {
+                        file.isDirectory
+                    }
+                }
                 .map { "rootfs/${it.relativeTo(rootfs).invariantSeparatorsPath}" }
             val missingNative = missingNativeFiles(nativeLibraryDir).map { "native/$it" }
             val missing = missingRootfs + missingNative

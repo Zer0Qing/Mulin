@@ -13,11 +13,7 @@ import io.zer0.muse.worldbook.WorldBookRepository
  * 设备本地状态不在此处出现，避免以后某个调用方把整份实体直接塞进包里。
  */
 internal object ConfigBundleMapper {
-    fun assistant(
-        entity: AssistantEntity,
-        worldBookIds: List<String>,
-        skillIds: List<String>,
-    ): BundleAssistant = BundleAssistant(
+    fun assistant(entity: AssistantEntity, worldBookIds: List<String>, skillIds: List<String>): BundleAssistant = BundleAssistant(
         stableId = entity.id,
         persona = PersonaCardCodec.fromEntity(entity),
         worldBookIds = worldBookIds,

@@ -138,27 +138,23 @@ class DocumentParser(
      */
     fun parse(uri: Uri, context: Context): String = parseResult(uri, context).getOrNull() ?: ""
 
-    internal fun parseOfficePreview(
-        uri: Uri,
-        format: OfficePreviewFormat,
-        context: Context,
-        checkActive: () -> Unit,
-    ): Result<String> = resultOf {
-        OfficePreviewArchive.open(context, uri, checkActive) { parts ->
-            val partNames = parts.names()
-            val containsDocument = when (format) {
-                OfficePreviewFormat.WORD -> "word/document.xml" in partNames
-                OfficePreviewFormat.SHEET -> partNames.any(SHEET_PART::matches)
-                OfficePreviewFormat.SLIDES -> partNames.any(SLIDE_PART::matches)
-            }
-            if (!containsDocument) throw IOException("Missing Office document content")
-            when (format) {
-                OfficePreviewFormat.WORD -> readDocx(context, parts)
-                OfficePreviewFormat.SHEET -> readXlsx(context, parts)
-                OfficePreviewFormat.SLIDES -> readPptx(context, parts)
+    internal fun parseOfficePreview(uri: Uri, format: OfficePreviewFormat, context: Context, checkActive: () -> Unit): Result<String> =
+        resultOf {
+            OfficePreviewArchive.open(context, uri, checkActive) { parts ->
+                val partNames = parts.names()
+                val containsDocument = when (format) {
+                    OfficePreviewFormat.WORD -> "word/document.xml" in partNames
+                    OfficePreviewFormat.SHEET -> partNames.any(SHEET_PART::matches)
+                    OfficePreviewFormat.SLIDES -> partNames.any(SLIDE_PART::matches)
+                }
+                if (!containsDocument) throw IOException("Missing Office document content")
+                when (format) {
+                    OfficePreviewFormat.WORD -> readDocx(context, parts)
+                    OfficePreviewFormat.SHEET -> readXlsx(context, parts)
+                    OfficePreviewFormat.SLIDES -> readPptx(context, parts)
+                }
             }
         }
-    }
 
     internal fun parseOfficeSources(
         uri: Uri,
@@ -195,21 +191,29 @@ class DocumentParser(
                 }
                 OfficePreviewFormat.SLIDES -> {
                     val selected = OfficeSourceOrder.slides(parts, checkActive)
-                    if (selected.isEmpty()) "" else readPptx(context, parts, selected, checkActive) { number, body ->
-                        collect(DocumentSourceLocation.Slide(number), body)
+                    if (selected.isEmpty()) {
+                        ""
+                    } else {
+                        readPptx(context, parts, selected, checkActive) { number, body ->
+                            collect(DocumentSourceLocation.Slide(number), body)
+                        }
                     }
                 }
                 OfficePreviewFormat.SHEET -> {
                     val selected = OfficeSourceOrder.sheets(parts, checkActive)
-                    if (selected.isEmpty()) "" else readXlsx(context, parts, selected, checkActive) { sheet, cells ->
-                        val first = cells.firstOrNull() ?: return@readXlsx
-                        val last = cells.last()
-                        val row = first.address.dropWhile(Char::isLetter)
-                        if (cells.any { it.address.dropWhile(Char::isLetter) != row }) return@readXlsx
-                        collect(
-                            DocumentSourceLocation.SheetRow(sheet.ordinal, sheet.title, first.address, last.address),
-                            cells.joinToString("\n") { "${it.address}\t${it.text}" },
-                        )
+                    if (selected.isEmpty()) {
+                        ""
+                    } else {
+                        readXlsx(context, parts, selected, checkActive) { sheet, cells ->
+                            val first = cells.firstOrNull() ?: return@readXlsx
+                            val last = cells.last()
+                            val row = first.address.dropWhile(Char::isLetter)
+                            if (cells.any { it.address.dropWhile(Char::isLetter) != row }) return@readXlsx
+                            collect(
+                                DocumentSourceLocation.SheetRow(sheet.ordinal, sheet.title, first.address, last.address),
+                                cells.joinToString("\n") { "${it.address}\t${it.text}" },
+                            )
+                        }
                     }
                 }
             }
@@ -233,12 +237,7 @@ class DocumentParser(
         val pages: List<DocumentSourceExcerpt>,
     )
 
-    internal fun parsePdfExcerpt(
-        file: File,
-        context: Context,
-        maxChars: Int,
-        checkActive: () -> Unit,
-    ): Result<PdfTextExcerpt> = resultOf {
+    internal fun parsePdfExcerpt(file: File, context: Context, maxChars: Int, checkActive: () -> Unit): Result<PdfTextExcerpt> = resultOf {
         require(maxChars in 1 until MAX_TEXT_BYTES / 2)
         if (!file.isFile || file.length() !in 1..PDF_EXCERPT_MAX_SOURCE_BYTES) {
             throw IOException("PDF source exceeds the excerpt budget or is unavailable")
@@ -293,14 +292,7 @@ class DocumentParser(
         }
     }
 
-    internal fun writePdfPages(
-        source: File,
-        target: File,
-        firstPage: Int,
-        lastPage: Int,
-        context: Context,
-        checkActive: () -> Unit,
-    ) {
+    internal fun writePdfPages(source: File, target: File, firstPage: Int, lastPage: Int, context: Context, checkActive: () -> Unit) {
         require(firstPage > 0 && lastPage >= firstPage)
         require(source.isFile && source.length() in 1..PDF_EXCERPT_MAX_SOURCE_BYTES)
         ensurePdfBoxInited(context)
@@ -587,8 +579,7 @@ class DocumentParser(
         val truncatedByPages: Boolean get() = pageCount > PDF_IMPORT_MAX_PAGES
     }
 
-    internal fun parsePdfPages(uri: Uri, context: Context): Result<PdfImportText> =
-        resultOf { extractPdfPages(uri, context) }
+    internal fun parsePdfPages(uri: Uri, context: Context): Result<PdfImportText> = resultOf { extractPdfPages(uri, context) }
 
     private fun extractPdfPages(uri: Uri, context: Context): PdfImportText {
         ensurePdfBoxInited(context)

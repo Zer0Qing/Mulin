@@ -54,6 +54,12 @@ interface ToolRoundDao {
     suspend fun getByTurn(turnId: String): List<ToolRoundEntity>
 
     @Query(
+        "SELECT EXISTS(SELECT 1 FROM tool_rounds AS r JOIN conversation_turns AS t ON t.turnId = r.turnId " +
+            "WHERE t.sessionId = :sessionId AND t.assistantMessageId = :replyId)",
+    )
+    suspend fun hasRoundsForReply(sessionId: String, replyId: String): Boolean
+
+    @Query(
         "SELECT r.* FROM tool_rounds AS r JOIN conversation_turns AS t ON t.turnId = r.turnId " +
             "WHERE t.sessionId = :sessionId AND t.assistantMessageId = :messageId AND t.phase = 'COMPLETED' " +
             "AND t.finishedAt IS NOT NULL AND r.status = 'SUCCESS' AND r.finishedAt IS NOT NULL " +

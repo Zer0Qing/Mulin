@@ -44,21 +44,42 @@ internal fun WorkspaceArtifactOpenHost(artifact: ArtifactEntity, onDismiss: () -
     var saving by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<WorkspaceManager.RelinkArtifactResult?>(null) }
     var locationChecks by remember { mutableStateOf(0) }
-    val available = key(reference, live?.sessionId, locationChecks) {
-        produceState<Boolean?>(null) {
+    val savePdf = rememberWorkspaceArtifactPdfExport(workspace)
+    val preview = key(reference, live?.content, live?.sessionId, live?.messageId, live?.createdAt, locationChecks) {
+        produceState<WorkspaceArtifactPreview?>(null) {
             val current = live
-            if (reference?.pendingMove != null) workspace.recoverFileReferences()
-            value = current != null && reference != null && workspace.isArtifactFileAvailable(reference, current.sessionId)
+            val file = reference
+            if (file?.pendingMove != null) workspace.recoverFileReferences()
+            value = when {
+                current == null || file == null -> WorkspaceArtifactPreview.Unavailable
+                file.contentSha256 != null && file.mimeType == "application/pdf" && file.sizeBytes in 1L..MAX_DOC_BYTES.toLong() ->
+                    workspace.readArtifactPdf(current, file, MAX_DOC_BYTES)
+                        ?.let { WorkspaceArtifactPreview.Pdf(it) } ?: WorkspaceArtifactPreview.Unavailable
+                workspace.isArtifactFileAvailable(file, current.sessionId) -> WorkspaceArtifactPreview.File
+                else -> WorkspaceArtifactPreview.Unavailable
+            }
         }.value
     }
     val current = live
     val selected = selection
     when {
-        available == true && reference != null && current != null -> key(reference.path) {
+        preview is WorkspaceArtifactPreview.Pdf -> key(reference?.contentSha256, reference?.path) {
+            DocPreviewDialog(
+                fileName = preview.snapshot.file.fileName,
+                loadBytes = { preview.snapshot.bytes },
+                onDismiss = onDismiss,
+                onSaveCopy = { savePdf(preview.snapshot) },
+                canSendCopy = { workspace.canSendArtifactPdf(preview.snapshot) },
+            )
+        }
+        preview == WorkspaceArtifactPreview.File && reference != null && current != null -> key(reference.path) {
             WorkspaceAttachmentPreview(
                 AttachmentRef(
-                    id = artifact.id, name = reference.fileName, mimeType = reference.mimeType,
-                    size = reference.sizeBytes, workspacePath = reference.path,
+                    id = artifact.id,
+                    name = reference.fileName,
+                    mimeType = reference.mimeType,
+                    size = reference.sizeBytes,
+                    workspacePath = reference.path,
                 ),
                 onDismiss = onDismiss,
                 sessionId = current.sessionId,
@@ -74,7 +95,9 @@ internal fun WorkspaceArtifactOpenHost(artifact: ArtifactEntity, onDismiss: () -
             },
         )
         selected != null && current != null -> RelinkArtifactDialog(
-            selected, saving, failure,
+            selected,
+            saving,
+            failure,
             onBack = {
                 if (!saving) {
                     selection = null
@@ -106,18 +129,26 @@ internal fun WorkspaceArtifactOpenHost(artifact: ArtifactEntity, onDismiss: () -
             dismissText = stringResource(R.string.common_close),
             onDismiss = onDismiss,
             confirmText = stringResource(R.string.chat_artifact_relink),
-            onConfirm = if (available == false && reference != null && current != null) {
+            onConfirm = if (preview == WorkspaceArtifactPreview.Unavailable && reference != null && current != null) {
                 { choosing = true }
-            } else null,
+            } else {
+                null
+            },
             content = {
                 when {
-                    available == null && reference != null -> MuseSpinner()
+                    preview == null && reference != null -> MuseSpinner()
                     reference != null -> Text(stringResource(R.string.chat_artifact_file_location_unconfirmed))
                     else -> Text(stringResource(R.string.chat_attachment_preview_failed))
                 }
             },
         )
     }
+}
+
+private sealed interface WorkspaceArtifactPreview {
+    data class Pdf(val snapshot: WorkspaceManager.ArtifactPdfSnapshot) : WorkspaceArtifactPreview
+    data object File : WorkspaceArtifactPreview
+    data object Unavailable : WorkspaceArtifactPreview
 }
 
 private data class RelinkSelection(val path: String, val expectedContent: String, val needsManualCheck: Boolean)

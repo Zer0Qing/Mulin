@@ -8,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 
 /** 历史版本保留与剪枝测试（回滚能力的数据层）。 */
@@ -78,12 +79,14 @@ class PluginVersionStoreTest {
 
     @Test
     fun retainsAtMostConfiguredNumberOfVersions() {
-        val store = PluginVersionStore(tempDir(), maxRetained = 2)
+        val root = tempDir()
+        val store = PluginVersionStore(root, maxRetained = 2)
         listOf("1.0.0", "1.1.0", "1.2.0", "1.3.0").forEach { version ->
             store.retain("math-toolkit", version, packageDir("manifest.json" to version), record(version))
         }
 
         assertEquals(listOf("1.3.0", "1.2.0"), store.list("math-toolkit").map { it.version })
+        assertEquals(setOf("1.3.0", "1.2.0"), File(root, "math-toolkit").list().orEmpty().toSet())
     }
 
     @Test
@@ -101,6 +104,24 @@ class PluginVersionStoreTest {
         assertEquals(1, retained.size)
         assertEquals("new", File(retained.first().directory, "manifest.json").readText())
         assertEquals("c".repeat(64), retained.first().record.contentSha256)
+    }
+
+    @Test
+    fun failedStreamCopyPreservesRetainedArchiveAndClearsStaging() {
+        val root = tempDir()
+        val version = "1.0.0"
+        val id = "archive-fixture"
+        val store = PluginVersionStore(root)
+        val source = packageDir("toolpkg/source.zip" to "previous contents")
+        assertTrue(store.retain(id, version, source, record(version)).isSuccess)
+        val broken = object : File(source.path) {
+            override fun listFiles(): Array<File> = throw IOException("Interrupted version copy")
+        }
+
+        assertTrue(store.retain(id, version, broken, record(version)).isFailure)
+        val retained = requireNotNull(store.find(id, version))
+        assertEquals("previous contents", File(retained.directory, "toolpkg/source.zip").readText())
+        assertEquals(listOf(version), File(root, id).list().orEmpty().toList())
     }
 
     @Test

@@ -51,6 +51,14 @@ interface SessionProactivePreferenceDao {
     fun observeMuted(sessionId: String): Flow<Boolean?>
 
     @Query(
+        "SELECT COALESCE(p.muted, 0) FROM sessions AS s " +
+            "LEFT JOIN session_proactive_preferences AS p ON p.sessionId = s.id " +
+            "WHERE s.id = :sessionId AND s.deletedAt IS NULL AND s.archived = 0 " +
+            "AND s.external_a2a_session = 0 AND s.isMiniPhone = 0",
+    )
+    suspend fun publicationMute(sessionId: String): Boolean?
+
+    @Query(
         "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = :sessionId AND deletedAt IS NULL AND archived = 0 " +
             "AND external_a2a_session = 0 AND isMiniPhone = 0)",
     )
@@ -59,11 +67,22 @@ interface SessionProactivePreferenceDao {
     @Transaction
     suspend fun saveMute(sessionId: String, value: Boolean, generation: Long): Boolean {
         if (ProcessWriteGate.restoring || generation != ProcessWriteGate.generation || !isActiveLocalSession(sessionId)) return false
-        if (value) upsert(SessionProactivePreferenceEntity(sessionId = sessionId, muted = true)) else delete(sessionId)
+        if (value) {
+            upsert(SessionProactivePreferenceEntity(sessionId = sessionId, muted = true))
+            retirePendingNotifications(sessionId)
+        } else {
+            delete(sessionId)
+        }
         val saved = (muted(sessionId) == true) == value
         check(!ProcessWriteGate.restoring && generation == ProcessWriteGate.generation)
         return saved
     }
+
+    @Query(
+        "UPDATE proactive_outcome SET notificationState = 'NONE', notificationError = NULL, " +
+            "notificationNextAttemptAt = 0 WHERE sessionId = :sessionId AND notificationState IN ('PENDING', 'FAILED')",
+    )
+    suspend fun retirePendingNotifications(sessionId: String)
 
     @Query("SELECT sessionId FROM session_proactive_preferences WHERE muted = 1")
     suspend fun mutedSessionIds(): List<String>
@@ -82,6 +101,8 @@ class ProactiveSessionPreferenceRepository(
     private val dao: SessionProactivePreferenceDao,
 ) {
     suspend fun isMuted(sessionId: String): Boolean = dao.muted(sessionId) == true
+
+    internal suspend fun publicationMute(sessionId: String): Boolean? = dao.publicationMute(sessionId)
 
     fun observeMuted(sessionId: String): Flow<Boolean> = dao.observeMuted(sessionId).map { it == true }
 

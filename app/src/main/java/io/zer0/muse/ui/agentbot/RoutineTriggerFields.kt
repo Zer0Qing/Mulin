@@ -18,8 +18,8 @@ import io.zer0.muse.data.agentbot.RoutineTriggerType
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTextField
-import io.zer0.muse.ui.theme.MuseSpacing
 import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseSpacing
 
 @StringRes
 internal fun routineTriggerLabel(type: String): Int = when (type) {

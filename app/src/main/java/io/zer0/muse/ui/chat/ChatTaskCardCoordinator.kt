@@ -1,15 +1,18 @@
 package io.zer0.muse.ui.chat
 
-import io.zer0.common.resultOf
+import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.tools.ToolRegistry
+import io.zer0.muse.ui.taskcard.TaskCardData
 import io.zer0.muse.ui.taskcard.TaskCardPhase
 import io.zer0.muse.ui.taskcard.TaskStep
 import io.zer0.muse.ui.taskcard.TaskStepStatus
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -35,10 +38,11 @@ class ChatTaskCardCoordinator(
     private val accessor: ChatStateAccessor,
     private val toolRegistry: ToolRegistry,
     /** Phase 3: 单步重试执行超时(默认 2 分钟,与工具执行超时对齐);测试可注入更短值。 */
-    private val retryTimeoutMs: Long = DEFAULT_RETRY_TIMEOUT_MS,
+    private val retryTimeoutMs: Long? = DEFAULT_RETRY_TIMEOUT_MS,
     private val localizeString: ((Int, Array<out Any>) -> String)? = null,
+    private val retry: (suspend (TaskCardData, TaskStep, ChatTaskCardCoordinator) -> Unit)? = null,
 ) {
-    private val routeGuard = io.zer0.muse.tools.ToolRouteExecutionGuard(toolRegistry)
+    private val retries = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
     /** 更新任务卡阶段(PLANNING / EXECUTING / DONE)。 */
     fun updateTaskCardPhase(taskCardId: String?, phase: TaskCardPhase) {
@@ -82,30 +86,42 @@ class ChatTaskCardCoordinator(
         if (taskCardId == null || toolCallId.isBlank()) return
         accessor.update { state ->
             val card = state.taskCards[taskCardId] ?: return@update state
-            val index = card.steps.indexOfFirst { it.toolCallId == toolCallId }.takeIf { it >= 0 }
-                ?: fallbackIndex.takeIf { card.steps.getOrNull(it)?.toolCallId == "" }
-                ?: return@update state
-            val newSteps = card.steps.toMutableList()
-            newSteps[index] = transform(newSteps[index])
-            state.copy(taskCards = state.taskCards + (taskCardId to card.copy(
-                steps = newSteps,
-                isExpanded = card.isExpanded || newSteps[index].status == TaskStepStatus.FAILED,
-            )))
+            val target = card.steps.forCall(toolCallId, fallbackIndex) ?: return@update state
+            val updated = transform(target)
+            val steps = card.steps.replaceStep(target, updated)
+            state.copy(
+                taskCards = state.taskCards + (
+                    taskCardId to card.copy(
+                        steps = steps,
+                        isExpanded = card.isExpanded || updated.status.isRetryable,
+                    )
+                    ),
+            )
+        }
+    }
+
+    private fun List<TaskStep>.flattenSteps(): List<TaskStep> =
+        flatMap { if (it.subSteps.isEmpty()) listOf(it) else listOf(it) + it.subSteps.flattenSteps() }
+
+    private fun List<TaskStep>.forCall(callId: String, index: Int): TaskStep? = if (callId.isBlank()) {
+        getOrNull(index)
+    } else {
+        flattenSteps().singleOrNull { it.toolCallId == callId }
+            ?: getOrNull(index)?.takeIf { it.toolCallId.isEmpty() }
+    }
+
+    private fun List<TaskStep>.replaceStep(target: TaskStep, replacement: TaskStep): List<TaskStep> = map {
+        when {
+            it === target -> replacement
+            it.subSteps.isEmpty() -> it
+            else -> it.copy(subSteps = it.subSteps.replaceStep(target, replacement))
         }
     }
 
     /** 读取当前步骤的暂停意图,供工具执行前的动态安全闸门使用。 */
     fun isTaskStepPauseRequested(taskCardId: String?, toolCallId: String, fallbackIndex: Int = -1): Boolean {
         val steps = taskCardId?.let { accessor.snapshot.taskCards[it]?.steps }
-        val step =
-            steps?.let {
-                if (toolCallId.isNotBlank()) {
-                    it.firstOrNull { s -> s.toolCallId == toolCallId }
-                } else {
-                    it.getOrNull(fallbackIndex)
-                }
-            }
-        return step?.pauseRequested == true
+        return steps?.forCall(toolCallId, fallbackIndex)?.pauseRequested == true
     }
 
     /**
@@ -123,25 +139,15 @@ class ChatTaskCardCoordinator(
         if (taskCardId == null) return true
         var marked = false
         accessor.update { state ->
+            marked = false
             val card = state.taskCards[taskCardId]
-            if (card == null) {
-                marked = true
+            val step = card?.steps?.forCall(toolCallId, fallbackIndex)
+            if (card == null || step == null) {
+                marked = !toolCallId.startsWith(RETRY_PREFIX)
                 return@update state
             }
-            val index =
-                if (toolCallId.isNotBlank()) {
-                    card.steps.indexOfFirst { it.toolCallId == toolCallId }
-                } else {
-                    fallbackIndex
-                }
-            if (index !in card.steps.indices) {
-                marked = true
-                return@update state
-            }
-            val step = card.steps[index]
-            if (step.pauseRequested) return@update state
-            val newSteps = card.steps.toMutableList()
-            newSteps[index] = transform(step)
+            if (step.pauseRequested || step.status != TaskStepStatus.PENDING) return@update state
+            val newSteps = card.steps.replaceStep(step, transform(step))
             marked = true
             state.copy(taskCards = state.taskCards + (taskCardId to card.copy(steps = newSteps)))
         }
@@ -165,15 +171,9 @@ class ChatTaskCardCoordinator(
     fun toggleTaskStepPause(taskCardId: String, stepId: String) {
         accessor.update { state ->
             val card = state.taskCards[taskCardId] ?: return@update state
-            val target = card.steps.firstOrNull { it.id == stepId } ?: return@update state
+            val target = card.steps.flattenSteps().singleOrNull { it.id == stepId } ?: return@update state
             if (target.status != TaskStepStatus.PENDING) return@update state
-            val newSteps = card.steps.map { step ->
-                if (step.id == stepId) {
-                    step.copy(pauseRequested = !step.pauseRequested)
-                } else {
-                    step
-                }
-            }
+            val newSteps = card.steps.replaceStep(target, target.copy(pauseRequested = !target.pauseRequested))
             state.copy(taskCards = state.taskCards + (taskCardId to card.copy(steps = newSteps)))
         }
     }
@@ -200,190 +200,120 @@ class ChatTaskCardCoordinator(
         }
     }
 
-    /**
-     * 重试任务卡中失败/超时的步骤。
-     * - stepId = "ALL_FAILED":重试全部可重试步骤(FAILED / TIMED_OUT)
-     * - stepId = 具体 step id:重试单个可重试步骤
-     *
-     * Phase 3 可靠性增强:
-     *  - 单步重试受 [retryTimeoutMs] 约束,超时写回 [TaskStepStatus.TIMED_OUT];
-     *  - 取消(CancellationException)不被吞掉 — 先把步骤写成 [TaskStepStatus.CANCELLED]
-     *    再向上抛出,避免 UI 永远停在 RUNNING。
-     *
-     * 注意:重试仅更新 UI 状态(RUNNING → SUCCESS / FAILED / TIMED_OUT / CANCELLED),
-     * 不重新请求 LLM(工具参数已在步骤中保留)。
-     * 若需要让 LLM 基于新结果继续,用户应手动重生成。
-     */
+    fun cancelRetry(cardId: String): Boolean {
+        val job = retries[cardId] ?: return false
+        job.cancel()
+        return true
+    }
+
+    fun cancelRetries() = retries.values.forEach { it.cancel() }
+
+    /** 一次只认领当前步骤。停止时，尚未派发的步骤保留原回执和重试资格。 */
     fun retryFailedStep(taskCardId: String, stepId: String) {
-        val taskCard = accessor.snapshot.taskCards[taskCardId] ?: return
-        accessor.coroutineScope.launch {
-            val stepsToUpdate = if (stepId == "ALL_FAILED") {
-                taskCard.steps.filter { it.status.isRetryable }
-            } else {
-                taskCard.steps.filter { it.id == stepId && it.status.isRetryable }
-            }
-            if (stepsToUpdate.isEmpty()) return@launch
-
-            // 标记为 RUNNING
-            accessor.update {
-                it.copy(
-                    taskCards = it.taskCards.mapValues { (k, v) ->
-                        if (k == taskCardId) {
-                            v.copy(
-                                phase = TaskCardPhase.EXECUTING,
-                                steps = v.steps.map { s ->
-                                    if (stepsToUpdate.any { it.id == s.id }) {
-                                        s.copy(
-                                            status = TaskStepStatus.RUNNING,
-                                            startedAt = System.currentTimeMillis(),
-                                            finishedAt = null,
-                                            result = "",
-                                            pauseRequested = false,
-                                        )
-                                    } else {
-                                        s
-                                    }
-                                },
-                            )
-                        } else {
-                            v
-                        }
-                    },
-                )
-            }
-
-            // 逐个重新执行 — 审计修复 (2.6): 优先用完整 rawArgs(原实现只有截断 200 字符的
-            // detail,复杂工具参数被截断后重试必失败);rawArgs 为空时才回退 detail。
-            stepsToUpdate.forEach { step ->
-                val startedAt = System.currentTimeMillis()
-                // v2.6.2（工具审计）: 自动重试存在绕过审批/权限的风险 —— 原有重试路径直接调
-                // routeGuard.executeFromJson，不经过 ToolPermissionResolver / ALWAYS_DENY /
-                // 审批卡 / hook。用户在审批时拒绝过的副作用工具，点“重试”会再次触发。
-                // 这里加保守闸：只自动重试非 HIGH 工具；HIGH 工具（send_/delete_/browser_/ui_ 等）
-                // 不再自动重发，提示用户重新发起（走正常审批链路）。
-                val retryRisk = io.zer0.muse.tools.ToolPermissionResolver.riskLevelFor(step.title)
-                if (retryRisk == io.zer0.muse.tools.ToolRiskLevel.HIGH) {
-                    writeRetriedStep(
-                        taskCardId = taskCardId,
-                        stepId = step.id,
-                        status = TaskStepStatus.FAILED,
-                        result = "[需手动] " + auditStateString(
-                            localizeString,
-                            R.string.audit_retry_manual_required,
-                            "高危工具 %1\$s 不自动重试，请重新发起以再次确认",
-                            step.title,
-                        ),
-                        startedAt = startedAt,
-                        finishedAt = System.currentTimeMillis(),
-                        autoExpand = true,
+        val card = accessor.snapshot.taskCards[taskCardId] ?: return
+        if (card.phase != TaskCardPhase.DONE) return
+        val targets = card.steps.flattenSteps().filter {
+            it.status.isRetryable && (it.id == stepId || stepId == "ALL_FAILED")
+        }
+        if (targets.isEmpty()) return
+        val job = accessor.coroutineScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                for (target in targets) {
+                    currentCoroutineContext().ensureActive()
+                    val callId = RETRY_PREFIX + java.util.UUID.randomUUID()
+                    val attempt = target.copy(
+                        toolCallId = callId, status = TaskStepStatus.PENDING, startedAt = null, finishedAt = null,
+                        progressText = null, result = "",
+                        traceCallId = target.traceCallId.ifBlank { target.toolCallId },
+                        traceAttempts = target.traceAttempts + 1,
+                        traceDispatchedAt = null,
+                        traceFinishedAt = null,
                     )
-                    return@forEach
-                }
-                val retryArgs = step.rawArgs.ifBlank { step.detail }
-                // Phase 3: 重试套 withTimeoutOrNull;resultOf 已保证不吞 CancellationException,
-                // 这里再显式 catch 以区分"超时(null)"与"外部取消(抛出)"。
-                val retryResult: String? = try {
-                    withTimeoutOrNull(retryTimeoutMs) {
-                        when (
-                            val r = resultOf {
-                                routeGuard.executeFromJson(step.title, retryArgs)
-                            }
-                        ) {
-                            is io.zer0.common.Result.Success -> r.data
-                            is io.zer0.common.Result.Error -> auditStateString(
-                                localizeString,
-                                R.string.audit_retry_execution_error,
-                                "重试执行异常: %1\$s",
-                                r.message,
-                            )
-                        }
+                    accessor.update { state ->
+                        val current = state.taskCards[taskCardId] ?: return@update state
+                        val step = current.steps.flattenSteps().singleOrNull { it.id == target.id } ?: return@update state
+                        if (current.retryOrigin !== card.retryOrigin || step != target) return@update state
+                        val updated = current.copy(
+                            phase = TaskCardPhase.EXECUTING,
+                            steps = current.steps.replaceStep(step, attempt),
+                        )
+                        state.copy(taskCards = state.taskCards + (taskCardId to updated))
                     }
-                } catch (ce: CancellationException) {
-                    // 取消必须向上传播(调用方负责收尾),但先把步骤写成终态再抛。
-                    withContext(NonCancellable) {
-                        writeRetriedStep(
-                            taskCardId = taskCardId,
-                            stepId = step.id,
-                            status = TaskStepStatus.CANCELLED,
-                            result = "[取消] " + auditStateString(localizeString, R.string.audit_retry_cancelled, "重试 %1\$s 已取消", step.title),
-                            startedAt = startedAt,
-                            finishedAt = System.currentTimeMillis(),
-                            autoExpand = false,
-                        )
-                        updateTaskCardPhase(taskCardId, TaskCardPhase.DONE)
-                    }
-                    throw ce
+                    if (accessor.snapshot.taskCards[taskCardId]?.steps?.forCall(callId, -1) == null) break
+                    if (!runAttempt(card, attempt)) break
                 }
-
-                val timedOut = retryResult == null
-                val toolResult = retryResult
-                    ?: (
-                        "[超时] " + auditStateString(
-                            localizeString,
-                            R.string.audit_retry_timeout,
-                            "重试 %1\$s 超过 %2\$d 秒未响应,已终止",
-                            step.title,
-                            retryTimeoutMs / 1000,
-                        )
-                        )
-                val isSuccess = !timedOut && isToolResultSuccess(toolResult)
-                writeRetriedStep(
-                    taskCardId = taskCardId,
-                    stepId = step.id,
-                    status = when {
-                        timedOut -> TaskStepStatus.TIMED_OUT
-                        isSuccess -> TaskStepStatus.SUCCESS
-                        else -> TaskStepStatus.FAILED
-                    },
-                    result = toolResult,
-                    startedAt = startedAt,
-                    finishedAt = System.currentTimeMillis(),
-                    autoExpand = !isSuccess,
-                )
+            } finally {
+                accessor.update { state ->
+                    val current = state.taskCards[taskCardId] ?: return@update state
+                    if (current.retryOrigin !== card.retryOrigin) return@update state
+                    state.copy(taskCards = state.taskCards + (taskCardId to current.copy(phase = TaskCardPhase.DONE)))
+                }
             }
-
-            // 重试完毕,切回 DONE
-            updateTaskCardPhase(taskCardId, TaskCardPhase.DONE)
+        }
+        if (retries.putIfAbsent(taskCardId, job) == null) {
+            job.invokeOnCompletion { retries.remove(taskCardId, job) }
+            job.start()
+        } else {
+            job.cancel()
         }
     }
 
-    /**
-     * Phase 3: 把重试终态按状态写回指定步骤(可选自动展开卡片展示失败详情)。
-     */
-    private fun writeRetriedStep(
-        taskCardId: String,
-        stepId: String,
-        status: TaskStepStatus,
-        result: String,
-        startedAt: Long,
-        finishedAt: Long,
-        autoExpand: Boolean,
-    ) {
-        accessor.update {
-            it.copy(
-                taskCards = it.taskCards.mapValues { (k, v) ->
-                    if (k == taskCardId) {
-                        // v1.0.47 P8-3: 工具失败时自动展开 TaskCard,让用户立即看到错误详情
-                        v.copy(
-                            isExpanded = if (autoExpand) true else v.isExpanded,
-                            steps = v.steps.map { s ->
-                                if (s.id == stepId) {
-                                    s.copy(
-                                        status = status,
-                                        result = result,
-                                        startedAt = startedAt,
-                                        finishedAt = finishedAt,
-                                    )
-                                } else {
-                                    s
-                                }
-                            },
-                        )
-                    } else {
-                        v
-                    }
+    private suspend fun runAttempt(card: TaskCardData, step: TaskStep): Boolean {
+        val name = step.toolName.ifBlank { step.title }
+        fun finish(status: TaskStepStatus, message: String) {
+            updateTaskCardStepForCall(card.id, step.toolCallId, -1) {
+                if (it.status.isTerminal) {
+                    it
+                } else {
+                    it.copy(
+                        status = status,
+                        result = message,
+                        progressText = null,
+                        finishedAt = System.currentTimeMillis(),
+                    )
+                }
+            }
+        }
+        if (retry == null) {
+            val high = toolRegistry.getToolRiskLevel(name) == io.zer0.muse.tools.ToolRiskLevel.HIGH ||
+                io.zer0.muse.tools.ToolPermissionResolver.riskLevelFor(name) == io.zer0.muse.tools.ToolRiskLevel.HIGH
+            finish(
+                TaskStepStatus.FAILED,
+                if (high) {
+                    auditStateString(localizeString, R.string.audit_retry_manual_required, "高危工具 %1\$s 不自动重试，请重新发起以再次确认", name)
+                } else {
+                    auditStateString(localizeString, R.string.tools_retry_missing, "没有原始调用记录，请重新发起请求。")
                 },
             )
+            return false
+        }
+        return try {
+            // 生产分派的超时从真正执行时开始，审批折叠与退后台不占用执行额度。
+            val timeout = retryTimeoutMs
+            if (timeout == null) {
+                retry.invoke(card, step, this)
+                return true
+            }
+            val completed = withTimeoutOrNull(timeout) { retry.invoke(card, step, this@ChatTaskCardCoordinator) }
+            if (completed == null) {
+                finish(
+                    TaskStepStatus.TIMED_OUT,
+                    "[超时] " + auditStateString(
+                        localizeString, R.string.audit_retry_timeout, "重试 %1\$s 超过 %2\$d 秒未响应", name, timeout / 1000,
+                    ),
+                )
+            }
+            completed != null
+        } catch (cancelled: CancellationException) {
+            finish(
+                TaskStepStatus.CANCELLED,
+                "[取消] " + auditStateString(localizeString, R.string.audit_retry_cancelled, "重试 %1\$s 已取消", name),
+            )
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.w("TaskCard", "Unable to retry tool", error)
+            finish(TaskStepStatus.FAILED, auditStateString(localizeString, R.string.tools_retry_context_changed, "工具或会话设置已变更，请重新发起请求。"))
+            false
         }
     }
 
@@ -395,6 +325,7 @@ class ChatTaskCardCoordinator(
 
     private companion object {
         /** Phase 3: 单步重试执行超时(2 分钟,与 ToolOrchestrator 的工具超时对齐)。 */
+        const val RETRY_PREFIX = "retry_"
         const val DEFAULT_RETRY_TIMEOUT_MS = 120_000L
     }
 }

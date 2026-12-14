@@ -38,6 +38,13 @@ class ToolDataPrivacyTest {
     }
 
     @Test
+    fun aggregatedPhoneContextIsNotRetainedInReceipts() {
+        val safe = ToolDataPrivacy.safeResultForPersistence("phone_context", "private calendar and contact")
+        assertFalse(safe.contains("private"))
+        assertTrue(safe.contains("omitted"))
+    }
+
+    @Test
     fun persistenceKeepsTheCompleteNonSensitiveToolResult() {
         val result = "ordinary tool output ".repeat(1_000)
 

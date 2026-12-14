@@ -227,13 +227,17 @@ object UIToolsSkill {
 
     suspend fun back(client: AccessibilityClient): String {
         connectionError(client)?.let { return it }
-        val ok = confirmedAction { client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) } ?: return UNCONFIRMED_ACTION
+        val ok = confirmedAction {
+            client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 已返回" else "[失败] 返回动作失败"
     }
 
     suspend fun home(client: AccessibilityClient): String {
         connectionError(client)?.let { return it }
-        val ok = confirmedAction { client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) } ?: return UNCONFIRMED_ACTION
+        val ok = confirmedAction {
+            client.globalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
+        } ?: return UNCONFIRMED_ACTION
         return if (ok) "[成功] 已回到桌面" else "[失败] HOME 动作失败"
     }
 
@@ -252,13 +256,12 @@ object UIToolsSkill {
 
     // ── 内部工具 ──────────────────────────────────────────────────────────────
 
-    private suspend fun connectionError(client: AccessibilityClient): String? =
-        when (client.connectionState()) {
-            AccessibilityClient.ConnectionState.READY -> null
-            AccessibilityClient.ConnectionState.CONNECTING -> "[未派发] 无障碍服务正在连接，请稍后重试"
-            AccessibilityClient.ConnectionState.UNAVAILABLE -> "[错误] 无障碍服务暂不可用，请检查系统设置后重试"
-            AccessibilityClient.ConnectionState.DISABLED -> "[错误] 请先在系统设置中启用无障碍服务"
-        }
+    private suspend fun connectionError(client: AccessibilityClient): String? = when (client.connectionState()) {
+        AccessibilityClient.ConnectionState.READY -> null
+        AccessibilityClient.ConnectionState.CONNECTING -> "[未派发] 无障碍服务正在连接，请稍后重试"
+        AccessibilityClient.ConnectionState.UNAVAILABLE -> "[错误] 无障碍服务暂不可用，请检查系统设置后重试"
+        AccessibilityClient.ConnectionState.DISABLED -> "[错误] 请先在系统设置中启用无障碍服务"
+    }
 
     private suspend fun confirmedAction(action: suspend () -> Boolean): Boolean? = try {
         action()
@@ -268,7 +271,6 @@ object UIToolsSkill {
     }
 
     internal const val UNCONFIRMED_ACTION = "[结果未知] 操作结果未确认，请重新读取界面后再决定是否重试。"
-
 }
 
 /**

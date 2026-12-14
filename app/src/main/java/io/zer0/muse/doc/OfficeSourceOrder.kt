@@ -11,11 +11,23 @@ internal object OfficeSourceOrder {
     private val sheetName = Regex("""xl/worksheets/sheet([1-9][0-9]*)\.xml""")
 
     fun slides(parts: OfficeDocumentParts, checkActive: () -> Unit): List<OfficeSourcePart> = ordered(
-        parts, "ppt", "presentation.xml", "sldId", slideName, "", checkActive,
+        parts,
+        "ppt",
+        "presentation.xml",
+        "sldId",
+        slideName,
+        "",
+        checkActive,
     )
 
     fun sheets(parts: OfficeDocumentParts, checkActive: () -> Unit): List<OfficeSourcePart> = ordered(
-        parts, "xl", "workbook.xml", "sheet", sheetName, "name", checkActive,
+        parts,
+        "xl",
+        "workbook.xml",
+        "sheet",
+        sheetName,
+        "name",
+        checkActive,
     )
 
     private fun ordered(

@@ -39,7 +39,10 @@ class GlassMaterialTest {
                     for (backdrop in listOf(Color.Black, Color.White, Color.Magenta, Color.Yellow)) {
                         val fill = material.tint.copy(alpha = material.tintAlpha).compositeOver(backdrop)
                         assertTrue("Expected readable $role over $backdrop", contrastRatio(fill, foreground) >= 4.5f)
-                        assertTrue("Expected readable $role under the reflection", contrastRatio(reflection.compositeOver(fill), foreground) >= 4.5f)
+                        assertTrue(
+                            "Expected readable $role under the reflection",
+                            contrastRatio(reflection.compositeOver(fill), foreground) >= 4.5f,
+                        )
                     }
                     assertTrue(contrastRatio(reflection.compositeOver(material.fallbackTint), foreground) >= 4.5f)
                 }

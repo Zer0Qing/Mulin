@@ -88,6 +88,17 @@ fun ComputeNodeCard(
     val packs = health?.packs?.takeIf { it.isNotEmpty() } ?: parsePacks(node.installedPacksJson)
     val online = status == ComputeNodeStatus.ONLINE
     val busy = status == ComputeNodeStatus.BOOTSTRAPPING
+    var confirmingRemoval by remember(node.nodeId) { mutableStateOf(false) }
+    if (confirmingRemoval) {
+        ConfirmNodeRemoval(
+            node = node,
+            onConfirm = {
+                confirmingRemoval = false
+                onDelete()
+            },
+            onDismiss = { confirmingRemoval = false },
+        )
+    }
     val hasBrowserPack = packs.contains(PACK_BROWSER)
     val isBrowserOnly = health?.browserProfilesEnabled == true
     val sshTunnel = ComputeNodeMode.fromWire(node.connectionMode) == ComputeNodeMode.SSH_TUNNEL
@@ -252,7 +263,7 @@ fun ComputeNodeCard(
                 }
                 MuseCapsuleButton(
                     text = stringResource(R.string.compute_node_delete),
-                    onClick = onDelete,
+                    onClick = { confirmingRemoval = true },
                     variant = IosCapsuleButtonVariant.Text,
                     fillWidth = false,
                     size = MuseButtonSize.Compact,
@@ -494,7 +505,10 @@ fun ComputeNodeFilesSheet(
     onPreview: (String) -> Unit,
     onClosePreview: () -> Unit,
 ) {
-    var pathInput by remember(state.path) { mutableStateOf(state.path) }
+    var pathInput by remember(state.nodeId, state.path) { mutableStateOf(state.path) }
+    LaunchedEffect(state.loading, state.error) {
+        if (!state.loading && state.error.isNotBlank()) pathInput = state.path
+    }
 
     MuseBottomSheet(
         onDismissRequest = onDismiss,
@@ -509,6 +523,7 @@ fun ComputeNodeFilesSheet(
         Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
             MuseTextField(
                 value = pathInput,
+                enabled = !state.loading,
                 onValueChange = { pathInput = it },
                 label = { Text(stringResource(R.string.compute_node_files_path)) },
                 placeholder = { Text(stringResource(R.string.compute_node_files_path_placeholder)) },
@@ -564,8 +579,11 @@ fun ComputeNodeFilesSheet(
                             )
                         }
                         Text(
-                            text = state.previewText.ifBlank {
-                                stringResource(R.string.compute_node_files_loading)
+                            text = when {
+                                state.loading -> stringResource(R.string.compute_node_files_loading)
+                                state.previewText.isEmpty() -> stringResource(R.string.remote_file_empty)
+                                state.previewText.isBlank() -> stringResource(R.string.remote_file_whitespace)
+                                else -> state.previewText
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             modifier = Modifier
@@ -589,7 +607,9 @@ fun ComputeNodeFilesSheet(
                             .padding(MusePaddings.cardInner),
                         verticalArrangement = Arrangement.spacedBy(MusePaddings.tinyGap),
                     ) {
-                        if (state.entries.isEmpty()) {
+                        if (state.loading) {
+                            Text(stringResource(R.string.compute_node_files_loading), style = MaterialTheme.typography.bodySmall)
+                        } else if (state.entries.isEmpty() && state.error.isBlank()) {
                             Text(
                                 text = stringResource(R.string.compute_node_files_empty),
                                 style = MaterialTheme.typography.bodySmall,
@@ -600,7 +620,7 @@ fun ComputeNodeFilesSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
+                                        .clickable(enabled = !state.loading) {
                                             if (entry.isDirectory) {
                                                 onOpenDirectory(joinRemotePath(state.path, entry.name))
                                             } else {

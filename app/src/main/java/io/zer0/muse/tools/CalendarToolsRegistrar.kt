@@ -25,7 +25,6 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
@@ -139,9 +138,7 @@ class CalendarToolsRegistrar(
 
     private fun instanceLabel(start: Long, end: Long, allDay: Boolean, clock: DateTimeFormatter): String {
         if (allDay) {
-            val first = Instant.ofEpochMilli(start).atOffset(ZoneOffset.UTC).toLocalDate()
-            val last = Instant.ofEpochMilli(if (end > start) end - 1 else start).atOffset(ZoneOffset.UTC).toLocalDate()
-            val days = if (first == last) first.toString() else "$first ~ $last"
+            val days = CalendarSemantics.allDayDates(start, end)
             return context.getString(R.string.tool_calendar_all_day, days)
         }
         val begin = clock.format(Instant.ofEpochMilli(start))
@@ -168,7 +165,9 @@ class CalendarToolsRegistrar(
                 choice.candidates.joinToString(", ") { "${it.second} (id=${it.first})" },
             )
             is CalendarSemantics.CalendarChoice.UnknownId -> return@withCalendar failure(
-                R.string.tool_calendar_unknown_id, "calendar_unavailable", choice.id.toString(),
+                R.string.tool_calendar_unknown_id,
+                "calendar_unavailable",
+                choice.id.toString(),
             )
             CalendarSemantics.CalendarChoice.None -> return@withCalendar failure(R.string.tool_no_calendar_account, "calendar_unavailable")
         }

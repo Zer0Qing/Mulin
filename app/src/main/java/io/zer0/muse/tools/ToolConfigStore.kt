@@ -5,12 +5,15 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import io.zer0.common.Logger
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 // v1.x 修复: DataStore delegate 必须定义在文件顶层(单例)。
 // 定义在类内部时,每个实例都会注册独立 delegate;
@@ -27,12 +30,8 @@ private val Context.toolDataStore: androidx.datastore.core.DataStore<Preferences
  */
 class ToolConfigStore(private val context: Context) {
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
     companion object {
+        internal const val UNREADABLE = "\u0000unreadable_policies"
         private val TOOL_POLICIES_KEY = stringPreferencesKey("tool_policies")
     }
 
@@ -41,10 +40,16 @@ class ToolConfigStore(private val context: Context) {
         val policies: Map<String, ToolApprovalPolicy> = emptyMap(),
     )
 
+    internal val assistantPolicies by lazy { AssistantToolPolicyStore(context) }
+
     /** Flow of all tool policies. */
     val policiesFlow: Flow<Map<String, ToolApprovalPolicy>> =
         context.toolDataStore.data.map { prefs ->
-            decodePolicies(prefs).policies
+            readToolPolicies(prefs[TOOL_POLICIES_KEY])
+        }.catch { error ->
+            if (error !is java.io.IOException) throw error
+            Logger.w("ToolConfig", "Cannot access tool policies, blocking execution")
+            emit(mapOf(UNREADABLE to ToolApprovalPolicy.ALWAYS_DENY))
         }
 
     /**
@@ -54,7 +59,10 @@ class ToolConfigStore(private val context: Context) {
      * 会让 [ToolPermissionResolver] 认为用户已显式放行，从而跳过 ASK/STRICT 模式下按风险等级
      * 应有的审批（历史缺陷：ASK 模式下高风险工具实际不会弹审批卡）。
      */
-    suspend fun getConfiguredPolicy(toolName: String): ToolApprovalPolicy? = policiesFlow.first()[toolName]
+    suspend fun getConfiguredPolicy(toolName: String): ToolApprovalPolicy? {
+        val policies = policiesFlow.first()
+        return policies[UNREADABLE] ?: policies[toolName]
+    }
 
     /**
      * 兼容访问器：未配置时回退为 [ToolApprovalPolicy.ALWAYS_ALLOW]。
@@ -74,11 +82,7 @@ class ToolConfigStore(private val context: Context) {
      */
     suspend fun setPolicy(toolName: String, policy: ToolApprovalPolicy?) {
         context.toolDataStore.edit { prefs ->
-            val current = decodePolicies(prefs)
-            val updated = current.copy(
-                policies = if (policy == null) current.policies - toolName else current.policies + (toolName to policy),
-            )
-            prefs[TOOL_POLICIES_KEY] = encodePolicies(updated)
+            prefs[TOOL_POLICIES_KEY] = updateToolPolicy(prefs[TOOL_POLICIES_KEY], toolName, policy)
         }
     }
 
@@ -101,15 +105,31 @@ class ToolConfigStore(private val context: Context) {
             ToolApprovalPolicy.AUTO_REVIEW -> ToolApprovalState.Pending
         }
     }
+}
 
-    private fun decodePolicies(prefs: Preferences): ToolPolicies {
-        val raw = prefs[TOOL_POLICIES_KEY] ?: return ToolPolicies()
-        return try {
-            json.decodeFromString<ToolPolicies>(raw)
-        } catch (_: Exception) {
-            ToolPolicies()
-        }
+private fun policyDocument(raw: String?): JsonObject {
+    if (raw == null) return JsonObject(emptyMap())
+    val root = Json.parseToJsonElement(raw) as? JsonObject ?: throw IllegalArgumentException("Invalid policy document")
+    require(root.isEmpty() || root["policies"] is JsonObject)
+    require((root["policies"] as? JsonObject)?.containsKey(ToolConfigStore.UNREADABLE) != true)
+    return root
+}
+
+internal fun readToolPolicies(raw: String?): Map<String, ToolApprovalPolicy> = try {
+    val entries = policyDocument(raw)["policies"] as? JsonObject
+    entries.orEmpty().mapValues { (_, value) ->
+        val name = (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+        ToolApprovalPolicy.entries.firstOrNull { it.name == name } ?: ToolApprovalPolicy.ALWAYS_DENY
     }
+} catch (error: IllegalArgumentException) {
+    Logger.w("ToolConfig", "Cannot read tool policies, blocking execution")
+    mapOf(ToolConfigStore.UNREADABLE to ToolApprovalPolicy.ALWAYS_DENY)
+}
 
-    private fun encodePolicies(policies: ToolPolicies): String = json.encodeToString(policies)
+internal fun updateToolPolicy(raw: String?, name: String, policy: ToolApprovalPolicy?): String {
+    // 只改目标键，保留其他版本写入的未知字段。结构损坏时中断事务，避免覆盖原始策略。
+    val root = policyDocument(raw)
+    val entries = (root["policies"] as? JsonObject).orEmpty()
+    val updated = if (policy == null) entries - name else entries + (name to JsonPrimitive(policy.name))
+    return JsonObject(root + ("policies" to JsonObject(updated))).toString()
 }

@@ -54,6 +54,7 @@ enum class ExportFormat {
     MARKDOWN,
     HTML,
     PDF,
+    PLAIN_TEXT,
 }
 
 /**

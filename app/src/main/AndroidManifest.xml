@@ -48,6 +48,8 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- v1.136: Android 12+ 获取已配对蓝牙设备(get_bluetooth_devices) -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <!-- v1.136: 定时提醒(schedule_reminder)设置精确闹钟 -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- v2.x: AlarmClock.ACTION_SET_ALARM / ACTION_SET_TIMER 启动系统时钟应用所需(normal 权限,无运行时弹窗);
@@ -62,6 +64,7 @@
     <!-- 快速记录系统悬浮窗(用户主动授权后使用) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
@@ -77,6 +80,11 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Phase 5-I: 备份导出/导入(SAF 不需要权限,但读取外部文档需要) -->
     <queries>
+        <package android:name="net.dinglisch.android.taskerm" />
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
         <package android:name="com.google.android.apps.healthdata" />
         <!-- v2.2.1 Termux 通道:包可见性(Android 11+ 否则看不到 Termux) -->
         <package android:name="com.termux" />
@@ -364,6 +372,31 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".ui.plugin.ToolPkgDesktopWidgetProvider"
+            android:label="@string/toolpkg_widget_title"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/toolpkg_widget_info" />
+        </receiver>
+        <activity
+            android:name=".ui.plugin.ToolPkgWidgetConfigureActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Muse.Starting">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".ui.plugin.ToolPkgWidgetClickActivity"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@style/Theme.Muse.Starting" />
+
         <!-- Phase 12: Glance Compose 桌面小部件(快捷启动到最近会话) -->
         <receiver
             android:name=".widget.MuseQuickWidgetReceiver"
@@ -390,6 +423,7 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

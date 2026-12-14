@@ -4,15 +4,15 @@ import android.content.Context
 import io.zer0.ai.core.Model
 import io.zer0.ai.core.ModelCatalog
 import io.zer0.ai.core.ModelEditField
+import io.zer0.ai.core.VisionCapabilities
 import io.zer0.ai.registry.ModelRegistry
+import io.zer0.common.AppJson
+import io.zer0.common.Logger
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
-import io.zer0.ai.core.VisionCapabilities
-import io.zer0.common.AppJson
-import io.zer0.common.Logger
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -190,8 +190,7 @@ class ModelCatalogStore(
     }
 
     /** 按 providerId + modelId 精确查询（含远端与用户覆盖）。 */
-    fun find(providerId: String, modelId: String): ModelCatalogEntry? =
-        entries(providerId).firstOrNull { it.modelId == modelId }
+    fun find(providerId: String, modelId: String): ModelCatalogEntry? = entries(providerId).firstOrNull { it.modelId == modelId }
 
     /** 远端目录是否启用（未配置 URL 时为 false，不会发起任何网络请求）。 */
     fun isRemoteEnabled(): Boolean = remoteUrl.isNotBlank()
@@ -546,17 +545,21 @@ class ModelCatalogStore(
             if (entry.supportsReasoning == true) add(io.zer0.ai.core.ModelAbility.REASONING)
             if (entry.supportsReasoning == false) remove(io.zer0.ai.core.ModelAbility.REASONING)
         }
-        val edits = if (entry.userEdited) buildSet {
-            addAll(editedFields ?: if (userEdited) ModelEditField.entries.toSet() else emptySet())
-            if (entry.supportsTools != null) add(ModelEditField.TOOLS)
-            if (entry.supportsReasoning != null) add(ModelEditField.REASONING)
-            if (entry.supportsStreaming != null) add(ModelEditField.STREAMING)
-            if (entry.supportsVision != null || entry.inputModalities != null) add(ModelEditField.VISION)
-            if (entry.outputModalities != null) add(ModelEditField.IMAGE_OUTPUT)
-            if (entry.supportsVideo != null || entry.outputModalities != null) add(ModelEditField.VIDEO_OUTPUT)
-            if (entry.contextWindow != null) add(ModelEditField.CONTEXT)
-            if (entry.maxOutputTokens != null) add(ModelEditField.MAX_OUTPUT)
-        } else editedFields
+        val edits = if (entry.userEdited) {
+            buildSet {
+                addAll(editedFields ?: if (userEdited) ModelEditField.entries.toSet() else emptySet())
+                if (entry.supportsTools != null) add(ModelEditField.TOOLS)
+                if (entry.supportsReasoning != null) add(ModelEditField.REASONING)
+                if (entry.supportsStreaming != null) add(ModelEditField.STREAMING)
+                if (entry.supportsVision != null || entry.inputModalities != null) add(ModelEditField.VISION)
+                if (entry.outputModalities != null) add(ModelEditField.IMAGE_OUTPUT)
+                if (entry.supportsVideo != null || entry.outputModalities != null) add(ModelEditField.VIDEO_OUTPUT)
+                if (entry.contextWindow != null) add(ModelEditField.CONTEXT)
+                if (entry.maxOutputTokens != null) add(ModelEditField.MAX_OUTPUT)
+            }
+        } else {
+            editedFields
+        }
         val input = entry.inputModalities ?: inputModalities
         val vision = entry.supportsVision
         return copy(

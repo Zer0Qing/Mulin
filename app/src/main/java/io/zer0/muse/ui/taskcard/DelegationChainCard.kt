@@ -1,12 +1,10 @@
 package io.zer0.muse.ui.taskcard
 
-import io.zer0.muse.ui.theme.MuseBorderWidth
-import androidx.compose.foundation.BorderStroke
-import io.zer0.muse.ui.common.surface.MuseDivider
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,13 +45,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.tools.DelegationChainTracker
+import io.zer0.muse.tools.DelegationOrigin
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
-import io.zer0.muse.tools.DelegationOrigin
 import io.zer0.muse.ui.common.form.MuseTactileButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.media.AssistantAvatar
+import io.zer0.muse.ui.common.surface.MuseDivider
 import io.zer0.muse.ui.theme.MuseAnimation
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -228,13 +228,38 @@ private fun ChainNodeView(
         }
 
         val secondaryStatus = when (node.status) {
-            DelegationNodeStatus.FAILED -> Pair(MuseIcons.alertCircle, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_failed))
-            DelegationNodeStatus.APPROVAL_FAILED -> Pair(MuseIcons.alertTriangle, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_approval_failed))
-            DelegationNodeStatus.TIMEOUT -> Pair(MuseIcons.clock, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_timed_out))
+            DelegationNodeStatus.FAILED -> Pair(
+                MuseIcons.alertCircle,
+                node.errorMessage?.takeIf {
+                    it.isNotBlank()
+                } ?: stringResource(R.string.delegation_reply_failed),
+            )
+            DelegationNodeStatus.APPROVAL_FAILED -> Pair(
+                MuseIcons.alertTriangle,
+                node.errorMessage?.takeIf {
+                    it.isNotBlank()
+                } ?: stringResource(R.string.delegation_reply_approval_failed),
+            )
+            DelegationNodeStatus.TIMEOUT -> Pair(
+                MuseIcons.clock,
+                node.errorMessage?.takeIf {
+                    it.isNotBlank()
+                } ?: stringResource(R.string.delegation_reply_timed_out),
+            )
             DelegationNodeStatus.AWAITING_APPROVAL -> Pair(MuseIcons.shield, stringResource(R.string.delegation_reply_awaiting))
             DelegationNodeStatus.PAUSED -> Pair(MuseIcons.pause, stringResource(R.string.delegation_status_paused))
-            DelegationNodeStatus.REJECTED -> Pair(MuseIcons.x, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_rejected))
-            DelegationNodeStatus.POLICY_BLOCKED -> Pair(MuseIcons.lock, node.errorMessage?.takeIf { it.isNotBlank() } ?: stringResource(R.string.delegation_reply_blocked))
+            DelegationNodeStatus.REJECTED -> Pair(
+                MuseIcons.x,
+                node.errorMessage?.takeIf {
+                    it.isNotBlank()
+                } ?: stringResource(R.string.delegation_reply_rejected),
+            )
+            DelegationNodeStatus.POLICY_BLOCKED -> Pair(
+                MuseIcons.lock,
+                node.errorMessage?.takeIf {
+                    it.isNotBlank()
+                } ?: stringResource(R.string.delegation_reply_blocked),
+            )
             DelegationNodeStatus.CANCELLED -> Pair(MuseIcons.pause, stringResource(R.string.delegation_reply_cancelled))
             DelegationNodeStatus.RUNNING, DelegationNodeStatus.COMPLETED -> null
         }
@@ -404,11 +429,7 @@ private fun TargetBadge(targetType: String, targetName: String) {
 
 /** 节点详情弹窗:展示完整任务 / 结果 / 错误 / 耗时。 */
 @Composable
-private fun NodeDetailDialog(
-    node: DelegationChainTracker.ChainNode,
-    onDismiss: () -> Unit,
-    onStopMember: (() -> Unit)?,
-) {
+private fun NodeDetailDialog(node: DelegationChainTracker.ChainNode, onDismiss: () -> Unit, onStopMember: (() -> Unit)?) {
     MuseDialog(
         onDismissRequest = onDismiss,
         title = stringResource(R.string.delegation_chain_title),

@@ -20,9 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun rememberGroupArchiveActions(
-    onSetArchived: suspend (String, Boolean) -> GroupArchiveResult,
-): GroupArchiveActions {
+internal fun rememberGroupArchiveActions(onSetArchived: suspend (String, Boolean) -> GroupArchiveResult): GroupArchiveActions {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val write by rememberUpdatedState(onSetArchived)

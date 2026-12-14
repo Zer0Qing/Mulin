@@ -4,6 +4,12 @@ import io.zer0.common.AppJson
 import io.zer0.common.Hashing
 import io.zer0.common.Logger
 import io.zer0.muse.data.AtomicFileStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
@@ -12,12 +18,6 @@ import java.io.RandomAccessFile
 import java.nio.charset.CharacterCodingException
 import java.security.GeneralSecurityException
 import java.util.UUID
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.SerializationException
 
 @Serializable
 internal class DeviceBackupRecoveryKit(
@@ -34,7 +34,9 @@ internal class DeviceBackupRecoveryKit(
 
     companion object {
         fun create(founder: DeviceBackupPublicIdentity): DeviceBackupRecoveryKit = DeviceBackupRecoveryKit(
-            UUID.randomUUID().toString(), founder.fingerprint, DeviceBackupIdentity.generateRecovery().exportRecoveryKeys(),
+            UUID.randomUUID().toString(),
+            founder.fingerprint,
+            DeviceBackupIdentity.generateRecovery().exportRecoveryKeys(),
         )
 
         fun decode(bytes: ByteArray): DeviceBackupRecoveryKit = try {
@@ -79,15 +81,21 @@ internal data class DeviceBackupLocalView(
 internal class DeviceBackupVault(
     private val directory: File,
     private val publication: DeviceBackupPublication,
+    val target: CloudBackupConfig? = null,
     private val identity: () -> DeviceBackupIdentity,
 ) {
+    private fun previewFile(vaultId: String) = File(directory, "verified-${canonicalBackupUuid(vaultId)}.json")
     private val checkpointFile get() = File(directory, "checkpoint.json")
     private val pendingFile get() = File(directory, "pending.json")
 
     suspend fun publicIdentity(): DeviceBackupPublicIdentity = withContext(Dispatchers.IO) { identity().public }
 
     suspend fun localView(): DeviceBackupLocalView = locked {
-        DeviceBackupLocalView(identity().public.fingerprint, readCheckpoint()?.manifest, readPending()?.let { Hashing.sha256Hex(it.signedBytes()) })
+        DeviceBackupLocalView(
+            identity().public.fingerprint,
+            readCheckpoint()?.manifest,
+            readPending()?.let { Hashing.sha256Hex(it.signedBytes()) },
+        )
     }
 
     suspend fun canInitialize(kit: DeviceBackupRecoveryKit): Boolean = locked {
@@ -105,8 +113,15 @@ internal class DeviceBackupVault(
         val author = identity()
         require(author.public.fingerprint == kit.founder)
         kit.keys.identity()
-        stage(canonicalBackupUuid(kit.vaultId), null, BackupObjectRevision.Absent, author, listOf(author.public),
-            kit.keys.public, writeArchive)
+        stage(
+            canonicalBackupUuid(kit.vaultId),
+            null,
+            BackupObjectRevision.Absent,
+            author,
+            listOf(author.public),
+            kit.keys.public,
+            writeArchive,
+        )
     }
 
     suspend fun refresh(): DeviceBackupVerifiedHead = locked { refreshTrustedHead().verified }
@@ -153,8 +168,10 @@ internal class DeviceBackupVault(
                 openArchive(head, author) { input -> input.copyTo(output) }
             }
         }
-        return stage(canonicalBackupUuid(head.manifest.vaultId), head, current.remote.revision, author, devices,
-            head.manifest.recovery.identity, copyArchive, automatic)
+        return stage(
+            canonicalBackupUuid(head.manifest.vaultId), head, current.remote.revision, author, devices,
+            head.manifest.recovery.identity, copyArchive, automatic, change == DeviceBackupAccessChange.Refresh,
+        )
     }
 
     suspend fun createInvitation(fingerprint: String): DeviceBackupInvitation = locked {
@@ -165,13 +182,20 @@ internal class DeviceBackupVault(
     }
 
     suspend fun acceptInvitation(invite: DeviceBackupInvitation, confirmedSha256: String): DeviceBackupVerifiedHead = locked {
-        check(!pendingFile.exists() && !checkpointFile.exists())
+        check(!pendingFile.exists())
+        val prior = readCheckpoint()
+        require(
+            prior == null || prior.manifest.vaultId == invite.vaultId && prior.manifest.devices.none { it.identity == identity().public },
+        )
         require(invite.manifestSha256 == confirmedSha256 && identity().public.fingerprint == invite.recipient)
         val origin = requireNotNull(publication.readManifest(invite.manifestSha256))
         val checkpoint = DeviceBackupVerifiedHead.anchor(origin, canonicalBackupUuid(invite.vaultId), invite.manifestSha256)
         require(checkpoint.manifest.devices.any { it.identity == identity().public })
         val latest = readRemoteHead()
         val verified = DeviceBackupVerifiedHead.advance(checkpoint, latest.bytes, publication::readManifest)
+        (prior ?: readCheckpoint(previewFile(invite.vaultId)))?.let {
+            DeviceBackupVerifiedHead.advance(it, latest.bytes, publication::readManifest)
+        }
         require(verified.manifest.devices.any { it.identity == identity().public })
         saveCheckpoint(verified, latest.bytes)
         verified
@@ -186,9 +210,21 @@ internal class DeviceBackupVault(
         val head = observed.verified
         head.openArchiveKey(reader).use { key ->
             check(publication.downloadVerified(head.manifest.archive.blob(), target)) { "Backup archive download could not be verified" }
-            if (kit != null) saveCheckpoint(head, observed.remote.bytes)
+            if (kit != null) {
+                saveCheckpoint(head, observed.remote.bytes, if (checkpointFile.exists()) checkpointFile else previewFile(kit.vaultId))
+            }
             key.password()
         }
+    }
+
+    suspend fun requireRestoreAccess(archiveSha256: String, kit: DeviceBackupRecoveryKit?) = locked {
+        val (observed, reader) = if (kit == null) {
+            refreshTrustedHead() to identity()
+        } else {
+            verifyRecoveryHead(kit) to kit.keys.identity()
+        }
+        if (observed.verified.manifest.archive.sha256 != archiveSha256) throw BackupRestoreChanged()
+        observed.verified.openArchiveKey(reader).close()
     }
 
     suspend fun prepareRecovery(kit: DeviceBackupRecoveryKit): String = locked {
@@ -199,8 +235,21 @@ internal class DeviceBackupVault(
         val replacement = identity().public
         require(checkpoint.manifest.devices.none { it.identity == replacement }) { "Use device authorization on this device" }
         saveCheckpoint(checkpoint, recovered.remote.bytes)
-        stage(canonicalBackupUuid(kit.vaultId), checkpoint, recovered.remote.revision, recoveryIdentity, listOf(replacement),
-            kit.keys.public, writeArchive = { output -> openArchive(checkpoint, recoveryIdentity) { input -> input.copyTo(output) } })
+        stage(
+            canonicalBackupUuid(kit.vaultId),
+            checkpoint,
+            recovered.remote.revision,
+            recoveryIdentity,
+            listOf(replacement),
+            kit.keys.public,
+            writeArchive = { output -> openArchive(checkpoint, recoveryIdentity) { input -> input.copyTo(output) } },
+        )
+    }
+
+    suspend fun pendingCollectionTime(digest: String): Long = locked {
+        val pending = requireNotNull(readPending())
+        check(Hashing.sha256Hex(pending.signedBytes()) == digest)
+        pending.collectedAt
     }
 
     suspend fun pendingDigest(): String? = locked { readPending()?.let { Hashing.sha256Hex(it.signedBytes()) } }
@@ -269,7 +318,7 @@ internal class DeviceBackupVault(
 
     private suspend fun verifyRecoveryHead(kit: DeviceBackupRecoveryKit): ObservedHead {
         val latest = readRemoteHead()
-        val trusted = readCheckpoint()
+        val trusted = readCheckpoint() ?: readCheckpoint(previewFile(kit.vaultId))
         val verified = if (trusted == null) {
             DeviceBackupVerifiedHead.recover(latest.bytes, kit, publication::readManifest)
         } else {
@@ -283,7 +332,11 @@ internal class DeviceBackupVault(
     private suspend fun readRemoteHead(): BackupHeadRead.Stored =
         requireNotNull(publication.readHead() as? BackupHeadRead.Stored) { "No verified backup head could be read" }
 
-    private suspend fun <T> openArchive(head: DeviceBackupVerifiedHead, reader: DeviceBackupIdentity, block: suspend (InputStream) -> T): T {
+    private suspend fun <T> openArchive(
+        head: DeviceBackupVerifiedHead,
+        reader: DeviceBackupIdentity,
+        block: suspend (InputStream) -> T,
+    ): T {
         head.openArchiveKey(reader).use { key ->
             check(directory.isDirectory || directory.mkdirs())
             val file = File.createTempFile("read-backup-", ".menc", directory)
@@ -309,9 +362,11 @@ internal class DeviceBackupVault(
         recovery: DeviceBackupPublicIdentity,
         writeArchive: suspend (OutputStream) -> Unit,
         automatic: Boolean = false,
+        collectsData: Boolean = parent == null,
     ): String {
         check(directory.isDirectory || directory.mkdirs())
         val id = UUID.randomUUID()
+        val collectedAt = if (collectsData) System.currentTimeMillis() else 0L
         val file = File(directory, "pending-$id.menc")
         try {
             return DeviceBackupDataKey.create().use { dataKey ->
@@ -319,7 +374,14 @@ internal class DeviceBackupVault(
                 RandomAccessFile(file, "rw").use { it.fd.sync() }
                 val archive = DeviceBackupBlob.inspect(id, file)
                 val bytes = DeviceBackupVerifiedHead.create(vaultId, parent, archive, author, devices, recovery, dataKey)
-                val state = Pending(vaultId.toString(), encodeBackupBase64(bytes), (revision as? BackupObjectRevision.Stored)?.etag, automatic)
+                val state =
+                    Pending(
+                        vaultId.toString(),
+                        encodeBackupBase64(bytes),
+                        (revision as? BackupObjectRevision.Stored)?.etag,
+                        automatic,
+                        collectedAt,
+                    )
                 AtomicFileStore.writeText(pendingFile, AppJson.encodeToString(state))
                 Hashing.sha256Hex(bytes)
             }
@@ -328,11 +390,11 @@ internal class DeviceBackupVault(
         }
     }
 
-    private fun saveCheckpoint(head: DeviceBackupVerifiedHead, bytes: ByteArray) {
-        AtomicFileStore.writeText(checkpointFile, AppJson.encodeToString(Checkpoint(head.manifest.vaultId, head.digest, encodeBackupBase64(bytes))))
+    private fun saveCheckpoint(head: DeviceBackupVerifiedHead, bytes: ByteArray, file: File = checkpointFile) {
+        AtomicFileStore.writeText(file, AppJson.encodeToString(Checkpoint(head.manifest.vaultId, head.digest, encodeBackupBase64(bytes))))
     }
 
-    private fun readCheckpoint(): DeviceBackupVerifiedHead? = readState<Checkpoint>(checkpointFile)?.let {
+    private fun readCheckpoint(file: File = checkpointFile): DeviceBackupVerifiedHead? = readState<Checkpoint>(file)?.let {
         DeviceBackupVerifiedHead.anchor(decodeBackupBase64(it.signed, DEVICE_BACKUP_HEAD_LIMIT), canonicalBackupUuid(it.vaultId), it.digest)
     }
 
@@ -358,7 +420,13 @@ internal class DeviceBackupVault(
     private suspend fun <T> locked(block: suspend () -> T): T = withContext(Dispatchers.IO) { operation.withLock { block() } }
 
     @Serializable
-    private data class Pending(val vaultId: String, val signed: String, val etag: String?, val automatic: Boolean = false) {
+    private data class Pending(
+        val vaultId: String,
+        val signed: String,
+        val etag: String?,
+        val automatic: Boolean = false,
+        val collectedAt: Long = 0,
+    ) {
         fun signedBytes() = decodeBackupBase64(signed, DEVICE_BACKUP_HEAD_LIMIT)
         fun revision() = etag?.let { BackupObjectRevision.Stored(it) } ?: BackupObjectRevision.Absent
     }

@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -23,13 +25,13 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.zer0.muse.R
+import io.zer0.muse.data.SettingsRepository
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository
 import io.zer0.muse.ui.common.feedback.MUSE_DIALOG_CARD_TAG
 import io.zer0.muse.ui.settings.SETTINGS_SCROLL_CONTAINER_TAG
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -38,6 +40,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class AssistantTextEditorDeviceTest {
@@ -54,15 +58,17 @@ class AssistantTextEditorDeviceTest {
     fun returningImmediatelyOffersToSaveTheLatestName() = withAssistant { original ->
         val exits = AtomicInteger()
         compose.setContent { MuseTheme { AssistantBasicPage(original.id) { exits.incrementAndGet() } } }
-        awaitText(original.name)
-        compose.onNode(hasSetTextAction() and hasText(original.name)).performTextReplacement("New fixture name")
+        val name = hasSetTextAction() and hasText(original.name)
+        compose.waitUntil(10_000) { compose.onAllNodes(name).fetchSemanticsNodes().size == 1 }
+        compose.onNode(name).performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        compose.onNode(name).performTextReplacement("New fixture name")
         compose.runOnIdle {
             val dispatcher = compose.activity.onBackPressedDispatcher
             assertTrue(dispatcher.hasEnabledCallbacks())
             dispatcher.onBackPressed()
         }
 
-        assertEquals(0, exits.get())
+        assertEquals("System back must offer to save the edited name", 0, exits.get())
         assertEquals(original.name, read(original.id).name)
         awaitText(label(R.string.assistant_edit_save_before_leaving))
         dialogButton(R.string.assistant_edit_keep_editing).performClick()
@@ -84,6 +90,7 @@ class AssistantTextEditorDeviceTest {
         dialogButton(R.string.assistant_edit_load_action).performClick()
         compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag(MUSE_DIALOG_CARD_TAG)).fetchSemanticsNodes().isEmpty() }
         assertEquals(original.systemPrompt, read(original.id).systemPrompt)
+        compose.onNode(hasSetTextAction() and hasText(builtInPrompt)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(label(R.string.common_save)).performClick()
         compose.waitUntil(10_000) { exits.get() == 1 }
 
@@ -96,13 +103,52 @@ class AssistantTextEditorDeviceTest {
     }
 
     @Test
+    fun selectedTemplateReplacesOnlyThePromptDraftUntilSaved() = withAssistant { original ->
+        val exits = AtomicInteger()
+        val template = runBlocking {
+            GlobalContext.get().get<SettingsRepository>().promptTemplateLibraryFlow.first().first()
+        }
+        val selected = androidx.compose.runtime.mutableStateOf<String?>(template.id)
+        val selections = AtomicInteger()
+        compose.setContent {
+            MuseTheme {
+                AssistantPromptPage(
+                    assistantId = original.id,
+                    onOpenTemplates = null,
+                    selectedTemplateId = selected.value,
+                    onTemplateSelectionConsumed = {
+                        selected.value = null
+                        selections.incrementAndGet()
+                    },
+                    onBack = { exits.incrementAndGet() },
+                )
+            }
+        }
+        compose.waitUntil(10_000) { selections.get() == 1 }
+        compose.onNode(hasSetTextAction() and hasText(template.content)).performScrollTo().assertIsDisplayed()
+        assertEquals(original.systemPrompt, read(original.id).systemPrompt)
+        compose.onNodeWithText(label(R.string.common_save)).performClick()
+        compose.waitUntil(10_000) { exits.get() == 1 }
+
+        val saved = read(original.id)
+        assertEquals(template.content, saved.systemPrompt)
+        assertEquals(original.personaDefinition, saved.personaDefinition)
+        assertEquals(original.presetMessagesJson, saved.presetMessagesJson)
+    }
+
+    @Test
     fun invalidPresetBlocksSaveAndRoleRestoreUntilTheUserDiscardsIt() = withAssistant { original ->
         val exits = AtomicInteger()
-        runBlocking { repo.update(original.id) { it.copy(name = "Current role name") } }
+        runBlocking {
+            repo.update(original.id) { it.copy(name = "Current role name") }
+            assertEquals(1, repo.observeRoleRevisions(original.id).first().size)
+        }
         compose.setContent { MuseTheme { AssistantPromptPage(original.id) { exits.incrementAndGet() } } }
         awaitText(original.personaDefinition)
         scrollTo(label(R.string.assistant_detail_preset_messages_label))
-        compose.onNode(hasSetTextAction() and hasText(original.presetMessagesJson)).performTextReplacement("{}")
+        compose.onNode(hasSetTextAction() and hasText(original.presetMessagesJson))
+            .performScrollTo().assertIsDisplayed().performTextReplacement("{}")
+        compose.onNode(hasSetTextAction() and hasText("{}")).assertExists()
         val ime = WindowInsetsCompat.Type.ime()
         compose.runOnIdle { ViewCompat.getWindowInsetsController(compose.activity.window.decorView)?.hide(ime) }
         compose.waitUntil(10_000) {
@@ -115,8 +161,9 @@ class AssistantTextEditorDeviceTest {
 
         scrollTo(label(R.string.assistant_role_history))
         compose.onNodeWithText(label(R.string.assistant_role_history)).performClick()
-        awaitText(original.name)
-        compose.onNodeWithText(original.name).performClick()
+        val revision = hasText(original.name) and hasClickAction() and hasAnyAncestor(isDialog())
+        compose.waitUntil(10_000) { compose.onAllNodes(revision).fetchSemanticsNodes().size == 1 }
+        compose.onNode(revision).performScrollTo().assertIsDisplayed().performClick()
         dialogButton(R.string.assistant_edit_finish_before_restore).assertIsDisplayed()
         dialogButton(R.string.assistant_role_history_restore_action).assertIsNotEnabled()
         dialogButton(R.string.common_cancel).performClick()
@@ -130,11 +177,9 @@ class AssistantTextEditorDeviceTest {
 
     private fun dialogButton(id: Int) = compose.onNode(hasText(label(id)) and hasAnyAncestor(isDialog()))
 
-    private fun scrollTo(text: String) =
-        compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(text))
+    private fun scrollTo(text: String) = compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(text))
 
-    private fun awaitText(text: String) =
-        compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+    private fun awaitText(text: String) = compose.waitUntil(10_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
 
     private fun read(id: String) = runBlocking { requireNotNull(repo.getById(id)) }
 

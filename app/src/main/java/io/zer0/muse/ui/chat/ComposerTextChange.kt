@@ -19,7 +19,11 @@ internal class ComposerTextChange private constructor(
             // Keep a surrogate pair intact at the truncation boundary.
             return if (limit in (start + 1) until end && text[limit - 1].isHighSurrogate() &&
                 text[limit].isLowSurrogate()
-            ) limit - 1 else limit
+            ) {
+                limit - 1
+            } else {
+                limit
+            }
         }
 
     val inlineInsertedLength: Int get() = inlineEnd - start
@@ -33,7 +37,9 @@ internal class ComposerTextChange private constructor(
                 // Repeated characters can make a text diff move the insertion away from the cursor.
                 if (end >= selection.min && previous.regionMatches(0, current, 0, selection.min) &&
                     previous.regionMatches(selection.max, current, end, suffixLength)
-                ) return ComposerTextChange(current, selection.min, end)
+                ) {
+                    return ComposerTextChange(current, selection.min, end)
+                }
             }
             val sharedLength = minOf(previous.length, current.length)
             var start = 0
@@ -42,10 +48,12 @@ internal class ComposerTextChange private constructor(
             var suffix = 0
             while (suffix < sharedLength - start &&
                 previous[previous.lastIndex - suffix] == current[current.lastIndex - suffix]
-            ) suffix++
+                ) suffix++
             if (splitsSurrogatePair(previous, previous.length - suffix) ||
                 splitsSurrogatePair(current, current.length - suffix)
-            ) suffix--
+            ) {
+                suffix--
+            }
             return ComposerTextChange(current, start, current.length - suffix)
         }
 

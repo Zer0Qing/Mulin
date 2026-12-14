@@ -38,4 +38,7 @@
     <string name="onboarding_paper_restore">從備份還原</string>
     <string name="onboarding_paper_save_continue">儲存並繼續</string>
     <string name="onboarding_paper_select_model">選擇模型</string>
+
+    <string name="global_search_scope">搜尋對話、資料和設定</string>
+    <string name="global_search_commands_hint">輸入 / 尋找指令</string>
 </resources>

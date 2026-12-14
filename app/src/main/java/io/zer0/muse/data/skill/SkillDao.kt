@@ -14,12 +14,14 @@ private const val SHARED_SCOPE = "owner_assistant_id = '' AND owner_space_id = '
  */
 @Dao
 interface SkillDao {
-    // L-SD2: observeAll 加 LIMIT 200,避免 skill 表过大时一次性加载全部到内存
-    @Query("SELECT * FROM skills WHERE " + SHARED_SCOPE + " ORDER BY category ASC, name ASC LIMIT 200")
+    @Query("SELECT * FROM skills WHERE " + SHARED_SCOPE + " ORDER BY category ASC, name ASC, id ASC")
     fun observeAll(): Flow<List<SkillEntity>>
 
     @Query("SELECT * FROM skills WHERE enabled = 1 AND " + SHARED_SCOPE + " ORDER BY category ASC, name ASC")
     suspend fun listEnabled(): List<SkillEntity>
+
+    @Query("SELECT * FROM skills WHERE " + SHARED_SCOPE + " ORDER BY category ASC, name ASC")
+    suspend fun listShared(): List<SkillEntity>
 
     // M-SR1: 按 id 列表查询启用的 skill,避免全量加载再内存 filter
     @Query("SELECT * FROM skills WHERE enabled = 1 AND id IN (:ids) AND " + SHARED_SCOPE + " ORDER BY category ASC, name ASC")

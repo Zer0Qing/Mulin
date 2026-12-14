@@ -2,6 +2,8 @@ package io.zer0.muse.quicktask
 
 import io.zer0.common.AppJson
 import io.zer0.muse.tools.reminder.ReminderEntry
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import java.time.Clock
 import java.time.DateTimeException
 import java.time.LocalDate
@@ -9,8 +11,6 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.UUID
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 @Serializable
 internal enum class QuickTaskAction { CALENDAR, TODO, CHECKLIST }
@@ -63,7 +63,7 @@ internal data class QuickTaskReceipt(
     val materialId: String? = null,
 ) {
     fun withListItems(items: List<String>): QuickTaskReceipt {
-        require(action != QuickTaskAction.CALENDAR && items.isNotEmpty())
+        require(action != QuickTaskAction.CALENDAR && QuickTaskDrafts.validEditedItems(items))
         val completed = checkedItems.mapNotNull(draft.items::getOrNull).toSet()
         val checked = items.indices.filterTo(mutableSetOf()) { items[it] in completed }
         return copy(draft = draft.copy(items = items), status = QuickTaskStatus.SAVED, checkedItems = checked)
@@ -116,7 +116,8 @@ internal object QuickTaskTemplateFile {
     private val strictJson = Json { ignoreUnknownKeys = false }
 
     fun encode(template: QuickTaskTemplate) = strictJson.encodeToString(
-        SharedTaskTemplate.serializer(), SharedTaskTemplate(VERSION, template.action, template.options),
+        SharedTaskTemplate.serializer(),
+        SharedTaskTemplate(VERSION, template.action, template.options),
     )
 
     fun decode(text: String): SharedTaskTemplate {
@@ -131,6 +132,10 @@ internal object QuickTaskDrafts {
     const val SOURCE_LIMIT = 12_000
     const val MAX_ITEMS = 30
     const val ITEM_LIMIT = 300
+    fun validEditedItems(items: List<String>): Boolean =
+        items.size in 1..MAX_ITEMS && items.all { it.isNotBlank() && it.length <= ITEM_LIMIT } &&
+            items.distinct().size == items.size
+
     const val DEFAULT_LEAD = 1_440
     val reminderOptions = listOf(0, 15, 60, 120, 1_440)
     private val date = Regex("""(?<![\d:：])(?:(\d{4})[年/.\-])?(\d{1,2})[月/.\-](\d{1,2})(?:日|号)?(?![\d:：])""")
@@ -173,21 +178,35 @@ internal object QuickTaskDrafts {
                     endText = end,
                 )
             }
-            QuickTaskAction.TODO -> QuickTaskDraft(
-                items = items(lines.filter { it.startsWith("[ ]") || bullet.containsMatchIn(it) || todo.containsMatchIn(it) }),
-            )
-            QuickTaskAction.CHECKLIST -> QuickTaskDraft(items = items(lines))
+            QuickTaskAction.TODO, QuickTaskAction.CHECKLIST ->
+                QuickTaskDraft(items = items(listCandidates(lines, action)))
         }
         val rule = savedLead?.takeIf { action == QuickTaskAction.CALENDAR && it in reminderOptions }
         return QuickTaskReceipt(
-            UUID.randomUUID().toString(), action, source, draft, rule ?: DEFAULT_LEAD,
-            savedRuleApplied = rule != null, sample = sample, options = options,
+            UUID.randomUUID().toString(),
+            action,
+            source,
+            draft,
+            rule ?: DEFAULT_LEAD,
+            savedRuleApplied = rule != null,
+            sample = sample,
+            options = options,
         )
     }
 
-    private fun items(lines: List<String>): List<String> =
-        lines.map { bullet.replaceFirst(it, "").trim() }.filter(String::isNotBlank)
-            .map { it.take(ITEM_LIMIT) }.distinct().take(MAX_ITEMS)
+    private fun listCandidates(lines: List<String>, action: QuickTaskAction): List<String> = lines.filter {
+        action == QuickTaskAction.CHECKLIST || it.startsWith("[ ]") || bullet.containsMatchIn(it) || todo.containsMatchIn(it)
+    }.map { bullet.replaceFirst(it, "").trim() }.filter(String::isNotBlank)
+
+    private fun items(candidates: List<String>): List<String> = candidates.map { it.take(ITEM_LIMIT) }.distinct().take(MAX_ITEMS)
+
+    fun editableItems(receipt: QuickTaskReceipt): List<String> {
+        if (receipt.status != QuickTaskStatus.REVIEW || receipt.action == QuickTaskAction.CALENDAR) return receipt.draft.items
+        val lines = receipt.source.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        val candidates = listCandidates(lines, receipt.action)
+        // 仅还原自动提取时超长的原始条目，保留用户改过的清单及其他来源的回执。
+        return if (items(candidates) == receipt.draft.items) candidates.distinct() else receipt.draft.items
+    }
 
     private fun dateTimes(lines: List<String>, clock: Clock): Pair<String, String> {
         val candidates = lines.flatMap { line -> date.findAll(line).map { it.groupValues.drop(1) }.toList() }.distinct()
@@ -198,7 +217,9 @@ internal object QuickTaskDrafts {
         val range = if (hourMinute.size == 2 && times.size == 2 && times[0].first == times[1].first) {
             val between = times[0].first.substring(times[0].second.range.last + 1, times[1].second.range.first)
             between.isNotBlank() && timeRangeSeparator.matches(between)
-        } else false
+        } else {
+            false
+        }
         if (hourMinute.size > 1 && !range) return "" to ""
         return try {
             val today = LocalDate.now(clock)

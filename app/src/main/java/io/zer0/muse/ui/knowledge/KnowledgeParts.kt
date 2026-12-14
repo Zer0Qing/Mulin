@@ -1,5 +1,6 @@
 package io.zer0.muse.ui.knowledge
 
+import android.icu.text.ListFormatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,24 +8,31 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,28 +40,38 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import io.zer0.common.FileSizeFormatter
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.R
 import io.zer0.muse.data.knowledge.KnowledgeDocDao
 import io.zer0.muse.data.knowledge.KnowledgeDocEntity
+import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.knowledge.ingest.ParseCoverage
+import io.zer0.muse.knowledge.ingest.parseCoverageDetails
+import io.zer0.muse.knowledge.integration.EvidenceSourceResolution
+import io.zer0.muse.knowledge.retrieval.allowsAssistantLookup
 import io.zer0.muse.rag.KNOWLEDGE_DOCUMENT_PREVIEW_CHARS
 import io.zer0.muse.rag.hasCompleteStoredBody
-import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
-import io.zer0.muse.ui.common.form.MuseCapsuleButton
-import io.zer0.muse.ui.common.form.MuseTactileButton
+import io.zer0.muse.ui.common.MuseFloatingActionItem
+import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.navigation.MuseTopBar
+import io.zer0.muse.ui.common.navigation.MuseTopBarIconButton
+import io.zer0.muse.ui.common.navigation.MuseTopBarMenu
 import io.zer0.muse.ui.common.settings.ConfirmDeleteDialog
 import io.zer0.muse.ui.common.surface.MusePageScaffold
+import io.zer0.muse.ui.common.state.MuseLoadingState
+import io.zer0.muse.ui.screen.KnowledgeSearchPassage
+import io.zer0.muse.ui.theme.MuseBorderWidth
 import io.zer0.muse.ui.theme.MuseDateFormats
-import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
-import io.zer0.muse.ui.theme.MuseMonoFontFamily
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
 import io.zer0.muse.ui.theme.MuseShapes
@@ -62,7 +80,9 @@ import io.zer0.muse.ui.theme.bodyLargeStrong
 import io.zer0.muse.ui.theme.bodyMediumStrong
 import io.zer0.muse.ui.theme.labelMediumStrong
 import io.zer0.muse.ui.theme.statusColors
+import org.koin.compose.koinInject
 import java.io.File
+import java.text.NumberFormat
 import java.util.Date
 import java.util.Locale
 
@@ -80,95 +100,56 @@ internal fun KnowledgeFolderCard(
     title: String,
     detail: String,
     onClick: () -> Unit,
-    // v2.4.6: 文件夹重命名/删除(仅显式文件夹树里的节点挂动作;KB 卡片不传)
     onRename: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
 ) {
-    Surface(
-        shape = MuseShapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        shadowElevation = MuseElevation.card,
-        tonalElevation = 0.dp,
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
-            Icon(
-                imageVector = MuseIcons.folder,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(28.dp),
+    val actions = buildList {
+        onRename?.let {
+            add(
+                MuseFloatingActionItem(
+                    "renameFolder",
+                    MuseIcons.edit,
+                    stringResource(R.string.knowledge_folder_rename),
+                    onClick = it,
+                ),
             )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLargeStrong,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (onRename != null) {
-                KbActionIcon(
-                    icon = MuseIcons.edit,
-                    contentDescription = stringResource(R.string.knowledge_folder_rename),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    onClick = onRename,
-                )
-            }
-            if (onDelete != null) {
-                KbActionIcon(
-                    icon = MuseIcons.trash,
-                    contentDescription = stringResource(R.string.knowledge_folder_delete),
-                    tint = MaterialTheme.colorScheme.error,
-                    onClick = onDelete,
-                )
-            }
-            Icon(
-                imageVector = MuseIcons.chevronRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(MuseIconSizes.iconSmall),
+        }
+        onDelete?.let {
+            add(
+                MuseFloatingActionItem(
+                    "deleteFolder",
+                    MuseIcons.trash,
+                    stringResource(R.string.knowledge_folder_delete),
+                    destructive = true,
+                    onClick = it,
+                ),
             )
         }
     }
+    Ui106ReaderEntry(
+        onOpen = onClick,
+        leading = {
+            Icon(MuseIcons.folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        },
+        content = {
+            Text(title, style = MaterialTheme.typography.bodyLargeStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (detail.isNotBlank()) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        actions = actions,
+        actionDescription = stringResource(R.string.kb_manage_more_actions, title),
+    )
 }
 
-/** v2.4.6: 「新建文件夹」行 — 虚线感入口(用 surfaceVariant 底色区分)。 */
 @Composable
 internal fun NewFolderRow(onClick: () -> Unit) {
-    Surface(
-        shape = MuseShapes.medium,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-        ) {
-            Icon(
-                imageVector = MuseIcons.plus,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp),
-            )
-            Text(
-                text = stringResource(R.string.knowledge_folder_new),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-    }
+    Ui106ReaderEntry(
+        onOpen = onClick,
+        leading = { Icon(MuseIcons.folderPlus, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+        content = { Text(stringResource(R.string.knowledge_folder_new), style = MaterialTheme.typography.bodyLarge) },
+        actions = emptyList(),
+    )
 }
 
 internal data class FileTypeStyle(
@@ -208,20 +189,21 @@ internal fun fileTypeStyle(fileType: String): FileTypeStyle {
 @Composable
 internal fun DocCard(doc: KnowledgeDocEntity, sharedCover: File?, onClick: (File?) -> Unit, onDelete: () -> Unit) {
     val coverFile = rememberKnowledgeCover(doc, sharedCover).file
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable(doc.id) { mutableStateOf(false) }
     val style = fileTypeStyle(doc.fileType)
-    Surface(
-        shape = MuseShapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = MuseElevation.card,
-        tonalElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth().clickable { onClick(coverFile) },
-    ) {
-        Row(
-            modifier = Modifier.padding(MusePaddings.cardInner),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    val coverage = remember(doc.metadataJson) { parseCoverageOf(doc.metadataJson) }
+    val hasStoredText = remember(doc.content, doc.fileType) { ui106ReaderParsedPreview(doc).body.isNotBlank() }
+    val availability = knowledgeReaderAvailability(
+        coverage = coverage,
+        hasStoredText = hasStoredText,
+        chunkCount = doc.chunkCount,
+        brokenIndex = doc.embeddingModel == KnowledgeDocDao.INDEX_BROKEN_SENTINEL,
+        indexingDocument = false,
+        failedIndexAttempt = false,
+    )
+    Ui106ReaderEntry(
+        onOpen = { onClick(coverFile) },
+        leading = {
             if (coverFile != null) {
                 coil.compose.AsyncImage(
                     model = rememberKnowledgeCoverRequest(coverFile),
@@ -234,63 +216,46 @@ internal fun DocCard(doc: KnowledgeDocEntity, sharedCover: File?, onClick: (File
                 )
             } else {
                 Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .background(color = style.containerColor, shape = MuseShapes.small),
+                    modifier = Modifier.size(MuseIconSizes.topBarSolid).background(style.containerColor, MuseShapes.small),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = style.icon,
                         contentDescription = null,
                         tint = style.iconColor,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(MuseIconSizes.iconMedium),
                     )
                 }
             }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    doc.title,
-                    modifier = Modifier.knowledgeReaderBounds(doc.id, "title"),
-                    style = MaterialTheme.typography.bodyMediumStrong,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                // P0-3（审计报告）: 索引替换中途失败会把旧块删掉、新块不完整，
-                // 文档仍在列表里但检索永远召不到。此前零提示，用户只会觉得“这个库不灵了”。
-                // 清理时已在 embedding_model 写入哨兵值，这里识别并给出可操作提示。
-                if (doc.embeddingModel == io.zer0.muse.data.knowledge.KnowledgeDocDao.INDEX_BROKEN_SENTINEL) {
-                    Text(
-                        text = stringResource(R.string.knowledge_doc_index_broken),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 2,
-                    )
-                }
-                // v1.71: 用 remember 缓存 SimpleDateFormat,避免列表项重组都新建对象
-                val dateFmt = remember { MuseDateFormats.dateTimeShort() }
-                Text(
-                    stringResource(
-                        R.string.knowledge_doc_meta_with_date,
-                        doc.fileType,
-                        doc.content.length,
-                        dateFmt.format(Date(doc.createdAt)),
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            MuseTactileButton(
-                icon = MuseIcons.trash,
-                onClick = { showDeleteConfirm = true },
-                contentDescription = stringResource(R.string.common_delete),
-                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
-                size = 48.dp,
-                iconSize = 18.dp,
+        },
+        content = {
+            Text(
+                doc.title,
+                modifier = Modifier.knowledgeReaderBounds(doc.id, "title"),
+                style = MaterialTheme.typography.bodyMediumStrong,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
+            if (doc.fileType.isNotBlank()) {
+                Text(
+                    doc.fileType.uppercase(Locale.ROOT),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Ui106ReaderAvailability(availability, announceChanges = false)
+        },
+        actions = listOf(
+            MuseFloatingActionItem(
+                "deleteDocument",
+                MuseIcons.trash,
+                stringResource(R.string.common_delete),
+                destructive = true,
+                onClick = { showDeleteConfirm = true },
+            ),
+        ),
+        actionDescription = stringResource(R.string.kb_manage_more_actions, doc.title),
+    )
     if (showDeleteConfirm) {
         ConfirmDeleteDialog(
             title = stringResource(R.string.knowledge_delete_doc),
@@ -307,10 +272,15 @@ internal fun DocCard(doc: KnowledgeDocEntity, sharedCover: File?, onClick: (File
 @Composable
 internal fun KnowledgeDocumentReader(
     doc: KnowledgeDocEntity,
+    dao: KnowledgeDocDao,
     sharedCover: File?,
     onBack: () -> Unit,
     onReindex: () -> Unit,
-    reindexLabel: Int = R.string.knowledge_reindex,
+    onIndexInfo: (() -> Unit)?,
+    indexingDocument: Boolean,
+    failedIndexAttempt: Boolean,
+    indexBusy: Boolean,
+    onReplaceSource: () -> Unit,
     // v1.0.53: 封面能力(打开封面库 / 生成封面 / 生成中状态)
     onOpenCoverManager: (() -> Unit)? = null,
     onGenerateCover: () -> Unit = {},
@@ -326,240 +296,570 @@ internal fun KnowledgeDocumentReader(
     onOpenOriginal: (() -> Unit)? = null,
     openingOriginal: Boolean = false,
     originalError: Int? = null,
-    onReplaceSource: (() -> Unit)? = null,
-    citedPassage: io.zer0.muse.knowledge.integration.EvidenceSourceResolution? = null,
-    searchPassage: io.zer0.muse.rag.KeywordFallbackResult? = null,
+    citedPassage: EvidenceSourceResolution? = null,
+    searchPassage: KnowledgeSearchPassage? = null,
+    entrySearchQuery: String? = null,
+    isExcerptSourceCurrent: () -> Boolean = { false },
 ) {
-    val cover = rememberKnowledgeCover(doc, sharedCover)
-    val coverName = cover.name
-    val coverFile = cover.file
-    val scroll = rememberScrollState()
-    val reducedMotion = MuseMotion.isReducedMotion()
-    val titleMotion = remember(scroll, reducedMotion) { KnowledgeReaderTitleMotion(scroll, reducedMotion) }
-    val coverVisible by remember(scroll, titleMotion) {
-        derivedStateOf { titleMotion.coverHeight == 0 || scroll.value < titleMotion.coverHeight }
+    val database: MuseDb = koinInject()
+    var savedLookup by remember(doc.id, ProcessWriteGate.generation) {
+        mutableStateOf<Pair<KnowledgeDocEntity, KnowledgeDocEntity>?>(null)
     }
-    // v1.0.4 P2-2:从 doc.content 中分离 PDF 元数据块 / 目录块 / 正文,
-    // 让用户在详情弹窗里看到结构化的文档信息卡片(而不是混在等宽正文中)。
-    // DocumentParser 输出格式:[文档信息]\n字段: 值\n...\n\n[目录]\n• 条目\n...\n\n<正文>
-    val parsed = remember(doc.id, doc.content, doc.fileType) {
-        val preview = doc.content.take(DETAIL_BODY_PREVIEW_CHARS)
-        val displayable = if (preview.lastOrNull()?.isHighSurrogate() == true) preview.dropLast(1) else preview
-        parsePdfStructuredContent(displayable, doc.fileType)
-    }
-    val complete = remember(doc.content, doc.contentHash, doc.metadataJson) {
-        doc.hasCompleteStoredBody() && parseCoverageOf(doc.metadataJson) != ParseCoverage.PARTIAL
-    }
-    val textDoc = isTextDoc(doc.fileType)
-    val canEdit = textDoc && complete && doc.content.length <= KNOWLEDGE_DOCUMENT_PREVIEW_CHARS
-    val isPreview = !complete || doc.content.length > DETAIL_BODY_PREVIEW_CHARS
-
-    MusePageScaffold(
-        topBar = {
-            MuseTopBar(
-                title = doc.title,
-                onBack = onBack,
-                titleModifier = knowledgeReaderTopBarTitleModifier(doc.id, titleMotion),
-            )
-        },
-        bottomBar = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.background)
-                    .navigationBarsPadding()
-                    .padding(MusePaddings.screen),
-            ) {
-                MuseCapsuleButton(
-                    text = stringResource(reindexLabel),
-                    onClick = onReindex,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                )
-            }
-        },
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { insets ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(insets)
-                .verticalScroll(scroll)
-                .padding(MusePaddings.screen),
-        ) {
-            val passage = citedPassage?.sourceText ?: citedPassage?.snapshotText ?: searchPassage?.snippet
-            if (!passage.isNullOrBlank()) {
-                Text(
-                    citationPositionLabel(citedPassage?.locator)?.takeIf { citedPassage?.canOpenDocument == true }
-                        ?: stringResource(
-                            if (citedPassage == null || citedPassage.canOpenDocument) R.string.knowledge_citation_location
-                            else R.string.chat_citation_source_snapshot_only,
-                        ),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                KnowledgeCitationExcerpt(passage, citedPassage?.snapshotText.orEmpty())
-                Spacer(Modifier.height(MuseSpacing.lg))
-            }
-            Column(Modifier.onSizeChanged { titleMotion.coverHeight = it.height }) {
-                coverFile?.let { file ->
-                    coil.compose.AsyncImage(
-                        model = rememberKnowledgeCoverRequest(file),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 5f)
-                            .knowledgeReaderBounds(doc.id, "cover", visible = coverVisible)
-                            .clip(MuseShapes.large),
-                    )
-                    Spacer(Modifier.height(MusePaddings.contentGap))
-                }
-            }
-            KnowledgeReaderHeading(doc, titleMotion)
-            Spacer(Modifier.height(MuseSpacing.md))
-
-            // v1.0.53: 封面操作行(封面库 + 生成封面)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(MusePaddings.contentGap),
-            ) {
-                if (onOpenCoverManager != null) {
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.knowledge_cover_choose),
-                        onClick = onOpenCoverManager,
-                        variant = IosCapsuleButtonVariant.Secondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                MuseCapsuleButton(
-                    text = if (generatingCover) stringResource(R.string.cover_generating) else stringResource(R.string.cover_generate),
-                    onClick = onGenerateCover,
-                    enabled = canGenerateCover,
-                    loading = generatingCover,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (generatingCover) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.common_cancel),
-                    onClick = onCancelCover,
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-            } else if (coverName != null) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.knowledge_cover_remove),
-                    onClick = onRemoveCover,
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-            }
-            coverMessage?.let {
-                Text(stringResource(it), style = MaterialTheme.typography.bodySmall)
-            }
-            Spacer(Modifier.height(MusePaddings.contentGap))
-
-            // F-32: 操作行(重命名 / 编辑正文)— 文本型文档提供正文编辑,其余仅重命名
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.knowledge_rename_doc),
-                    onClick = onRename,
-                    variant = IosCapsuleButtonVariant.Secondary,
-                    modifier = Modifier.weight(1f),
-                )
-                if (canEdit) {
-                    MuseCapsuleButton(
-                        text = stringResource(R.string.knowledge_edit_content),
-                        onClick = onEditContent,
-                        variant = IosCapsuleButtonVariant.Secondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            MuseCapsuleButton(
-                text = stringResource(R.string.knowledge_move_to_folder),
-                onClick = onMoveToFolder,
-                variant = IosCapsuleButtonVariant.Secondary,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(10.dp))
-
-            if (isPreview) {
-                Text(
-                    stringResource(
-                        if (textDoc && !canEdit) R.string.knowledge_edit_preview_only else R.string.knowledge_body_preview,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (onOpenOriginal != null) {
-                MuseCapsuleButton(
-                    text = stringResource(R.string.knowledge_open_original),
-                    onClick = onOpenOriginal,
-                    enabled = !openingOriginal,
-                    loading = openingOriginal,
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-            }
-            onReplaceSource?.let { replace ->
-                MuseCapsuleButton(
-                    text = stringResource(R.string.knowledge_replace_source),
-                    onClick = replace,
-                    variant = IosCapsuleButtonVariant.Text,
-                    fillWidth = false,
-                )
-            }
-            originalError?.let {
-                Text(stringResource(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
-
-            Text(
-                // v1.67-A: 显示分块数和 embedding 模型,让用户判断是否需要重新索引
-                text = buildString {
-                    append(stringResource(R.string.knowledge_doc_chars, doc.fileType, doc.content.length))
-                    append(
-                        if (doc.chunkCount > 0) {
-                            stringResource(
-                                R.string.knowledge_doc_chunks,
-                                doc.chunkCount,
-                            )
-                        } else {
-                            stringResource(R.string.knowledge_doc_not_indexed)
-                        },
-                    )
-                    if (doc.embeddingModel.isNotBlank()) append(" · ${doc.embeddingModel}")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(8.dp))
-
-            // v1.0.4 P2-2:PDF 元数据卡片(仅在有元数据时展示)
-            if (parsed.metadata.isNotEmpty()) {
-                PdfMetadataCard(metadata = parsed.metadata)
-                Spacer(Modifier.height(8.dp))
-            }
-            // v1.0.4 P2-2:PDF 目录卡片(可折叠,仅在有目录时展示)
-            if (parsed.outline.isNotEmpty()) {
-                PdfOutlineCard(outline = parsed.outline)
-                Spacer(Modifier.height(8.dp))
-            }
-
-            // 正文(无元数据/目录时退化为原始 content 展示,保持兼容)
-            val bodyText = parsed.body
-            Text(
-                bodyText,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MuseMonoFontFamily),
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+    val committed = savedLookup?.takeIf { (previous, saved) -> doc == previous || doc == saved }
+    val lookupDocument = committed?.second ?: doc
+    val access = rememberKnowledgeReaderAccess(database, lookupDocument)
+    LaunchedEffect(doc, access) {
+        if (doc == committed?.second && (access as? KnowledgeReaderAccess.Ready)?.source?.document == doc) {
+            savedLookup = null
         }
     }
+    var showAssistantLookup by remember(doc.id) { mutableStateOf(false) }
+    val assistantLookupAllowed = lookupDocument.allowsAssistantLookup()
+    if (showAssistantLookup && access != KnowledgeReaderAccess.Unavailable) {
+        Ui107DocumentAssistantLookupDialog(
+            database = database,
+            document = lookupDocument,
+            onSaved = { saved -> savedLookup = doc to saved },
+            onClose = { showAssistantLookup = false },
+        )
+    }
+    if (access !is KnowledgeReaderAccess.Ready) {
+        MusePageScaffold(topBar = { MuseTopBar(doc.title, onBack = onBack) }) { insets ->
+            Box(
+                Modifier.fillMaxSize().padding(insets).padding(MusePaddings.screen),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (access == KnowledgeReaderAccess.Checking) {
+                    MuseLoadingState()
+                } else {
+                    Ui106ReaderNotice(stringResource(R.string.ui107_reader_unavailable), isError = true)
+                }
+            }
+        }
+        return
+    }
+    key(access.source.version, access.source.generation) {
+        val session = rememberKnowledgeReaderSession(database, access.source)
+        val reading = access.text
+        val record = session.record
+        val marks = remember(record?.marks, reading) { record?.marks.orEmpty().filter(reading::markIsCurrent) }
+        val scroll = rememberScrollState()
+        var searchingBody by rememberSaveable { mutableStateOf(false) }
+        var bodyQuery by rememberSaveable(entrySearchQuery) { mutableStateOf(entrySearchQuery.orEmpty()) }
+        var showDetails by rememberSaveable { mutableStateOf(false) }
+        var showContents by remember { mutableStateOf(false) }
+        var showPreferences by remember { mutableStateOf(false) }
+        var makingMark by remember { mutableStateOf(false) }
+        var editingMark by remember { mutableStateOf<KnowledgeReaderMark?>(null) }
+        var deletingMark by remember { mutableStateOf<KnowledgeReaderMark?>(null) }
+        var selectedPassage by remember { mutableStateOf<Ui106ReaderMatch?>(null) }
+        var entryUnlocated by remember { mutableStateOf(false) }
+        var page by remember { mutableIntStateOf(0) }
+        var viewportTop by remember { mutableFloatStateOf(0f) }
+        var initialPositionSet by remember { mutableStateOf(false) }
+        var pendingJump by remember { mutableStateOf<KnowledgeReaderJump?>(null) }
+        val currentPage = page.coerceAtMost(reading.pages.lastIndex)
+        val pageStart = reading.pages[currentPage]
+        val pageText = remember(reading, currentPage) { reading.pageText(currentPage) }
+        fun jumpTo(offset: Int, highlight: Boolean = false) {
+            if (offset !in reading.body.indices) return
+            page = reading.pageAt(offset)
+            pendingJump = KnowledgeReaderJump(offset, highlight)
+        }
+        fun locate(offset: Int) = jumpTo(offset, highlight = true)
+
+        LaunchedEffect(record != null, session.loading) {
+            if (!initialPositionSet && !session.loading) {
+                initialPositionSet = true
+                record?.position?.takeIf { it > 0 }?.let(::jumpTo)
+            }
+        }
+        val verifiedCitation = remember(reading, citedPassage) {
+            citedPassage?.takeIf { it.canOpenDocument && it.docId == doc.id }?.let { citation ->
+                val excerpt = citation.snapshotText.ifBlank { citation.sourceText.orEmpty() }
+                reading.locate(excerpt, citation.locator)?.let { citation to it }
+            }
+        }
+        val entryMatch = remember(reading, searchPassage) { searchPassage?.let(reading::locateMatch) }
+        LaunchedEffect(initialPositionSet, reading, searchPassage, citedPassage, verifiedCitation) {
+            if (initialPositionSet) {
+                val offset = verifiedCitation?.second ?: entryMatch?.first ?: searchPassage
+                    ?.takeIf { it.matchedRange == null }
+                    ?.let { reading.locate(it.text, it.locator, it.bodyOffset) }
+                entryUnlocated = offset == null && (searchPassage != null || citedPassage != null)
+                offset?.let(::locate)
+            }
+        }
+        if (searchingBody) {
+            Ui106ReaderBodySearch(
+                documentId = doc.id,
+                title = doc.title,
+                dao = dao,
+                query = bodyQuery,
+                onQueryChange = { bodyQuery = it },
+                onBack = { searchingBody = false },
+                onOpenPassage = { passage ->
+                    selectedPassage = passage
+                    entryUnlocated = false
+                    passage.bodyOffset?.let(::locate)
+                    searchingBody = false
+                },
+                reading = reading,
+            )
+        } else {
+            val cover = rememberKnowledgeCover(doc, sharedCover)
+            val coverName = cover.name
+            val coverFile = cover.file
+            val reducedMotion = MuseMotion.isReducedMotion()
+            val titleMotion = remember(scroll, reducedMotion) { KnowledgeReaderTitleMotion(scroll, reducedMotion) }
+            val coverVisible by remember(scroll, titleMotion) {
+                derivedStateOf { titleMotion.coverHeight == 0 || scroll.value < titleMotion.coverHeight }
+            }
+            val parsed = reading.parsed
+            val coverage = remember(doc.metadataJson) { parseCoverageOf(doc.metadataJson) }
+            val complete = access.source.completeBody && (coverage == null || coverage == ParseCoverage.COMPLETE)
+            val availability = knowledgeReaderAvailability(
+                coverage = coverage,
+                hasStoredText = parsed.body.isNotBlank(),
+                chunkCount = doc.chunkCount,
+                brokenIndex = doc.embeddingModel == KnowledgeDocDao.INDEX_BROKEN_SENTINEL,
+                indexingDocument = indexingDocument,
+                failedIndexAttempt = failedIndexAttempt,
+            )
+            val textDoc = isTextDoc(doc.fileType)
+            val canEdit = remember(doc.content, doc.contentHash, textDoc, complete) {
+                textDoc && complete && doc.content.length <= KNOWLEDGE_DOCUMENT_PREVIEW_CHARS && doc.hasCompleteStoredBody()
+            }
+            val isPreview = !complete
+            val currentMatch = selectedPassage
+            val terms = currentMatch?.terms ?: remember(entrySearchQuery) {
+                entrySearchQuery.orEmpty().split(Regex("\\s+")).filter(String::isNotBlank).distinct()
+            }
+            val askExcerpt = if (!isPreview && !indexingDocument && citedPassage == null && pageText.isNotBlank()) {
+                rememberKnowledgeAskExcerptAction(
+                    lookupDocument, pageText, pageStart, isExcerptSourceCurrent, access.source.version, assistantLookupAllowed,
+                )
+            } else {
+                null
+            }
+
+            MusePageScaffold(
+                topBar = {
+                    MuseTopBar(
+                        title = doc.title,
+                        onBack = onBack,
+                        titleModifier = knowledgeReaderTopBarTitleModifier(doc.id, titleMotion),
+                        actions = {
+                            if (reading.body.isNotBlank()) {
+                                MuseTopBarIconButton(
+                                    icon = MuseIcons.menu,
+                                    contentDescription = stringResource(R.string.ui107_reader_contents),
+                                    onClick = { showContents = true },
+                                )
+                                MuseTopBarIconButton(
+                                    icon = MuseIcons.search,
+                                    contentDescription = stringResource(R.string.ux89_knowledge_search_body),
+                                    onClick = { searchingBody = true },
+                                )
+                            }
+                            val items = buildList {
+                                if (reading.body.isNotBlank()) {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "markExcerpt",
+                                            MuseIcons.edit,
+                                            stringResource(R.string.ui107_reader_select),
+                                            enabled = record != null,
+                                            onClick = {
+                                                session.clearActionError()
+                                                makingMark = true
+                                            },
+                                        ),
+                                    )
+                                }
+                                askExcerpt?.let { add(it) }
+                                add(
+                                    MuseFloatingActionItem(
+                                        "assistantLookup",
+                                        MuseIcons.search,
+                                        stringResource(R.string.ui107_allow_assistant_lookup),
+                                        onClick = { showAssistantLookup = true },
+                                    ),
+                                )
+                                if (reading.body.isNotBlank()) {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "readerPreferences",
+                                            MuseIcons.bookOpen,
+                                            stringResource(R.string.ui107_reader_preferences),
+                                            enabled = record != null,
+                                            onClick = {
+                                                session.clearActionError()
+                                                showPreferences = true
+                                            },
+                                        ),
+                                    )
+                                }
+                                add(
+                                    MuseFloatingActionItem(
+                                        "details",
+                                        MuseIcons.info,
+                                        stringResource(R.string.ux89_knowledge_details),
+                                        onClick = { showDetails = true },
+                                    ),
+                                )
+                                if (onOpenOriginal != null) {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "openOriginal",
+                                            MuseIcons.file,
+                                            stringResource(R.string.knowledge_open_original),
+                                            enabled = !openingOriginal,
+                                            onClick = onOpenOriginal,
+                                        ),
+                                    )
+                                }
+                                onOpenCoverManager?.let {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "chooseCover",
+                                            MuseIcons.image,
+                                            stringResource(R.string.knowledge_cover_choose),
+                                            onClick = it,
+                                        ),
+                                    )
+                                }
+                                if (coverName != null && !generatingCover) {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "removeCover",
+                                            MuseIcons.trash,
+                                            stringResource(R.string.knowledge_cover_remove),
+                                            onClick = onRemoveCover,
+                                        ),
+                                    )
+                                }
+                                add(
+                                    MuseFloatingActionItem(
+                                        "rename",
+                                        MuseIcons.edit,
+                                        stringResource(R.string.knowledge_rename_doc),
+                                        onClick = onRename,
+                                    ),
+                                )
+                                if (canEdit) {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "edit",
+                                            MuseIcons.fileText,
+                                            stringResource(R.string.knowledge_edit_content),
+                                            onClick = onEditContent,
+                                        ),
+                                    )
+                                }
+                                add(
+                                    MuseFloatingActionItem(
+                                        "move",
+                                        MuseIcons.folder,
+                                        stringResource(R.string.knowledge_move_to_folder),
+                                        onClick = onMoveToFolder,
+                                    ),
+                                )
+                                if (availability.next != KnowledgeReaderNext.REPLACE_SOURCE) {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "replace",
+                                            MuseIcons.file,
+                                            stringResource(R.string.knowledge_replace_source),
+                                            onClick = onReplaceSource,
+                                        ),
+                                    )
+                                }
+                                add(
+                                    MuseFloatingActionItem(
+                                        "generateCover",
+                                        MuseIcons.image,
+                                        stringResource(R.string.cover_generate),
+                                        enabled = canGenerateCover,
+                                        onClick = onGenerateCover,
+                                    ),
+                                )
+                                if (availability.next == KnowledgeReaderNext.SEARCH_BODY) {
+                                    add(
+                                        MuseFloatingActionItem(
+                                            "reindex",
+                                            MuseIcons.refresh,
+                                            stringResource(R.string.knowledge_reindex),
+                                            enabled = !indexBusy,
+                                            onClick = onReindex,
+                                        ),
+                                    )
+                                    onIndexInfo?.let {
+                                        add(
+                                            MuseFloatingActionItem(
+                                                "indexResult",
+                                                MuseIcons.info,
+                                                stringResource(R.string.knowledge_index_result),
+                                                onClick = it,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            MuseTopBarMenu(items, contentDescription = stringResource(R.string.action_more))
+                        },
+                    )
+                },
+                containerColor = MaterialTheme.colorScheme.background,
+            ) { insets ->
+                Box(
+                    Modifier.fillMaxSize().padding(insets).navigationBarsPadding()
+                        .onGloballyPositioned { viewportTop = it.positionInRoot().y },
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = MusePaddings.dialogContentMaxHeight * 2)
+                            .fillMaxSize()
+                            .verticalScroll(scroll)
+                            .padding(MusePaddings.screen),
+                    ) {
+                        Column(Modifier.onSizeChanged { titleMotion.coverHeight = it.height }) {
+                            if (entryUnlocated) {
+                                Ui106ReaderNotice(stringResource(R.string.ui107_reader_position_unavailable))
+                                Spacer(Modifier.height(MuseSpacing.lg))
+                            }
+                            coverFile?.let { file ->
+                                coil.compose.AsyncImage(
+                                    model = rememberKnowledgeCoverRequest(file),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(MusePaddings.previewThumb)
+                                        .knowledgeReaderBounds(doc.id, "cover", visible = coverVisible)
+                                        .clip(MuseShapes.small),
+                                )
+                                Spacer(Modifier.height(MusePaddings.contentGap))
+                            }
+                        }
+                        KnowledgeReaderHeading(doc, titleMotion)
+                        Spacer(Modifier.height(MuseSpacing.sm))
+                        Ui106ReaderAvailability(availability, assistantLookupAllowed = assistantLookupAllowed)
+                        if (isPreview && parsed.body.isNotBlank()) {
+                            Text(
+                                stringResource(if (textDoc && !canEdit) R.string.knowledge_edit_preview_only else R.string.knowledge_body_preview),
+                                modifier = Modifier.padding(top = MuseSpacing.xs),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (availability.next != KnowledgeReaderNext.SEARCH_BODY || (reading.body.isBlank() && onOpenOriginal != null)) {
+                            Ui106ReaderStatusActions(
+                                availability = availability,
+                                indexBusy = indexBusy,
+                                onReplaceSource = onReplaceSource,
+                                onReindex = onReindex,
+                                onIndexInfo = onIndexInfo,
+                                onOpenOriginal = onOpenOriginal.takeIf { reading.body.isBlank() },
+                                openingOriginal = openingOriginal,
+                            )
+                        }
+                        originalError?.let { Ui106ReaderNotice(stringResource(it), isError = true) }
+                        if (generatingCover) {
+                            Ui106ReaderNotice(stringResource(R.string.cover_generating))
+                            Ui106ReaderTextAction(stringResource(R.string.common_cancel), onCancelCover)
+                        }
+                        coverMessage?.let { Ui106ReaderNotice(stringResource(it), isError = true) }
+
+                        if (reading.body.isNotBlank()) {
+                            if (session.failed) {
+                                Ui106ReaderNotice(stringResource(R.string.ui107_reader_state_failed), isError = true)
+                                Ui106ReaderTextAction(stringResource(R.string.common_retry), session::retry)
+                            }
+                            if (session.positionFailed) {
+                                Ui106ReaderNotice(stringResource(R.string.ui107_reader_position_failed), isError = true)
+                            }
+                            verifiedCitation?.first?.let { citation ->
+                                Text(
+                                    citationPositionLabel(citation.locator) ?: stringResource(R.string.knowledge_citation_location),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                val source = citation.sourceText?.takeIf { reading.locate(it, citation.locator) != null }
+                                    ?: citation.snapshotText
+                                KnowledgeCitationExcerpt(source, citation.snapshotText)
+                            }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = MuseSpacing.md),
+                                thickness = MuseBorderWidth.hairline,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                            )
+                            if (pageText.isNotEmpty()) {
+                                Ui106ReaderBody(
+                                    body = pageText,
+                                    pageStart = pageStart,
+                                    terms = if (currentMatch != null || searchPassage != null) terms else emptyList(),
+                                    activeMatch = currentMatch?.bodyMatch ?: entryMatch,
+                                    marks = marks,
+                                    typeSize = session.typeSize,
+                                    scroll = scroll,
+                                    viewportTop = { viewportTop },
+                                    pendingJump = pendingJump,
+                                    onJumpHandled = { pendingJump = null },
+                                    onPosition = { offset ->
+                                        if (initialPositionSet && pendingJump == null) session.savePosition(offset)
+                                    },
+                                )
+                            }
+                            if (reading.pages.size > 1) {
+                                Text(stringResource(R.string.ui107_reader_page_count, currentPage + 1, reading.pages.size))
+                                if (currentPage > 0) {
+                                    Ui106ReaderTextAction(stringResource(R.string.ui107_reader_previous), { jumpTo(reading.pages[currentPage - 1]) })
+                                }
+                                if (currentPage < reading.pages.lastIndex) {
+                                    Ui106ReaderTextAction(stringResource(R.string.ui107_reader_next), { jumpTo(reading.pages[currentPage + 1]) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (showDetails) {
+                KnowledgeReaderDetails(doc, coverage == ParseCoverage.PARTIAL, parsed, onDismiss = { showDetails = false })
+            }
+            if (showContents) {
+                KnowledgeReaderContents(
+                    text = reading,
+                    marks = marks,
+                    onJump = { offset ->
+                        showContents = false
+                        locate(offset)
+                    },
+                    onEdit = { mark ->
+                        session.clearActionError()
+                        showContents = false
+                        editingMark = mark
+                    },
+                    onDelete = { mark ->
+                        session.clearActionError()
+                        showContents = false
+                        deletingMark = mark
+                    },
+                    onDismiss = { showContents = false },
+                )
+            }
+            if (showPreferences) {
+                KnowledgeReaderPreferences(
+                    typeSize = session.typeSize,
+                    saving = session.saving,
+                    failed = session.actionFailed,
+                    onSave = { size ->
+                        session.setTypeSize(size) {
+                            showPreferences = false
+                            session.record?.position?.takeIf { it > 0 }?.let(::jumpTo)
+                        }
+                    },
+                    onDismiss = { if (!session.saving) showPreferences = false },
+                )
+            }
+            if (makingMark || editingMark != null) {
+                KnowledgeReaderMarkDialog(
+                    pageText = pageText,
+                    pageStart = pageStart,
+                    editing = editingMark,
+                    saving = session.saving,
+                    failed = session.actionFailed,
+                    onSave = { mark ->
+                        session.changeMark(mark) {
+                            makingMark = false
+                            editingMark = null
+                        }
+                    },
+                    onDismiss = {
+                        if (!session.saving) {
+                            makingMark = false
+                            editingMark = null
+                        }
+                    },
+                )
+            }
+            deletingMark?.let { mark ->
+                MuseDialog(
+                    title = stringResource(R.string.ui107_reader_remove_mark),
+                    onDismissRequest = { if (!session.saving) deletingMark = null },
+                    confirmText = stringResource(R.string.common_delete),
+                    confirmEnabled = !session.saving,
+                    destructive = true,
+                    onConfirm = {
+                        session.changeMark(mark, remove = true) {
+                            deletingMark = null
+                            showContents = true
+                        }
+                    },
+                    content = {
+                        Text(reading.body.substring(mark.start, mark.end), maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        if (session.actionFailed) Ui106ReaderNotice(stringResource(R.string.common_save_failed), isError = true)
+                    },
+                )
+            }
+        }
+    }
+}
+
+private fun ui106ReaderParsedPreview(doc: KnowledgeDocEntity): ParsedPdfContent {
+    val preview = doc.content.take(DETAIL_BODY_PREVIEW_CHARS)
+    val displayable = if (preview.lastOrNull()?.isHighSurrogate() == true) preview.dropLast(1) else preview
+    return parsePdfStructuredContent(displayable, doc.fileType)
+}
+
+@Composable
+private fun KnowledgeReaderDetails(doc: KnowledgeDocEntity, partial: Boolean, parsed: ParsedPdfContent, onDismiss: () -> Unit) {
+    val parseDetails = remember(doc.metadataJson, partial) {
+        if (partial) parseCoverageDetails(parseCoverageNoteOf(doc.metadataJson)) else null
+    }
+    MuseDialog(
+        title = stringResource(R.string.ux89_knowledge_details),
+        onDismissRequest = onDismiss,
+        dismissText = stringResource(R.string.common_close),
+        onDismiss = onDismiss,
+        content = {
+            Column(verticalArrangement = Arrangement.spacedBy(MuseSpacing.sm)) {
+                if (parseDetails != null) {
+                    if (parseDetails.failedPages.isNotEmpty()) {
+                        val locale = LocalConfiguration.current.locales[0]
+                        val numberFormat = NumberFormat.getIntegerInstance(locale)
+                        val pages = ListFormatter.getInstance(locale).format(parseDetails.failedPages.map { numberFormat.format(it) })
+                        Text(stringResource(R.string.ux89_knowledge_failed_pages, pages))
+                    }
+                    if (parseDetails.limitReached) Text(stringResource(R.string.ux89_knowledge_parse_limit))
+                }
+                val method = when (knowledgeReaderIndexMethod(doc.embeddingModel)) {
+                    KnowledgeReaderIndexMethod.KEYWORDS -> stringResource(R.string.settings_rag_local_keyword)
+                    KnowledgeReaderIndexMethod.ON_DEVICE -> stringResource(R.string.ux89_knowledge_on_device_index)
+                    KnowledgeReaderIndexMethod.CLOUD -> stringResource(R.string.ux89_knowledge_cloud_index)
+                    KnowledgeReaderIndexMethod.UNKNOWN -> stringResource(R.string.ux89_knowledge_unknown_index)
+                }
+                if (doc.chunkCount > 0 && doc.embeddingModel != KnowledgeDocDao.INDEX_BROKEN_SENTINEL) {
+                    Text(stringResource(R.string.ux89_knowledge_index_method, method))
+                    Text(stringResource(R.string.ux89_knowledge_index_passages, doc.chunkCount))
+                }
+                if (doc.embeddingModel.isNotBlank()) {
+                    Text(stringResource(R.string.ux89_knowledge_index_identifier, doc.embeddingModel))
+                }
+                val formatter = remember { MuseDateFormats.dateTimeShort() }
+                Text(
+                    stringResource(
+                        R.string.knowledge_doc_meta_with_date,
+                        doc.fileType.uppercase(Locale.ROOT),
+                        doc.content.length,
+                        formatter.format(Date(doc.createdAt)),
+                    ),
+                )
+                if (parsed.outline.isNotEmpty()) PdfOutlineCard(outline = parsed.outline)
+                if (parsed.metadata.isNotEmpty()) PdfMetadataCard(metadata = parsed.metadata)
+            }
+        },
+    )
 }
 
 /**
@@ -646,22 +946,22 @@ internal fun PdfMetadataCard(metadata: Map<String, String>) {
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(MuseSpacing.md)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = MuseIcons.info,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
                 )
-                Spacer(Modifier.size(6.dp))
+                Spacer(Modifier.size(MuseSpacing.smTight))
                 Text(
                     text = stringResource(R.string.knowledge_doc_info),
                     style = MaterialTheme.typography.labelMediumStrong,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(MuseSpacing.smTight))
             metadata.forEach { (k, v) ->
                 Text(
                     text = "$k: $v",
@@ -684,19 +984,19 @@ internal fun PdfOutlineCard(outline: List<String>) {
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(MuseSpacing.md)) {
             // 标题行可点击,切换展开/折叠
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth().heightIn(min = MuseIconSizes.touchTarget).clickable { expanded = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
                     imageVector = MuseIcons.bookOpen,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(MuseIconSizes.iconSmallTiny),
                 )
-                Spacer(Modifier.size(6.dp))
+                Spacer(Modifier.size(MuseSpacing.smTight))
                 Text(
                     text = stringResource(R.string.knowledge_doc_outline, outline.size),
                     style = MaterialTheme.typography.labelMediumStrong,
@@ -716,9 +1016,9 @@ internal fun PdfOutlineCard(outline: List<String>) {
                 )
             }
             if (expanded) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(MuseSpacing.smTight))
                 outline.forEach { item ->
-                    val indent = if (item.startsWith("  ")) 16.dp else 0.dp
+                    val indent = if (item.startsWith("  ")) MuseSpacing.lg else Dp.Hairline
                     Text(
                         text = "• " + item.trimStart(),
                         style = MaterialTheme.typography.bodySmall,

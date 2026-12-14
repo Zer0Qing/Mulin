@@ -36,6 +36,9 @@ class BuiltInBotAvatarTest {
         val customized = assistant.copy(avatarImageUrl = "content://user-avatar", avatarEmoji = "🎨")
         assertEquals(customized.avatarImageUrl, builtInBotAvatarImageUrl(customized, packageName))
         assertEquals("", builtInBotAvatarImageUrl(assistant.copy(avatarImageUrl = ""), packageName))
-        assertEquals(builtInBotAvatarImageUrl(assistant, packageName), builtInBotAvatarImageUrl(assistant.copy(avatarEmoji = "🎨"), packageName))
+        assertEquals(
+            builtInBotAvatarImageUrl(assistant, packageName),
+            builtInBotAvatarImageUrl(assistant.copy(avatarEmoji = "🎨"), packageName),
+        )
     }
 }

@@ -1,9 +1,10 @@
 package io.zer0.muse.data
 
+import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
-import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -37,6 +38,7 @@ private fun <T> Flow<Preferences>.mapDistinct(transform: suspend (Preferences) -
 class AppearanceSettingsStore(private val context: Context) {
 
     private val store get() = context.museSettingsDataStore
+    internal val pageDisplay = PageDisplaySettings(context)
 
     val themeModeFlow: Flow<String> = store.data.mapDistinct { prefs -> prefs[KEY_THEME_MODE] ?: "system" }
     val baseThemeModeFlow: Flow<BaseThemeMode> = themeModeFlow.map { BaseThemeMode.fromWire(it) }.distinctUntilChanged()
@@ -82,8 +84,7 @@ class AppearanceSettingsStore(private val context: Context) {
     val highContrastFlow: Flow<Boolean> = store.data.mapDistinct { prefs -> prefs[KEY_HIGH_CONTRAST] ?: false }
 
     val liquidGlassFlow: Flow<LiquidGlassConfig> = store.data.mapDistinct { prefs ->
-        val mode = prefs[KEY_LIQUID_GLASS_MODE]?.let { LiquidGlassConfig.modeFrom(it) }
-            ?: if (prefs[KEY_LIQUID_GLASS] == true) LiquidGlassConfig.MODE_FROST else LiquidGlassConfig.MODE_OFF
+        val mode = readGlassMode(prefs)
         val strength = prefs[KEY_LIQUID_GLASS_STRENGTH]?.coerceIn(0, 100) ?: when (prefs[KEY_LIQUID_GLASS_LEVEL]) {
             null -> LiquidGlassConfig.DEFAULT_STRENGTH
             0 -> 25
@@ -145,6 +146,15 @@ class AppearanceSettingsStore(private val context: Context) {
     suspend fun saveHomeLayoutMode(mode: HomeLayoutMode) {
         store.edit { it[KEY_HOME_LAYOUT_MODE] = mode.wireValue }
     }
+    internal suspend fun saveHomeTabsAtTop(enabled: Boolean) {
+        store.edit { prefs ->
+            check(HomeLayoutMode.fromWire(prefs[KEY_HOME_LAYOUT_MODE]).usesHomeTabs) {
+                "抽屉首页不使用三页导航。"
+            }
+            prefs[KEY_HOME_LAYOUT_MODE] = if (enabled) HomeLayoutMode.MUSE_CLASSIC.wireValue else HomeLayoutMode.CLASSIC.wireValue
+        }
+    }
+
     suspend fun markOnboardingShown() {
         store.edit { it[KEY_ONBOARDING_SHOWN] = true }
     }
@@ -152,7 +162,10 @@ class AppearanceSettingsStore(private val context: Context) {
         store.edit { it[KEY_ASR_TIP_SHOWN] = shown }
     }
     suspend fun saveCustomThemes(themes: List<CustomTheme>) {
-        store.edit { it[KEY_CUSTOM_THEMES] = AppJson.encodeToString(ListSerializer(CustomTheme.serializer()), themes) }
+        store.edit {
+            themesForUpdate(it[KEY_CUSTOM_THEMES])
+            it[KEY_CUSTOM_THEMES] = AppJson.encodeToString(ListSerializer(CustomTheme.serializer()), themes)
+        }
     }
     internal suspend fun replaceCustomFont(
         previous: CustomFontReference?,
@@ -183,8 +196,30 @@ class AppearanceSettingsStore(private val context: Context) {
 
     suspend fun saveLiquidGlassMode(mode: String) {
         store.edit {
-            it[KEY_LIQUID_GLASS_MODE] = LiquidGlassConfig.modeFrom(mode)
+            val selected = LiquidGlassConfig.modeFrom(mode)
+            val previous = readGlassMode(it)
+            val lastVisible = if (selected == LiquidGlassConfig.MODE_OFF) previous else selected
+            if (lastVisible != LiquidGlassConfig.MODE_OFF) it[KEY_LAST_VISIBLE_GLASS_MODE] = lastVisible
+            it[KEY_LIQUID_GLASS_MODE] = selected
             it.remove(KEY_LIQUID_GLASS) // 清理旧布尔键
+        }
+    }
+
+    private fun readGlassMode(prefs: Preferences): String =
+        prefs[KEY_LIQUID_GLASS_MODE]?.let { LiquidGlassConfig.modeFrom(it) }
+            ?: if (prefs[KEY_LIQUID_GLASS] == true) LiquidGlassConfig.MODE_FROST else LiquidGlassConfig.MODE_OFF
+
+    internal suspend fun saveLiquidGlassVisible(visible: Boolean) {
+        store.edit { prefs ->
+            check(prefs[KEY_HIGH_CONTRAST] != true) { "高对比度开启时，液态玻璃不可用。" }
+            val mode = readGlassMode(prefs)
+            if (visible && mode == LiquidGlassConfig.MODE_OFF) {
+                prefs[KEY_LIQUID_GLASS_MODE] = prefs[KEY_LAST_VISIBLE_GLASS_MODE] ?: LiquidGlassConfig.MODE_FROST
+            } else if (!visible && mode != LiquidGlassConfig.MODE_OFF) {
+                // Restore the same material when its visibility is enabled again.
+                prefs[KEY_LAST_VISIBLE_GLASS_MODE] = mode
+                prefs[KEY_LIQUID_GLASS_MODE] = LiquidGlassConfig.MODE_OFF
+            }
         }
     }
 
@@ -194,6 +229,10 @@ class AppearanceSettingsStore(private val context: Context) {
             it.remove(KEY_LIQUID_GLASS_LEVEL)
         }
     }
+
+    internal fun supportsGlassRefractionOnDevice(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.getSystemService(ActivityManager::class.java)?.isLowRamDevice != true
 
     suspend fun saveLiquidGlassRefraction(enabled: Boolean) {
         store.edit { it[KEY_LIQUID_GLASS_REFRACTION] = enabled }
@@ -219,7 +258,7 @@ class AppearanceSettingsStore(private val context: Context) {
 
     suspend fun upsertCustomTheme(theme: CustomTheme) {
         store.edit { prefs ->
-            val current = decodePrefsOrNull(prefs[KEY_CUSTOM_THEMES], ListSerializer(CustomTheme.serializer()), "CustomThemes(upsert)") ?: emptyList()
+            val current = themesForUpdate(prefs[KEY_CUSTOM_THEMES])
             val updated = current.filterNot { it.id == theme.id } + theme
             prefs[KEY_CUSTOM_THEMES] = AppJson.encodeToString(ListSerializer(CustomTheme.serializer()), updated)
         }
@@ -229,7 +268,7 @@ class AppearanceSettingsStore(private val context: Context) {
         var saved = theme
         store.edit { prefs ->
             val serializer = ListSerializer(CustomTheme.serializer())
-            val current = decodePrefsOrNull(prefs[KEY_CUSTOM_THEMES], serializer, "CustomThemes(import)").orEmpty()
+            val current = themesForUpdate(prefs[KEY_CUSTOM_THEMES])
             saved = CustomThemeFile.resolveImport(theme, current)
             if (saved !in current) {
                 prefs[KEY_CUSTOM_THEMES] = AppJson.encodeToString(serializer, current + saved)
@@ -246,11 +285,17 @@ class AppearanceSettingsStore(private val context: Context) {
 
     suspend fun deleteCustomTheme(id: String) {
         store.edit { prefs ->
-            val current = decodePrefsOrNull(prefs[KEY_CUSTOM_THEMES], ListSerializer(CustomTheme.serializer()), "CustomThemes(delete)") ?: emptyList()
+            val current = themesForUpdate(prefs[KEY_CUSTOM_THEMES])
             prefs[KEY_CUSTOM_THEMES] = AppJson.encodeToString(ListSerializer(CustomTheme.serializer()), current.filterNot { it.id == id })
             if (prefs[KEY_THEME_ID] == id) prefs.remove(KEY_THEME_ID)
             if (prefs[KEY_DARK_THEME_ID] == id) prefs.remove(KEY_DARK_THEME_ID)
         }
+    }
+
+    private fun themesForUpdate(raw: String?): List<CustomTheme> {
+        if (raw.isNullOrEmpty()) return emptyList()
+        return decodePrefsOrNull(raw, ListSerializer(CustomTheme.serializer()), "CustomThemes")
+            ?: throw java.io.IOException("无法读取已有主题")
     }
 
     private fun <T> decodePrefsOrNull(value: String?, serializer: kotlinx.serialization.KSerializer<T>, label: String): T? {
@@ -316,6 +361,7 @@ class AppearanceSettingsStore(private val context: Context) {
         private val KEY_HIGH_CONTRAST = booleanPreferencesKey("high_contrast")
         private val KEY_LIQUID_GLASS = booleanPreferencesKey("liquid_glass_enabled")
         private val KEY_LIQUID_GLASS_MODE = stringPreferencesKey("liquid_glass_mode")
+        private val KEY_LAST_VISIBLE_GLASS_MODE = stringPreferencesKey("mu316_uisurface_last_visible_glass_mode")
         private val KEY_LIQUID_GLASS_LEVEL = intPreferencesKey("liquid_glass_level")
         private val KEY_LIQUID_GLASS_STRENGTH = intPreferencesKey("liquid_glass_strength")
         private val KEY_LIQUID_GLASS_REFRACTION = booleanPreferencesKey("liquid_glass_refraction")

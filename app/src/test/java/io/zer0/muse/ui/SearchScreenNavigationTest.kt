@@ -2,23 +2,40 @@ package io.zer0.muse.ui
 
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import io.zer0.muse.R
+import io.zer0.muse.data.SettingsRepository
+import io.zer0.muse.data.plugin.PluginManager
 import io.zer0.muse.data.session.SessionEntity
+import io.zer0.muse.tools.SkillMediaToolsImpl
+import io.zer0.muse.ui.chat.ChatHistoryResetRequest
 import io.zer0.muse.ui.chat.ChatSessionState
 import io.zer0.muse.ui.chat.ChatUiState
 import io.zer0.muse.ui.chat.ChatViewModel
+import io.zer0.muse.ui.chat.homeShortcutCommands
 import io.zer0.muse.ui.screen.SearchScreen
 import io.zer0.muse.ui.screen.isExplicitSearchCommand
 import io.zer0.muse.ui.settings.SettingsEntryAction
 import io.zer0.muse.ui.settings.SettingsSearchRecord
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +43,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.koin.compose.KoinIsolatedContext
+import org.koin.dsl.koinApplication
+import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -82,6 +102,164 @@ class SearchScreenNavigationTest {
             assertEquals(R.string.settings_launcher_icon_title, opened.single().titleRes)
             assertTrue(opened.single().action is SettingsEntryAction.Navigate)
         }
+    }
+
+    @Test
+    fun emptyGlobalSearchShowsTheScopeAndAdvertisesOnlyAvailableCommands() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val state = MutableStateFlow(ChatUiState(sessionState = ChatSessionState(currentSessionId = "active")))
+        val viewModel = mockk<ChatViewModel>(relaxed = true)
+        every { viewModel.state } returns state
+        every { viewModel.updateSearchQuery(any()) } answers {
+            state.value = state.value.copy(searchQuery = firstArg())
+        }
+        val reset = ChatHistoryResetRequest("active", "recipient", "/reset")
+        every { viewModel.executeSlashCommand("/reset", fromSearch = true, onResetRequested = any()) } answers {
+            thirdArg<(ChatHistoryResetRequest) -> Unit>()(reset)
+            true
+        }
+        val app = koinApplication {
+            modules(module {
+                single<SettingsRepository> { mockk(relaxed = true) }
+                single<PluginManager> { mockk(relaxed = true) }
+                single<SkillMediaToolsImpl> { mockk(relaxed = true) }
+            })
+        }
+        var commandsAvailable by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                KoinIsolatedContext(app) {
+                    SearchScreen(
+                        onBack = {},
+                        onOpenSession = { false },
+                        onOpenMessage = { _, _, _ -> false },
+                        onConversationOpened = {},
+                        onOpenKnowledge = { _, _ -> },
+                        onOpenPlugin = {},
+                        onOpenTask = {},
+                        viewModel = viewModel,
+                        includeLibraryInAll = true,
+                        shortcuts = if (commandsAvailable) homeShortcutCommands({}, {}, {}) else emptyList(),
+                    )
+                }
+            }
+        }
+        val editor = compose.onNode(hasSetTextAction() and hasContentDescription(context.getString(R.string.global_search_scope)))
+        val hint = compose.onNodeWithText(context.getString(R.string.global_search_commands_hint))
+        val execute = compose.onNodeWithText(context.getString(R.string.search_command_run))
+        editor.assertIsDisplayed()
+        hint.assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.ui107_search_hint)).assertDoesNotExist()
+        compose.runOnIdle { commandsAvailable = true }
+        hint.assertIsDisplayed()
+
+        editor.performTextReplacement("/")
+        hint.assertDoesNotExist()
+        execute.assertDoesNotExist()
+        compose.onNodeWithText("/reset").performClick()
+        verify(exactly = 0) { viewModel.executeSlashCommand(any(), any(), any()) }
+        execute.performClick()
+        compose.onNodeWithText(context.getString(R.string.slash_command_reset_confirm_title)).assertIsDisplayed()
+        verify(exactly = 0) { viewModel.confirmChatHistoryReset(any()) }
+        compose.onNodeWithText(context.getString(R.string.common_clear)).performClick()
+        verify(exactly = 1) { viewModel.confirmChatHistoryReset(reset) }
+    }
+
+    @Test
+    fun conversationSearchKeepsItsLabelWhileHandlingChineseInputAndSingleEmptyStatus() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val state = MutableStateFlow(ChatUiState())
+        val viewModel = mockk<ChatViewModel>(relaxed = true)
+        every { viewModel.state } returns state
+        every { viewModel.updateSearchQuery(any()) } answers {
+            state.value = state.value.copy(searchQuery = firstArg())
+        }
+        every { viewModel.search() } returns null
+        compose.setContent {
+            MaterialTheme {
+                SearchScreen(
+                    onBack = {},
+                    onOpenSession = { false },
+                    onOpenMessage = { _, _, _ -> false },
+                    onConversationOpened = {},
+                    onOpenKnowledge = { _, _ -> },
+                    onOpenPlugin = {},
+                    onOpenTask = {},
+                    viewModel = viewModel,
+                )
+            }
+        }
+        val field = compose.onNode(hasSetTextAction() and hasContentDescription(context.getString(R.string.command_palette_placeholder)))
+        field.performTextReplacement("没有匹配的对话")
+        field.assertIsDisplayed().performImeAction()
+        val emptyStatus = compose.onAllNodesWithText(context.getString(R.string.search_no_result))
+        compose.waitUntil { emptyStatus.fetchSemanticsNodes().isNotEmpty() }
+        emptyStatus.assertCountEquals(1)
+        compose.onNodeWithText(context.getString(R.string.search_try_other)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.global_search_scope)).assertDoesNotExist()
+        compose.runOnIdle { assertEquals("没有匹配的对话", state.value.searchQuery) }
+    }
+
+    @Test
+    fun messageSearchDistinguishesDebounceRunningAndCompletedEmpty() {
+        val state = MutableStateFlow(ChatUiState(searchQuery = "amber-2", searchTab = 1))
+        val viewModel = mockk<ChatViewModel>(relaxed = true)
+        every { viewModel.state } returns state
+        var lookup = Job()
+        var requests = 0
+        every { viewModel.searchMessageContent() } answers {
+            requests++
+            state.value = state.value.copy(isSearchingMessages = true)
+            lookup
+        }
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            MaterialTheme {
+                SearchScreen(
+                    onBack = {},
+                    onOpenSession = { false },
+                    onOpenMessage = { _, _, _ -> false },
+                    onConversationOpened = {},
+                    onOpenKnowledge = { _, _ -> },
+                    onOpenPlugin = {},
+                    onOpenTask = {},
+                    viewModel = viewModel,
+                )
+            }
+        }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val noResults = context.getString(R.string.search_no_result)
+        val searching = context.getString(R.string.search_searching)
+        compose.mainClock.advanceTimeBy(48)
+        compose.onNodeWithText(noResults).assertDoesNotExist()
+        compose.onNodeWithText(searching).assertExists()
+        compose.runOnIdle { assertEquals(0, requests) }
+
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.mainClock.advanceTimeBy(48)
+        compose.runOnIdle { assertEquals(1, requests) }
+        compose.onNodeWithText(noResults).assertDoesNotExist()
+
+        compose.runOnIdle {
+            state.value = state.value.copy(isSearchingMessages = false, messageSearchError = "Synthetic query failure")
+            lookup.complete()
+        }
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("Synthetic query failure").assertExists()
+        compose.onNodeWithText(noResults).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(1, requests) }
+
+        compose.runOnIdle { lookup = Job() }
+        compose.onNodeWithText(context.getString(R.string.common_retry)).performClick()
+        compose.mainClock.advanceTimeBy(48)
+        compose.runOnIdle {
+            assertEquals(2, requests)
+            state.value = state.value.copy(isSearchingMessages = false, messageSearchError = null)
+            lookup.complete()
+        }
+        compose.mainClock.advanceTimeBy(48)
+        compose.onNodeWithText(searching).assertDoesNotExist()
+        compose.onNodeWithText(noResults).assertExists()
     }
 
     @Test

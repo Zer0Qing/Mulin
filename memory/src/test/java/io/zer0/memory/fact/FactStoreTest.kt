@@ -53,6 +53,16 @@ class FactStoreTest {
         store = FactStore(dao, db)
     }
 
+    @Test
+    fun ownedEditCannotMoveOrModifyAnotherSpace() = runTest {
+        val id = store.add(FactStore.Fact(fact = "old"), scope = "a", spaceId = "work")
+        assertFalse(store.update(id, "wrong space", "a", "default"))
+        assertFalse(store.update(id, "wrong owner", "main", "work"))
+        assertEquals("old", store.getById(id)?.fact)
+        assertTrue(store.update(id, "updated", "a", "work"))
+        assertEquals("updated", store.getById(id)?.fact)
+    }
+
     @After
     fun tearDown() {
         db.close()

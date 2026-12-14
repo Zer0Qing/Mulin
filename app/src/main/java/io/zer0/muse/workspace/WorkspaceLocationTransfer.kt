@@ -62,38 +62,40 @@ internal fun workspaceLocationRoot(path: Path): Path {
     return path.toRealPath()
 }
 
-internal fun workspaceLocationEntries(root: Path, keepSkills: Boolean): List<Path> =
-    Files.newDirectoryStream(root).use { paths ->
-        paths.filterNot { keepSkills && it.fileName.toString() == PRIVATE_WORKSPACE_SKILLS }
-    }
+internal fun workspaceLocationEntries(root: Path, keepSkills: Boolean): List<Path> = Files.newDirectoryStream(root).use { paths ->
+    paths.filterNot { keepSkills && it.fileName.toString() == PRIVATE_WORKSPACE_SKILLS }
+}
 
 private fun copyWorkspaceLocationEntry(source: Path, destination: Path): Int {
     var count = 0
-    Files.walkFileTree(source, object : SimpleFileVisitor<Path>() {
-        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-            if (dir.toRealPath() != dir) throw WorkspaceIoException("源目录已变化，请重试")
-            Files.createDirectory(destination.resolve(source.relativize(dir)))
-            return FileVisitResult.CONTINUE
-        }
+    Files.walkFileTree(
+        source,
+        object : SimpleFileVisitor<Path>() {
+            override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (dir.toRealPath() != dir) throw WorkspaceIoException("源目录已变化，请重试")
+                Files.createDirectory(destination.resolve(source.relativize(dir)))
+                return FileVisitResult.CONTINUE
+            }
 
-        override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-            if (!attrs.isRegularFile || file.toRealPath() != file) {
-                throw WorkspaceIoException("工作区包含链接或无法迁移的文件：${file.fileName}")
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                if (!attrs.isRegularFile || file.toRealPath() != file) {
+                    throw WorkspaceIoException("工作区包含链接或无法迁移的文件：${file.fileName}")
+                }
+                val copied = destination.resolve(source.relativize(file))
+                Files.copy(file, copied, NOFOLLOW_LINKS)
+                val staged = Files.readAttributes(copied, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                val current = Files.readAttributes(file, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                if (!staged.isRegularFile || staged.size() != attrs.size() || !current.isRegularFile ||
+                    current.size() != attrs.size() || current.lastModifiedTime() != attrs.lastModifiedTime() ||
+                    current.fileKey() != attrs.fileKey()
+                ) {
+                    throw WorkspaceIoException("复制期间源文件发生变化：${file.fileName}。请重试")
+                }
+                FileChannel.open(copied, WRITE, NOFOLLOW_LINKS).use { it.force(true) }
+                count++
+                return FileVisitResult.CONTINUE
             }
-            val copied = destination.resolve(source.relativize(file))
-            Files.copy(file, copied, NOFOLLOW_LINKS)
-            val staged = Files.readAttributes(copied, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-            val current = Files.readAttributes(file, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-            if (!staged.isRegularFile || staged.size() != attrs.size() || !current.isRegularFile ||
-                current.size() != attrs.size() || current.lastModifiedTime() != attrs.lastModifiedTime() ||
-                current.fileKey() != attrs.fileKey()
-            ) {
-                throw WorkspaceIoException("复制期间源文件发生变化：${file.fileName}。请重试")
-            }
-            FileChannel.open(copied, WRITE, NOFOLLOW_LINKS).use { it.force(true) }
-            count++
-            return FileVisitResult.CONTINUE
-        }
-    })
+        },
+    )
     return count
 }

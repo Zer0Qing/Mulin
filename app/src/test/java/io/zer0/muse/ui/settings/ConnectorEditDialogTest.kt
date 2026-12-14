@@ -40,13 +40,31 @@ class ConnectorEditDialogTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test
+    fun emptySaveShowsEndpointErrorWithoutSubmitting() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var saved: ConnectorConfig? = null
+        compose.setContent {
+            MaterialTheme { ConnectorEditDialog(initial = null, onDismiss = {}, onSave = { saved = it }) }
+        }
+        compose.onNodeWithText(context.getString(R.string.common_save)).performClick()
+        compose.onNodeWithText(context.getString(R.string.connector_endpoint_invalid)).assertIsDisplayed()
+        compose.runOnIdle { assertNull(saved) }
+    }
+
+    @Test
     fun apiOriginShowsFallbackRejectsInvalidInputAndReopensSavedValue() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val files = temporary.newFolder()
         val storeContext = object : ContextWrapper(context) {
             override fun getFilesDir() = files
         }
-        val initial = ConnectorConfig(id = "fixture", tokenUrl = "https://login.example.test:8443/oauth/token")
+        val initial =
+            ConnectorConfig(
+                id = "fixture",
+                clientId = "fixture",
+                authorizeUrl = "https://login.example.test/auth",
+                tokenUrl = "https://login.example.test:8443/oauth/token",
+            )
         var editing: ConnectorConfig? by mutableStateOf(initial)
         var saved: ConnectorConfig? = null
         compose.setContent {
@@ -65,7 +83,7 @@ class ConnectorEditDialogTest {
         }
 
         val fallback = context.getString(R.string.connector_api_origin_fallback, "https://login.example.test:8443")
-        compose.onNodeWithText(fallback).assertIsDisplayed()
+        compose.onNodeWithText(fallback).performScrollTo().assertIsDisplayed()
         val field = compose.onNode(
             hasSetTextAction() and hasAnyAncestor(hasTestTag(CONNECTOR_API_ORIGIN_FIELD_TAG)),
             useUnmergedTree = true,
@@ -73,7 +91,7 @@ class ConnectorEditDialogTest {
         val save = compose.onNodeWithText(context.getString(R.string.common_save))
         field.performScrollTo().performTextReplacement("https://api.example.test/v1")
         save.performClick()
-        compose.onNodeWithText(context.getString(R.string.connector_api_origin_invalid)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.connector_api_origin_invalid)).performScrollTo().assertIsDisplayed()
         compose.runOnIdle { assertNull(saved) }
 
         field.performTextReplacement("HTTPS://API.example.test:8443/")

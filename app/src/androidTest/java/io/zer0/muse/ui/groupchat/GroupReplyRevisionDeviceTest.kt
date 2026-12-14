@@ -2,9 +2,9 @@ package io.zer0.muse.ui.groupchat
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -24,7 +24,6 @@ import io.zer0.muse.data.groupchat.GroupChatRepository
 import io.zer0.muse.data.session.MuseDb
 import io.zer0.muse.ui.chat.ChatReplyTestServer
 import io.zer0.muse.ui.theme.MuseTheme
-import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -38,6 +37,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
+import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class GroupReplyRevisionDeviceTest {
@@ -54,21 +54,35 @@ class GroupReplyRevisionDeviceTest {
         val suffix = UUID.randomUUID().toString()
         val model = Model("reply-revision-fixture", providerId = "reply-revision-$suffix")
         val assistant = AssistantEntity(
-            id = "revision-member-$suffix", name = "Reviewer fixture", providerId = model.providerId, modelId = model.id,
+            id = "revision-member-$suffix",
+            name = "Reviewer fixture",
+            providerId = model.providerId,
+            modelId = model.id,
         )
         val chatId = runBlocking { groups.createChat("Earlier reply fixture", listOf(assistant.id)) }
         val original = GroupChatMessageEntity(
-            id = "m-$suffix", chatId = chatId, senderType = "assistant", senderId = assistant.id,
-            senderName = assistant.name, body = "Selected original answer", timestamp = 2_000,
+            id = "m-$suffix",
+            chatId = chatId,
+            senderType = "assistant",
+            senderId = assistant.id,
+            senderName = assistant.name,
+            body = "Selected original answer",
+            timestamp = 2_000,
         )
         val revised = "A new version tied to the selected answer."
         try {
             ChatReplyTestServer(listOf(null, revised)).use { server ->
                 runBlocking {
-                    settings.upsertProvider(ProviderConfig(
-                        model.providerId, "Reply revision fixture", type = ProviderType.OPENAI, apiKey = "fixture",
-                        baseUrl = server.baseUrl, models = listOf(model),
-                    ))
+                    settings.upsertProvider(
+                        ProviderConfig(
+                            model.providerId,
+                            "Reply revision fixture",
+                            type = ProviderType.OPENAI,
+                            apiKey = "fixture",
+                            baseUrl = server.baseUrl,
+                            models = listOf(model),
+                        ),
+                    )
                     assistants.upsert(assistant)
                     val earlier = original.copy(id = "a-$suffix", senderType = "user", body = "Earlier public question")
                     val private = earlier.copy(id = "b-$suffix", body = "Private marker", whisperTargetId = assistant.id)
@@ -110,11 +124,18 @@ class GroupReplyRevisionDeviceTest {
                     assertEquals(revised, groups.getChat(chatId)?.lastMessagePreview)
                     val snapshot = requireNotNull(groups.readRevisionSource(chatId, original.id))
                     db.groupChatMessageDao().upsert(original.copy(body = "Changed source reply"))
-                    assertNull(groups.sendMessage(
-                        chatId, "assistant", assistant.id, assistant.name, "Late revision",
-                        replyToId = original.id, expectedWriteGeneration = ProcessWriteGate.generation,
-                        revisionSource = snapshot,
-                    ))
+                    assertNull(
+                        groups.sendMessage(
+                            chatId,
+                            "assistant",
+                            assistant.id,
+                            assistant.name,
+                            "Late revision",
+                            replyToId = original.id,
+                            expectedWriteGeneration = ProcessWriteGate.generation,
+                            revisionSource = snapshot,
+                        ),
+                    )
                     assertEquals(6, db.groupChatMessageDao().countByChat(chatId))
                 }
             }
@@ -129,7 +150,7 @@ class GroupReplyRevisionDeviceTest {
 
     private fun startRevision(text: String) {
         compose.waitUntil(10_000) { compose.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(text, useUnmergedTree = true).performTouchInput { longClick() }
+        compose.onNodeWithText(text, useUnmergedTree = true).performScrollTo().performTouchInput { doubleClick() }
         compose.onNodeWithText(context.getString(R.string.groupchat_regenerate)).performScrollTo().performClick()
     }
 }

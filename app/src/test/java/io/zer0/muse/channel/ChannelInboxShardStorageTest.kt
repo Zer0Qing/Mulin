@@ -157,7 +157,10 @@ class ChannelInboxShardStorageTest {
         }
         val pending = requireNotNull(restarted.claimNextPending())
         val changed = ChannelWorkflowFileGrant("replacement-review", "changed-content")
-        assertEquals(grant, restarted.prepareDelivery(pending.dispatchId, history, ChannelInbox.ReplyOrigin.WORKFLOW_FILE, changed)?.workflowFileGrant)
+        assertEquals(
+            grant,
+            restarted.prepareDelivery(pending.dispatchId, history, ChannelInbox.ReplyOrigin.WORKFLOW_FILE, changed)?.workflowFileGrant,
+        )
         assertTrue(restarted.beginReplySegment(dispatch, 0))
 
         val interrupted = newJournal().also {

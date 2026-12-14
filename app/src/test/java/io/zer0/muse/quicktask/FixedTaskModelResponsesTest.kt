@@ -58,8 +58,13 @@ class FixedTaskModelResponsesTest {
         val surface = parsed.surfaces.singleOrNull() ?: return Outcome.WITHDRAWN
         val proposal = (surface.root as? NativeTaskNode.Proposal)?.value ?: return Outcome.UNAVAILABLE
         val observed = ExpectedProposal(
-            proposal.kind, proposal.title, proposal.draft.items, proposal.draft.whenText,
-            proposal.draft.endText, proposal.draft.location, proposal.requiresApproval,
+            proposal.kind,
+            proposal.title,
+            proposal.draft.items,
+            proposal.draft.whenText,
+            proposal.draft.endText,
+            proposal.draft.location,
+            proposal.requiresApproval,
         )
         if (observed != sample.proposal) return Outcome.CONTENT_MISMATCH
         val review = NativeTaskCardReview(proposal, proposal.origin(sample.id, surface.id), "fixture-session")

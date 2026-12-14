@@ -26,6 +26,8 @@ import java.util.concurrent.atomic.AtomicLong
 internal class ComposerAudioCapture(
     private val context: Context,
     private val scope: CoroutineScope,
+    private val openMic: (Int, String) -> AsrAudioCapture.Session? = AsrAudioCapture::create,
+    private val stopPlayback: () -> Unit,
 ) {
     private class Recording(
         val sequence: Long,
@@ -34,7 +36,7 @@ internal class ComposerAudioCapture(
         val isCurrent: () -> Boolean,
         val submit: (String) -> Boolean,
     ) {
-        val pcm = ByteArrayOutputStream()
+        val pcm = ComposerPcm()
         lateinit var readJob: Job
         val maxBytes = config.sampleRate * 2 * 120
     }
@@ -52,12 +54,13 @@ internal class ComposerAudioCapture(
             AsrProviderType.OPENAI_REALTIME -> 24_000
             else -> config.sampleRate
         }
-        val capture = AsrAudioCapture.create(rate, "ComposerAudio")
+        stopPlayback()
+        val capture = openMic(rate, "ComposerAudio")
             ?: return fail(R.string.asr_error_mic_init_failed)
         val device = capture.recorder
         try {
             device.startRecording()
-        } catch (error: IllegalStateException) {
+        } catch (error: RuntimeException) {
             Logger.w("ComposerAudio", "Could not start microphone capture", error)
             device.release()
             return fail(R.string.asr_error_recording_start_failed)
@@ -70,19 +73,20 @@ internal class ComposerAudioCapture(
                 withContext(Dispatchers.IO) {
                     val buffer = ByteArray(capture.bufferSize)
                     while (isActive && clip.pcm.size() < clip.maxBytes) {
-                        val count = device.read(buffer, 0, minOf(buffer.size, clip.maxBytes - clip.pcm.size()), AudioRecord.READ_NON_BLOCKING)
+                        val count = clip.pcm.read(buffer) {
+                            device.read(buffer, 0, minOf(buffer.size, clip.maxBytes - clip.pcm.size()), AudioRecord.READ_NON_BLOCKING)
+                        }
                         when {
                             count < 0 -> break
                             count == 0 -> delay(15)
                             else -> {
-                                clip.pcm.write(buffer, 0, count)
                                 val amplitude = AudioAmplitude.calculateRmsAmplitude(buffer, count)
                                 mutableState.update {
-                                if (sequence.get() == clip.sequence && it.status == ASRStatus.Listening) {
-                                    it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude))
-                                } else {
-                                    it
-                                }
+                                    if (sequence.get() == clip.sequence && it.status == ASRStatus.Listening) {
+                                        it.copy(amplitudes = it.amplitudes.appendAmplitude(amplitude))
+                                    } else {
+                                        it
+                                    }
                                 }
                                 delay(15)
                             }
@@ -91,6 +95,10 @@ internal class ComposerAudioCapture(
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { releaseRecorder(device) }
+                if (clip.pcm.failed && current === clip) {
+                    current = null
+                    fail(R.string.asr_error_capture_generic)
+                }
             }
         }
         return true
@@ -107,7 +115,11 @@ internal class ComposerAudioCapture(
                 return@launch
             }
             try {
-                val bytes = clip.pcm.toByteArray()
+                val bytes = clip.pcm.committedBytes()
+                if (bytes == null) {
+                    fail(R.string.asr_error_capture_generic)
+                    return@launch
+                }
                 val text = AsrClientFactory.transcribeComposerAudio(clip.config, context, bytes)?.trim()
                 if (!currentCoroutineContext().isActive || sequence.get() != clip.sequence || !clip.isCurrent()) return@launch
                 if (text.isNullOrBlank()) {
@@ -154,4 +166,32 @@ internal class ComposerAudioCapture(
         mutableState.value = ASRState(status = ASRStatus.Error, errorMessage = context.getString(message))
         return false
     }
+}
+
+internal class ComposerPcm {
+    private val data = ByteArrayOutputStream()
+    var failed = false
+        private set
+
+    fun size() = data.size()
+
+    fun read(buffer: ByteArray, receive: () -> Int): Int {
+        val count = try {
+            receive()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: RuntimeException) {
+            Logger.w("ComposerAudio", "Microphone read failed", failure)
+            -1
+        }
+        if (count < 0) {
+            failed = true
+            data.reset()
+        } else if (!failed && count > 0) {
+            data.write(buffer, 0, count)
+        }
+        return count
+    }
+
+    fun committedBytes(): ByteArray? = if (failed) null else data.toByteArray()
 }

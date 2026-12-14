@@ -58,8 +58,15 @@ data class BotEventEntity(
 object BotEventKind {
     const val USER_INPUT_RECEIVED = "UserInputReceived"
     const val CONTEXT_RESTARTED = "ContextRestarted"
+    const val CONVERSATION_TASK_DISMISSED = "ConversationTaskDismissed"
     const val TASK_ACCEPTED = "TaskAccepted"
     const val EXPLICIT_DELEGATION = "ExplicitDelegation"
+    const val GOAL_PLAN_ACCEPTED = "GoalPlanAccepted"
+    const val GOAL_PLAN_CONTROL = "GoalPlanControl"
+    const val GOAL_PLAN_STEP = "GoalPlanStep"
+    const val GOAL_PLAN_RECEIPT = "GoalPlanReceipt"
+    const val GOAL_PLAN_DOCK_HIDDEN = "GoalPlanDockHidden"
+    const val WATCHER_OBSERVATION = "WatcherObservation"
     const val TASK_PROGRESSED = "TaskProgressed"
     const val TASK_RESULT_READY = "TaskResultReady"
 
@@ -85,8 +92,15 @@ object BotEventKind {
     val all: Set<String> = setOf(
         USER_INPUT_RECEIVED,
         CONTEXT_RESTARTED,
+        CONVERSATION_TASK_DISMISSED,
         TASK_ACCEPTED,
         EXPLICIT_DELEGATION,
+        GOAL_PLAN_ACCEPTED,
+        GOAL_PLAN_CONTROL,
+        GOAL_PLAN_STEP,
+        GOAL_PLAN_RECEIPT,
+        GOAL_PLAN_DOCK_HIDDEN,
+        WATCHER_OBSERVATION,
         TASK_PROGRESSED,
         TASK_RESULT_READY,
         TASK_PUBLICATION_READY,

@@ -410,7 +410,7 @@ private fun FloatingSpaceWindow(
                 ) {
                     RichContentCard(
                         language = if (card.isSvg) "svg" else "html",
-                        content = card.code,
+                        content = rememberSpaceCode(card),
                         modifier = Modifier.fillMaxWidth(),
                         showPreviewButton = true,
                         cardId = card.id,
@@ -489,7 +489,7 @@ private fun DockCollapsibleCard(
             AnimatedVisibility(visible = expanded) {
                 RichContentCard(
                     language = if (card.isSvg) "svg" else "html",
-                    content = card.code,
+                    content = rememberSpaceCode(card),
                     modifier = Modifier.fillMaxWidth(),
                     showPreviewButton = true,
                     cardId = card.id,

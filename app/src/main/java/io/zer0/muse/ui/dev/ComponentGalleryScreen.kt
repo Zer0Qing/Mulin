@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +27,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,14 +39,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import io.zer0.muse.R
 import io.zer0.muse.data.assistant.AssistantEntity
 import io.zer0.muse.data.assistant.AssistantRepository.Companion.BUILT_IN_ASSISTANT_NAME
 import io.zer0.muse.ui.common.DailyBriefing
 import io.zer0.muse.ui.common.DailyBriefingCard
-import io.zer0.muse.ui.common.form.MuseActionSheetRow
-import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.MuseFloatingActionItem
 import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.MusePopover
@@ -52,6 +52,8 @@ import io.zer0.muse.ui.common.feedback.MuseAlertDialog
 import io.zer0.muse.ui.common.feedback.MuseDialog
 import io.zer0.muse.ui.common.feedback.MuseToast
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
+import io.zer0.muse.ui.common.form.MuseActionSheetRow
+import io.zer0.muse.ui.common.form.MuseAnchoredMenu
 import io.zer0.muse.ui.common.form.MuseBottomSheet
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseCapsuleTab
@@ -60,6 +62,7 @@ import io.zer0.muse.ui.common.form.MuseDropdown
 import io.zer0.muse.ui.common.form.MuseFloatingButton
 import io.zer0.muse.ui.common.form.MuseFormDialog
 import io.zer0.muse.ui.common.form.MuseIconContainer
+import io.zer0.muse.ui.common.form.MusePropertyOptions
 import io.zer0.muse.ui.common.form.MuseSelectionSheet
 import io.zer0.muse.ui.common.form.MuseSlider
 import io.zer0.muse.ui.common.form.MuseSwitch
@@ -84,19 +87,20 @@ import io.zer0.muse.ui.common.state.MuseProgressBar
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.AvatarRowSkeleton
 import io.zer0.muse.ui.common.surface.CardGroup
-import io.zer0.muse.ui.common.surface.destructiveItem
-import io.zer0.muse.ui.common.surface.navigationItem
-import io.zer0.muse.ui.common.surface.switchItem
 import io.zer0.muse.ui.common.surface.MuseCardPress
 import io.zer0.muse.ui.common.surface.MuseDivider
-import io.zer0.muse.ui.theme.GlassIsland
-import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.common.surface.MuseIsland
 import io.zer0.muse.ui.common.surface.MuseListItem
 import io.zer0.muse.ui.common.surface.MusePageScaffold
 import io.zer0.muse.ui.common.surface.MuseSurface
 import io.zer0.muse.ui.common.surface.SessionCardSkeleton
+import io.zer0.muse.ui.common.surface.destructiveItem
+import io.zer0.muse.ui.common.surface.navigationItem
+import io.zer0.muse.ui.common.surface.switchItem
+import io.zer0.muse.ui.theme.GlassIsland
+import io.zer0.muse.ui.theme.LocalLiquidGlass
 import io.zer0.muse.ui.theme.MuseActionColors
+import io.zer0.muse.ui.theme.MuseAvatarSize
 import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
@@ -117,7 +121,9 @@ import io.zer0.muse.ui.theme.semiLarge
  */
 @Composable
 fun ComponentGalleryScreen(onBack: () -> Unit) {
-    var fontScale by rememberSaveable { mutableFloatStateOf(1f) }
+    var fontScale by rememberSaveable { mutableFloatStateOf(0f) }
+    var category by rememberSaveable { mutableStateOf(Ui106GalleryCategory.Controls) }
+    val categoryState = rememberSaveableStateHolder()
     var overlay by remember { mutableStateOf<GalleryOverlay?>(null) }
     var popoverAnchor by remember { mutableStateOf(Rect.Zero) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -131,40 +137,52 @@ fun ComponentGalleryScreen(onBack: () -> Unit) {
         },
     ) { innerPadding ->
         val density = LocalDensity.current
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(
-                    start = MusePaddings.screen,
-                    end = MusePaddings.screen,
-                    top = MusePaddings.sectionGap,
-                    bottom = MusePaddings.largeGap,
-                ),
-            verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
-        ) {
-            GalleryFontScaleRow(
-                fontScale = fontScale,
-                onSelect = { fontScale = it },
-            )
-            CompositionLocalProvider(
-                LocalDensity provides Density(density.density, fontScale),
+        categoryState.SaveableStateProvider(category.name) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = MusePaddings.screen,
+                        end = MusePaddings.screen,
+                        top = MusePaddings.contentGap,
+                        bottom = MusePaddings.largeGap,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap)) {
-                    ButtonsSection()
-                    IconButtonsSection()
-                    InputsSection()
-                    SettingsRowsSection()
-                    SurfacesSection()
-                    BriefingAndMenuSamples()
-                    StatesSection()
-                    OverlaysSection(
-                        onOpen = { overlay = it },
-                        onPopoverAnchor = { popoverAnchor = it },
-                        onConfirmDelete = { confirmDelete = true },
-                    )
-                    MediaSection()
+                val categories = Ui106GalleryCategory.entries
+                MusePropertyOptions(
+                    title = stringResource(R.string.gallery_title),
+                    options = categories.map { stringResource(it.label) },
+                    selectedIndex = category.ordinal,
+                    onSelect = { category = categories[it] },
+                )
+                GalleryFontScaleRow(fontScale = fontScale, onSelect = { fontScale = it })
+                val previewDensity = if (fontScale > 0f) Density(density.density, fontScale) else density
+                CompositionLocalProvider(LocalDensity provides previewDensity) {
+                    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.sectionGap)) {
+                        when (category) {
+                            Ui106GalleryCategory.Controls -> {
+                                InputsSection()
+                                SettingsRowsSection()
+                                ButtonsSection()
+                                IconButtonsSection()
+                            }
+                            Ui106GalleryCategory.States -> StatesSection()
+                            Ui106GalleryCategory.Surfaces -> {
+                                OverlaysSection(
+                                    onOpen = { overlay = it },
+                                    onPopoverAnchor = { popoverAnchor = it },
+                                    onConfirmDelete = { confirmDelete = true },
+                                )
+                                SurfacesSection()
+                                BriefingAndMenuSamples()
+                                MediaSection()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -288,6 +306,12 @@ fun ComponentGalleryScreen(onBack: () -> Unit) {
     }
 }
 
+private enum class Ui106GalleryCategory(val label: Int) {
+    Controls(R.string.ui106_system_gallery_controls),
+    States(R.string.gallery_group_states),
+    Surfaces(R.string.ui106_system_gallery_surfaces),
+}
+
 private enum class GalleryOverlay {
     Dialog,
     DangerDialog,
@@ -310,24 +334,17 @@ private fun GalleryDemoBody(text: String) {
 
 /** 分组：小节标题 + 一张卡片容器。 */
 @Composable
-private fun GallerySection(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun GallerySection(title: String, sample: @Composable ColumnScope.() -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
         SectionLabel(title)
         CardGroup {
-            item(
-                headlineContent = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = MusePaddings.screen,
-                                vertical = MusePaddings.itemGap,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
-                        content = content,
-                    )
-                },
-            )
+            content {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(MusePaddings.cardInner),
+                    verticalArrangement = Arrangement.spacedBy(MusePaddings.itemGap),
+                    content = sample,
+                )
+            }
         }
     }
 }
@@ -343,15 +360,14 @@ private fun GalleryLabel(text: String) {
 
 @Composable
 private fun GalleryFontScaleRow(fontScale: Float, onSelect: (Float) -> Unit) {
-    val scales = listOf(1f, 1.3f, 1.6f)
-    val labels = listOf("100%", "130%", "160%")
-    Column(verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
-        GalleryLabel(stringResource(R.string.gallery_font_scale))
-        MuseCapsuleTab(
-            tabs = labels,
-            selectedIndex = scales.indexOfFirst { it == fontScale }.coerceAtLeast(0),
-            onSelect = { onSelect(scales[it]) },
-            modifier = Modifier.fillMaxWidth(),
+    val scales = listOf(0f, 1f, 1.3f, 1.6f)
+    val labels = listOf(stringResource(R.string.settings_theme_follow_system), "100%", "130%", "160%")
+    Box(modifier = Modifier.fillMaxWidth()) {
+        MuseDropdown(
+            value = scales.indexOf(fontScale).toString(),
+            onValueChange = { onSelect(scales[it.toInt()]) },
+            label = stringResource(R.string.gallery_font_scale),
+            options = labels.mapIndexed { index, label -> index.toString() to label },
         )
     }
 }
@@ -675,7 +691,7 @@ private fun SurfacesSection() {
                 trailingContent = { ChevronRight() },
                 headlineContent = { Text("MuseListItem") },
             )
-            MuseDivider(startIndent = 0.dp)
+            MuseDivider(startIndent = Dp.Hairline)
             MuseListItem(
                 headlineContent = { Text("MuseListItem · not clickable") },
                 supportingContent = { Text("onClick = null") },
@@ -791,11 +807,11 @@ private fun MediaSection() {
         ) {
             AssistantAvatar(
                 assistant = AssistantEntity(id = "gallery_preview", name = BUILT_IN_ASSISTANT_NAME),
-                avatarSize = 40.dp,
+                avatarSize = MuseAvatarSize.list,
             )
             AssistantAvatar(
                 assistant = AssistantEntity(id = "gallery_preview_large", name = BUILT_IN_ASSISTANT_NAME),
-                avatarSize = 56.dp,
+                avatarSize = MuseAvatarSize.detail,
             )
             GalleryLabel("AssistantAvatar")
         }

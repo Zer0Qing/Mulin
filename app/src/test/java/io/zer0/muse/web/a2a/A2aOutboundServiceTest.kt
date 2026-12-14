@@ -86,9 +86,31 @@ class A2aOutboundServiceTest {
             )
         }
         assertEquals(listOf("SendMessage", "GetTask"), requests.map { it.second.stringField("method") })
-        assertTrue(requests.all { (request, _) ->
-            request.getHeader("A2A-Version") == "1.0" && request.getHeader("Authorization") == "Bearer fixture-bearer"
-        })
+        assertTrue(
+            requests.all { (request, _) ->
+                request.getHeader("A2A-Version") == "1.0" && request.getHeader("Authorization") == "Bearer fixture-bearer"
+            },
+        )
+    }
+
+    @Test
+    fun explicitAuthRejectionsReleaseOnlyTheirOwnReceiptAndPermitRetry() = runBlocking {
+        val statuses = listOf(503, 401, 403, 200).iterator()
+        respond { body ->
+            val status = statuses.next()
+            if (status == 200) success(body, """{"task":${task("TASK_STATE_WORKING")}}""") else MockResponse().setResponseCode(status)
+        }
+        val sender = connect()
+        assertTrue(runCatching { sender.send(origin, "prior") }.isFailure)
+        val prior = sender.snapshot(origin).tasks.single()
+        for (status in listOf(401, 403)) {
+            val failure = runCatching { sender.send(origin, "retry") }.exceptionOrNull()
+            assertEquals(status, (failure as? A2aOutboundException)?.status)
+            assertEquals(listOf(prior), service().snapshot(origin).tasks)
+        }
+        assertEquals(A2aOutboundState.WORKING, sender.send(origin, "retry").state)
+        assertEquals(2, service().snapshot(origin).tasks.size)
+        assertEquals(4, requests.size)
     }
 
     @Test

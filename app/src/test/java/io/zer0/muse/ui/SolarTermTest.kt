@@ -2,13 +2,13 @@ package io.zer0.muse.ui
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 import io.zer0.muse.ui.common.GreetingHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.time.LocalDate
 
 /**
@@ -29,7 +29,6 @@ import java.time.LocalDate
 @Config(sdk = [33], qualifiers = "zh-rCN")
 class SolarTermTest {
     private val resources get() = ApplicationProvider.getApplicationContext<Context>().resources
-
 
     @Test
     fun `2026 autumn start is aug 7 not aug 8`() {

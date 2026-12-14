@@ -55,6 +55,7 @@ fun ConfirmDeleteDialog(
     confirmText: String = stringResource(R.string.common_delete),
     deleting: Boolean = false,
     errorMessage: String? = null,
+    confirmEnabled: Boolean = true,
 ) {
     val dismiss = { if (!deleting) onDismiss() }
     MuseDialog(
@@ -90,7 +91,7 @@ fun ConfirmDeleteDialog(
             }
         },
         confirmText = confirmText,
-        confirmEnabled = !deleting,
+        confirmEnabled = confirmEnabled && !deleting,
         onConfirm = onConfirm,
         dismissText = if (deleting) null else stringResource(R.string.common_cancel),
         onDismiss = dismiss,

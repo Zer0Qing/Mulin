@@ -29,11 +29,7 @@ data class ReasoningDecision(
 }
 
 internal object ThinkingPolicyResolver {
-    fun select(
-        preferences: ChatPreferences,
-        conversationLevel: ReasoningLevel?,
-        assistantDefault: String?,
-    ): ReasoningSelection {
+    fun select(preferences: ChatPreferences, conversationLevel: ReasoningLevel?, assistantDefault: String?): ReasoningSelection {
         val assistantLevel = ReasoningLevel.entries.firstOrNull { it.name.equals(assistantDefault, ignoreCase = true) }
         return when {
             preferences.forceReasoning -> ReasoningSelection(preferences.forceReasoningLevel, ReasoningSource.GLOBAL)
@@ -79,6 +75,5 @@ internal class ModelRequestCapture {
 
     fun route(): AcceptedModelRequest? = accepted.get()
 
-    fun receipt(selection: ReasoningSelection): ReplyReasoningReceipt? =
-        route()?.let { ReplyReasoningReceipt(selection, it) }
+    fun receipt(selection: ReasoningSelection): ReplyReasoningReceipt? = route()?.let { ReplyReasoningReceipt(selection, it) }
 }

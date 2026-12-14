@@ -97,6 +97,12 @@ interface MemoryLinkDao {
     @Query("DELETE FROM memory_links WHERE id = :id")
     suspend fun deleteById(id: Long): Int
 
+    @Query("DELETE FROM memory_links WHERE id = :id AND scope = :scope AND space_id = :spaceId")
+    suspend fun deleteOwned(id: Long, scope: String, spaceId: String): Int
+
+    @Query("UPDATE memory_links SET weight = MIN(weight + 0.2, 1.0) WHERE id = :id AND scope = :scope AND space_id = :spaceId")
+    suspend fun strengthenOwned(id: Long, scope: String, spaceId: String): Int
+
     /** 清空所有边(仅用于测试/重置)。 */
     @Query("DELETE FROM memory_links")
     suspend fun deleteAll(): Int

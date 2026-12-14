@@ -58,8 +58,14 @@ class SettingsGroupScreenTest {
         }
 
         val intendedGroups = listOf(
-            SettingsGroupKind.MEMORY, SettingsGroupKind.MEDIA, SettingsGroupKind.CONNECTION, SettingsGroupKind.TOOLS,
-            SettingsGroupKind.AUTOMATION, SettingsGroupKind.DATA_STORAGE, SettingsGroupKind.PRIVACY_SECURITY, SettingsGroupKind.DEVELOPER,
+            SettingsGroupKind.MEMORY,
+            SettingsGroupKind.MEDIA,
+            SettingsGroupKind.CONNECTION,
+            SettingsGroupKind.TOOLS,
+            SettingsGroupKind.AUTOMATION,
+            SettingsGroupKind.DATA_STORAGE,
+            SettingsGroupKind.PRIVACY_SECURITY,
+            SettingsGroupKind.DEVELOPER,
         )
         val rows = composeTestRule.onAllNodesWithTag(SETTINGS_GROUP_ROW_TAG)
         rows.assertCountEquals(intendedGroups.size)
@@ -122,7 +128,7 @@ class SettingsGroupScreenTest {
         assertEquals(SettingsAppearanceRoute, navigated)
         composeTestRule.onNodeWithText(string(R.string.settings_paper_chat)).performScrollTo().performClick()
         assertEquals(SettingsChatRoute, navigated)
-        composeTestRule.onNodeWithText(string(R.string.settings_directory_agent)).performScrollTo().performClick()
+        composeTestRule.onNodeWithText(string(SettingsDirectory.title(SettingsEntryId.AGENT))).performScrollTo().performClick()
         assertEquals(io.zer0.muse.ui.navigation.SettingsAgentRoute, navigated)
         composeTestRule.onNodeWithText(string(R.string.settings_chat_sticker_section)).performScrollTo().performClick()
         assertEquals(io.zer0.muse.ui.navigation.StickerSettingsRoute, navigated)

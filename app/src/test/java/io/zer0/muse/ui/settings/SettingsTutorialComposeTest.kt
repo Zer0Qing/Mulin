@@ -3,6 +3,9 @@ package io.zer0.muse.ui.settings
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -93,11 +96,23 @@ class SettingsTutorialComposeTest {
             }
         }
 
-        compose.onNodeWithText(text(R.string.settings_tutorial_privacy)).assertIsDisplayed()
+        val title = hasText(text(R.string.settings_tutorial_privacy))
+        val heading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        compose.onAllNodes(title).assertCountEquals(1)
+        compose.onNode(title and heading).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.settings_tutorial_title)).assertDoesNotExist()
+        val list = compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG)
         val destination = text(R.string.device_context_title)
-        compose.onNodeWithTag(SETTINGS_SCROLL_CONTAINER_TAG).performScrollToNode(hasText(destination))
+        list.performScrollToNode(hasText(destination))
         compose.onNodeWithText(destination).assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(listOf(TutorialDestination.DEVICE_CONTEXT), opened) }
+
+        val markRead = text(R.string.ui106_settings_tutorial_mark_read)
+        val markUnread = text(R.string.ui106_settings_tutorial_mark_unread)
+        list.performScrollToNode(hasText(markRead))
+        compose.onNodeWithText(markRead).performClick()
+        compose.onNodeWithText(markUnread).assertIsDisplayed().performClick()
+        compose.onNodeWithText(markRead).assertIsDisplayed()
     }
 
     private fun text(id: Int): String = context.getString(id)

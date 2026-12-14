@@ -125,6 +125,7 @@ internal fun ActiveProcessSheet(
     records: List<ToolCallRecord>,
     subagent: SubagentActivity = SubagentActivity(),
     onCancelSubagent: (String) -> Unit = {},
+    onCloseThread: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     MuseBottomSheet(onDismissRequest = onDismiss) {
@@ -141,12 +142,15 @@ internal fun ActiveProcessSheet(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                subagent.threads.forEach { thread ->
-                    SubagentRow(label = thread.assistantId, onCancel = { onCancelSubagent(thread.threadId) })
+                subagent.pending.forEach { task ->
+                    val assistant = subagent.threads.firstOrNull { it.threadId == task.threadId }?.assistantId
+                    val label = listOfNotNull(task.label ?: assistant, task.taskSummary.takeIf(String::isNotBlank))
+                        .joinToString(" · ").ifBlank { task.taskId }
+                    SubagentRow(label, R.string.common_cancel) { onCancelSubagent(task.taskId) }
                 }
-                subagent.pending
-                    .filter { task -> subagent.threads.none { it.threadId == task.taskId } }
-                    .forEach { task -> SubagentRow(label = task.taskId, onCancel = { onCancelSubagent(task.taskId) }) }
+                subagent.unpairedThreads.forEach { thread ->
+                    SubagentRow(thread.assistantId, R.string.common_close) { onCloseThread(thread.threadId) }
+                }
                 Spacer(Modifier.size(8.dp))
             }
             if (records.isEmpty()) {
@@ -264,7 +268,7 @@ private fun extractDelegateTarget(arguments: String): String? =
 
 /** 一条后台子任务：谁在跑 + 取消。 */
 @Composable
-private fun SubagentRow(label: String, onCancel: () -> Unit) {
+private fun SubagentRow(label: String, action: Int, onCancel: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -281,7 +285,7 @@ private fun SubagentRow(label: String, onCancel: () -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = stringResource(R.string.common_cancel),
+            text = stringResource(action),
             style = MaterialTheme.typography.labelSmall,
             color = scheme.error,
             modifier = Modifier.clickable(onClick = onCancel),

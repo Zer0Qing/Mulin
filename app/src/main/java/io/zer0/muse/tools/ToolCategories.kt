@@ -28,6 +28,7 @@ object ToolCategories {
     val STANDARD: Set<String> =
         setOf(
             WriteHomeSummaryTool.NAME,
+            AppUiVisibilityTool.NAME,
             "get_weather",
             "web_search",
             "web_fetch",

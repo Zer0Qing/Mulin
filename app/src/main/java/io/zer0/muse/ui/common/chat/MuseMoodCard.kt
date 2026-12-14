@@ -8,22 +8,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.markdown.MoodSectionParser
-import io.zer0.muse.ui.theme.MuseAlpha
-import io.zer0.muse.ui.theme.MuseElevation
 import io.zer0.muse.ui.theme.MuseMotion
 import io.zer0.muse.ui.theme.MusePaddings
-import io.zer0.muse.ui.theme.MuseShapes
 
 /**
  * 统一的心情/腹稿折叠卡片（单聊 / Agent / 群聊共用）。
@@ -32,7 +26,15 @@ import io.zer0.muse.ui.theme.MuseShapes
  * 流式阶段自动保持折叠，避免尚未闭合的标签造成整块跳动。
  */
 @Composable
-fun MuseMoodCard(mood: String, expanded: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, isStreaming: Boolean = false) {
+internal fun MuseMoodCard(
+    mood: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    translucentBackground: Boolean,
+    modifier: Modifier = Modifier,
+    isStreaming: Boolean = false,
+    allowSelection: Boolean = true,
+) {
     val showExpanded = if (isStreaming) false else expanded
     val moodSections = remember(mood) { MoodSectionParser.parse(mood) }
     val moodLabel = stringResource(R.string.chat_mood_label)
@@ -48,16 +50,10 @@ fun MuseMoodCard(mood: String, expanded: Boolean, onToggle: () -> Unit, modifier
         if (summary.isBlank()) moodLabel else "$moodLabel · $summary"
     }
 
-    val colors = MaterialTheme.colorScheme
-    val contentColor = colors.onSurfaceVariant
-    val accentColor = colors.onSurface
-
-    Surface(
-        color = androidx.compose.ui.graphics.Color.Transparent,
-        shape = MuseShapes.medium,
-        tonalElevation = MuseElevation.none,
+    ReplyDisclosureCard(
+        translucentBackground = translucentBackground,
         modifier = modifier,
-    ) {
+    ) { colors ->
         Column(modifier = Modifier.fillMaxWidth()) {
             ReplyDisclosureHeader(
                 title = if (showExpanded) moodLabel else collapsedTitle,
@@ -68,13 +64,15 @@ fun MuseMoodCard(mood: String, expanded: Boolean, onToggle: () -> Unit, modifier
                 enabled = !isStreaming,
                 actionLabel = stringResource(if (showExpanded) R.string.chat_mood_collapse_cd else R.string.chat_mood_expand_cd),
                 onToggle = onToggle,
+                foreground = colors.foreground,
+                contentBackdrop = colors.contentBackdrop,
             )
             AnimatedVisibility(
                 visible = showExpanded,
                 enter = MuseMotion.expandFadeEnter(),
                 exit = MuseMotion.expandFadeExit(),
             ) {
-                SelectableMessageBody(modifier = Modifier.fillMaxWidth().padding(horizontal = MusePaddings.inputPadding)) {
+                val moodContent: @Composable () -> Unit = {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(Modifier.height(MusePaddings.tinyGap))
                         moodSections.forEachIndexed { sectionIndex, section ->
@@ -82,10 +80,11 @@ fun MuseMoodCard(mood: String, expanded: Boolean, onToggle: () -> Unit, modifier
                                 Spacer(Modifier.height(MusePaddings.tinyGap))
                             }
                             section.title?.let { title ->
-                                Text(
+                                ReplyBackdropText(
                                     text = title,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = accentColor,
+                                    color = colors.foreground,
+                                    backdrop = colors.contentBackdrop,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -93,14 +92,25 @@ fun MuseMoodCard(mood: String, expanded: Boolean, onToggle: () -> Unit, modifier
                             section.lines.forEach { rawLine ->
                                 if (rawLine.isBlank()) return@forEach
                                 val line = MoodSectionParser.toLine(rawLine)
-                                Text(
+                                ReplyBackdropText(
                                     text = if (line.bullet) "·  ${line.text}" else line.text,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = contentColor.copy(alpha = MuseAlpha.titleMuted),
+                                    color = colors.foreground,
+                                    backdrop = colors.contentBackdrop,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
                         }
+                    }
+                }
+                val bodyModifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = MusePaddings.inputPadding)
+                    .padding(bottom = MusePaddings.tightGap)
+                if (allowSelection) {
+                    SelectableMessageBody(modifier = bodyModifier, content = moodContent)
+                } else {
+                    androidx.compose.foundation.text.selection.DisableSelection {
+                        Column(modifier = bodyModifier) { moodContent() }
                     }
                 }
             }

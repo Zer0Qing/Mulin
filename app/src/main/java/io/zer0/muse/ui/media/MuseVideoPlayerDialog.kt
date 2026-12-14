@@ -21,8 +21,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import io.zer0.muse.ui.common.MuseFloatingActionItem
-import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -60,6 +58,8 @@ import androidx.media3.ui.PlayerView
 import io.zer0.common.Logger
 import io.zer0.muse.R
 import io.zer0.muse.data.media.MediaAssetStorage
+import io.zer0.muse.ui.common.MuseFloatingActionItem
+import io.zer0.muse.ui.common.MuseFloatingActionMenu
 import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.form.MuseTactileButton
@@ -89,6 +89,7 @@ fun MuseVideoPlayerDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val publicWrite = rememberPublicMediaWrite()
     val source = remember(videoUri) { videoSourceUri(videoUri) }
     val sourceScheme = source.scheme?.lowercase()
     val canRetry = reviewBytes == null && sourceScheme in videoPreviewSchemes
@@ -159,7 +160,7 @@ fun MuseVideoPlayerDialog(
                         } else {
                             MuseTactileButton(
                                 icon = MuseIcons.download,
-                                onClick = onSaveCopy ?: { export { saveVideoToGallery(context, storage, it) } },
+                                onClick = onSaveCopy ?: { publicWrite { export { saveVideoToGallery(context, storage, it) } } },
                                 contentDescription = stringResource(
                                     if (onSaveCopy == null) R.string.media_studio_save_to_gallery else R.string.workspace_export,
                                 ),
@@ -188,8 +189,11 @@ fun MuseVideoPlayerDialog(
                     when {
                         preparationFailed || playbackFailed -> VideoPlaybackStatus(
                             message = stringResource(
-                                if (preparationFailed && sourceScheme == "file") R.string.media_local_file_unavailable
-                                else R.string.media_studio_video_prepare_failed,
+                                if (preparationFailed && sourceScheme == "file") {
+                                    R.string.media_local_file_unavailable
+                                } else {
+                                    R.string.media_studio_video_prepare_failed
+                                },
                             ),
                             onRetry = if (canRetry) ({ attempt++ }) else null,
                         )

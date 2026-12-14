@@ -1,7 +1,11 @@
 package io.zer0.muse.data.agentbot
 
 import io.zer0.common.Logger
+import io.zer0.muse.data.isUi107DailyAction
+import io.zer0.common.ProcessWriteGate
 import io.zer0.muse.workspace.WorkspaceManager
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * 审核 → 应用 的闭环。
@@ -42,6 +46,7 @@ class BotResultApplier(
         val findings: List<String> = emptyList(),
         /** 失败/冲突原因；空表示没出问题。 */
         val blockedReason: String = "",
+        val reviewRecorded: Boolean = false,
     )
 
     suspend fun recover(task: BotTaskEntity, run: TaskRunEntity, payloadRef: String): Outcome {
@@ -77,12 +82,13 @@ class BotResultApplier(
         return applyAcceptedReview(task, run, preparation)
     }
 
-    private suspend fun recordRejectedReview(
-        task: BotTaskEntity,
-        run: TaskRunEntity,
-        preparation: ReviewPreparation,
-    ): Outcome {
-        val decision = preparation.decision
+    private suspend fun recordRejectedReview(task: BotTaskEntity, run: TaskRunEntity, preparation: ReviewPreparation): Outcome {
+        val original = preparation.decision
+        val decision = if (task.nativeLive && original.disposition in setOf(ReviewDisposition.REWORK, ReviewDisposition.PARTIAL)) {
+            original.copy(disposition = ReviewDisposition.NEEDS_USER)
+        } else {
+            original
+        }
         val settled = recordReview(
             task = task,
             run = run,
@@ -91,7 +97,7 @@ class BotResultApplier(
             evidence = ReviewEvidence(preparation.verifiedChecks, preparation.sideEffects, preparation.candidateRefs),
         )
         if (settled != AgentBotRepository.ReviewCommitResult.STALE &&
-            (decision.disposition == ReviewDisposition.REWORK || decision.disposition == ReviewDisposition.REJECT)
+            (original.disposition == ReviewDisposition.REWORK || original.disposition == ReviewDisposition.REJECT)
         ) {
             preparation.stagedIds.forEach { staging?.discard(it) }
         }
@@ -99,14 +105,12 @@ class BotResultApplier(
             disposition = decision.disposition,
             findings = decision.findings,
             blockedReason = decision.findings.firstOrNull().orEmpty(),
+            reviewRecorded = settled == AgentBotRepository.ReviewCommitResult.COMMITTED ||
+                settled == AgentBotRepository.ReviewCommitResult.ALREADY_COMMITTED,
         )
     }
 
-    private suspend fun recordSummaryReview(
-        task: BotTaskEntity,
-        run: TaskRunEntity,
-        preparation: ReviewPreparation,
-    ): Outcome {
+    private suspend fun recordSummaryReview(task: BotTaskEntity, run: TaskRunEntity, preparation: ReviewPreparation): Outcome {
         val committed = recordReview(
             task = task,
             run = run,
@@ -124,11 +128,7 @@ class BotResultApplier(
         )
     }
 
-    private suspend fun applyAcceptedReview(
-        task: BotTaskEntity,
-        run: TaskRunEntity,
-        preparation: ReviewPreparation,
-    ): Outcome {
+    private suspend fun applyAcceptedReview(task: BotTaskEntity, run: TaskRunEntity, preparation: ReviewPreparation): Outcome {
         val decision = preparation.decision
         val stagedIds = preparation.stagedIds
         val candidates = preparation.candidates
@@ -569,7 +569,9 @@ class BotResultApplier(
             ),
             taskRevision = run.taskRevision,
         ).copy(candidateContentHashes = candidateContentHashes, generatedFileRefs = generatedFileRefs)
-        val fact = if (summaryOnly) {
+        val fact = if (task.isUi107DailyAction && summaryOnly) {
+            reviewedFact.copy(userVisibleSummary = resultSummary.trim())
+        } else if (summaryOnly) {
             reviewedFact.copy(
                 userVisibleSummary = "「${task.goal.trim().ifBlank { "这件事" }}」只读任务摘要（未独立验证）：\n${resultSummary.trim()}",
                 unverifiedItems = (reviewedFact.unverifiedItems + "摘要来自执行回合，未独立验证").distinct(),
@@ -703,9 +705,7 @@ class BotResultApplier(
     }
 
     /** 用户确认后丢弃某条候选。 */
-    fun discardCandidate(stagedId: String) {
-        staging?.discard(stagedId)
-    }
+    fun discardCandidate(stagedId: String): Boolean = staging?.discard(stagedId) == true
 
     fun readCandidate(stagedId: String): StagedArtifactStore.Candidate? = staging?.read(stagedId)
 
@@ -780,6 +780,64 @@ class BotResultApplier(
         compositeBaselineHash(entries.map { (target, _, hash) -> target to hash })
 
     companion object {
+        internal suspend fun applyReviewedGoalMarkdown(
+            workspace: WorkspaceManager,
+            store: StagedArtifactStore,
+            task: BotTaskEntity,
+            run: TaskRunEntity,
+            file: BotGoalFileDelivery.Prepared,
+            generation: Long,
+            mayWrite: suspend () -> Boolean,
+        ): Boolean {
+            val candidate = store.read(file.stagedId) ?: return false
+            val bytes = candidate.generatedFile?.decodeBytes() ?: return false
+            if (candidate.targetRef != file.path || candidate.contentHash != file.sha256 ||
+                candidate.sourceRunId != run.runId || candidate.taskRevision != run.taskRevision ||
+                candidate.verificationState !in setOf(
+                    VerificationState.PROPOSED, VerificationState.VERIFIED, VerificationState.APPLIED_PENDING_COMMIT,
+                )
+            ) {
+                return false
+            }
+            val baseline = workspace.generatedFileState(file.path, task.originSessionId)
+            val currentHash = when (baseline) {
+                is WorkspaceManager.GeneratedFileState.Missing -> StagedArtifactStore.MISSING_TARGET_HASH
+                is WorkspaceManager.GeneratedFileState.Existing -> baseline.sha256
+                WorkspaceManager.GeneratedFileState.Unavailable -> return false
+            }
+            if (ProcessWriteGate.restoring || ProcessWriteGate.generation != generation) return false
+            // A matching file can be reused only after this run recorded its own completed write.
+            if (baseline !is WorkspaceManager.GeneratedFileState.Missing &&
+                candidate.verificationState != VerificationState.APPLIED_PENDING_COMMIT
+            ) {
+                store.updateVerificationState(file.stagedId, VerificationState.CONFLICTED)
+                return false
+            }
+            if (candidate.verificationState == VerificationState.PROPOSED &&
+                store.updateVerificationState(file.stagedId, VerificationState.VERIFIED) == null
+            ) return false
+            val result = store.apply(
+                stagedId = file.stagedId,
+                currentTaskRevision = task.revision,
+                currentTargetHash = currentHash,
+                expectedCandidate = candidate,
+            ) { target, _ ->
+                check(!ProcessWriteGate.restoring && ProcessWriteGate.generation == generation)
+                val write = workspace.createGeneratedFile(
+                    target, bytes, task.originSessionId,
+                    readbackSha256 = file.sha256,
+                    expectedRestoreGeneration = generation,
+                    beforeWrite = mayWrite,
+                )
+                check(write is WorkspaceManager.GeneratedFileResult.Created)
+            }
+            currentCoroutineContext().ensureActive()
+            if (result !is StagedArtifactStore.ApplyResult.Applied) return false
+            val readback = workspace.generatedFileState(file.path, task.originSessionId)
+            return readback == WorkspaceManager.GeneratedFileState.Existing(file.sha256) && mayWrite() &&
+                !ProcessWriteGate.restoring && ProcessWriteGate.generation == generation
+        }
+
         /** 事件 payloadRef 里的暂存标记。与 [BotTaskScheduler] 写入侧必须一致。 */
         const val STAGED_MARKER = "[staged="
 

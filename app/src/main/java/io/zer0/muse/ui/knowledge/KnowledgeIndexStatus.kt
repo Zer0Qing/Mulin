@@ -3,6 +3,7 @@ package io.zer0.muse.ui.knowledge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -13,15 +14,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import io.zer0.muse.R
 import io.zer0.muse.rag.KnowledgeIndexIssue
 import io.zer0.muse.rag.KnowledgeIndexOperation
 import io.zer0.muse.rag.KnowledgeIndexTarget
 import io.zer0.muse.ui.common.feedback.MuseDialog
+import io.zer0.muse.ui.common.form.IosCapsuleButtonVariant
 import io.zer0.muse.ui.common.form.MuseCapsuleButton
 import io.zer0.muse.ui.common.icons.MuseIcons
 import io.zer0.muse.ui.common.state.MuseSpinner
 import io.zer0.muse.ui.common.surface.MuseListItem
+import io.zer0.muse.ui.theme.MuseButtonSize
+import io.zer0.muse.ui.theme.MuseIconSizes
 import io.zer0.muse.ui.theme.MusePaddings
 
 private const val FAILURE_PAGE_SIZE = 12
@@ -32,7 +37,11 @@ internal fun KnowledgeIndexNotice(operation: KnowledgeIndexOperation, onOpen: ()
         modifier = Modifier.fillMaxWidth(),
         onClick = onOpen,
         headlineContent = {
-            Text(stringResource(if (operation is KnowledgeIndexOperation.Running) R.string.knowledge_index_progress else R.string.knowledge_index_result))
+            Text(
+                stringResource(
+                    if (operation is KnowledgeIndexOperation.Running) R.string.knowledge_index_progress else R.string.knowledge_index_result,
+                ),
+            )
         },
         supportingContent = { Text(operation.summary()) },
         leadingContent = {
@@ -49,7 +58,7 @@ internal fun KnowledgeIndexNotice(operation: KnowledgeIndexOperation, onOpen: ()
 internal fun KnowledgeIndexDialog(
     operation: KnowledgeIndexOperation,
     onDismiss: () -> Unit,
-    onOpenDocument: (String) -> Unit,
+    onOpenDocument: ((String) -> Unit)?,
     onRetry: () -> Unit,
 ) {
     val running = operation is KnowledgeIndexOperation.Running
@@ -62,7 +71,14 @@ internal fun KnowledgeIndexDialog(
         onDismissRequest = onDismiss,
         onDismiss = onDismiss,
         dismissText = stringResource(if (running) R.string.settings_common_hide else R.string.common_close),
-        confirmText = stringResource(R.string.common_retry),
+        confirmText = stringResource(
+            when (operation.target) {
+                is KnowledgeIndexTarget.Document -> R.string.knowledge_reindex
+                is KnowledgeIndexTarget.Library -> R.string.ux89_knowledge_reindex_library
+                KnowledgeIndexTarget.AllLibraries -> R.string.kb_reindex_all
+                KnowledgeIndexTarget.KeywordRepair -> R.string.knowledge_keyword_repair
+            },
+        ),
         onConfirm = if (canRetry) onRetry else null,
         content = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(MusePaddings.contentGap)) {
@@ -72,8 +88,10 @@ internal fun KnowledgeIndexDialog(
                 }
                 report?.failures?.take(visibleFailures)?.forEach { failure ->
                     MuseListItem(
-                        onClick = { onOpenDocument(failure.documentId) },
-                        headlineContent = { Text(failure.title) },
+                        onClick = onOpenDocument?.let { open -> { open(failure.documentId) } },
+                        headlineContent = {
+                            Text(failure.title, style = MaterialTheme.typography.bodyLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        },
                         supportingContent = { Text(stringResource(failure.issue.message())) },
                     )
                 }
@@ -81,7 +99,11 @@ internal fun KnowledgeIndexDialog(
                     MuseCapsuleButton(
                         text = stringResource(R.string.knowledge_index_more_failures),
                         onClick = { visibleFailures += FAILURE_PAGE_SIZE },
+                        modifier = Modifier.heightIn(min = MuseIconSizes.touchTarget),
+                        variant = IosCapsuleButtonVariant.Text,
+                        size = MuseButtonSize.Compact,
                         fillWidth = false,
+                        labelMaxLines = 2,
                     )
                 }
             }

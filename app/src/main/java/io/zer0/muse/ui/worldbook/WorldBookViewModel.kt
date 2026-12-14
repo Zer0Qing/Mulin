@@ -45,6 +45,7 @@ class WorldBookViewModel(
 ) : ViewModel() {
     val recentKeywordHits = repository.recentKeywordHits
     private val reload = MutableStateFlow(0)
+    private val rulePreview = WorldBookRulePreview(repository)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     internal val entries = reload.flatMapLatest {
@@ -64,8 +65,15 @@ class WorldBookViewModel(
         reload.value++
     }
 
-    internal suspend fun save(original: WorldBookEntryEntity?, entry: WorldBookEntryEntity) =
-        repository.saveIfCurrent(original, entry)
+    internal suspend fun previewRules(
+        entries: List<WorldBookEntryEntity>,
+        assistantId: String?,
+        question: String,
+    ): List<WorldBookPreviewRow> = withContext(Dispatchers.Default) {
+        rulePreview.evaluate(entries, assistantId, question)
+    }
+
+    internal suspend fun save(original: WorldBookEntryEntity?, entry: WorldBookEntryEntity) = repository.saveIfCurrent(original, entry)
 
     internal suspend fun delete(original: WorldBookEntryEntity) = repository.deleteIfCurrent(original)
 
@@ -115,11 +123,7 @@ class WorldBookViewModel(
         _files.value = _files.value.copy(message = null)
     }
 
-    private fun transfer(
-        failure: Int,
-        preview: WorldBookImportPreview? = null,
-        perform: suspend () -> WorldBookFileState,
-    ) {
+    private fun transfer(failure: Int, preview: WorldBookImportPreview? = null, perform: suspend () -> WorldBookFileState) {
         if (_files.value.busy) return
         _files.value = WorldBookFileState(busy = true, preview = preview)
         viewModelScope.launch {

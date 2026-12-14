@@ -15,6 +15,15 @@ import java.util.Base64
 class PluginSecurityGateTest {
 
     @Test
+    fun sharedStorageIsCheckedDuringReview() {
+        fun allowed(name: String) = PluginSecurityGate.review(packageOf(capabilities = listOf(name))).allowed
+        assertTrue(allowed("storage.shared:notes"))
+        assertFalse(allowed("storage.shared:"))
+        assertFalse(allowed("storage.shared:../notes"))
+        assertFalse(allowed("storage.shared:" + "x".repeat(33)))
+    }
+
+    @Test
     fun review_exposesCapabilitiesToolsAndCodeDigestWithoutSource() {
         val decision = PluginSecurityGate.review(packageOf())
 
@@ -142,10 +151,12 @@ class PluginSecurityGateTest {
         assertEquals(PluginSecurityGate.SignatureStatus.VALID_UNTRUSTED, PluginSecurityGate.verifySignature(js).status)
         assertEquals(PluginSecurityGate.SignatureStatus.INVALID, PluginSecurityGate.verifySignature(node).status)
         assertNotEquals(PluginSecurityGate.contentSha256(js), PluginSecurityGate.contentSha256(node))
-        assertFalse(PluginSecurityGate.hasSameContentIdentity(
-            PluginSecurityGate.summarize(js),
-            PluginSecurityGate.summarize(node),
-        ))
+        assertFalse(
+            PluginSecurityGate.hasSameContentIdentity(
+                PluginSecurityGate.summarize(js),
+                PluginSecurityGate.summarize(node),
+            ),
+        )
 
         val signedNode = signedPackage(runtime = "node").package_
         val downgraded = signedNode.copy(manifest = signedNode.manifest.copy(runtime = "js"))

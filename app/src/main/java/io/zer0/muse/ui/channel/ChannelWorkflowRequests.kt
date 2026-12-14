@@ -106,7 +106,9 @@ internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contac
                     val title = stringResource(label, ticket.id.takeLast(8))
                     val member = if (ticket.origin.isGroup) {
                         stringResource(R.string.channel_workflow_group_actor, ticket.origin.groupSenderId.takeLast(8))
-                    } else ""
+                    } else {
+                        ""
+                    }
                     val notice = when (noticeStates[ticket.id]) {
                         ChannelWorkflowNoticeState.UNKNOWN -> stringResource(R.string.channel_workflow_notice_unknown)
                         ChannelWorkflowNoticeState.FAILED -> stringResource(R.string.channel_workflow_notice_failed)
@@ -120,7 +122,12 @@ internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contac
                         } else {
                             scope.launch {
                                 val sessionId = resultOf { service.localRun(ticket) }
-                                    .onError { _, cause -> Logger.w("ChannelWorkflow", "Unable to open run: ${cause?.javaClass?.simpleName}") }
+                                    .onError { _, cause ->
+                                        Logger.w(
+                                            "ChannelWorkflow",
+                                            "Unable to open run: ${cause?.javaClass?.simpleName}",
+                                        )
+                                    }
                                     .getOrNull()
                                 val activity = context.findActivity()
                                 if (sessionId == null || activity == null) {
@@ -128,7 +135,10 @@ internal fun ChannelWorkflowRequests(config: ChannelConfig, from: String, contac
                                 } else {
                                     showList = false
                                     val intent = Intent(
-                                        Intent.ACTION_VIEW, MuseNotificationTarget.Session(sessionId).deepLink, activity, MainActivity::class.java,
+                                        Intent.ACTION_VIEW,
+                                        MuseNotificationTarget.Session(sessionId).deepLink,
+                                        activity,
+                                        MainActivity::class.java,
                                     ).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                                     resultOf { activity.startActivity(intent) }.onError { _, cause ->
                                         Logger.w("ChannelWorkflow", "Unable to open local run: ${cause?.javaClass?.simpleName}")
@@ -250,7 +260,12 @@ private fun ChannelWorkflowApprovalDialog(
                     scope.launch {
                         try {
                             val denied = resultOf { service.deny(ticket) }
-                                .onError { _, cause -> Logger.w("ChannelWorkflow", "Unable to decline request: ${cause?.javaClass?.simpleName}") }
+                                .onError { _, cause ->
+                                    Logger.w(
+                                        "ChannelWorkflow",
+                                        "Unable to decline request: ${cause?.javaClass?.simpleName}",
+                                    )
+                                }
                                 .getOrNull()
                             if (denied == true) onDismiss() else feedback = R.string.channel_workflow_unavailable
                         } finally {

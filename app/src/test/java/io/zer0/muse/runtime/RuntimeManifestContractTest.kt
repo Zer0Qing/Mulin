@@ -80,6 +80,21 @@ class RuntimeManifestContractTest {
         assertFalse(listed.validateFor("x86_64") is ManifestValidation.Valid)
     }
 
+    @Test
+    fun offlineSelectionBindsRevisionAndDigestAfterHostRecreation() {
+        val bundled = document()
+        assertTrue(bundled.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Valid)
+        val manifest = requireNotNull(bundled.matchingArchive("r1", SHA))
+        assertEquals(10L, manifest.archive.sizeBytes)
+        assertTrue(bundled.matchingArchive("r2", SHA) == null)
+        assertTrue(bundled.withArchive { copy(sha256 = "1".repeat(64)) }.matchingArchive("r1", SHA) == null)
+        assertTrue(bundled.validateFor("x86_64", resolveHosts = false) is ManifestValidation.Invalid)
+        val malformed = bundled.withArchive { copy(sha256 = "bad") }
+        assertTrue(malformed.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Invalid)
+        val unsafe = bundled.withArchive { copy(urls = listOf("http://localhost/bad")) }
+        assertTrue(unsafe.validateFor("arm64-v8a", resolveHosts = false) is ManifestValidation.Invalid)
+    }
+
     private fun document(): RuntimeManifestDocument = RuntimeManifestDocument(
         runtimeId = "ubuntu-node",
         abi = "arm64-v8a",

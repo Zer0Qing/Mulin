@@ -279,9 +279,12 @@ class StagedArtifactStore(
     )
 
     /** 丢弃暂存条目。 */
-    fun discard(stagedId: String) {
-        runCatching { java.io.File(stagingDir, stagedId).delete() }
-            .onFailure { Logger.w("StagedArtifact", "暂存清理失败: ${it.message}") }
+    fun discard(stagedId: String): Boolean {
+        if (stagedId.isBlank() || java.io.File(stagedId).name != stagedId) return false
+        return runCatching {
+            val file = java.io.File(stagingDir, stagedId)
+            file.isFile && file.delete()
+        }.onFailure { Logger.w("StagedArtifact", "暂存清理失败", it) }.getOrDefault(false)
     }
 
     /** 清空暂存区（任务终结 / 恢复备份时调）。 */
