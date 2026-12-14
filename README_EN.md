@@ -17,9 +17,9 @@
   <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
 </p>
 <p align="center">
-  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QQ group 905451314 QR code"></a>
-  <a href="https://museai.ltd"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Mulin website"></a>
-  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="Download APK from the official site"></a>
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="Join QQ group 905451314"></a>
+  <a href="https://getmulin.com"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Mulin website getmulin.com"></a>
+  <a href="https://getmulin.com/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="Download APK from the official site"></a>
 </p>
 
 <p align="center">
@@ -129,16 +129,16 @@ From the drawer, open Scheduled tasks, create a task with an assistant that can 
 
 ## Screenshots
 
-Open any caption to see the full-size screenshot on the official site. [Open the Mulin website](https://museai.ltd)
+Open any caption to see the full-size screenshot on the official site. [Open the Mulin website](https://getmulin.com)
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="Chats home"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">Chats home</a></td>
-    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="Chat with an assistant"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">Chat with an assistant</a></td>
+    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="Chats home"><br><a href="https://getmulin.com/assets/screenshots/en/home.webp">Chats home</a></td>
+    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="Chat with an assistant"><br><a href="https://getmulin.com/assets/screenshots/en/chat.webp">Chat with an assistant</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="Group chat with assistants"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Group chat with assistants</a></td>
-    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="Knowledge base"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">Knowledge base</a></td>
+    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="Group chat with assistants"><br><a href="https://getmulin.com/assets/screenshots/en/group-chat.webp">Group chat with assistants</a></td>
+    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="Knowledge base"><br><a href="https://getmulin.com/assets/screenshots/en/knowledge.webp">Knowledge base</a></td>
   </tr>
 </table>
 
@@ -147,12 +147,12 @@ Open any caption to see the full-size screenshot on the official site. [Open the
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="Assistant management"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Assistant management</a></td>
-    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="Resources and tools"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">Resources and tools</a></td>
+    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="Assistant management"><br><a href="https://getmulin.com/assets/screenshots/en/assistants.webp">Assistant management</a></td>
+    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="Resources and tools"><br><a href="https://getmulin.com/assets/screenshots/en/resources.webp">Resources and tools</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="Automation"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">Automation</a></td>
-    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="Settings"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">Settings</a></td>
+    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="Automation"><br><a href="https://getmulin.com/assets/screenshots/en/automation.webp">Automation</a></td>
+    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="Settings"><br><a href="https://getmulin.com/assets/screenshots/en/settings.webp">Settings</a></td>
   </tr>
 </table>
 
@@ -171,7 +171,7 @@ Mulin requires Android 8.0 (API 26) or later. Choose an APK for your device from
 | Unsure, or using an x86/x86_64 emulator | `universal` | Includes several architectures and is larger |
 
 - [Latest GitHub release](https://github.com/Zer0Qing/Mulin/releases/latest)
-- [Official download page](https://museai.ltd/download/)
+- [Official download page](https://getmulin.com/download/)
 
 Back up your local data before upgrading, then install an APK signed with the same key as the installed app.
 
@@ -263,11 +263,11 @@ Mulin is independently maintained, open-source and free to use. Join a group or 
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">
   <img src="art/support/alipay.jpg" width="180" alt="Alipay">
   <img src="art/support/wechat-group.jpg" width="180" alt="WeChat Group">
-  <img src="art/support/qq-group.jpg" width="180" alt="QQ Group">
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="art/support/qq-group.jpg" width="180" alt="Join QQ group 905451314"></a>
 </p>
 
 <p align="center">
-  <a href="https://museai.ltd">Website</a> · <a href="art/support/qq-group.jpg">QQ group QR code</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub Discussions</a> · <a href="assets/readme/social-preview.png">Share image</a>
+  <a href="https://getmulin.com">Website</a> · <a href="art/support/qq-group.jpg">QQ group QR code</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub Discussions</a> · <a href="assets/readme/social-preview.png">Share image</a>
 </p>
 
 ---

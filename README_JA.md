@@ -17,9 +17,9 @@
   <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
 </p>
 <p align="center">
-  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QQ グループ 905451314 の QR コード"></a>
-  <a href="https://museai.ltd"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Mulin 公式サイト"></a>
-  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="公式サイトから APK をダウンロード"></a>
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QQ グループ 905451314 に参加"></a>
+  <a href="https://getmulin.com"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Mulin 公式サイト getmulin.com"></a>
+  <a href="https://getmulin.com/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="公式サイトから APK をダウンロード"></a>
 </p>
 
 <p align="center">
@@ -129,16 +129,16 @@ Mulin は、端末内保存を基本とする Android 向け AI アシスタン�
 
 ## スクリーンショット
 
-各キャプションから公式サイトの原寸画像を開けます。 [Mulin の公式サイトを開く](https://museai.ltd)
+各キャプションから公式サイトの原寸画像を開けます。 [Mulin の公式サイトを開く](https://getmulin.com)
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="チャットのホーム"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">チャットのホーム</a></td>
-    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="アシスタントとのチャット"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">アシスタントとのチャット</a></td>
+    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="チャットのホーム"><br><a href="https://getmulin.com/assets/screenshots/en/home.webp">チャットのホーム</a></td>
+    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="アシスタントとのチャット"><br><a href="https://getmulin.com/assets/screenshots/en/chat.webp">アシスタントとのチャット</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="複数のアシスタントとのグループチャット"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">複数のアシスタントとのグループチャット</a></td>
-    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="ナレッジベース"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">ナレッジベース</a></td>
+    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="複数のアシスタントとのグループチャット"><br><a href="https://getmulin.com/assets/screenshots/en/group-chat.webp">複数のアシスタントとのグループチャット</a></td>
+    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="ナレッジベース"><br><a href="https://getmulin.com/assets/screenshots/en/knowledge.webp">ナレッジベース</a></td>
   </tr>
 </table>
 
@@ -147,12 +147,12 @@ Mulin は、端末内保存を基本とする Android 向け AI アシスタン�
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="アシスタントの管理"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">アシスタントの管理</a></td>
-    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="リソースとツール"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">リソースとツール</a></td>
+    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="アシスタントの管理"><br><a href="https://getmulin.com/assets/screenshots/en/assistants.webp">アシスタントの管理</a></td>
+    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="リソースとツール"><br><a href="https://getmulin.com/assets/screenshots/en/resources.webp">リソースとツール</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="自動化"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">自動化</a></td>
-    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="設定"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">設定</a></td>
+    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="自動化"><br><a href="https://getmulin.com/assets/screenshots/en/automation.webp">自動化</a></td>
+    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="設定"><br><a href="https://getmulin.com/assets/screenshots/en/settings.webp">設定</a></td>
   </tr>
 </table>
 
@@ -171,7 +171,7 @@ Android 8.0（API 26）以降が必要です。GitHub の最新リリースの A
 | アーキテクチャが不明、または x86/x86_64 エミュレーターを利用 | `universal` | 複数のアーキテクチャを含むため容量が大きめ |
 
 - [GitHub の最新リリース](https://github.com/Zer0Qing/Mulin/releases/latest)
-- [公式ダウンロードページ](https://museai.ltd/download/)
+- [公式ダウンロードページ](https://getmulin.com/download/)
 
 更新前にローカルデータをバックアップし、現在のアプリと同じ署名の APK を上書きインストールしてください。
 
@@ -260,11 +260,11 @@ Mulin は個人で開発・保守する無料のオープンソースアプリ�
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">
   <img src="art/support/alipay.jpg" width="180" alt="Alipay">
   <img src="art/support/wechat-group.jpg" width="180" alt="WeChat Group">
-  <img src="art/support/qq-group.jpg" width="180" alt="QQ Group">
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="art/support/qq-group.jpg" width="180" alt="QQ グループ 905451314 に参加"></a>
 </p>
 
 <p align="center">
-  <a href="https://museai.ltd">公式サイト</a> · <a href="art/support/qq-group.jpg">QQ グループの QR コード</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub のディスカッション</a> · <a href="assets/readme/social-preview.png">共有用画像</a>
+  <a href="https://getmulin.com">公式サイト</a> · <a href="art/support/qq-group.jpg">QQ グループの QR コード</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub のディスカッション</a> · <a href="assets/readme/social-preview.png">共有用画像</a>
 </p>
 
 ---

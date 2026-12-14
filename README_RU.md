@@ -17,9 +17,9 @@
   <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
 </p>
 <p align="center">
-  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QR-код группы QQ 905451314"></a>
-  <a href="https://museai.ltd"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Сайт Mulin"></a>
-  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="Скачать APK с официального сайта"></a>
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="Вступить в группу QQ 905451314"></a>
+  <a href="https://getmulin.com"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Сайт Mulin getmulin.com"></a>
+  <a href="https://getmulin.com/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="Скачать APK с официального сайта"></a>
 </p>
 
 <p align="center">
@@ -129,16 +129,16 @@ Mulin — ИИ-помощник для Android с локальным хране�
 
 ## Скриншоты
 
-Подписи открывают снимки в исходном размере на официальном сайте. [Открыть сайт Mulin](https://museai.ltd)
+Подписи открывают снимки в исходном размере на официальном сайте. [Открыть сайт Mulin](https://getmulin.com)
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="Главный экран чатов"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">Главный экран</a></td>
-    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="Чат с помощником"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">Чат с помощником</a></td>
+    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="Главный экран чатов"><br><a href="https://getmulin.com/assets/screenshots/en/home.webp">Главный экран</a></td>
+    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="Чат с помощником"><br><a href="https://getmulin.com/assets/screenshots/en/chat.webp">Чат с помощником</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="Групповой чат с помощниками"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">Групповой чат</a></td>
-    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="База знаний"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">База знаний</a></td>
+    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="Групповой чат с помощниками"><br><a href="https://getmulin.com/assets/screenshots/en/group-chat.webp">Групповой чат</a></td>
+    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="База знаний"><br><a href="https://getmulin.com/assets/screenshots/en/knowledge.webp">База знаний</a></td>
   </tr>
 </table>
 
@@ -147,12 +147,12 @@ Mulin — ИИ-помощник для Android с локальным хране�
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="Управление помощниками"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">Помощники</a></td>
-    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="Ресурсы и инструменты"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">Ресурсы</a></td>
+    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="Управление помощниками"><br><a href="https://getmulin.com/assets/screenshots/en/assistants.webp">Помощники</a></td>
+    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="Ресурсы и инструменты"><br><a href="https://getmulin.com/assets/screenshots/en/resources.webp">Ресурсы</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="Автоматизация"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">Задачи</a></td>
-    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="Настройки"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">Настройки</a></td>
+    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="Автоматизация"><br><a href="https://getmulin.com/assets/screenshots/en/automation.webp">Задачи</a></td>
+    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="Настройки"><br><a href="https://getmulin.com/assets/screenshots/en/settings.webp">Настройки</a></td>
   </tr>
 </table>
 
@@ -171,7 +171,7 @@ Mulin — ИИ-помощник для Android с локальным хране�
 | Архитектура неизвестна или используется эмулятор x86/x86_64 | `universal` | Поддерживает несколько архитектур и занимает больше места |
 
 - [Последний релиз на GitHub](https://github.com/Zer0Qing/Mulin/releases/latest)
-- [Официальная страница загрузки](https://museai.ltd/download/)
+- [Официальная страница загрузки](https://getmulin.com/download/)
 
 Перед обновлением создайте резервную копию данных, затем установите APK, подписанный тем же ключом, что и установленное приложение.
 
@@ -260,11 +260,11 @@ Mulin — бесплатный проект с открытым кодом, ко
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">
   <img src="art/support/alipay.jpg" width="180" alt="Alipay">
   <img src="art/support/wechat-group.jpg" width="180" alt="Группа WeChat">
-  <img src="art/support/qq-group.jpg" width="180" alt="Группа QQ">
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="art/support/qq-group.jpg" width="180" alt="Вступить в группу QQ 905451314"></a>
 </p>
 
 <p align="center">
-  <a href="https://museai.ltd">Сайт</a> · <a href="art/support/qq-group.jpg">QR-код группы QQ</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">Обсуждения на GitHub</a> · <a href="assets/readme/social-preview.png">Изображение для публикаций</a>
+  <a href="https://getmulin.com">Сайт</a> · <a href="art/support/qq-group.jpg">QR-код группы QQ</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">Обсуждения на GitHub</a> · <a href="assets/readme/social-preview.png">Изображение для публикаций</a>
 </p>
 
 ---

@@ -17,9 +17,9 @@
   <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
 </p>
 <p align="center">
-  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-zh-v1.png" width="123" height="28" alt="QQ 群 905451314 二维码"></a>
-  <a href="https://museai.ltd"><img src="assets/readme/badges/website-zh-v1.png" width="121" height="28" alt="沐聆官网"></a>
-  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="官网下载 APK"></a>
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="assets/readme/badges/qq-group-zh-v1.png" width="123" height="28" alt="点击加入 QQ 群 905451314"></a>
+  <a href="https://getmulin.com"><img src="assets/readme/badges/website-zh-v1.png" width="121" height="28" alt="沐聆官网 getmulin.com"></a>
+  <a href="https://getmulin.com/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="官网下载 APK"></a>
 </p>
 
 <p align="center">
@@ -129,16 +129,16 @@
 
 ## 界面截图
 
-点击图注可在官网查看原图。 [打开沐聆官网](https://museai.ltd)
+点击图注可在官网查看原图。 [打开沐聆官网](https://getmulin.com)
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/zh/home.jpg" width="176" alt="对话首页"><br><a href="https://museai.ltd/assets/screenshots/zh/home.webp">对话首页</a></td>
-    <td align="center"><img src="screenshots/readme/zh/chat.jpg" width="176" alt="与助手对话"><br><a href="https://museai.ltd/assets/screenshots/zh/chat.webp">与助手对话</a></td>
+    <td align="center"><img src="screenshots/readme/zh/home.jpg" width="176" alt="对话首页"><br><a href="https://getmulin.com/assets/screenshots/zh/home.webp">对话首页</a></td>
+    <td align="center"><img src="screenshots/readme/zh/chat.jpg" width="176" alt="与助手对话"><br><a href="https://getmulin.com/assets/screenshots/zh/chat.webp">与助手对话</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/zh/group-chat.jpg" width="176" alt="多助手群聊"><br><a href="https://museai.ltd/assets/screenshots/zh/group-chat.webp">多助手群聊</a></td>
-    <td align="center"><img src="screenshots/readme/zh/knowledge.jpg" width="176" alt="知识库"><br><a href="https://museai.ltd/assets/screenshots/zh/knowledge.webp">知识库</a></td>
+    <td align="center"><img src="screenshots/readme/zh/group-chat.jpg" width="176" alt="多助手群聊"><br><a href="https://getmulin.com/assets/screenshots/zh/group-chat.webp">多助手群聊</a></td>
+    <td align="center"><img src="screenshots/readme/zh/knowledge.jpg" width="176" alt="知识库"><br><a href="https://getmulin.com/assets/screenshots/zh/knowledge.webp">知识库</a></td>
   </tr>
 </table>
 
@@ -147,12 +147,12 @@
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/zh/assistants.jpg" width="176" alt="助手管理"><br><a href="https://museai.ltd/assets/screenshots/zh/assistants.webp">助手管理</a></td>
-    <td align="center"><img src="screenshots/readme/zh/resources.jpg" width="176" alt="资源与工具"><br><a href="https://museai.ltd/assets/screenshots/zh/resources.webp">资源与工具</a></td>
+    <td align="center"><img src="screenshots/readme/zh/assistants.jpg" width="176" alt="助手管理"><br><a href="https://getmulin.com/assets/screenshots/zh/assistants.webp">助手管理</a></td>
+    <td align="center"><img src="screenshots/readme/zh/resources.jpg" width="176" alt="资源与工具"><br><a href="https://getmulin.com/assets/screenshots/zh/resources.webp">资源与工具</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/zh/automation.jpg" width="176" alt="自动化"><br><a href="https://museai.ltd/assets/screenshots/zh/automation.webp">自动化</a></td>
-    <td align="center"><img src="screenshots/readme/zh/settings.jpg" width="176" alt="设置"><br><a href="https://museai.ltd/assets/screenshots/zh/settings.webp">设置</a></td>
+    <td align="center"><img src="screenshots/readme/zh/automation.jpg" width="176" alt="自动化"><br><a href="https://getmulin.com/assets/screenshots/zh/automation.webp">自动化</a></td>
+    <td align="center"><img src="screenshots/readme/zh/settings.jpg" width="176" alt="设置"><br><a href="https://getmulin.com/assets/screenshots/zh/settings.webp">设置</a></td>
   </tr>
 </table>
 
@@ -171,7 +171,7 @@
 | 不确定架构，或使用 x86 / x86_64 模拟器 | `universal` | 包含多种架构，安装包更大 |
 
 - [GitHub 最新发布](https://github.com/Zer0Qing/Mulin/releases/latest)
-- [国内官网下载](https://museai.ltd/download/)
+- [国内官网下载](https://getmulin.com/download/)
 
 升级前先备份本地数据，再安装与现有应用签名一致的新版 APK。
 
@@ -263,11 +263,11 @@ python ci/script/validate_release_apks.py --apk "app/build/outputs/apk/release/*
   <img src="art/support/wechat-pay.png" width="180" alt="微信赞赏">
   <img src="art/support/alipay.jpg" width="180" alt="支付宝赞赏">
   <img src="art/support/wechat-group.jpg" width="180" alt="微信交流群">
-  <img src="art/support/qq-group.jpg" width="180" alt="QQ 交流群">
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="art/support/qq-group.jpg" width="180" alt="点击加入 QQ 群 905451314"></a>
 </p>
 
 <p align="center">
-  <a href="https://museai.ltd">官网</a> · <a href="art/support/qq-group.jpg">QQ 群二维码</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub 讨论区</a> · <a href="assets/readme/social-preview.png">分享图</a>
+  <a href="https://getmulin.com">官网</a> · <a href="art/support/qq-group.jpg">QQ 群二维码</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub 讨论区</a> · <a href="assets/readme/social-preview.png">分享图</a>
 </p>
 
 ---

@@ -17,9 +17,9 @@
   <img src="assets/readme/badges/kotlin-2.4.0.png" width="70" height="20" alt="Kotlin 2.4.0">
 </p>
 <p align="center">
-  <a href="art/support/qq-group.jpg"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QQ 그룹 905451314 QR 코드"></a>
-  <a href="https://museai.ltd"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Mulin 공식 웹사이트"></a>
-  <a href="https://museai.ltd/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="공식 웹사이트에서 APK 다운로드"></a>
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="assets/readme/badges/qq-group-v1.png" width="157" height="28" alt="QQ 그룹 905451314 가입하기"></a>
+  <a href="https://getmulin.com"><img src="assets/readme/badges/website-v1.png" width="153" height="28" alt="Mulin 공식 웹사이트 getmulin.com"></a>
+  <a href="https://getmulin.com/download/"><img src="assets/readme/badges/download-apk-v1.png" width="121" height="28" alt="공식 웹사이트에서 APK 다운로드"></a>
 </p>
 
 <p align="center">
@@ -129,16 +129,16 @@ Mulin은 기기 저장을 기본으로 하는 Android AI 어시스턴트입니�
 
 ## 스크린샷
 
-각 캡션을 열면 공식 웹사이트에서 원본을 볼 수 있습니다. [Mulin 공식 사이트 열기](https://museai.ltd)
+각 캡션을 열면 공식 웹사이트에서 원본을 볼 수 있습니다. [Mulin 공식 사이트 열기](https://getmulin.com)
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="대화 홈"><br><a href="https://museai.ltd/assets/screenshots/en/home.webp">대화 홈</a></td>
-    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="어시스턴트와의 대화"><br><a href="https://museai.ltd/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a></td>
+    <td align="center"><img src="screenshots/readme/en/home.jpg" width="176" alt="대화 홈"><br><a href="https://getmulin.com/assets/screenshots/en/home.webp">대화 홈</a></td>
+    <td align="center"><img src="screenshots/readme/en/chat.jpg" width="176" alt="어시스턴트와의 대화"><br><a href="https://getmulin.com/assets/screenshots/en/chat.webp">어시스턴트와의 대화</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="여러 어시스턴트와의 그룹 채팅"><br><a href="https://museai.ltd/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a></td>
-    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="지식 베이스"><br><a href="https://museai.ltd/assets/screenshots/en/knowledge.webp">지식 베이스</a></td>
+    <td align="center"><img src="screenshots/readme/en/group-chat.jpg" width="176" alt="여러 어시스턴트와의 그룹 채팅"><br><a href="https://getmulin.com/assets/screenshots/en/group-chat.webp">여러 어시스턴트와의 그룹 채팅</a></td>
+    <td align="center"><img src="screenshots/readme/en/knowledge.jpg" width="176" alt="지식 베이스"><br><a href="https://getmulin.com/assets/screenshots/en/knowledge.webp">지식 베이스</a></td>
   </tr>
 </table>
 
@@ -147,12 +147,12 @@ Mulin은 기기 저장을 기본으로 하는 Android AI 어시스턴트입니�
 
 <table align="center">
   <tr>
-    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="어시스턴트 관리"><br><a href="https://museai.ltd/assets/screenshots/en/assistants.webp">어시스턴트 관리</a></td>
-    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="리소스 및 도구"><br><a href="https://museai.ltd/assets/screenshots/en/resources.webp">리소스 및 도구</a></td>
+    <td align="center"><img src="screenshots/readme/en/assistants.jpg" width="176" alt="어시스턴트 관리"><br><a href="https://getmulin.com/assets/screenshots/en/assistants.webp">어시스턴트 관리</a></td>
+    <td align="center"><img src="screenshots/readme/en/resources.jpg" width="176" alt="리소스 및 도구"><br><a href="https://getmulin.com/assets/screenshots/en/resources.webp">리소스 및 도구</a></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="자동화"><br><a href="https://museai.ltd/assets/screenshots/en/automation.webp">자동화</a></td>
-    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="설정"><br><a href="https://museai.ltd/assets/screenshots/en/settings.webp">설정</a></td>
+    <td align="center"><img src="screenshots/readme/en/automation.jpg" width="176" alt="자동화"><br><a href="https://getmulin.com/assets/screenshots/en/automation.webp">자동화</a></td>
+    <td align="center"><img src="screenshots/readme/en/settings.jpg" width="176" alt="설정"><br><a href="https://getmulin.com/assets/screenshots/en/settings.webp">설정</a></td>
   </tr>
 </table>
 
@@ -171,7 +171,7 @@ Android 8.0(API 26) 이상이 필요합니다. GitHub 최신 릴리스의 첨부
 | 아키텍처를 모르거나 x86/x86_64 에뮬레이터를 사용 | `universal` | 여러 아키텍처를 포함해 용량이 큼 |
 
 - [최신 GitHub 릴리스](https://github.com/Zer0Qing/Mulin/releases/latest)
-- [공식 다운로드 페이지](https://museai.ltd/download/)
+- [공식 다운로드 페이지](https://getmulin.com/download/)
 
 업데이트하기 전에 로컬 데이터를 백업한 뒤 기존 앱과 같은 키로 서명된 APK를 설치하세요.
 
@@ -260,11 +260,11 @@ Mulin은 개인이 관리하는 무료 오픈 소스 앱입니다. 그룹이나 
   <img src="art/support/wechat-pay.png" width="180" alt="WeChat Pay">
   <img src="art/support/alipay.jpg" width="180" alt="Alipay">
   <img src="art/support/wechat-group.jpg" width="180" alt="WeChat Group">
-  <img src="art/support/qq-group.jpg" width="180" alt="QQ Group">
+  <a href="https://qm.qq.com/q/1E0hVqxkOs"><img src="art/support/qq-group.jpg" width="180" alt="QQ 그룹 905451314 가입하기"></a>
 </p>
 
 <p align="center">
-  <a href="https://museai.ltd">공식 웹사이트</a> · <a href="art/support/qq-group.jpg">QQ 그룹 QR 코드</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub 토론</a> · <a href="assets/readme/social-preview.png">공유 이미지</a>
+  <a href="https://getmulin.com">공식 웹사이트</a> · <a href="art/support/qq-group.jpg">QQ 그룹 QR 코드</a> · <a href="https://github.com/Zer0Qing/Mulin/discussions">GitHub 토론</a> · <a href="assets/readme/social-preview.png">공유 이미지</a>
 </p>
 
 ---
